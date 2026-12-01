@@ -13,8 +13,16 @@ const MAX_DIAGNOSTIC_GRAPHEMES: usize = 256;
 const MAX_DIAGNOSTIC_INPUT_BYTES: usize = 16 * 1024;
 const MAX_DIAGNOSTIC_NORMALIZED_BYTES: usize = MAX_DIAGNOSTIC_INPUT_BYTES * 10;
 const MAX_DIAGNOSTIC_BYTES: usize = 4 * 1024;
+const MAX_COMBINING_MARKS_PER_GRAPHEME: usize = 16;
 const DIAGNOSTIC_ELLIPSIS: &str = "...";
 const NORMALIZATION_FAILURE_PLACEHOLDER: &str = "[terminal text unavailable]";
+
+const ALLOWED_FLAG_EMOJI_TAG_SEQUENCES: [&str; 3] = [
+    // England (🏴󠁧󠁢󠁥󠁮󠁧󠁿), Scotland (🏴󠁧󠁢󠁳󠁣󠁴󠁿), Wales (🏴󠁧󠁢󠁷󠁬󠁳󠁿) — the RGI UTS #51 subdivision flags.
+    "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+    "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+    "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalTextSegmentKind<'a> {
@@ -159,7 +167,17 @@ pub fn visit_terminal_text_segments<'a, E>(
             continue;
         }
 
-        if grapheme.chars().any(scalar_requires_visible_escape) {
+        if is_allowed_flag_emoji_tag_sequence(grapheme) {
+            visit(TerminalTextSegment {
+                kind: TerminalTextSegmentKind::Grapheme(grapheme),
+                source_grapheme_bytes,
+            })?;
+            continue;
+        }
+
+        if grapheme.chars().any(scalar_requires_visible_escape)
+            || grapheme_exceeds_combining_mark_cap(grapheme)
+        {
             for (offset, ch) in grapheme.char_indices() {
                 let kind = if ch == '\n' {
                     TerminalTextSegmentKind::LineBreak
@@ -195,11 +213,29 @@ pub fn visit_terminal_text_segments<'a, E>(
     Ok(())
 }
 
+pub fn is_allowed_flag_emoji_tag_sequence(grapheme: &str) -> bool {
+    ALLOWED_FLAG_EMOJI_TAG_SEQUENCES.contains(&grapheme)
+}
+
+pub fn grapheme_exceeds_combining_mark_cap(grapheme: &str) -> bool {
+    grapheme
+        .chars()
+        .filter(|&ch| UnicodeWidthChar::width(ch).unwrap_or(0) == 0)
+        .take(MAX_COMBINING_MARKS_PER_GRAPHEME + 1)
+        .count()
+        > MAX_COMBINING_MARKS_PER_GRAPHEME
+}
+
 pub fn terminal_grapheme_requires_normalization(grapheme: &str) -> bool {
-    grapheme == "\r\n"
-        || (grapheme != "\n"
-            && (grapheme.chars().any(scalar_requires_visible_escape)
-                || UnicodeWidthStr::width(grapheme) == 0))
+    if grapheme == "\r\n" {
+        return true;
+    }
+    if grapheme == "\n" || is_allowed_flag_emoji_tag_sequence(grapheme) {
+        return false;
+    }
+    grapheme.chars().any(scalar_requires_visible_escape)
+        || grapheme_exceeds_combining_mark_cap(grapheme)
+        || UnicodeWidthStr::width(grapheme) == 0
 }
 
 pub fn scalar_requires_visible_escape(ch: char) -> bool {
@@ -207,6 +243,20 @@ pub fn scalar_requires_visible_escape(ch: char) -> bool {
         || (ch <= '\u{1f}' && ch != '\n')
         || ('\u{7f}'..='\u{9f}').contains(&ch)
         || is_bidi_control(ch)
+        || is_invisible_or_tag_control(ch)
+}
+
+fn is_invisible_or_tag_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00ad}'
+            | '\u{200b}'
+            | '\u{2028}'..='\u{2029}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{feff}'
+            | '\u{e0000}'..='\u{e007f}'
+            | '\u{e0100}'..='\u{e01ef}'
+    )
 }
 
 fn is_bidi_control(ch: char) -> bool {
@@ -484,5 +534,86 @@ mod tests {
         assert!(normalized.len() <= MAX_DIAGNOSTIC_BYTES);
         assert!(normalized.ends_with(DIAGNOSTIC_ELLIPSIS));
         assert!(!normalized.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn unicode_tags_invisibles_and_variation_supplements_are_visibly_escaped() {
+        let smuggled_tags = "A\u{e0001}\u{e0041}\u{e007f}B";
+        let normalized_tags = normalize_terminal_text(smuggled_tags);
+        assert_eq!(normalized_tags, "A\\u{E0001}\\u{E0041}\\u{E007F}B");
+        assert_eq!(normalize_terminal_text(&normalized_tags), normalized_tags);
+
+        // Arbitrary tag payload disguised under a black flag must still be escaped.
+        let fake_flag = "\u{1f3f4}\u{e0069}\u{e0067}\u{e006e}\u{e006f}\u{e0072}\u{e0065}\u{e007f}";
+        let normalized_fake = normalize_terminal_text(fake_flag);
+        assert!(normalized_fake.contains("\\u{E0069}"));
+        assert!(
+            !normalized_fake
+                .chars()
+                .any(|ch| ('\u{e0000}'..='\u{e007f}').contains(&ch))
+        );
+
+        // Valid RGI subdivision flag emoji tag sequences remain intact.
+        for flag in ALLOWED_FLAG_EMOJI_TAG_SEQUENCES {
+            assert!(matches!(normalize_terminal_text(flag), Cow::Borrowed(_)));
+            assert!(!terminal_grapheme_requires_normalization(flag));
+        }
+
+        // Invisible formatting controls and variation selector supplements attached to base chars.
+        let invisibles = [
+            '\u{00ad}',
+            '\u{200b}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{2060}',
+            '\u{2061}',
+            '\u{2062}',
+            '\u{2063}',
+            '\u{2064}',
+            '\u{feff}',
+            '\u{e0100}',
+            '\u{e01ef}',
+        ];
+        for ch in invisibles {
+            let attached = format!("X{ch}Y");
+            let normalized = normalize_terminal_text(&attached);
+            assert!(
+                !normalized.contains(ch),
+                "raw invisible scalar U+{:04X} leaked in {normalized:?}",
+                u32::from(ch)
+            );
+            assert_eq!(
+                normalized,
+                format!("X\\u{{{:X}}}Y", u32::from(ch)),
+                "unexpected normalization for U+{:04X}",
+                u32::from(ch)
+            );
+        }
+    }
+
+    #[test]
+    fn zalgo_combining_marks_above_cap_are_visibly_escaped() {
+        let within_cap = format!("a{}", "\u{0301}".repeat(MAX_COMBINING_MARKS_PER_GRAPHEME));
+        assert!(matches!(
+            normalize_terminal_text(&within_cap),
+            Cow::Borrowed(_)
+        ));
+        assert!(!terminal_grapheme_requires_normalization(&within_cap));
+
+        let above_cap = format!(
+            "a{}",
+            "\u{0301}".repeat(MAX_COMBINING_MARKS_PER_GRAPHEME + 1)
+        );
+        assert!(terminal_grapheme_requires_normalization(&above_cap));
+        let normalized = normalize_terminal_text(&above_cap);
+        assert!(!normalized.contains('\u{0301}'));
+        assert_eq!(
+            normalized,
+            format!(
+                "a{}",
+                "\\u{301}".repeat(MAX_COMBINING_MARKS_PER_GRAPHEME + 1)
+            )
+        );
+        assert_eq!(normalize_terminal_text(&normalized), normalized);
     }
 }

@@ -1,9 +1,3 @@
-#![cfg(any(
-    feature = "diagram-flowchart",
-    feature = "diagram-state",
-    feature = "diagram-swimlane"
-))]
-
 use merman_ascii::{
     ASCII_OUTPUT_SCHEMA_VERSION, AsciiOutput, AsciiOutputOutcome, AsciiProjection,
     AsciiRenderOptions, AsciiRenderer, AsciiResourcePolicy, AsciiViewportPolicy, OverflowPolicy,

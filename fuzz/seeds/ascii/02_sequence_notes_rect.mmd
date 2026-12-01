@@ -1,0 +1,11 @@
+sequenceDiagram
+  autonumber 10 5
+  participant Alice
+  participant Bob
+  rect rgba(0,0,0,0.1)
+    Note over Bob,Alice: Shared note
+    Alice->>+Bob: Request
+    Note right of Alice: right
+    Note left of Bob: left
+    Bob-->>-Alice: Response
+  end

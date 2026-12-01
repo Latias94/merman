@@ -1,6 +1,4 @@
-#![cfg(feature = "diagram-zenuml")]
-
-mod support;
+use crate::support;
 
 use merman_ascii::{
     AsciiColorMode, AsciiDiagram, AsciiError, AsciiGraphPresentation, AsciiLayoutProfile,
@@ -427,7 +425,6 @@ fn ambiguous_identities_endpoints_groups_and_lifetimes_use_complete_primaries() 
     cases.push(group);
     cases.push(model("zenuml\nnew A\nnew A"));
     cases.push(model("zenuml\nA->B: used\nnew B"));
-    cases.push(model("zenuml\nif(x) { new A }"));
     cases.push(model("zenuml\n@Starter(A)\nmethod()"));
     cases.push(model("zenuml\nref(UnknownContext)"));
     cases.push(model("zenuml\n@Starter(Client)\nref(Pre,A)\nnew A"));
@@ -674,4 +671,53 @@ fn record_only_wide_models_are_stopped_during_preflight() {
         )
         .unwrap_err();
     assert!(matches!(error, AsciiError::Cancelled(_)), "{error:?}");
+}
+
+#[test]
+fn creation_inside_fragment_renders_diagrammatically() {
+    let output = detached(&model("zenuml\nif(x) { new A }"));
+    assert_eq!(
+        output.projection,
+        AsciiProjection::Diagrammatic,
+        "{}",
+        output.text
+    );
+    assert_eq!(output.outcome, AsciiOutputOutcome::Primary);
+    assert!(
+        output.text.contains("alt x")
+            && output.text.contains("new: «create»")
+            && output.text.contains("P2 A"),
+        "creation inside fragment should render spatial frame, create arrow, and actor box:\n{}",
+        output.text
+    );
+}
+
+#[test]
+fn divider_inside_nested_fragment_respects_frame_depth_inset() {
+    let output = detached(&model(
+        "zenuml\n@Starter(Client)\nif(outer) {\n  if(inner) {\n    == Phase ==\n    A.call()\n  }\n}\n",
+    ));
+    assert_eq!(
+        output.projection,
+        AsciiProjection::Diagrammatic,
+        "{}",
+        output.text
+    );
+    let divider_lines: Vec<&str> = output
+        .text
+        .lines()
+        .filter(|line| line.contains("===="))
+        .collect();
+    assert!(
+        !divider_lines.is_empty(),
+        "expected nested divider rule in output:\n{}",
+        output.text
+    );
+    for line in divider_lines {
+        assert!(
+            line.starts_with("| |=") && line.ends_with("=| |"),
+            "depth-2 divider must inset inside both outer and inner frame borders:\n{line}\nfull:\n{}",
+            output.text
+        );
+    }
 }

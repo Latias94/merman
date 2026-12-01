@@ -1,5 +1,3 @@
-#![cfg(feature = "diagram-flowchart")]
-
 use merman_ascii::{AsciiLayoutProfile, AsciiRenderOptions, AsciiRenderer, AsciiResourcePolicy};
 use merman_core::SemanticParser;
 use merman_model::OperationControl;

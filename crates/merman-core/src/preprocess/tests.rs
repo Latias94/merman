@@ -1047,7 +1047,7 @@ fn frontmatter_config_admission_preserves_config_order_evidence() {
         "---\nconfig:\n",
         "  flowchart:\n",
         "    maxEdges: 5\n",
-        "    examples: [{caption: Keep me}]\n",
+        "    curve: linear\n",
         "  sankey:\n",
         "    nodeColors: {Output.Node: 'rgb(1 2 3 / 50%)'}\n",
         "  treeView:\n",
@@ -1087,7 +1087,7 @@ fn frontmatter_config_admission_preserves_config_order_evidence() {
     assert_eq!(
         admitted.config.as_value(),
         &json!({
-            "flowchart": {"examples": [{"caption": "Keep me"}]},
+            "flowchart": {"curve": "linear"},
             "sankey": {"nodeColors": {"Output.Node": "rgb(1 2 3 / 50%)"}},
             "treeView": {"filenameIcons": {"WidgetFontFamily": "fa:bell"}}
         })
@@ -1276,8 +1276,12 @@ fn sanitize_directive_handles_deep_values_with_small_stack() {
 fn sanitize_directive_replaces_unbalanced_css_like_mermaid() {
     let mut value = json!({
         "themeCSS": "} * { background: red }",
+        "fontFamily": "valid { nested: value; }",
+        "railroad": {
+            "fontFamily": "missing { close"
+        },
         "flowchart": {
-            "fontFamily": "valid { nested: value; }",
+            "fontFamily": "misplaced",
             "altFontFamily": "missing { close"
         }
     });
@@ -1288,7 +1292,12 @@ fn sanitize_directive_replaces_unbalanced_css_like_mermaid() {
         value["themeCSS"],
         Value::String("{ /* ERROR: Unbalanced CSS */ }".to_string())
     );
-    assert_eq!(value["flowchart"]["fontFamily"], "valid { nested: value; }");
+    assert_eq!(value["fontFamily"], "valid { nested: value; }");
+    assert_eq!(
+        value["railroad"]["fontFamily"],
+        Value::String("{ /* ERROR: Unbalanced CSS */ }".to_string())
+    );
+    assert!(value["flowchart"].get("fontFamily").is_none());
     assert!(value["flowchart"].get("altFontFamily").is_none());
 }
 
@@ -1521,7 +1530,116 @@ fn sanitize_directive_reserves_literal_dictionary_keys_only_at_family_paths() {
         json!({
             "sankey": [[{"nodeColors": {"Intake.Node": "rebeccapurple"}}]],
             "treeView": [[{"filenameIcons": {"WidgetFontFamily": "fa:bell", "Makefile": "none"}}]],
-            "flowchart": {"nodeColors": {"htmlLabels": false}}
+            "flowchart": {}
+        })
+    );
+}
+
+#[test]
+fn path_aware_schema_rejects_misplaced_security_and_config_keys_in_directives_and_frontmatter() {
+    let mut directive = json!({
+        "flowchart": {
+            "securityLevel": "loose",
+            "dompurifyConfig": {"ADD_ATTR": ["onclick"]},
+            "maxEdges": 999999,
+            "nodeColors": {"A": "red"},
+            "subGraphTitleMargin": {
+                "top": 4,
+                "securityLevel": "loose",
+                "curve": "linear"
+            },
+            "htmlLabels": false
+        },
+        "elk": {
+            "securityLevel": "loose",
+            "mergeEdges": true
+        },
+        "sequence": {
+            "curve": "linear",
+            "mirrorActors": false
+        },
+        "themeVariables": {
+            "maxEdges": 999999,
+            "securityLevel": "loose",
+            "dompurifyConfig": {},
+            "primaryColor": "#123456",
+            "darkMode": true,
+            "radar": {
+                "axisColor": "#654321",
+                "maxEdges": 1
+            }
+        },
+        "fontWeight": "700"
+    });
+    sanitize_directive(&mut directive);
+    assert_eq!(
+        directive,
+        json!({
+            "flowchart": {
+                "subGraphTitleMargin": {"top": 4},
+                "htmlLabels": false
+            },
+            "elk": {"mergeEdges": true},
+            "sequence": {"mirrorActors": false},
+            "themeVariables": {
+                "primaryColor": "#123456",
+                "darkMode": true,
+                "radar": {"axisColor": "#654321"}
+            },
+            "fontWeight": "700"
+        })
+    );
+
+    let frontmatter = concat!(
+        "---\n",
+        "config:\n",
+        "  flowchart:\n",
+        "    securityLevel: loose\n",
+        "    dompurifyConfig: {}\n",
+        "    maxEdges: 999999\n",
+        "    nodeColors: {A: red}\n",
+        "    subGraphTitleMargin:\n",
+        "      bottom: 8\n",
+        "      securityLevel: loose\n",
+        "    curve: linear\n",
+        "  elk:\n",
+        "    securityLevel: loose\n",
+        "    mergeEdges: true\n",
+        "  themeVariables:\n",
+        "    maxEdges: 999999\n",
+        "    securityLevel: loose\n",
+        "    dompurifyConfig: {}\n",
+        "    primaryColor: '#123456'\n",
+        "    zenuml:\n",
+        "      backgroundColor: '#E6EFDD'\n",
+        "      maxEdges: 1\n",
+        "  wardley-beta:\n",
+        "    showGrid: false\n",
+        "    securityLevel: loose\n",
+        "---\n",
+        "flowchart TD\n",
+        "A-->B\n",
+    );
+    let result = preprocess_builtin_semantic_controlled(
+        frontmatter,
+        Some("flowchart"),
+        &OperationControl::new(),
+    )
+    .expect("active operation")
+    .expect("frontmatter preprocessing");
+    assert_eq!(
+        result.config.as_value(),
+        &json!({
+            "flowchart": {
+                "subGraphTitleMargin": {"bottom": 8},
+                "curve": "linear"
+            },
+            "elk": {"mergeEdges": true},
+            "themeVariables": {
+                "primaryColor": "#123456",
+                "zenuml": {"backgroundColor": "#E6EFDD"}
+            },
+            "wardley-beta": {"showGrid": false}
         })
     );
 }
@@ -1617,18 +1735,21 @@ fn directive_root_font_family_replaces_unbalanced_css() {
 }
 
 fn deep_directive_value(depth: usize, leaf: Value) -> Value {
-    let mut value = leaf;
+    let mut inner = Map::new();
+    inner.insert("htmlLabels".to_string(), leaf);
+    let mut value = Value::Object(inner);
     for _ in 0..depth {
-        let mut map = Map::new();
-        map.insert("flowchart".to_string(), value);
-        value = Value::Object(map);
+        value = Value::Array(vec![value]);
     }
-    value
+    let mut root = Map::new();
+    root.insert("flowchart".to_string(), value);
+    Value::Object(root)
 }
 
-fn deep_directive_leaf(mut value: &Value, depth: usize) -> Option<&Value> {
+fn deep_directive_leaf(value: &Value, depth: usize) -> Option<&Value> {
+    let mut current = value.as_object()?.get("flowchart")?;
     for _ in 0..depth {
-        value = value.as_object()?.get("flowchart")?;
+        current = current.as_array()?.first()?;
     }
-    Some(value)
+    current.as_object()?.get("htmlLabels")
 }

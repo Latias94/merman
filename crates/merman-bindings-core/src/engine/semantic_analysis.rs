@@ -2,7 +2,9 @@ use super::BindingEngine;
 #[cfg(feature = "analysis")]
 use crate::artifact_contract::ValidatedArtifactContract;
 use crate::{BindingError, OperationKey, common};
-use merman::{OperationControl, OperationPhase};
+use merman::OperationControl;
+#[cfg(any(feature = "analysis", feature = "compat-json"))]
+use merman::OperationPhase;
 #[cfg(feature = "analysis")]
 use merman_analysis::Analyzer;
 #[cfg(feature = "analysis")]
@@ -286,9 +288,13 @@ fn analysis_cancelled(
 
 #[derive(Clone)]
 pub(super) struct SemanticOperationConfig {
+    #[cfg(feature = "compat-json")]
     runtime_policy: merman::model::runtime::RuntimePolicy,
+    #[cfg(feature = "compat-json")]
     site_config: Option<merman::MermaidConfig>,
+    #[cfg(feature = "compat-json")]
     parse_options: merman::ParseOptions,
+    #[cfg(feature = "compat-json")]
     resources: merman::model::resources::InputResourcePolicy,
 }
 
@@ -309,10 +315,16 @@ impl SemanticOperationConfig {
             merman::ParseOptions::strict()
         };
         let resources = common::binding_input_resource_policy(options.analysis.resources.as_ref())?;
+        #[cfg(not(feature = "compat-json"))]
+        let _ = (runtime_policy, site_config, parse_options, resources);
         Ok(Self {
+            #[cfg(feature = "compat-json")]
             runtime_policy,
+            #[cfg(feature = "compat-json")]
             site_config,
+            #[cfg(feature = "compat-json")]
             parse_options,
+            #[cfg(feature = "compat-json")]
             resources,
         })
     }
@@ -320,23 +332,33 @@ impl SemanticOperationConfig {
     pub(super) fn materialize(self) -> SemanticOperationEngine {
         #[cfg(test)]
         SEMANTIC_ENGINE_MATERIALIZATIONS.with(|count| count.set(count.get() + 1));
-        let mut engine = merman::MermaidEngine::new().with_runtime_policy(self.runtime_policy);
-        if let Some(site_config) = self.site_config {
-            engine =
-                engine.with_site_config(merman::SourcePresentationConfig::from_config(site_config));
+        #[cfg(feature = "compat-json")]
+        {
+            let mut engine = merman::MermaidEngine::new().with_runtime_policy(self.runtime_policy);
+            if let Some(site_config) = self.site_config {
+                engine = engine
+                    .with_site_config(merman::SourcePresentationConfig::from_config(site_config));
+            }
+            SemanticOperationEngine {
+                engine,
+                parse_options: self.parse_options,
+                resources: self.resources,
+            }
         }
-        SemanticOperationEngine {
-            engine,
-            parse_options: self.parse_options,
-            resources: self.resources,
+        #[cfg(not(feature = "compat-json"))]
+        {
+            SemanticOperationEngine {}
         }
     }
 }
 
 #[derive(Clone)]
 pub(super) struct SemanticOperationEngine {
+    #[cfg(feature = "compat-json")]
     engine: merman::MermaidEngine,
+    #[cfg(feature = "compat-json")]
     parse_options: merman::ParseOptions,
+    #[cfg(feature = "compat-json")]
     resources: merman::model::resources::InputResourcePolicy,
 }
 
@@ -346,45 +368,55 @@ impl SemanticOperationEngine {
         source: &[u8],
         control: &OperationControl,
     ) -> Result<Vec<u8>, BindingError> {
-        control
-            .checkpoint_at(OperationPhase::Parse)
-            .map_err(BindingError::cancelled)?;
-        let source = common::source_text(source)?;
-        self.resources
-            .check_source_bytes(source)
-            .map_err(common::input_resource_limit_error)?;
-        let parsed = match self.engine.parse_diagram_for_render_model_controlled_sync(
-            source,
-            self.parse_options,
-            control,
-        ) {
-            Err(error) => return Err(BindingError::cancelled(error)),
-            Ok(result) => result.map_err(common::core_error)?,
+        #[cfg(feature = "compat-json")]
+        {
+            control
+                .checkpoint_at(OperationPhase::Parse)
+                .map_err(BindingError::cancelled)?;
+            let source = common::source_text(source)?;
+            self.resources
+                .check_source_bytes(source)
+                .map_err(common::input_resource_limit_error)?;
+            let parsed = match self.engine.parse_diagram_for_render_model_controlled_sync(
+                source,
+                self.parse_options,
+                control,
+            ) {
+                Err(error) => return Err(BindingError::cancelled(error)),
+                Ok(result) => result.map_err(common::core_error)?,
+            }
+            .ok_or_else(common::no_diagram_error)?;
+
+            control
+                .checkpoint_at(OperationPhase::Semantic)
+                .map_err(BindingError::cancelled)?;
+
+            self.resources
+                .check_model_complexity(
+                    merman::model::resources::model_complexity_from_render_model(parsed.model()),
+                )
+                .map_err(common::input_resource_limit_error)?;
+
+            let model = parsed
+                .compatibility_json_controlled(control)
+                .map_err(BindingError::cancelled)?
+                .map_err(common::core_error)?;
+            control
+                .checkpoint_at(OperationPhase::Postprocess)
+                .map_err(BindingError::cancelled)?;
+            let mut output = Vec::new();
+            model
+                .write_json_controlled(&mut output, &control.for_phase(OperationPhase::Postprocess))
+                .map_err(BindingError::cancelled)?
+                .map_err(common::internal_json_error)?;
+            Ok(output)
         }
-        .ok_or_else(common::no_diagram_error)?;
-
-        control
-            .checkpoint_at(OperationPhase::Semantic)
-            .map_err(BindingError::cancelled)?;
-
-        self.resources
-            .check_model_complexity(
-                merman::model::resources::model_complexity_from_render_model(parsed.model()),
-            )
-            .map_err(common::input_resource_limit_error)?;
-
-        let model = parsed
-            .compatibility_json_controlled(control)
-            .map_err(BindingError::cancelled)?
-            .map_err(common::core_error)?;
-        control
-            .checkpoint_at(OperationPhase::Postprocess)
-            .map_err(BindingError::cancelled)?;
-        let mut output = Vec::new();
-        model
-            .write_json_controlled(&mut output, &control.for_phase(OperationPhase::Postprocess))
-            .map_err(BindingError::cancelled)?
-            .map_err(common::internal_json_error)?;
-        Ok(output)
+        #[cfg(not(feature = "compat-json"))]
+        {
+            let _ = (source, control);
+            Err(BindingError::unsupported_operation(
+                "operation `semantic-json` requires the `compat-json` feature",
+            ))
+        }
     }
 }

@@ -115,6 +115,7 @@ class FuzzConfigTests(unittest.TestCase):
             ("workflow_call", "", "", "", "regression", set(fuzz_bins())),
             ("workflow_call", "all", "", "", "regression", set(fuzz_bins())),
             ("workflow_call", "ffi,render,svg", "", "", "regression", {"ffi_api", "render_mermaid", "svg_pipeline"}),
+            ("workflow_call", "ascii", "", "", "regression", {"render_ascii"}),
             ("workflow_call", "tree-sitter", "", "", "regression", {"tree_sitter_mermaid_parse", "tree_sitter_mermaid_edits", "tree_sitter_mermaid_scanner"}),
             (
                 "workflow_call", "ffi,tree-sitter,ffi_api,tree_sitter_mermaid_parse", "", "", "regression",
@@ -212,7 +213,7 @@ class FuzzConfigTests(unittest.TestCase):
         self.assertNotIn("github.event.inputs", run)
         self.assertIn('case "$DISPATCH_TARGET" in', run)
         self.assertIn(
-            "all|parse_mermaid|render_mermaid|svg_pipeline|ffi_api|"
+            "all|parse_mermaid|render_mermaid|render_ascii|svg_pipeline|ffi_api|"
             "tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|"
             "tree_sitter_mermaid_scanner)",
             run,
@@ -244,6 +245,7 @@ class FuzzConfigTests(unittest.TestCase):
         expected = {
             "parse_mermaid": "parse",
             "render_mermaid": "render",
+            "render_ascii": "ascii",
             "svg_pipeline": "svg",
             "ffi_api": "ffi",
             "tree_sitter_mermaid_parse": "tree-sitter",
@@ -269,6 +271,9 @@ class FuzzConfigTests(unittest.TestCase):
         self.assertEqual(set(features["parse"]), {
             "dep:merman", "dep:merman-model", "merman/all-diagrams",
             "merman/compat-json", "editor-facts",
+        })
+        self.assertEqual(set(features["ascii"]), {
+            "dep:merman", "dep:merman-model", "merman/all-diagrams", "merman/ascii",
         })
         self.assertEqual(features["editor-facts"], ["merman?/editor-facts"])
         self.assertEqual(set(features["render"]), {

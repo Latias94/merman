@@ -500,7 +500,7 @@ impl BaseBindingOptions {
         artifact_contract: &ValidatedArtifactContract,
     ) -> Result<BindingOptions, BindingError> {
         let BindingRequestOverlay::Override {
-            normalized_wire,
+            mut normalized_wire,
             requested_resources,
             ..
         } = overlay
@@ -509,7 +509,14 @@ impl BaseBindingOptions {
         };
 
         let mut merged = self.normalized_wire.as_ref().clone();
+        let merged_site_config = merge_site_config_overlay(&mut merged, &mut normalized_wire);
         merged.merge(normalized_wire);
+        if let Some(site_config) = merged_site_config {
+            merged
+                .object_mut()
+                .expect("validated binding options always normalize to an object")
+                .insert("site_config".to_string(), site_config.into());
+        }
         if let Some(requested_resources) = requested_resources {
             let resources = tighten_resource_options(&self.resource_ceiling, &requested_resources)?;
             merged
@@ -524,6 +531,41 @@ impl BaseBindingOptions {
         }
         parse_options_value_for_contract(merged.view(), artifact_contract)
     }
+}
+
+/// Merges base and request `site_config` objects with the same `with_site_config`
+/// (`SiteConfigState`) semantics used by `MermaidEngine` and `SemanticParser` rather than
+/// raw recursive JSON replacement.
+fn merge_site_config_overlay(
+    base_wire: &mut OptionsValue,
+    overlay_wire: &mut OptionsValue,
+) -> Option<Value> {
+    let both_objects = base_wire
+        .value
+        .get("site_config")
+        .is_some_and(Value::is_object)
+        && overlay_wire
+            .value
+            .get("site_config")
+            .is_some_and(Value::is_object);
+    if !both_objects {
+        return None;
+    }
+    let base = base_wire
+        .object_mut()
+        .expect("validated base options normalize to an object")
+        .swap_remove("site_config")
+        .expect("base site_config object");
+    let overlay = overlay_wire
+        .object_mut()
+        .expect("validated overlay options normalize to an object")
+        .swap_remove("site_config")
+        .expect("overlay site_config object");
+    let merged = merman::merge_site_config_layers(
+        merman::MermaidConfig::from_value(base.value),
+        merman::MermaidConfig::from_value(overlay.value),
+    );
+    Some(merged.to_managed_json().into_unmanaged_value())
 }
 
 fn is_unchanged_request(value: &Value) -> bool {

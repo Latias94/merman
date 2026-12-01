@@ -63,7 +63,14 @@ pub(super) fn apply_note_gutters(
     resources: &mut ResourceContext,
     checkpoints: &mut SequenceCheckpointCursor<'_>,
 ) -> Result<()> {
-    let mut left_gutter = 0;
+    let actor_count = layout.participant_centers.len();
+    let mut left_gutter = 0usize;
+    let mut required_interval_expansions = Vec::new();
+    required_interval_expansions
+        .try_reserve_exact(actor_count.saturating_sub(1))
+        .map_err(|_| allocation_failed())?;
+    required_interval_expansions.resize(actor_count.saturating_sub(1), 0usize);
+
     diagram
         .body
         .try_for_each_event(checkpoints, |event, checkpoints| {
@@ -77,12 +84,17 @@ pub(super) fn apply_note_gutters(
                 .get(note.from)
                 .copied()
                 .ok_or_else(invalid_note_geometry)?;
-            layout
+            let to = layout
                 .participant_centers
                 .get(note.to)
+                .copied()
                 .ok_or_else(invalid_note_geometry)?;
             let inner_width = note_inner_width(note, layout, resources, checkpoints)?;
             let note_width = resources.checked_grid_add(inner_width, BOX_BORDER_WIDTH)?;
+            let anchor = match note.placement {
+                SequenceNotePlacement::Over => from.min(to),
+                SequenceNotePlacement::LeftOf | SequenceNotePlacement::RightOf => from,
+            };
             let required_anchor_offset = match note.placement {
                 SequenceNotePlacement::LeftOf => {
                     resources.checked_grid_add(note_width, layout.policy.note_side_gutter)?
@@ -91,23 +103,62 @@ pub(super) fn apply_note_gutters(
                 SequenceNotePlacement::Over => 1,
                 SequenceNotePlacement::RightOf => 0,
             };
-            if required_anchor_offset > from {
-                left_gutter = left_gutter.max(required_anchor_offset - from);
+            if required_anchor_offset > anchor {
+                left_gutter = left_gutter.max(required_anchor_offset - anchor);
+            }
+
+            // Ensure LeftOf / RightOf notes have enough clearance between adjacent lifelines so
+            // they never collide with a neighboring participant's lifeline.
+            match note.placement {
+                SequenceNotePlacement::LeftOf if note.from > 0 => {
+                    let prev_index = note.from - 1;
+                    let prev_center = layout.participant_centers[prev_index];
+                    let current_gap = from.saturating_sub(prev_center);
+                    let required_gap = resources.checked_grid_add(
+                        resources.checked_grid_add(note_width, layout.policy.note_side_gutter)?,
+                        2,
+                    )?;
+                    if required_gap > current_gap {
+                        required_interval_expansions[prev_index] = required_interval_expansions
+                            [prev_index]
+                            .max(required_gap - current_gap);
+                    }
+                }
+                SequenceNotePlacement::RightOf if note.from + 1 < actor_count => {
+                    let next_center = layout.participant_centers[note.from + 1];
+                    let current_gap = next_center.saturating_sub(from);
+                    let required_gap = resources.checked_grid_add(
+                        resources.checked_grid_add(note_width, layout.policy.note_side_gutter)?,
+                        1,
+                    )?;
+                    if required_gap > current_gap {
+                        required_interval_expansions[note.from] =
+                            required_interval_expansions[note.from].max(required_gap - current_gap);
+                    }
+                }
+                _ => {}
             }
             Ok(())
         })?;
 
-    if left_gutter == 0 {
+    let mut cumulative_shift = left_gutter;
+    let has_any_shift =
+        left_gutter > 0 || required_interval_expansions.iter().any(|&delta| delta > 0);
+    if !has_any_shift {
         return Ok(());
     }
 
     checkpoints.before_charge()?;
     resources.charge_layout_work(layout.participant_centers.len())?;
-    for center in &mut layout.participant_centers {
+    for (index, center) in layout.participant_centers.iter_mut().enumerate() {
         checkpoints.tick()?;
-        *center = resources.checked_grid_add(*center, left_gutter)?;
+        if index > 0 {
+            cumulative_shift = resources
+                .checked_grid_add(cumulative_shift, required_interval_expansions[index - 1])?;
+        }
+        *center = resources.checked_grid_add(*center, cumulative_shift)?;
     }
-    layout.total_width = resources.checked_grid_add(layout.total_width, left_gutter)?;
+    layout.total_width = resources.checked_grid_add(layout.total_width, cumulative_shift)?;
     resources.grid_extent(resources.checked_grid_add(layout.total_width, 1)?, 1)?;
     Ok(())
 }

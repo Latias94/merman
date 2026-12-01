@@ -273,11 +273,17 @@ pub(super) fn render(
                     resources,
                 )?;
             }
-            EventKind::Divider { .. } => {
-                horizontal(&mut canvas, 0, scene.width - 1, placed.top, '=', resources)?;
+            EventKind::Divider { depth, .. } => {
+                let (left, right, label_x) = if depth == 0 {
+                    (0, scene.width - 1, 2)
+                } else {
+                    let inset = depth.saturating_sub(1) * 2;
+                    (inset + 1, scene.width - inset - 2, depth * 2 + 2)
+                };
+                horizontal(&mut canvas, left, right, placed.top, '=', resources)?;
                 paint_label(
                     &mut canvas,
-                    2,
+                    label_x,
                     placed.top + 1,
                     &placed.label,
                     options,
@@ -285,8 +291,8 @@ pub(super) fn render(
                 )?;
                 horizontal(
                     &mut canvas,
-                    0,
-                    scene.width - 1,
+                    left,
+                    right,
                     placed.top + placed.label.rows.len() + 1,
                     '=',
                     resources,

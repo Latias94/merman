@@ -2,13 +2,24 @@
 
 #[cfg(feature = "parse")]
 use merman as parse_api;
+#[cfg(feature = "ascii")]
+use merman::AsciiRequest;
+#[cfg(feature = "ascii")]
+use merman::ascii::{
+    AsciiCharset, AsciiColorMode, AsciiGraphPresentation, AsciiLayoutProfile, AsciiOutput,
+    AsciiOutputEncoding, AsciiRenderOptions, AsciiResourceLimitId, AsciiResourcePolicy,
+    AsciiTrimPolicy, AsciiViewportPolicy, OverflowPolicy, TerminalWidthProfile,
+    normalize_terminal_text,
+};
 #[cfg(feature = "render")]
 use merman::svg::{RenderResourcePolicy, ResourceLimitId, SvgPipeline, TextMeasurementPolicy};
-#[cfg(feature = "render")]
+#[cfg(any(feature = "render", feature = "ascii"))]
 use merman::{
-    OperationControl, ParseOptions, RenderOutput, RenderRequest, Renderer, SvgEnvironment,
-    SvgRequest, model::runtime::RuntimePolicy,
+    OperationControl, ParseOptions, RenderOutput, RenderRequest, Renderer,
+    model::runtime::RuntimePolicy,
 };
+#[cfg(feature = "render")]
+use merman::{SvgEnvironment, SvgRequest};
 #[cfg(feature = "svg")]
 use roxmltree::Document;
 
@@ -16,6 +27,8 @@ use roxmltree::Document;
 pub const MAX_PARSE_INPUT_BYTES: usize = 256 * 1024;
 #[cfg(feature = "render")]
 pub const MAX_RENDER_INPUT_BYTES: usize = 32 * 1024;
+#[cfg(feature = "ascii")]
+pub const MAX_ASCII_INPUT_BYTES: usize = 32 * 1024;
 #[cfg(feature = "svg")]
 pub const MAX_SVG_INPUT_BYTES: usize = 256 * 1024;
 
@@ -93,6 +106,218 @@ pub fn bounded_renderer() -> BoundedRenderer {
     };
 
     BoundedRenderer { renderer, request }
+}
+
+#[cfg(feature = "ascii")]
+#[derive(Debug, Clone)]
+pub struct BoundedAsciiRenderer {
+    renderer: Renderer,
+    resources: AsciiResourcePolicy,
+}
+
+#[cfg(feature = "ascii")]
+impl BoundedAsciiRenderer {
+    pub fn render_ascii_with_request(
+        &self,
+        source: &str,
+        mut request: AsciiRequest,
+    ) -> Result<Option<AsciiOutput>, merman::RenderError> {
+        request.resources = self.resources;
+        let output = self.renderer.render(RenderRequest::ascii(
+            source,
+            OperationControl::new(),
+            request,
+        ))?;
+        let RenderOutput::Ascii(output) = output else {
+            unreachable!("an ASCII request must produce an ASCII output variant");
+        };
+        Ok(output)
+    }
+}
+
+#[cfg(feature = "ascii")]
+pub fn bounded_ascii_renderer() -> BoundedAsciiRenderer {
+    let mut input_policy = merman_model::resources::InputResourcePolicy::for_profile(
+        merman_model::resources::ResourceProfile::Interactive,
+    );
+    for (id, value) in [
+        (
+            merman_model::resources::InputResourceLimitId::MaxSourceBytes,
+            MAX_ASCII_INPUT_BYTES,
+        ),
+        (
+            merman_model::resources::InputResourceLimitId::MaxModelItems,
+            1_024,
+        ),
+        (
+            merman_model::resources::InputResourceLimitId::MaxModelTextBytes,
+            128 * 1024,
+        ),
+    ] {
+        input_policy
+            .apply_limit(id, value)
+            .expect("ASCII fuzz input resource policy uses valid limits");
+    }
+
+    let mut resources =
+        AsciiResourcePolicy::for_profile(merman_model::resources::ResourceProfile::Interactive);
+    for (id, value) in [
+        (AsciiResourceLimitId::MaxLayoutWorkUnits, 200_000),
+        (AsciiResourceLimitId::MaxGridCells, 250_000),
+        (AsciiResourceLimitId::MaxDocumentCells, 250_000),
+        (AsciiResourceLimitId::MaxOutputBytes, 512 * 1024),
+    ] {
+        resources = resources
+            .with_limit(id, value)
+            .expect("ASCII fuzz target resource policy uses valid limits");
+    }
+
+    let renderer = Renderer::new()
+        .with_runtime_policy(
+            RuntimePolicy::deterministic().with_fixed_unix_millis(1_735_689_600_000),
+        )
+        .with_parse_options(ParseOptions::strict())
+        .with_resource_policy(input_policy);
+
+    BoundedAsciiRenderer {
+        renderer,
+        resources,
+    }
+}
+
+/// Decodes optional 4-byte randomized option framing (sentinel `0x01`) plus bounded UTF-8 source.
+///
+/// Raw `.mmd` seed files without the `0x01` prefix are accepted as-is with deterministic options
+/// derived from the input bytes so plain Mermaid seeds also exercise varied option combinations.
+#[cfg(feature = "ascii")]
+pub fn decode_ascii_fuzz_input(data: &[u8]) -> Option<(AsciiRequest, &str)> {
+    let (flags, source_bytes) = if data.len() >= 4 && data[0] == 0x01 {
+        ([data[1], data[2], data[3]], &data[4..])
+    } else {
+        let f0 = data.first().copied().unwrap_or(0);
+        let f1 = data.get(1).copied().unwrap_or(0);
+        let f2 = data.get(2).copied().unwrap_or(0);
+        ([f0, f1, f2], data)
+    };
+    let source = bounded_utf8(source_bytes, MAX_ASCII_INPUT_BYTES)?;
+
+    let mut options = match flags[0] & 0x01 {
+        0 => AsciiRenderOptions::ascii(),
+        _ => AsciiRenderOptions::unicode(),
+    };
+    options.charset = match flags[0] & 0x01 {
+        0 => AsciiCharset::Ascii,
+        _ => AsciiCharset::Unicode,
+    };
+    options.color_mode = match (flags[0] >> 1) % 5 {
+        0 => AsciiColorMode::Plain,
+        1 => AsciiColorMode::Ansi16,
+        2 => AsciiColorMode::Ansi256,
+        3 => AsciiColorMode::TrueColor,
+        _ => AsciiColorMode::Html,
+    };
+    options.terminal_width_profile = match (flags[0] >> 4) & 0x01 {
+        0 => TerminalWidthProfile::Unicode,
+        _ => TerminalWidthProfile::Cjk,
+    };
+    options.layout_profile = match flags[1] % 3 {
+        0 => AsciiLayoutProfile::Canonical,
+        1 => AsciiLayoutProfile::Compact,
+        _ => AsciiLayoutProfile::Auto,
+    };
+    options.graph_presentation = match (flags[1] >> 2) & 0x01 {
+        0 => AsciiGraphPresentation::Strict,
+        _ => AsciiGraphPresentation::Adaptive,
+    };
+
+    let viewport = match (flags[1] >> 3) % 4 {
+        0 => AsciiViewportPolicy::unrestricted(),
+        mode => {
+            let max_width = 20usize + usize::from(flags[2] % 141);
+            let overflow = match mode {
+                1 => OverflowPolicy::Fallback,
+                2 => OverflowPolicy::Allow,
+                _ => OverflowPolicy::Error,
+            };
+            let trim = match (flags[1] >> 5) & 0x01 {
+                0 => AsciiTrimPolicy::Preserve,
+                _ => AsciiTrimPolicy::TrimTrailingSpaces,
+            };
+            AsciiViewportPolicy::with_max_width(max_width)
+                .overflow(overflow)
+                .trim(trim)
+        }
+    };
+
+    Some((
+        AsciiRequest {
+            options,
+            viewport,
+            ..AsciiRequest::default()
+        },
+        source,
+    ))
+}
+
+#[cfg(feature = "ascii")]
+pub fn assert_safe_ascii_output(output: &AsciiOutput, viewport: AsciiViewportPolicy) {
+    // 1. Plain output must never contain unescaped C0/C1/DEL/Bidi/Tag/invisible controls or Zalgo.
+    if output.encoding == AsciiOutputEncoding::Plain {
+        for line in output.text.split('\n') {
+            assert_eq!(
+                normalize_terminal_text(line),
+                line,
+                "Plain ASCII output contained unsafe or unnormalized terminal text: {line:?}"
+            );
+        }
+    }
+
+    // 2. Fallback overflow policy must respect max_width whenever emitted_overflowed is false.
+    if let Some(max_width) = viewport.max_width
+        && viewport.overflow == OverflowPolicy::Fallback
+        && !output.emitted_overflowed
+    {
+        assert!(
+            output.emitted_extent.width <= max_width,
+            "Fallback ASCII output exceeded max_width ({max_width}): actual width {}",
+            output.emitted_extent.width
+        );
+    }
+}
+
+#[cfg(feature = "ascii")]
+pub fn fuzz_ascii_bytes(renderer: &BoundedAsciiRenderer, data: &[u8]) {
+    let Some((request, source)) = decode_ascii_fuzz_input(data) else {
+        return;
+    };
+
+    if let Ok(Some(first)) = renderer.render_ascii_with_request(source, request.clone()) {
+        assert_safe_ascii_output(&first, request.viewport);
+
+        // Determinism check: identical inputs must yield identical output text and metadata.
+        let second = renderer
+            .render_ascii_with_request(source, request.clone())
+            .expect("deterministic ASCII re-render must not fail")
+            .expect("deterministic ASCII re-render must return output");
+        assert_eq!(
+            first.text, second.text,
+            "ASCII render must be deterministic"
+        );
+        assert_eq!(first.projection, second.projection);
+        assert_eq!(first.outcome, second.outcome);
+        assert_eq!(first.emitted_extent, second.emitted_extent);
+    }
+
+    // Always also verify Plain + bounded Fallback path so terminal-safety invariants are hit even
+    // when randomized options selected a colored mode or unrestricted viewport.
+    let plain_fallback = AsciiRequest {
+        options: AsciiRenderOptions::unicode().with_color_mode(AsciiColorMode::Plain),
+        viewport: AsciiViewportPolicy::with_max_width(80).overflow(OverflowPolicy::Fallback),
+        ..AsciiRequest::default()
+    };
+    if let Ok(Some(output)) = renderer.render_ascii_with_request(source, plain_fallback.clone()) {
+        assert_safe_ascii_output(&output, plain_fallback.viewport);
+    }
 }
 
 #[cfg(feature = "svg")]
@@ -299,6 +524,26 @@ mod tests {
     fn terminal_oracle_rejects_an_actual_unsafe_css_url() {
         assert_resvg_safe_svg(
             r##"<svg xmlns="http://www.w3.org/2000/svg"><path style="fill:url('file:///tmp/x')"/></svg>"##,
+        );
+    }
+
+    #[cfg(feature = "ascii")]
+    #[test]
+    fn ascii_fuzz_harness_satisfies_safety_width_and_determinism_on_all_seeds() {
+        let renderer = super::bounded_ascii_renderer();
+        let seed_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("seeds/ascii");
+        let mut count = 0usize;
+        for entry in std::fs::read_dir(&seed_dir).expect("seeds/ascii directory must exist") {
+            let path = entry.expect("seed entry").path();
+            if path.is_file() {
+                let data = std::fs::read(&path).expect("seed file should be readable");
+                super::fuzz_ascii_bytes(&renderer, &data);
+                count += 1;
+            }
+        }
+        assert!(
+            count >= 6,
+            "expected committed ASCII fuzz seeds, found {count}"
         );
     }
 }

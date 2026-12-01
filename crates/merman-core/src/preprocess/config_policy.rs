@@ -494,13 +494,13 @@ fn detect_init_controlled(
         crate::config::mirror_legacy_font_family_into_theme_variables_value(&mut args);
 
         #[cfg(feature = "editor-facts")]
-        merged.merge_with_mutation_observer(&args, &mut |path| {
+        merged.merge_with_mutation_observer_controlled(&args, control, &mut |path| {
             if let Some(owner) = d.appearance_owner {
                 appearance_capture.record(path, owner);
             }
-        });
+        })?;
         #[cfg(not(feature = "editor-facts"))]
-        merged.deep_merge(&args);
+        merged.deep_merge_controlled(&args, control)?;
         if let Some(grid) = single_grid {
             merged.set_value("grid", grid);
         }
@@ -692,7 +692,7 @@ pub(super) fn process_frontmatter_controlled(
         FrontmatterConfigReplacement::from_yaml_capture(replacement, parsed.display_mode.as_deref())
     });
 
-    let mut config = parsed.take_config_values();
+    let mut config = parsed.take_config_values_controlled(control)?;
     sanitize::sanitize_frontmatter_config_controlled(
         config.as_value_mut(),
         admits_extension,

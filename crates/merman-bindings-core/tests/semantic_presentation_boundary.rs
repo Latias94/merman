@@ -68,6 +68,7 @@ fn binding_options_remain_eagerly_validated_before_source_work() {
     }
 }
 
+#[cfg(feature = "compat-json")]
 #[test]
 fn full_binding_operations_preserve_source_theme_errors() {
     let engine = BindingEngine::new(b"").unwrap();

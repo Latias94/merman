@@ -73,8 +73,8 @@ impl SiteConfigInitialization {
         &self,
         section: &'static str,
         theme: MermaidThemeId,
-        materialize: impl FnOnce() -> ResolvedSiteConfig,
-    ) -> ResolvedSiteConfig {
+        materialize: impl FnOnce() -> OperationControlResult<ResolvedSiteConfig>,
+    ) -> OperationControlResult<ResolvedSiteConfig> {
         let key = (section, theme);
         let capacity = merman_model::family::diagram_family_selectors().len();
         let (cached, has_room) = {
@@ -85,7 +85,7 @@ impl SiteConfigInitialization {
             Some(appearance) => appearance,
             None if !has_room => return materialize(),
             None => {
-                let candidate = materialize()
+                let candidate = materialize()?
                     .map(|config| Arc::new(SiteAppearance::new(config)))
                     .map_err(Arc::new);
                 let winner = {
@@ -99,9 +99,9 @@ impl SiteConfigInitialization {
                 winner.unwrap_or(candidate)
             }
         };
-        appearance
+        Ok(appearance
             .map(|appearance| appearance.fork())
-            .map_err(Arc::unwrap_or_clone)
+            .map_err(Arc::unwrap_or_clone))
     }
 }
 
@@ -725,13 +725,17 @@ mod tests {
             let resolved = initialization
                 .materialize_appearance("flowchart", theme_id, || {
                     assert!(cache.try_lock().is_ok());
-                    competing = Some(initialization.materialize_appearance(
-                        competing_section,
-                        theme_id,
-                        materialize,
-                    )?);
-                    materialize()
+                    competing = Some(
+                        initialization
+                            .materialize_appearance(competing_section, theme_id, || {
+                                Ok(materialize())
+                            })
+                            .unwrap()
+                            .unwrap(),
+                    );
+                    Ok(materialize())
                 })
+                .unwrap()
                 .unwrap();
             let competing = competing.unwrap();
             assert_eq!(resolved, competing);
@@ -769,11 +773,13 @@ mod tests {
             },
         );
         let cold = initialization
-            .materialize_appearance("flowchart", theme_id, || Err(error.clone()))
+            .materialize_appearance("flowchart", theme_id, || Ok(Err(error.clone())))
+            .unwrap()
             .unwrap_err();
         poison();
         let warm = initialization
             .materialize_appearance("flowchart", theme_id, || panic!("cached error was lost"))
+            .unwrap()
             .unwrap_err();
         assert_eq!(cold, error);
         assert_eq!(warm, error);
@@ -782,14 +788,16 @@ mod tests {
         let cold = initialization
             .materialize_appearance("sequence", theme_id, || {
                 poison();
-                Ok(SourcePresentationConfig::from_value(
+                Ok(Ok(SourcePresentationConfig::from_value(
                     serde_json::json!({"theme": "dark"}),
-                ))
+                )))
             })
+            .unwrap()
             .unwrap();
         assert!(!cache.is_poisoned());
         let warm = initialization
             .materialize_appearance("sequence", theme_id, || panic!("recovered write was lost"))
+            .unwrap()
             .unwrap();
         assert!(cold.as_config().shares_storage_with(warm.as_config()));
     }

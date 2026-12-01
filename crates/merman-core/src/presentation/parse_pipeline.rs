@@ -1,11 +1,11 @@
 #[path = "parse_pipeline/operation_config.rs"]
 mod operation_config;
 
-use self::operation_config::OperationConfigBuilder;
+pub(crate) use self::operation_config::OperationConfigBuilder;
 use super::{PresentationMetadata, SourcePresentationMetadata};
 #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
 use crate::EditorSemanticFacts;
-use crate::common_db::sanitize_frontmatter_title_controlled;
+use crate::config::{ConfigResolutionMode, ConfigResolutionPipeline};
 #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
 use crate::diagram::{
     CapturedPanic, DiagramParseOutcome, DiagramParseSnapshot, DiagramSnapshotCapture,
@@ -1032,25 +1032,27 @@ impl<'a> ParsePipeline<'a> {
                 }
             }
         };
-        #[cfg(feature = "editor-facts")]
-        if let Some(evidence) = source_evidence {
-            evidence.freeze_appearance(&diagram_type, config.filtered_source());
-        }
-        // Public parse metadata follows upstream source authority. Rendering separately retains
-        // Merman's hardened secure keys and presentation-value admission.
-        let source_config = self.engine.site.authored_source(pre.config, control)?;
-        let effective_config = match config.finalize(self.engine, &diagram_type, control)? {
-            Ok(config) => config,
+        let resolved = match ConfigResolutionPipeline::new(
+            &self.engine.site,
+            &diagram_type,
+            pre.config,
+            pre.title.as_deref(),
+        )
+        .resolve_operation_config(
+            ConfigResolutionMode::Presentation {
+                engine: self.engine,
+                builder: config,
+            },
+            #[cfg(feature = "editor-facts")]
+            source_evidence,
+            control,
+        )? {
+            Ok(resolved) => resolved,
             Err(error) => return Ok(Err(error)),
         };
-
-        control.checkpoint()?;
-        let title = sanitize_frontmatter_title_controlled(
-            pre.title.as_deref(),
-            effective_config.as_config(),
-            control,
-        )?;
-        control.checkpoint()?;
+        let source_config = resolved.authored_config;
+        let effective_config = resolved.effective_config.into_presentation();
+        let title = resolved.title;
 
         let source = crate::preprocess::select_family_parser_source_controlled(
             self.text,

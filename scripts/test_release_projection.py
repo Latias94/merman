@@ -445,9 +445,8 @@ class ReleaseProjectionTests(unittest.TestCase):
                 Path("crates/merman-bindings-core/Cargo.toml"),
                 lambda text: replace_once(
                     text,
-                    'merman = { workspace = true, features = ["compat-json"] }',
-                    'merman = { path = "../merman", version = "9.9.9", '
-                    'default-features = false, features = ["compat-json"] }',
+                    "merman.workspace = true",
+                    'merman = { path = "../merman", version = "9.9.9", default-features = false }',
                 ),
             ),
             (

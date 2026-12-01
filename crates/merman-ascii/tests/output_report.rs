@@ -8,7 +8,7 @@ use merman_model::OperationControl;
 use merman_model::presentation::RenderSemanticModel;
 use unicode_width::UnicodeWidthStr;
 
-mod support;
+use crate::support;
 
 fn parsed_model(source: &str) -> merman_model::ParsedSemanticDiagram {
     SemanticParser::new()
