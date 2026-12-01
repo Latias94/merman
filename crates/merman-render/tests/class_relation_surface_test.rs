@@ -60,7 +60,7 @@ fn declaration<'a>(style: &'a str, property: &str) -> Option<&'a str> {
         .split(';')
         .filter_map(|rule| rule.split_once(':'))
         .filter_map(|(name, value)| (name.trim() == property).then_some(value.trim()))
-        .last()
+        .next_back()
 }
 
 fn rule(doc: &Document<'_>, selector: &str, property: &str) -> Color {

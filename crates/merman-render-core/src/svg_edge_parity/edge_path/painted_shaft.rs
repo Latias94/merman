@@ -56,6 +56,14 @@ impl<'a> PaintedShaft<'a> {
     }
 
     pub fn contacts(&self, work: &OperationWorkMeter) -> Result<ShaftContacts> {
+        if self.recorded.len() > 2 {
+            work.charge_emit_work(2)?;
+            let start = super::outward_marker_contact(self.recorded[0], true);
+            let end = super::outward_marker_contact(self.recorded[self.recorded.len() - 1], false);
+            if start.is_some() && end.is_some() {
+                return Ok([start, end]);
+            }
+        }
         work.charge_emit_work(self.units)?;
         Ok(shaft_contacts(self.segments()))
     }

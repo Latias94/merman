@@ -313,9 +313,11 @@ pub(crate) fn layout_architecture_shoal(
         |spec| spec.routing(),
     );
     let marker = |enabled| {
-        (enabled == Some(true))
-            .then_some(terminal_marker)
-            .unwrap_or_default()
+        if enabled == Some(true) {
+            terminal_marker
+        } else {
+            Default::default()
+        }
     };
     // The deterministic measurer can supply a neutral middle baseline. Leave half an em for
     // differences in the browser's x-height and keep the visible shaft outside that allowance.
