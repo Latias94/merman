@@ -6,13 +6,37 @@
 //! are delegated to `merman-bindings-core`. It only extracts browser-transport fields such as the
 //! optional operation deadline before dispatch.
 
+#[cfg(any(feature = "svg", feature = "ascii", test))]
+use merman_bindings_core::BindingOperationResult;
 use merman_bindings_core::{
-    ArtifactContractSpec, BindingError, BindingOperationRequest, BindingOperationResult,
-    BindingTransportKey, CapabilityKey, ConstructorServiceKey, OperationControl, OperationKey,
-    RuntimeCatalog, RuntimePolicyExposure, TargetKey, TransportCompiledExtensionKey,
+    ArtifactContractSpec, BindingError, BindingTransportKey, CapabilityKey, ConstructorServiceKey,
+    OperationKey, RuntimeCatalog, RuntimePolicyExposure, TargetKey, TransportCompiledExtensionKey,
     ValidatedArtifactContract, WEB_TRANSPORT_API_VERSION,
 };
-use serde::{Deserialize, Serialize};
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "analysis",
+    feature = "compat-json",
+    test
+))]
+use merman_bindings_core::{BindingOperationRequest, OperationControl};
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "analysis",
+    feature = "compat-json",
+    test
+))]
+use serde::Deserialize;
+use serde::Serialize;
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "analysis",
+    feature = "compat-json",
+    test
+))]
 use std::time::Duration;
 use wasm_bindgen::prelude::*;
 
@@ -51,6 +75,13 @@ use merman_bindings_core::WrapMode;
 /// This is independent from the native C ABI and the Typst plugin ABI. It changes when the
 /// JavaScript/WASM export or runtime-contract wire shape becomes incompatible.
 pub const WASM_TRANSPORT_API_VERSION: u32 = WEB_TRANSPORT_API_VERSION;
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "analysis",
+    feature = "compat-json",
+    test
+))]
 const WASM_TIMEOUT_MS_MAX: u64 = u32::MAX as u64;
 const WASM_OPERATIONS: &[OperationKey] = &[
     #[cfg(feature = "analysis")]
@@ -71,6 +102,7 @@ const WASM_OPERATIONS: &[OperationKey] = &[
     OperationKey::LayoutJson,
     #[cfg(feature = "svg")]
     OperationKey::ResolveTheme,
+    #[cfg(feature = "compat-json")]
     OperationKey::SemanticJson,
     #[cfg(feature = "svg")]
     OperationKey::Svg,
@@ -138,6 +170,7 @@ pub fn package_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+#[cfg(feature = "svg")]
 #[wasm_bindgen(js_name = renderSvg)]
 pub fn render_svg(source: &str, options_json: Option<String>) -> Result<String, JsValue> {
     string_result(execute_wasm_operation(
@@ -149,6 +182,7 @@ pub fn render_svg(source: &str, options_json: Option<String>) -> Result<String, 
 }
 
 /// Renders once and retains the execution metadata for the returned SVG.
+#[cfg(feature = "svg")]
 #[wasm_bindgen(js_name = renderSvgResult)]
 pub fn render_svg_result(source: &str, options_json: Option<String>) -> Result<JsValue, JsValue> {
     text_operation_result(
@@ -162,6 +196,7 @@ pub fn render_svg_result(source: &str, options_json: Option<String>) -> Result<J
     )
 }
 
+#[cfg(feature = "svg")]
 #[wasm_bindgen(js_name = svgPlanJson)]
 pub fn svg_plan_json(source: &str, options_json: Option<String>) -> Result<JsValue, JsValue> {
     json_value_result(execute_wasm_operation(
@@ -251,6 +286,7 @@ pub fn edge_geometry_json_with_text_measurer(
     })
 }
 
+#[cfg(feature = "compat-json")]
 #[wasm_bindgen(js_name = parseJson)]
 pub fn parse_json(source: &str, options_json: Option<String>) -> Result<String, JsValue> {
     string_result(execute_wasm_operation(
@@ -261,6 +297,7 @@ pub fn parse_json(source: &str, options_json: Option<String>) -> Result<String, 
     ))
 }
 
+#[cfg(feature = "svg")]
 #[wasm_bindgen(js_name = layoutJson)]
 pub fn layout_json(source: &str, options_json: Option<String>) -> Result<String, JsValue> {
     string_result(execute_wasm_operation(
@@ -271,6 +308,7 @@ pub fn layout_json(source: &str, options_json: Option<String>) -> Result<String,
     ))
 }
 
+#[cfg(feature = "svg")]
 #[wasm_bindgen(js_name = edgeGeometryJson)]
 pub fn edge_geometry_json(source: &str, options_json: Option<String>) -> Result<String, JsValue> {
     string_result(execute_wasm_operation(
@@ -281,6 +319,7 @@ pub fn edge_geometry_json(source: &str, options_json: Option<String>) -> Result<
     ))
 }
 
+#[cfg(feature = "ascii")]
 #[wasm_bindgen(js_name = renderAscii)]
 pub fn render_ascii(source: &str, options_json: Option<String>) -> Result<String, JsValue> {
     string_result(execute_wasm_operation(
@@ -292,6 +331,7 @@ pub fn render_ascii(source: &str, options_json: Option<String>) -> Result<String
 }
 
 /// Renders once and retains the execution metadata for the returned ASCII text.
+#[cfg(feature = "ascii")]
 #[wasm_bindgen(js_name = renderAsciiResult)]
 pub fn render_ascii_result(source: &str, options_json: Option<String>) -> Result<JsValue, JsValue> {
     text_operation_result(
@@ -305,6 +345,7 @@ pub fn render_ascii_result(source: &str, options_json: Option<String>) -> Result
     )
 }
 
+#[cfg(feature = "analysis")]
 #[wasm_bindgen]
 pub fn analyze(source: &str, options_json: Option<String>) -> Result<JsValue, JsValue> {
     json_value_result(execute_wasm_operation(
@@ -315,11 +356,13 @@ pub fn analyze(source: &str, options_json: Option<String>) -> Result<JsValue, Js
     ))
 }
 
+#[cfg(feature = "analysis")]
 #[wasm_bindgen(js_name = analyzeJson)]
 pub fn analyze_json(source: &str, options_json: Option<String>) -> Result<JsValue, JsValue> {
     analyze(source, options_json)
 }
 
+#[cfg(feature = "analysis")]
 #[wasm_bindgen(js_name = analysisFacts)]
 pub fn analysis_facts(source: &str, options_json: Option<String>) -> Result<JsValue, JsValue> {
     json_value_result(execute_wasm_operation(
@@ -330,6 +373,7 @@ pub fn analysis_facts(source: &str, options_json: Option<String>) -> Result<JsVa
     ))
 }
 
+#[cfg(feature = "analysis")]
 #[wasm_bindgen(js_name = analyzeDocument)]
 pub fn analyze_document(
     source: &str,
@@ -344,6 +388,7 @@ pub fn analyze_document(
     ))
 }
 
+#[cfg(feature = "analysis")]
 #[wasm_bindgen(js_name = analyzeDocumentFacts)]
 pub fn analyze_document_facts(
     source: &str,
@@ -358,6 +403,7 @@ pub fn analyze_document_facts(
     ))
 }
 
+#[cfg(feature = "analysis")]
 #[wasm_bindgen]
 pub fn validate(source: &str, options_json: Option<String>) -> Result<JsValue, JsValue> {
     json_value_result(execute_wasm_operation(
@@ -385,6 +431,7 @@ pub fn diagram_family_capabilities() -> Result<JsValue, JsValue> {
     json_value_result(wasm_artifact_contract().metadata_json("diagram-family-capabilities"))
 }
 
+#[cfg(feature = "analysis")]
 #[wasm_bindgen(js_name = lintRuleCatalog)]
 pub fn lint_rule_catalog() -> Result<JsValue, JsValue> {
     json_value_result(wasm_artifact_contract().metadata_json("lint-rule-catalog"))
@@ -422,17 +469,20 @@ pub fn resolve_theme(request_json: &str) -> Result<JsValue, JsValue> {
     ))
 }
 
+#[cfg(feature = "ascii")]
 #[wasm_bindgen(js_name = asciiSupportedDiagrams)]
 pub fn ascii_supported_diagrams() -> Result<JsValue, JsValue> {
     serde_wasm_bindgen::to_value(wasm_ascii_supported_diagrams())
         .map_err(|err| JsValue::from_str(&err.to_string()))
 }
 
+#[cfg(feature = "ascii")]
 #[wasm_bindgen(js_name = asciiCapabilities)]
 pub fn ascii_capabilities() -> Result<JsValue, JsValue> {
     json_value_result(wasm_artifact_contract().metadata_json("ascii-capabilities"))
 }
 
+#[cfg(feature = "ascii")]
 fn wasm_ascii_supported_diagrams() -> &'static [&'static str] {
     if wasm_artifact_contract()
         .runtime_capabilities()
@@ -444,6 +494,13 @@ fn wasm_ascii_supported_diagrams() -> &'static [&'static str] {
     }
 }
 
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "analysis",
+    feature = "compat-json",
+    test
+))]
 fn options_bytes(options_json: Option<&str>) -> &[u8] {
     options_json.unwrap_or_default().as_bytes()
 }
@@ -454,6 +511,13 @@ fn options_bytes(options_json: Option<&str>) -> &[u8] {
 /// options schema stable while allowing every one-shot operation to receive the same
 /// `OperationControl` deadline. Invalid JSON and invalid UTF-8 remain untouched so the binding
 /// layer preserves its established error classification and precedence.
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "analysis",
+    feature = "compat-json",
+    test
+))]
 fn wasm_options(options_json: &[u8]) -> Result<(Vec<u8>, Option<Duration>), BindingError> {
     merman_bindings_core::enforce_options_json_byte_budget(options_json)?;
     if options_json.is_empty() {
@@ -492,8 +556,22 @@ fn wasm_options(options_json: &[u8]) -> Result<(Vec<u8>, Option<Duration>), Bind
 
 // Preserve member order, duplicate keys, and nested raw values for shared admission.
 // A Value or Map round trip would erase duplicate theme fields before they can be rejected.
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "analysis",
+    feature = "compat-json",
+    test
+))]
 struct WasmOptionsFields<'a>(Vec<(String, &'a serde_json::value::RawValue)>);
 
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "analysis",
+    feature = "compat-json",
+    test
+))]
 impl<'de> Deserialize<'de> for WasmOptionsFields<'de> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct FieldsVisitor;
@@ -521,6 +599,13 @@ impl<'de> Deserialize<'de> for WasmOptionsFields<'de> {
     }
 }
 
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "analysis",
+    feature = "compat-json",
+    test
+))]
 impl Serialize for WasmOptionsFields<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
@@ -533,18 +618,39 @@ impl Serialize for WasmOptionsFields<'_> {
     }
 }
 
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "analysis",
+    feature = "compat-json",
+    test
+))]
 fn invalid_wasm_timeout() -> BindingError {
     BindingError::invalid_options_json(format!(
         "WASM timeout_ms must be an integer from 0 through {WASM_TIMEOUT_MS_MAX} milliseconds"
     ))
 }
 
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "analysis",
+    feature = "compat-json",
+    test
+))]
 fn wasm_operation_control(timeout: Option<Duration>) -> OperationControl {
     timeout.map_or_else(OperationControl::new, |timeout| {
         OperationControl::new().with_deadline(timeout)
     })
 }
 
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "analysis",
+    feature = "compat-json",
+    test
+))]
 fn execute_wasm_operation(
     operation_id: &'static str,
     source: &[u8],
@@ -560,6 +666,7 @@ fn execute_wasm_operation(
     )
 }
 
+#[cfg(any(feature = "svg", feature = "ascii", test))]
 fn execute_wasm_operation_result(
     operation_id: &'static str,
     source: &[u8],
@@ -607,6 +714,7 @@ fn execute_wasm_operation_result_with_services(
     )
 }
 
+#[cfg(any(feature = "svg", feature = "ascii"))]
 fn text_operation_result(
     result: Result<BindingOperationResult, BindingError>,
     text_field: &str,
@@ -621,6 +729,7 @@ fn text_operation_result(
         .map_err(|error| JsValue::from_str(&error.to_string()))
 }
 
+#[cfg(any(feature = "svg", feature = "ascii", feature = "compat-json"))]
 fn string_result(result: Result<Vec<u8>, BindingError>) -> Result<String, JsValue> {
     let bytes = result.map_err(binding_error_to_js)?;
     String::from_utf8(bytes).map_err(|err| JsValue::from_str(&err.to_string()))
