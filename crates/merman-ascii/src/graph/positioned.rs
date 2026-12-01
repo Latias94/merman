@@ -3,6 +3,19 @@
 //! This builder measures labels and shapes using the shared graph rules, but never invokes a
 //! graph ranker. Its private graph/layout pair enters the normal validated route and paint path.
 
+#[cfg_attr(
+    not(all(
+        feature = "diagram-architecture",
+        feature = "diagram-block",
+        feature = "diagram-c4"
+    )),
+    allow(
+        dead_code,
+        reason = "Positioned hierarchy helpers are shared across architecture, block, and C4 subsets"
+    )
+)]
+pub(crate) mod hierarchy;
+
 use super::label::{
     DeferredGraphNodeLabelPlan, GraphLabel, GraphNodeLabelPlan, PreparedGraphNodeText,
     try_measure_edge_label,

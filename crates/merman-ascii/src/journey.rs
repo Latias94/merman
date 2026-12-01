@@ -4,12 +4,11 @@ use crate::operation::AsciiExecution;
 use crate::options::AsciiRenderOptions;
 use crate::resource::{AsciiResourceLimitPhase, ResourceContext};
 use crate::safe_text::{
-    BudgetedTextDocument, charge_text_layout, push_document_field, push_line_field, push_line_list,
-    push_optional_document_field, push_wrapped_field, push_wrapped_list,
+    BudgetedTextDocument, charge_text_layout, push_line_list, push_optional_document_field,
+    push_wrapped_field, push_wrapped_list,
 };
-use crate::sectioned_text::{SectionedTextPlan, SectionedTextTask, plan_sectioned_text};
+use crate::sectioned_text::{SectionedTextTask, emit_sectioned_tasks, plan_sectioned_text};
 use merman_model::families::journey::{JourneyDiagramModel, JourneyTask};
-use std::cmp::Ordering;
 
 const SUMMARY_WRAP_WIDTH: usize = 80;
 
@@ -51,16 +50,14 @@ pub(super) fn render_journey_diagram(
         })?;
     }
 
-    if !model.sections.is_empty() {
-        for (section_index, section) in model.sections.iter().enumerate() {
-            execution.checkpoint(merman_model::OperationPhase::Emit)?;
-            push_document_field(&mut document, "section", section)?;
-            for task_index in section_plan.tasks_for_section(section_index) {
-                push_task(&mut document, &model.tasks[*task_index], execution)?;
-            }
-        }
-    }
-    push_orphan_tasks(&mut document, model, &section_plan, execution)?;
+    emit_sectioned_tasks(
+        &mut document,
+        &model.sections,
+        &model.tasks,
+        &section_plan,
+        execution,
+        push_task,
+    )?;
 
     document.finish_with_execution(execution)
 }
@@ -73,41 +70,6 @@ impl SectionedTextTask for JourneyTask {
     fn section_index(&self) -> Option<usize> {
         self.section_index
     }
-}
-
-fn push_orphan_tasks(
-    document: &mut BudgetedTextDocument,
-    model: &JourneyDiagramModel,
-    section_plan: &SectionedTextPlan,
-    execution: AsciiExecution<'_>,
-) -> Result<()> {
-    let mut previous_section = None;
-    for task_index in section_plan.orphan_task_indices() {
-        let task = &model.tasks[*task_index];
-        // A section-less Mermaid journey is a valid flat list; keep its established projection
-        // while still disclosing empty ownership once sections are declared.
-        if task.section.is_empty() && model.sections.is_empty() {
-            push_task(document, task, execution)?;
-            continue;
-        }
-        if previous_section != Some(task.section.as_str()) {
-            push_orphan_section(document, &task.section)?;
-            previous_section = Some(task.section.as_str());
-        }
-        push_task(document, task, execution)?;
-    }
-    Ok(())
-}
-
-fn push_orphan_section(document: &mut BudgetedTextDocument, section: &str) -> Result<()> {
-    document.push_line_with(|line| {
-        push_line_field(line, "", "section", section)?;
-        line.push_str(if section.is_empty() {
-            " status=unsectioned"
-        } else {
-            " status=undeclared"
-        })
-    })
 }
 
 fn collect_actors<'a>(
@@ -233,92 +195,11 @@ fn sort_and_dedup_actors(actors: &mut Vec<&str>, resources: &ResourceContext) ->
     if actors.len() <= 1 {
         return Ok(());
     }
-
     resources.checkpoint()?;
-    let mut scratch = Vec::new();
-    scratch
-        .try_reserve_exact(actors.len())
-        .map_err(|_| layout_allocation_error())?;
-
-    let mut width = 1usize;
-    while width < actors.len() {
-        resources.checkpoint()?;
-        scratch.clear();
-        let mut start = 0usize;
-        while start < actors.len() {
-            resources.checkpoint()?;
-            let middle = resources.checked_work_add(start, width)?.min(actors.len());
-            let end = resources.checked_work_add(middle, width)?.min(actors.len());
-            merge_actor_runs(actors, start, middle, end, &mut scratch, resources)?;
-            start = end;
-        }
-
-        for (index, actor) in scratch.iter().copied().enumerate() {
-            checkpoint_loop(resources, index)?;
-            actors[index] = actor;
-        }
-        width = if width > actors.len() / 2 {
-            actors.len()
-        } else {
-            width * 2
-        };
-    }
-
-    let mut unique_len = 1usize;
-    for read_index in 1..actors.len() {
-        let actor = actors[read_index];
-        let previous = actors[unique_len - 1];
-        if compare_actor_text(previous, actor, resources)? != Ordering::Equal {
-            actors[unique_len] = actor;
-            unique_len += 1;
-        }
-    }
-    actors.truncate(unique_len);
+    actors.sort_unstable();
+    resources.checkpoint()?;
+    actors.dedup();
     Ok(())
-}
-
-fn merge_actor_runs<'a>(
-    actors: &[&'a str],
-    start: usize,
-    middle: usize,
-    end: usize,
-    output: &mut Vec<&'a str>,
-    resources: &ResourceContext,
-) -> Result<()> {
-    let mut left = start;
-    let mut right = middle;
-    while left < middle && right < end {
-        resources.checkpoint()?;
-        if compare_actor_text(actors[left], actors[right], resources)? != Ordering::Greater {
-            output.push(actors[left]);
-            left += 1;
-        } else {
-            output.push(actors[right]);
-            right += 1;
-        }
-    }
-    while left < middle {
-        checkpoint_loop(resources, left - start)?;
-        output.push(actors[left]);
-        left += 1;
-    }
-    while right < end {
-        checkpoint_loop(resources, right - middle)?;
-        output.push(actors[right]);
-        right += 1;
-    }
-    Ok(())
-}
-
-fn compare_actor_text(left: &str, right: &str, resources: &ResourceContext) -> Result<Ordering> {
-    for (index, (left_byte, right_byte)) in left.bytes().zip(right.bytes()).enumerate() {
-        checkpoint_loop(resources, index)?;
-        match left_byte.cmp(&right_byte) {
-            Ordering::Equal => {}
-            ordering => return Ok(ordering),
-        }
-    }
-    Ok(left.len().cmp(&right.len()))
 }
 
 fn checkpoint_loop(resources: &ResourceContext, iteration: usize) -> Result<()> {
@@ -392,7 +273,9 @@ mod tests {
             let RenderSemanticModel::Journey(full) = full.model() else {
                 panic!("Journey model")
             };
-            assert!(std::ptr::eq(full.tasks.as_ptr(), full.tasks.as_ptr()));
+            assert_eq!(model.actors, full.actors);
+            assert_eq!(model.sections, full.sections);
+            assert_eq!(model.tasks.len(), full.tasks.len());
             let actual =
                 render_journey_diagram(model, &options, AsciiExecution::for_test(&policy)).unwrap();
             let expected =

@@ -2,11 +2,14 @@
 
 use super::unsupported;
 use crate::error::{AsciiError, Result};
+use crate::graph::positioned::hierarchy;
 use crate::operation::AsciiExecution;
 use crate::resource::{AsciiResourceLimitId, ResourceContext};
 use merman_model::OperationPhase;
 use merman_model::families::block::{BlockDiagramModel, BlockNode};
 use rustc_hash::FxHashMap;
+
+const ALLOCATION_PHASE: &str = "ascii_layout_work";
 
 pub(super) struct Hierarchy {
     pub(super) root: Option<usize>,
@@ -80,7 +83,6 @@ pub(super) fn validate(
         return Err(unsupported("Block root must be an unlabelled composite"));
     }
     let mut parents = filled_vec(count, None)?;
-    let mut visited = filled_vec(count, false)?;
     let mut bindings = FxHashMap::default();
     bindings
         .try_reserve(count)
@@ -138,29 +140,16 @@ pub(super) fn validate(
     if parents[root].is_some() {
         return Err(unsupported("cyclic Block hierarchy"));
     }
-    let mut preorder = Vec::new();
-    let mut stack = Vec::new();
-    reserve(&mut preorder, count)?;
-    reserve(&mut stack, count)?;
-    stack.push((root, 0usize));
-    while let Some((index, depth)) = stack.pop() {
-        resources.charge_layout_work(1)?;
-        resources.check_nesting_depth(depth)?;
-        if std::mem::replace(&mut visited[index], true) {
-            return Err(unsupported("cyclic Block hierarchy"));
-        }
-        preorder.push(index);
-        let children = &model.blocks_flat[index].children;
-        if !children.is_empty() {
-            let next_depth = depth
-                .checked_add(1)
-                .ok_or_else(|| resources.overflow(AsciiResourceLimitId::MaxNestingDepth))?;
-            // Admit depth before enqueuing descendants, even for a very wide hierarchy.
-            resources.check_nesting_depth(next_depth)?;
-            resources.charge_layout_work(children.len())?;
-            stack.extend(children.iter().rev().map(|&child| (child, next_depth)));
-        }
-    }
+    let Some((preorder, visited)) = hierarchy::collect_rooted_preorder(
+        count,
+        root,
+        |index| &model.blocks_flat[index].children,
+        resources,
+        ALLOCATION_PHASE,
+    )?
+    else {
+        return Err(unsupported("cyclic Block hierarchy"));
+    };
     for (index, node) in model.blocks_flat.iter().enumerate() {
         resources.charge_layout_work(1)?;
         if !visited[index] && (node.block_type != "space" || !node.children.is_empty()) {
@@ -236,18 +225,13 @@ fn admit_model_text(model: &BlockDiagramModel, resources: &ResourceContext) -> R
 }
 
 pub(super) fn filled_vec<T: Clone>(count: usize, value: T) -> Result<Vec<T>> {
-    let mut values = Vec::new();
-    reserve(&mut values, count)?;
-    values.resize(count, value);
-    Ok(values)
+    hierarchy::filled_vec(count, value, ALLOCATION_PHASE)
 }
 
 pub(super) fn reserve<T>(values: &mut Vec<T>, additional: usize) -> Result<()> {
-    values
-        .try_reserve(additional)
-        .map_err(|_| allocation_failed())
+    hierarchy::reserve_vec(values, additional, ALLOCATION_PHASE)
 }
 
 fn allocation_failed() -> AsciiError {
-    AsciiError::allocation_failed("ascii_layout_work")
+    AsciiError::allocation_failed(ALLOCATION_PHASE)
 }

@@ -1,13 +1,10 @@
 use crate::Result;
 use crate::error::AsciiError;
 use crate::operation::AsciiExecution;
-use crate::options::{AsciiCharset, AsciiRenderOptions};
+use crate::options::AsciiRenderOptions;
 use crate::resource::{AsciiResourceLimitId, AsciiResourceLimitPhase, ResourceContext};
-use crate::safe_text::{
-    BudgetedTextDocument, charge_text_layout, try_clone_layout_text, try_concat_layout_text,
-    try_repeat_layout_char,
-};
-use crate::text::display_width_with_profile;
+use crate::safe_text::{BudgetedTextDocument, charge_text_layout};
+use crate::tree_outline::{TreeOutlineBuffers, TreeOutlineChars};
 #[cfg(test)]
 use merman_model::families::mindmap::{
     MindmapDiagramRenderEdge, MindmapDiagramRenderModel, MindmapDiagramRenderNode,
@@ -20,35 +17,6 @@ mod view;
 use presentation::{plan_node_presentations, push_details, push_node_text};
 pub(super) use view::MindmapView;
 use view::{NodeId, NodeView, charge_node_id};
-
-const SUMMARY_WRAP_WIDTH: usize = 80;
-
-#[derive(Clone, Copy)]
-struct MindmapChars {
-    branch: &'static str,
-    last_branch: &'static str,
-    child_continue: &'static str,
-    child_empty: &'static str,
-}
-
-impl MindmapChars {
-    fn from_options(options: &AsciiRenderOptions) -> Self {
-        match options.structural_charset() {
-            AsciiCharset::Ascii => Self {
-                branch: "|-- ",
-                last_branch: "\\-- ",
-                child_continue: "|   ",
-                child_empty: "    ",
-            },
-            AsciiCharset::Unicode => Self {
-                branch: "├── ",
-                last_branch: "└── ",
-                child_continue: "│   ",
-                child_empty: "    ",
-            },
-        }
-    }
-}
 
 pub(super) fn render_mindmap_diagram<'a>(
     model: impl Into<MindmapView<'a>>,
@@ -72,7 +40,7 @@ fn render_mindmap_with_resources(
     let layout_resources =
         execution.resource_context(&resources, merman_model::OperationPhase::Layout);
     let mut document = BudgetedTextDocument::from_resources(layout_resources, options);
-    let chars = MindmapChars::from_options(options);
+    let chars = TreeOutlineChars::from_options(options);
     let nodes_by_id = index_nodes(model, document.resources_mut(), execution)?;
     let edge_count = model.edge_count(document.resources_mut(), execution)?;
     let children_by_id = build_children_map(
@@ -112,6 +80,7 @@ fn render_mindmap_with_resources(
         .try_reserve(nodes_by_id.len())
         .map_err(|_| layout_allocation_error())?;
     let mut stack = Vec::new();
+    let mut outline = TreeOutlineBuffers::new();
     execution.rebind_resource_context(document.resources_mut(), merman_model::OperationPhase::Emit);
 
     for (index, root_id) in roots.iter().enumerate() {
@@ -124,11 +93,11 @@ fn render_mindmap_with_resources(
 
         debug_assert!(visiting.is_empty());
         debug_assert!(stack.is_empty());
+        outline.clear();
         push_enter_frame(
             &mut stack,
             MindmapEnterFrame {
                 node_index: *root_index,
-                prefix: String::new(),
                 is_last: true,
                 depth: 1,
                 is_root: true,
@@ -138,43 +107,68 @@ fn render_mindmap_with_resources(
 
         while let Some(frame) = stack.pop() {
             match frame {
-                MindmapFrame::Exit(node_id) => {
+                MindmapFrame::Exit {
+                    node_id,
+                    prev_prefix_len,
+                } => {
                     visiting.remove(&node_id);
+                    outline.truncate_prefix(prev_prefix_len);
                 }
                 MindmapFrame::Enter(frame) => {
                     execution.checkpoint(merman_model::OperationPhase::Emit)?;
                     let MindmapEnterFrame {
                         node_index,
-                        prefix,
                         is_last,
                         depth,
                         is_root,
                     } = frame;
                     let node = model.node(node_index)?;
                     let is_cycle = visiting.contains(&node.id);
-                    let branch = if is_root {
-                        String::new()
+                    let branch_segment = (!is_root).then_some(if is_last {
+                        chars.last_branch
                     } else {
-                        branch_prefix(&prefix, is_last, chars, document.resources_mut())?
-                    };
-                    push_wrapped_label(&mut document, &branch, options, |line, available| {
-                        push_node_text(
-                            line,
-                            node,
-                            presentations[node_index],
-                            available,
-                            node_index + 1,
-                            is_cycle,
-                        )
-                    })?;
+                        chars.branch
+                    });
+                    outline.push_wrapped_line(
+                        branch_segment,
+                        &mut document,
+                        options,
+                        |line, available| {
+                            push_node_text(
+                                line,
+                                node,
+                                presentations[node_index],
+                                available,
+                                node_index + 1,
+                                is_cycle,
+                            )
+                        },
+                    )?;
 
                     if is_cycle {
                         continue;
                     }
                     visiting.insert(node.id);
-                    push_exit_frame(&mut stack, node.id, document.resources_mut())?;
+                    let prev_prefix_len = outline.prefix_len();
+                    let children = children_by_id.get(&node.id);
+                    if children.is_some() && !is_root {
+                        outline.push_segment(
+                            if is_last {
+                                chars.child_empty
+                            } else {
+                                chars.child_continue
+                            },
+                            document.resources_mut(),
+                        )?;
+                    }
+                    push_exit_frame(
+                        &mut stack,
+                        node.id,
+                        prev_prefix_len,
+                        document.resources_mut(),
+                    )?;
 
-                    let Some(children) = children_by_id.get(&node.id) else {
+                    let Some(children) = children else {
                         continue;
                     };
                     let child_depth = depth.checked_add(1).ok_or_else(|| {
@@ -184,11 +178,6 @@ fn render_mindmap_with_resources(
                             .overflow(AsciiResourceLimitId::MaxNestingDepth)
                     })?;
                     document.resources_mut().check_nesting_depth(child_depth)?;
-                    let next_prefix = if is_root {
-                        String::new()
-                    } else {
-                        child_prefix(&prefix, is_last, chars, document.resources_mut())?
-                    };
 
                     for (child_index, child_id) in children.iter().enumerate().rev() {
                         execution.checkpoint(merman_model::OperationPhase::Emit)?;
@@ -199,10 +188,6 @@ fn render_mindmap_with_resources(
                             &mut stack,
                             MindmapEnterFrame {
                                 node_index: *child_index_in_model,
-                                prefix: try_clone_layout_text(
-                                    &next_prefix,
-                                    document.resources_mut(),
-                                )?,
                                 is_last: child_index + 1 == children.len(),
                                 depth: child_depth,
                                 is_root: false,
@@ -457,12 +442,14 @@ fn mark_reachable_component<'a>(
 
 enum MindmapFrame<'a> {
     Enter(MindmapEnterFrame),
-    Exit(NodeId<'a>),
+    Exit {
+        node_id: NodeId<'a>,
+        prev_prefix_len: usize,
+    },
 }
 
 struct MindmapEnterFrame {
     node_index: usize,
-    prefix: String,
     is_last: bool,
     depth: usize,
     is_root: bool,
@@ -485,66 +472,18 @@ fn push_enter_frame<'a>(
 fn push_exit_frame<'a>(
     stack: &mut Vec<MindmapFrame<'a>>,
     node_id: NodeId<'a>,
+    prev_prefix_len: usize,
     resources: &mut ResourceContext,
 ) -> Result<()> {
     resources.charge_layout_work(1)?;
     stack
         .try_reserve(1)
         .map_err(|_| layout_allocation_error())?;
-    stack.push(MindmapFrame::Exit(node_id));
+    stack.push(MindmapFrame::Exit {
+        node_id,
+        prev_prefix_len,
+    });
     Ok(())
-}
-
-fn branch_prefix(
-    prefix: &str,
-    is_last: bool,
-    chars: MindmapChars,
-    resources: &ResourceContext,
-) -> Result<String> {
-    try_concat_layout_text(
-        prefix,
-        if is_last {
-            chars.last_branch
-        } else {
-            chars.branch
-        },
-        resources,
-    )
-}
-
-fn child_prefix(
-    prefix: &str,
-    is_last: bool,
-    chars: MindmapChars,
-    resources: &ResourceContext,
-) -> Result<String> {
-    try_concat_layout_text(
-        prefix,
-        if is_last {
-            chars.child_empty
-        } else {
-            chars.child_continue
-        },
-        resources,
-    )
-}
-
-fn push_wrapped_label(
-    document: &mut BudgetedTextDocument,
-    prefix: &str,
-    options: &AsciiRenderOptions,
-    render: impl Fn(&mut crate::safe_text::BudgetedWrappedText<'_>, usize) -> Result<()>,
-) -> Result<()> {
-    let continuation_width = display_width_with_profile(prefix, options.terminal_width_profile);
-    let continuation_prefix =
-        try_repeat_layout_char(' ', continuation_width, document.resources_mut())?;
-    let available = SUMMARY_WRAP_WIDTH.saturating_sub(continuation_width).max(1);
-    document.push_wrapped_prefixed_line_with(
-        prefix,
-        &continuation_prefix,
-        SUMMARY_WRAP_WIDTH,
-        |line| render(line, available),
-    )
 }
 
 fn try_reserve_hash_map<K, V>(map: &mut HashMap<K, V>, additional: usize) -> Result<()>

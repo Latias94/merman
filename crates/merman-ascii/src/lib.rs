@@ -130,7 +130,22 @@ mod resource;
     )
 )]
 mod safe_text;
-#[cfg(any(feature = "diagram-journey", feature = "diagram-timeline"))]
+#[cfg(any(
+    feature = "diagram-gantt",
+    feature = "diagram-journey",
+    feature = "diagram-timeline"
+))]
+#[cfg_attr(
+    not(all(
+        feature = "diagram-gantt",
+        feature = "diagram-journey",
+        feature = "diagram-timeline"
+    )),
+    allow(
+        dead_code,
+        reason = "Shared sectioned text helpers serve different subset combinations"
+    )
+)]
 mod sectioned_text;
 #[cfg(feature = "diagram-sequence")]
 mod sequence;
@@ -162,6 +177,15 @@ mod terminal;
 mod text;
 #[cfg(feature = "diagram-timeline")]
 mod timeline;
+#[cfg(any(feature = "diagram-mindmap", feature = "diagram-tree-view"))]
+#[cfg_attr(
+    not(all(feature = "diagram-mindmap", feature = "diagram-tree-view")),
+    allow(
+        dead_code,
+        reason = "Shared tree-outline helpers serve both mindmap and treeView subsets"
+    )
+)]
+mod tree_outline;
 #[cfg(feature = "diagram-tree-view")]
 mod tree_view;
 #[cfg(feature = "diagram-usecase")]
