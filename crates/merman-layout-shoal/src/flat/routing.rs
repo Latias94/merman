@@ -170,6 +170,27 @@ struct Piece {
 }
 
 impl Piece {
+    fn shares_curved_fan_with(&self, other: &Self) -> bool {
+        self.reversed == other.reversed
+            && (self.span.from == other.span.from || self.span.to == other.span.to)
+    }
+
+    fn clashes_curved_with(&self, other: &Self, crossbar_run: f64) -> bool {
+        if self.span.lo().max(other.span.lo()) >= self.span.hi().min(other.span.hi()) {
+            return false;
+        }
+        if !self.shares_curved_fan_with(other) {
+            return true;
+        }
+        // Same-direction fan mates sharing a marked or coalesced contact stay single-cubic
+        // sweeps outside the painter's rounded-crossbar range (keeping large fans at ~1 cubic
+        // per edge), but collide when both would be converted into centered crossbars at paint
+        // time on the same horizontal level.
+        !self.shares_track_with(other)
+            && crossbar_run < steep_sweep_run_limit(self.span.width())
+            && crossbar_run < steep_sweep_run_limit(other.span.width())
+    }
+
     fn shares_track_with(&self, other: &Self) -> bool {
         if self.reversed != other.reversed {
             return false;
@@ -718,7 +739,7 @@ fn curved_levels(
     meetings(pieces, ids, work, |left, right, work| {
         let (pa, pb) = (&pieces[ids[left]], &pieces[ids[right]]);
         let (a, b) = (pa.span, pb.span);
-        if !pa.clashes_with(pb) {
+        if !pa.clashes_curved_with(pb, crossbar_run) {
             peers[left].get_or_insert(false);
             peers[right].get_or_insert(false);
             return Ok(());
@@ -914,7 +935,12 @@ struct Meeting {
     clash: bool,
 }
 
-fn weighed_tracks(pieces: &mut [Piece], ids: &[usize], work: &mut Work<'_>) -> LayoutResult<usize> {
+fn weighed_tracks(
+    pieces: &mut [Piece],
+    ids: &[usize],
+    levels: Option<&[CurveLevel]>,
+    work: &mut Work<'_>,
+) -> LayoutResult<usize> {
     let count = ids.len();
     if count == 0 {
         return Ok(0);
@@ -928,7 +954,12 @@ fn weighed_tracks(pieces: &mut [Piece], ids: &[usize], work: &mut Work<'_>) -> L
     let mut waiting = filled(count, 0usize)?;
     meetings(pieces, ids, work, |left, right, work| {
         let (pa, pb) = (&pieces[ids[left]], &pieces[ids[right]]);
-        if pa.shares_track_with(pb) {
+        let shared_beside_fan = levels.is_some_and(|lv| {
+            lv[left] != CurveLevel::Shelf
+                && lv[right] != CurveLevel::Shelf
+                && pa.shares_curved_fan_with(pb)
+        });
+        if pa.shares_track_with(pb) || shared_beside_fan {
             return Ok(());
         }
         let (a, b) = (pa.span, pb.span);
@@ -1055,7 +1086,7 @@ fn curved_tracks(
         }
         let cluster = &ids[first..last];
         let levels = &levels[first..last];
-        let tracks = weighed_tracks(pieces, cluster, work)?;
+        let tracks = weighed_tracks(pieces, cluster, Some(levels), work)?;
         work.charge(tracks)?;
         clear_reserve(&mut rows, tracks)?;
         rows.resize(tracks, [0.0_f64; 2]);
@@ -1378,7 +1409,7 @@ impl Gap {
                 self.tracks = tracks;
                 self.minimum = self.minimum.max(advance(guard, height)?);
             } else {
-                self.tracks = weighed_tracks(&mut self.pieces, ids, work)?;
+                self.tracks = weighed_tracks(&mut self.pieces, ids, None, work)?;
             }
         }
         if options.routing == RoutingStyle::Polyline && self.tracks == 1 {

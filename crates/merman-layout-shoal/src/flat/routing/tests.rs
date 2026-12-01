@@ -821,6 +821,7 @@ fn nearby_but_distinct_ports_keep_their_track_precedence() {
     weighed_tracks(
         &mut gap.pieces,
         &[0, 1],
+        None,
         &mut Work::new(&mut NoopWorkControl),
     )
     .unwrap();
@@ -880,7 +881,13 @@ fn weighted_track_order_matches_an_all_pairs_oracle_including_ties_and_cycles() 
                 .total_cmp(&pieces[second].span.lo())
                 .then(first.cmp(&second))
         });
-        weighed_tracks(&mut pieces, &ids, &mut Work::new(&mut NoopWorkControl)).unwrap();
+        weighed_tracks(
+            &mut pieces,
+            &ids,
+            None,
+            &mut Work::new(&mut NoopWorkControl),
+        )
+        .unwrap();
         let spans: Vec<_> = ids.iter().map(|&id| pieces[id].span).collect();
         let precedes = |upper: usize, lower: usize| {
             let upper = spans[upper];
@@ -2219,17 +2226,20 @@ fn bidirectional_32_way_stars_separate_horizontal_tracks_and_preserve_bus_routin
                     .map(|w| w[0].y)
             })
             .collect();
+        // Branches in the painter's rounded-crossbar span (`across in (48, 960]`) get explicit
+        // separated horizontal shelves; outer spans (`across > 960`) stay single-cubic sweeps so
+        // large curved fans preserve ~1 cubic per edge.
         assert_eq!(
             shelf_ys.len(),
-            32,
-            "all 32 bidirectional branches should have explicit horizontal shelves"
+            16,
+            "all 16 steep-range bidirectional branches should have explicit horizontal shelves"
         );
         shelf_ys.sort_by(f64::total_cmp);
         shelf_ys.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
         assert_eq!(
             shelf_ys.len(),
-            16,
-            "symmetric 32-way fan should produce 16 left/right shelf levels"
+            8,
+            "symmetric steep-range branches should produce 8 left/right shelf levels"
         );
         for pair in shelf_ys.windows(2) {
             assert!(
