@@ -1,9 +1,9 @@
 //! Count distinct pairs of crossing routing centerlines before interpolation by a painter.
 use super::*;
 use crate::RoutePoint;
-use crate::compound::PairSet;
-
-mod index;
+use crate::geom::{Bounds as Aabb, Bvh, BvhEntry, PairSet};
+use crate::work::{push, reserved};
+use std::ops::ControlFlow;
 
 const MIN_INDEX_FRONT: usize = 128;
 const MIN_FAN_SIZE: usize = 32;
@@ -15,6 +15,7 @@ struct Segment {
     edge: u32,
     fan: usize,
 }
+
 impl Segment {
     fn new(a: RoutePoint, b: RoutePoint, edge: u32) -> Self {
         Self {
@@ -43,8 +44,7 @@ impl Segment {
         let cross = |p: RoutePoint| {
             (self.b.x - self.a.x) * (p.y - self.a.y) - (self.b.y - self.a.y) * (p.x - self.a.x)
         };
-        let a = cross(other.a);
-        let b = cross(other.b);
+        let (a, b) = (cross(other.a), cross(other.b));
         (a > 0.0 && b < 0.0) || (a < 0.0 && b > 0.0)
     }
 }
@@ -58,14 +58,14 @@ fn point_key(point: RoutePoint) -> [u64; 2] {
 }
 
 #[derive(Clone, Copy)]
-struct Bounds {
+struct SpanBox {
     start: f64,
     end: f64,
     low: f64,
     high: f64,
 }
 
-impl Bounds {
+impl SpanBox {
     fn of(segment: &Segment, horizontal: bool) -> Self {
         let (start, end) = segment.interval(horizontal);
         let (low, high) = segment.interval(!horizontal);
@@ -87,32 +87,35 @@ impl Bounds {
     }
 
     fn overlaps_other_axis(self, other: Self) -> bool {
-        // Contact at a projection's end cannot be a proper intersection. This also
-        // discards parallel pairs that both have zero extent on this axis.
         other.low < self.high && other.high > self.low
+    }
+
+    fn aabb(self) -> Aabb {
+        Aabb {
+            x: [self.start, self.end],
+            y: [self.low, self.high],
+        }
     }
 }
 
 #[derive(Clone, Copy)]
 struct Group<'a> {
     owners: &'a [Segment],
-    bounds: Bounds,
+    bounds: SpanBox,
     coincident: bool,
 }
 
 impl<'a> Group<'a> {
     fn new(owners: &'a [Segment], horizontal: bool, compress_shared: bool) -> Self {
-        let first = Bounds::of(&owners[0], horizontal);
-        // With shared compression, the same coordinates at both ends of a sorted
-        // run identify a single shaft even if it also belongs to a large fan.
+        let first = SpanBox::of(&owners[0], horizontal);
         let coincident = owners[0].fan == NO_FAN
             || compress_shared && owners[0].coordinates() == owners.last().unwrap().coordinates();
         let bounds = if coincident {
             first
         } else {
-            owners[1..].iter().fold(first, |bounds, segment| {
-                bounds.union(Bounds::of(segment, horizontal))
-            })
+            owners[1..]
+                .iter()
+                .fold(first, |b, s| b.union(SpanBox::of(s, horizontal)))
         };
         Self {
             owners,
@@ -122,12 +125,92 @@ impl<'a> Group<'a> {
     }
 
     fn runs(self) -> impl Iterator<Item = &'a [Segment]> {
-        let size = if self.coincident {
+        self.owners.chunks(if self.coincident {
             self.owners.len()
         } else {
             1
-        };
-        self.owners.chunks(size)
+        })
+    }
+}
+
+/// Static 2D BVH over sweep groups: prunes expired (`x[1] <= start`), future (`x[0] > start`),
+/// and second-axis-disjoint (`y[0] >= high || y[1] <= low`) subtrees in `O(log N)`.
+struct BvhIndex<'a> {
+    rows: Vec<Group<'a>>,
+    tree: Bvh<usize>,
+}
+
+impl<'a> BvhIndex<'a> {
+    fn new(
+        groups: impl Iterator<Item = Group<'a>>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Self>> {
+        let mut rows = Vec::new();
+        work.check()?;
+        for group in groups {
+            work.visit(1)?;
+            if !group.bounds.aabb().finite() {
+                return Ok(None);
+            }
+            push(&mut rows, group)?;
+        }
+        let mut ids = reserved(rows.len())?;
+        ids.extend(0..rows.len());
+        let tree = Bvh::build_with_work(ids, |&i| rows[i].bounds.aabb(), work)?;
+        Ok(Some(Self { rows, tree }))
+    }
+
+    fn visit_overlaps(
+        &self,
+        row: usize,
+        bounds: SpanBox,
+        hits: &mut Vec<usize>,
+        work: &mut Work<'_>,
+        mut visit: impl FnMut(usize, &mut Work<'_>) -> LayoutResult<()>,
+    ) -> LayoutResult<()> {
+        hits.clear();
+        let _ = self
+            .tree
+            .visit(|entry| -> LayoutResult<ControlFlow<(), bool>> {
+                work.visit(1)?;
+                Ok(match entry {
+                    BvhEntry::Node(node) => ControlFlow::Continue(
+                        node.x[0] <= bounds.start
+                            && node.x[1] > bounds.start
+                            && node.y[0] < bounds.high
+                            && node.y[1] > bounds.low,
+                    ),
+                    BvhEntry::Item(&other) => {
+                        if other < row {
+                            let ob = self.rows[other].bounds;
+                            if ob.end > bounds.start && bounds.overlaps_other_axis(ob) {
+                                push(hits, other)?;
+                            }
+                        }
+                        ControlFlow::Continue(true)
+                    }
+                })
+            })?;
+        work.sort(hits, usize::cmp)?;
+        for &other in hits.iter() {
+            work.visit(1)?;
+            visit(other, work)?;
+        }
+        Ok(())
+    }
+
+    fn sweep(self, carried: usize, pairs: &mut PairSet, work: &mut Work<'_>) -> LayoutResult<()> {
+        let mut hits = Vec::new();
+        for row in carried..self.rows.len() {
+            let group = self.rows[row];
+            if row != carried {
+                work.visit(group.owners.len())?;
+            }
+            self.visit_overlaps(row, group.bounds, &mut hits, work, |other, work| {
+                record_crossings(group, self.rows[other], pairs, work)
+            })?;
+        }
+        Ok(())
     }
 }
 
@@ -136,11 +219,36 @@ pub(super) fn pairs(
     compress_shared: bool,
     work: &mut Work<'_>,
 ) -> LayoutResult<u64> {
-    Ok(edge_pairs(edges, compress_shared, work)?.len() as u64)
+    Ok(edge_pairs(
+        edges.iter().map(|(id, e)| (*id, e.points.as_slice())),
+        compress_shared,
+        work,
+    )?
+    .len() as u64)
 }
 
-fn edge_pairs(
-    edges: &[(u32, EdgeGeometry)],
+pub(super) fn pairs_output(
+    edges: &[EdgeGeometry],
+    compress_shared: bool,
+    work: &mut Work<'_>,
+) -> LayoutResult<u64> {
+    if edges.len() < 2 {
+        return Ok(0);
+    }
+    u32::try_from(edges.len() - 1).map_err(|_| WorkError::ArithmeticOverflow)?;
+    Ok(edge_pairs(
+        edges
+            .iter()
+            .enumerate()
+            .map(|(id, e)| (id as u32, e.points.as_slice())),
+        compress_shared,
+        work,
+    )?
+    .len() as u64)
+}
+
+fn edge_pairs<'a>(
+    edges: impl ExactSizeIterator<Item = (u32, &'a [RoutePoint])> + Clone,
     compress_shared: bool,
     work: &mut Work<'_>,
 ) -> LayoutResult<PairSet> {
@@ -148,26 +256,22 @@ fn edge_pairs(
         return Ok(PairSet::new());
     }
     let count = edges
-        .iter()
-        .try_fold(0usize, |n, (_, e)| {
-            n.checked_add(e.points.len().saturating_sub(1))
+        .clone()
+        .try_fold(0usize, |n, (_, pts)| {
+            n.checked_add(pts.len().saturating_sub(1))
         })
         .ok_or(WorkError::ArithmeticOverflow)?;
     work.charge(count)?;
-    let mut segments = crate::work::reserved(count)?;
-    for (id, edge) in edges {
-        for p in edge.points.windows(2) {
+    let mut segments = reserved(count)?;
+    for (id, pts) in edges {
+        for p in pts.windows(2) {
             if p[0].x != p[1].x || p[0].y != p[1].y {
-                segments.push(Segment::new(p[0], p[1], *id));
+                segments.push(Segment::new(p[0], p[1], id));
             }
         }
     }
-    // Pick the axis with the smaller average relative interval width. Chains and wide fans
-    // then have small active fronts in their natural drawing orientation.
     let crowding = |axis| {
-        let mut length = 0.0;
-        let mut min = f64::INFINITY;
-        let mut max = f64::NEG_INFINITY;
+        let (mut length, mut min, mut max) = (0.0, f64::INFINITY, f64::NEG_INFINITY);
         for s in &segments {
             let (l, r) = s.interval(axis);
             length += r - l;
@@ -212,7 +316,7 @@ fn edge_pairs(
         .map(|owners| Group::new(owners, horizontal, compress_shared));
     if fans {
         work.charge(segments.len())?;
-        let mut ordered = crate::work::reserved(segments.len())?;
+        let mut ordered = reserved(segments.len())?;
         ordered.extend(groups.enumerate());
         work.charge_sort(ordered.len())?;
         ordered.sort_unstable_by(|(ia, a), (ib, b)| {
@@ -233,7 +337,6 @@ fn edge_pairs(
 }
 
 /// All members of a fan share an exact endpoint, so its internal pairs cannot cross.
-/// Compare the fan's envelope to other groups and expand it only for potential foreign hits.
 fn assign_fans(segments: &mut [Segment], work: &mut Work<'_>) -> LayoutResult<bool> {
     if segments.len() < MIN_INDEX_FRONT {
         return Ok(false);
@@ -243,15 +346,14 @@ fn assign_fans(segments: &mut [Segment], work: &mut Work<'_>) -> LayoutResult<bo
         .checked_mul(2)
         .ok_or(WorkError::ArithmeticOverflow)?;
     work.charge(count)?;
-    let mut ends = crate::work::reserved(count)?;
+    let mut ends = reserved(count)?;
     for (index, segment) in segments.iter().enumerate() {
         ends.push((point_key(segment.a), index));
         ends.push((point_key(segment.b), index));
     }
     work.charge_sort(ends.len())?;
     ends.sort_unstable();
-
-    let mut degrees = crate::work::reserved(ends.len() / MIN_FAN_SIZE)?;
+    let mut degrees = reserved(ends.len() / MIN_FAN_SIZE)?;
     for cohort in ends.chunk_by(|a, b| a.0 == b.0) {
         work.visit(cohort.len())?;
         let degree = cohort.len();
@@ -279,9 +381,6 @@ fn sweep<'a>(
     let mut pairs = PairSet::new();
     let mut active: Vec<Group<'_>> = Vec::new();
     let mut previous_start = None;
-    // Build only at a separately admitted work batch and after enough second-axis
-    // rejections to cover ordering, tree setup, and maintenance. Narrow or mostly
-    // overlapping fronts keep scanning.
     let setup_bound = group_count
         .saturating_mul(group_count.checked_ilog2().unwrap_or(0) as usize + 1)
         .saturating_mul(2);
@@ -300,7 +399,6 @@ fn sweep<'a>(
             }
             if active.len() >= MIN_INDEX_FRONT {
                 index_allowed = false;
-                // Bound the remaining scans even if no more rows expire.
                 let tail = groups
                     .size_hint()
                     .1
@@ -313,7 +411,7 @@ fn sweep<'a>(
                         .copied()
                         .chain(std::iter::once(group))
                         .chain(groups.clone());
-                    if let Some(index) = index::ActiveIntervals::new(remaining, work)? {
+                    if let Some(index) = BvhIndex::new(remaining, work)? {
                         index.sweep(active.len(), &mut pairs, work)?;
                         break;
                     }
@@ -335,7 +433,7 @@ fn sweep<'a>(
                 Ok(())
             },
         )?;
-        crate::work::push(&mut active, group)?;
+        push(&mut active, group)?;
     }
     Ok(pairs)
 }
@@ -380,12 +478,9 @@ fn visit_active<T: Copy>(
     end: impl Fn(T) -> f64,
     mut visit: impl FnMut(T) -> LayoutResult<()>,
 ) -> LayoutResult<()> {
-    // Retained entries already passed this start. An entry appended at this start can
-    // only end here if it has no extent on the sweep axis. The exact test rejects it.
     if previous_start.replace(start) == Some(start) {
         return active.iter().copied().try_for_each(visit);
     }
-
     let mut kept = 0;
     for index in 0..active.len() {
         let entry = active[index];
@@ -404,7 +499,8 @@ fn visit_active<T: Copy>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Axis, NoopWorkControl};
+    use crate::{Axis, NoopWorkControl, WorkControl};
+
     fn route(points: &[(f64, f64)]) -> EdgeGeometry {
         EdgeGeometry {
             points: points
@@ -420,6 +516,90 @@ mod tests {
             reversed_for_ranking: false,
         }
     }
+
+    #[derive(Default)]
+    struct Meter(usize);
+
+    impl WorkControl for Meter {
+        fn check(&mut self) -> Result<(), WorkError> {
+            Ok(())
+        }
+        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            self.0 += units;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn pair_set_inserts_deduplicates_and_grows() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let mut set = PairSet::new();
+        for a in 0..16_u32 {
+            for b in (a + 1)..16_u32 {
+                assert!(set.insert((a, b), &mut work).unwrap());
+                assert!(!set.insert((a, b), &mut work).unwrap());
+                assert!(set.contains((a, b), &mut work).unwrap());
+            }
+        }
+        assert_eq!(set.len(), 120);
+        assert_eq!(set.to_btree_set().len(), 120);
+    }
+
+    #[test]
+    fn sparse_index_visits_only_the_relevant_rows_in_sweep_order() {
+        let segment = |edge, (x1, y1), (x2, y2)| {
+            Segment::new(
+                RoutePoint::new(x1, y1, Axis::Vertical),
+                RoutePoint::new(x2, y2, Axis::Vertical),
+                edge,
+            )
+        };
+        let mut rows: Vec<_> = (0..128)
+            .map(|i| {
+                let y = 1000. + f64::from(i);
+                segment(100 + i, (-1., y), (10., y))
+            })
+            .collect();
+        rows.push(segment(1, (0., 2.), (10., 2.)));
+        rows.push(segment(2, (1., 0.), (10., 0.)));
+        let carried = rows.len();
+        rows.push(segment(3, (5., 3.), (7., -1.)));
+        let query = Group::new(&rows[carried..], true, false);
+        let index = BvhIndex::new(
+            rows.chunks(1).map(|row| Group::new(row, true, false)),
+            &mut Work::new(&mut NoopWorkControl),
+        )
+        .unwrap()
+        .unwrap();
+
+        let mut pairs = PairSet::new();
+        let mut noop = NoopWorkControl;
+        let mut setup = Work::new(&mut noop);
+        for pair in [(1, 3), (4, 5), (6, 7)] {
+            pairs.insert(pair, &mut setup).unwrap();
+        }
+        let mut hits = Vec::new();
+        let mut metered = Meter::default();
+        let mut work = Work::new(&mut metered);
+        index
+            .visit_overlaps(
+                carried,
+                query.bounds,
+                &mut hits,
+                &mut work,
+                |other, work| record_crossings(query, index.rows[other], &mut pairs, work),
+            )
+            .unwrap();
+        work.finish().unwrap();
+        assert_eq!(hits, [128, 129]);
+        assert_eq!(
+            pairs.to_btree_set(),
+            std::collections::BTreeSet::from([(1, 3), (2, 3), (4, 5), (6, 7)])
+        );
+        assert!(metered.0 < carried, "{} visits", metered.0);
+    }
+
     #[test]
     fn counts_each_crossing_pair_once_and_ignores_common_endpoints() {
         let g = [
@@ -469,20 +649,6 @@ mod tests {
 
     #[test]
     fn shared_trunk_avoids_pairwise_work_and_still_crosses_a_foreign_edge() {
-        #[derive(Default)]
-        struct Meter(usize);
-
-        impl crate::WorkControl for Meter {
-            fn check(&mut self) -> Result<(), WorkError> {
-                Ok(())
-            }
-
-            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
-                self.0 += units;
-                Ok(())
-            }
-        }
-
         let count = 512;
         let mut edges: Vec<_> = (0..count)
             .map(|edge| {
@@ -543,9 +709,13 @@ mod tests {
             let mut control = NoopWorkControl;
             let mut work = Work::new(&mut control);
             assert_eq!(
-                edge_pairs(&edges, compress_shared, &mut work)
-                    .unwrap()
-                    .to_btree_set(),
+                edge_pairs(
+                    edges.iter().map(|(id, e)| (*id, e.points.as_slice())),
+                    compress_shared,
+                    &mut work,
+                )
+                .unwrap()
+                .to_btree_set(),
                 expected
             );
             work.finish().unwrap();
@@ -573,7 +743,6 @@ mod tests {
                 edges.push((band * 2, oriented(&[(i * 2., middle), (width, middle)])));
                 edges.push((band * 2 + 1, oriented(&[(x, y), (x, y + 2.)])));
             }
-            // Widen the sweep domain without raising the active front or adding a crossing.
             let far = width.powi(3);
             edges.push((count * 2, oriented(&[(far, 0.), (far, 2.)])));
             let expected: std::collections::BTreeSet<_> =
@@ -583,9 +752,13 @@ mod tests {
                 let mut control = NoopWorkControl;
                 let mut work = Work::new(&mut control);
                 assert_eq!(
-                    edge_pairs(&edges, shared, &mut work)
-                        .unwrap()
-                        .to_btree_set(),
+                    edge_pairs(
+                        edges.iter().map(|(id, e)| (*id, e.points.as_slice())),
+                        shared,
+                        &mut work,
+                    )
+                    .unwrap()
+                    .to_btree_set(),
                     expected
                 );
                 work.finish().unwrap();
@@ -608,7 +781,6 @@ mod tests {
                 (id + 1, route(&[a, b])),
                 (id + 2, route(&[(0.0, y), b])),
                 (id + 3, route(&[(0.0, y + 2.), (256., y)])),
-                // This edge only touches the diagonals at their endpoints.
                 (id + 4, route(&[(0.0, y), (-0.0, y), (256., y)])),
             ]);
             expected.extend((id..id + 3).map(|owner| (owner, id + 3)));
@@ -619,9 +791,13 @@ mod tests {
             let mut control = NoopWorkControl;
             let mut work = Work::new(&mut control);
             assert_eq!(
-                edge_pairs(&edges, shared, &mut work)
-                    .unwrap()
-                    .to_btree_set(),
+                edge_pairs(
+                    edges.iter().map(|(id, e)| (*id, e.points.as_slice())),
+                    shared,
+                    &mut work,
+                )
+                .unwrap()
+                .to_btree_set(),
                 expected
             );
             work.finish().unwrap();

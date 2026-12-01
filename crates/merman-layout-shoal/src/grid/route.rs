@@ -1,6 +1,5 @@
 //! Route each scope against its immediate walls, then stitch contacts at group faces.
 
-mod architecture;
 mod captions;
 mod comb;
 mod gutters;
@@ -18,11 +17,18 @@ use crate::{
 
 const SNAP_EPS: f64 = 1e-9;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
 enum Contact {
+    #[default]
     Seated,
     JunctionCenter,
     WiredGroup,
+}
+
+#[derive(Clone, Copy, Default)]
+struct FaceLane {
+    ordinal: usize,
+    degree: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -41,21 +47,39 @@ struct Site {
     perimeter_nudge: Option<f64>,
     target_depth: f64,
     projected_contact: Option<(usize, [f64; 2])>,
+    cross_band: bool,
     straight: bool,
     scope: usize,
     contact: Contact,
 }
 
 impl Site {
+    fn new(owner: usize, side: Side, preferred: f64, tie_preferred: f64, scope: usize) -> Self {
+        Self {
+            owner,
+            side,
+            preferred,
+            tie_preferred,
+            offset: None,
+            inner: false,
+            marker: MarkerMetrics::default(),
+            reach: 0.0,
+            at: Point::default(),
+            lane: FaceLane::default(),
+            aligned_dist: None,
+            perimeter_nudge: None,
+            target_depth: 0.0,
+            projected_contact: None,
+            cross_band: false,
+            straight: false,
+            scope,
+            contact: Contact::Seated,
+        }
+    }
+
     fn needs_interior_clearance(self) -> bool {
         self.inner || self.contact == Contact::WiredGroup
     }
-}
-
-#[derive(Clone, Copy, Default)]
-struct FaceLane {
-    ordinal: usize,
-    degree: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -71,6 +95,18 @@ struct Part {
     to: End,
     labels: [Option<Size>; 3],
     card_skip: Option<CardSkip>,
+}
+
+impl Part {
+    fn plain(edge: usize, from: End, to: End) -> Self {
+        Self {
+            edge,
+            from,
+            to,
+            labels: [None; 3],
+            card_skip: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -126,8 +162,8 @@ fn anchor(graph: &Graph, drawing: &LayoutOutput, item: usize) -> Point {
     let y = graph
         .nodes
         .get(item)
-        .and_then(|node| node.anchor_y)
-        .map_or(body.center().y, |offset| body.y + offset);
+        .and_then(|n| n.anchor_y)
+        .map_or(body.center().y, |o| body.y + o);
     Point {
         x: body.center().x,
         y,
@@ -135,9 +171,8 @@ fn anchor(graph: &Graph, drawing: &LayoutOutput, item: usize) -> Point {
 }
 
 impl Plan {
-    fn new(context: &Routing<'_>, work: &mut Work<'_>) -> LayoutResult<Self> {
-        let scopes = context.hierarchy.scopes.len();
-        let edges = context.graph.edges.len();
+    fn new(ctx: &Routing<'_>, work: &mut Work<'_>) -> LayoutResult<Self> {
+        let (scopes, edges) = (ctx.hierarchy.scopes.len(), ctx.graph.edges.len());
         work.charge(scopes + edges)?;
         Ok(Self {
             sites: Vec::new(),
@@ -145,7 +180,7 @@ impl Plan {
             paths: reserved(edges)?,
             junction_wires: Vec::new(),
             truncated: Vec::new(),
-            border_ports_left: context.options.caps.max_border_ports,
+            border_ports_left: ctx.options.caps.max_border_ports,
         })
     }
 
@@ -163,15 +198,15 @@ impl Plan {
 
     fn edge(
         &mut self,
-        context: &Routing<'_>,
+        ctx: &Routing<'_>,
         projection: Projection,
         sides: [Side; 2],
         edge: usize,
         gutters: &Gutters<'_>,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
-        let spec = &context.graph.edges[edge];
-        let h = context.hierarchy;
+        let spec = &ctx.graph.edges[edge];
+        let h = ctx.hierarchy;
         let scope = projection.scope;
         let card_grid = matches!(gutters, Gutters::CardGrid(_));
         let scope_item = h.node_count + scope;
@@ -210,83 +245,68 @@ impl Plan {
             site: 0,
             inner: false,
         }; 2];
-        let anchors = ends.map(|item| anchor(context.graph, context.drawing, item));
-        let group_ports = if let Gutters::Architecture(_, ports) = gutters {
-            ports.get(edge).copied().unwrap_or_default()
-        } else {
-            [None; 2]
+        let anchors = ends.map(|item| anchor(ctx.graph, ctx.drawing, item));
+        let group_ports = match gutters {
+            Gutters::Architecture(_, ports) => ports.get(edge).copied().unwrap_or_default(),
+            Gutters::CardGrid(_) => [None; 2],
         };
         let mut wires = [None; 2];
         for (end, (&item, &side)) in ends.iter().zip(&sides).enumerate() {
             work.visit(1)?;
-            let from_rect = rect(context.drawing, item);
+            let from_bounds = Bounds::of(rect(ctx.drawing, item));
             let [from, other] = [anchors[end], anchors[1 - end]];
             let inner = item == scope_item;
             let group_port = group_ports[end].filter(|_| item == projection.ends[end]);
-            let child = group_port
-                .map(|port| anchor(context.graph, context.drawing, port.node().0 as usize));
+            let child = group_port.map(|p| anchor(ctx.graph, ctx.drawing, p.node().0 as usize));
             let offset = match hints[end] {
                 PortSideHint::FixedOffset { offset, .. } if item == projection.ends[end] => {
                     Some(offset)
                 }
                 _ => None,
             };
+            let (axis, sign) = normal(side);
+            let band = [from_bounds.x, from_bounds.y][1 - axis];
+            let target_cross = cross(side, other);
             let aligned_dist = if !inner && item < h.node_count && sides[1 - end] == opposite(side)
             {
-                let (axis, sign) = normal(side);
                 let delta = [other.x - from.x, other.y - from.y][axis] * sign as f64;
-                let aligned = (cross(side, other) - cross(side, from)).abs() <= 1.0;
-                let same_row_exit = card_grid
-                    && side.axis() == Axis::Horizontal
+                let aligned = (target_cross - cross(side, from)).abs() <= 1.0;
+                let same_band = card_grid
                     && h.parent[item] != scope
-                    && (from_rect.y..=from_rect.y + from_rect.height).contains(&other.y);
-                ((aligned || same_row_exit) && delta > 0.0).then_some(delta)
+                    && (band[0]..=band[1]).contains(&target_cross);
+                ((aligned || same_band) && delta > 0.0).then_some(delta)
             } else {
                 None
             };
-            terminals[end] = self.site(
-                Site {
-                    owner: item,
-                    side,
-                    preferred: cross(side, child.unwrap_or(other)),
-                    tie_preferred: cross(side, other),
-                    offset,
-                    inner,
-                    marker: markers[end],
-                    reach: 0.0,
-                    at: Point::default(),
-                    lane: FaceLane::default(),
-                    aligned_dist,
-                    perimeter_nudge: None,
-                    target_depth: (from.x - other.x).abs(),
-                    projected_contact: None,
-                    straight: false,
-                    scope: if inner { scope } else { h.parent[item] },
-                    contact: if matches!(group_port, Some(GroupPortAnchor::Junction(_))) {
-                        Contact::WiredGroup
-                    } else {
-                        Contact::Seated
-                    },
-                },
-                inner,
-            )?;
+            let mut site = Site::new(
+                item,
+                side,
+                cross(side, child.unwrap_or(other)),
+                target_cross,
+                if inner { scope } else { h.parent[item] },
+            );
+            site.offset = offset;
+            site.inner = inner;
+            site.marker = markers[end];
+            site.aligned_dist = aligned_dist;
+            site.target_depth = ([from.x - other.x, from.y - other.y][axis]).abs();
+            if matches!(group_port, Some(GroupPortAnchor::Junction(_))) {
+                site.contact = Contact::WiredGroup;
+            }
+            terminals[end] = self.site(site, inner)?;
             if let (Some(GroupPortAnchor::Junction(node)), Some(center)) = (group_port, child) {
                 let group = item - h.node_count;
-                let terminal = self.sites[terminals[end].site];
-                let junction = self.site(
-                    Site {
-                        owner: node.0 as usize,
-                        offset: None,
-                        inner: false,
-                        marker: MarkerMetrics::default(),
-                        at: center,
-                        scope: group,
-                        contact: Contact::JunctionCenter,
-                        ..terminal
-                    },
-                    false,
-                )?;
-                // Both parts use the authored group port. It consumes no extra intermediate port.
+                let jsite = Site {
+                    owner: node.0 as usize,
+                    offset: None,
+                    inner: false,
+                    marker: MarkerMetrics::default(),
+                    at: center,
+                    scope: group,
+                    contact: Contact::JunctionCenter,
+                    ..self.sites[terminals[end].site]
+                };
+                let junction = self.site(jsite, false)?;
                 let boundary = End {
                     inner: true,
                     ..terminals[end]
@@ -296,16 +316,7 @@ impl Plan {
                 } else {
                     (boundary, junction)
                 };
-                wires[end] = Some(self.leg(
-                    group,
-                    Part {
-                        edge,
-                        from,
-                        to,
-                        labels: [None; 3],
-                        card_skip: None,
-                    },
-                )?);
+                wires[end] = Some(self.leg(group, Part::plain(edge, from, to))?);
             }
         }
         if wires.iter().any(Option::is_some) {
@@ -314,7 +325,7 @@ impl Plan {
         let mut incoming = 0;
         let mut contacts = terminals;
         for (end, (&item, &terminal_side)) in ends.iter().zip(&sides).enumerate() {
-            let from_rect = rect(context.drawing, item);
+            let from_bounds = Bounds::of(rect(ctx.drawing, item));
             let [from, other] = [anchors[end], anchors[1 - end]];
             let mut terminal = terminals[end];
             let card_terminal = (card_grid && item < h.node_count).then_some(terminal.site);
@@ -329,72 +340,73 @@ impl Plan {
             while owner != scope {
                 work.visit(1)?;
                 let group = h.node_count + owner;
-                let side = side_toward(rect(context.drawing, group), other, terminal_side);
-                // When the terminal face is perpendicular to the group border it exits through
-                // (e.g., entering `orders:L` via `core:Top`), align the border crossing with the
-                // terminal's outward lead corridor instead of overshooting to its center.
-                let mut projected_contact = None;
+                let group_rect = rect(ctx.drawing, group);
+                let side = side_toward(group_rect, other, terminal_side);
+                let (mut projected_contact, mut cross_band) = (None, false);
                 let preferred = if terminal_side.axis() != side.axis() {
                     let (t_axis, t_sign) = normal(terminal_side);
-                    let b = Bounds::of(from_rect);
-                    let edge_coord = [b.x, b.y][t_axis][usize::from(t_sign > 0)];
-                    edge_coord + t_sign as f64 * (markers[end].length + context.metrics.separation)
-                } else if card_terminal.is_some()
-                    && side == terminal_side
-                    && side.axis() == Axis::Vertical
-                    && !(from_rect.x..=from_rect.x + from_rect.width).contains(&other.x)
-                    && let [first, .., last] = gutters.tracks(owner)[0]
-                {
-                    // Use the destination's column when leaving the card's column. Returning to
-                    // the original column at the border adds a hook to the route around its row.
-                    if ends[1 - end] < h.node_count {
-                        projected_contact = Some((terminals[1 - end].site, [*first, *last]));
+                    [from_bounds.x, from_bounds.y][t_axis][usize::from(t_sign > 0)]
+                        + t_sign as f64 * (markers[end].length + ctx.metrics.separation)
+                } else if card_terminal.is_some() && side == terminal_side {
+                    let trans = 1 - normal(side).0;
+                    let band = [from_bounds.x, from_bounds.y][trans];
+                    let target_cross = cross(side, other);
+                    if !(band[0]..=band[1]).contains(&target_cross)
+                        && let [first, .., last] = gutters.tracks(owner)[trans]
+                        && *first <= *last
+                        && {
+                            let clamped = target_cross.clamp(*first, *last);
+                            (target_cross < band[0] && clamped <= band[0])
+                                || (target_cross > band[1] && clamped >= band[1])
+                        }
+                        && (sides[0] == opposite(sides[1])
+                            || (*first..=*last).contains(&target_cross))
+                    {
+                        cross_band = true;
+                        let peer = ends[1 - end];
+                        if peer < h.node_count
+                            && !terminals[1 - end].inner
+                            && h.parent[peer] == scope
+                        {
+                            projected_contact = Some((terminals[1 - end].site, [*first, *last]));
+                            target_cross.clamp(*first, *last)
+                        } else {
+                            let [o_lo, o_hi] =
+                                [Bounds::of(group_rect).x, Bounds::of(group_rect).y][trans];
+                            let overlaps = projection.items[1 - end].is_some_and(|peer_top| {
+                                peer_top >= h.node_count && {
+                                    let pb = Bounds::of(rect(ctx.drawing, peer_top));
+                                    let [p_lo, p_hi] = [pb.x, pb.y][trans];
+                                    o_lo < p_hi && p_lo < o_hi
+                                }
+                            });
+                            if overlaps {
+                                cross(side, from).midpoint(target_cross)
+                            } else {
+                                target_cross
+                            }
+                            .clamp(*first, *last)
+                        }
+                    } else {
+                        projected_contact =
+                            card_terminal.map(|t| (t, [f64::NEG_INFINITY, f64::INFINITY]));
+                        cross(side, from)
                     }
-                    other.x.clamp(*first, *last)
                 } else {
-                    if side == terminal_side && side.axis() == Axis::Horizontal {
-                        projected_contact = card_terminal
-                            .map(|terminal| (terminal, [f64::NEG_INFINITY, f64::INFINITY]));
-                    }
                     cross(side, from)
                 };
-                let outer = self.site(
-                    Site {
-                        owner: group,
-                        side,
-                        preferred,
-                        tie_preferred: cross(side, other),
-                        offset: None,
-                        inner: true,
-                        marker: MarkerMetrics::default(),
-                        reach: 0.0,
-                        at: Point::default(),
-                        lane: FaceLane::default(),
-                        aligned_dist: None,
-                        perimeter_nudge: None,
-                        target_depth: 0.0,
-                        projected_contact,
-                        straight: false,
-                        scope: h.parent[group],
-                        contact: Contact::Seated,
-                    },
-                    true,
-                )?;
+                let mut border =
+                    Site::new(group, side, preferred, cross(side, other), h.parent[group]);
+                border.inner = true;
+                border.projected_contact = projected_contact;
+                border.cross_band = cross_band;
+                let outer = self.site(border, true)?;
                 let (from, to) = if end == 0 {
                     (terminal, outer)
                 } else {
                     (outer, terminal)
                 };
-                steps.push(self.leg(
-                    owner,
-                    Part {
-                        edge,
-                        from,
-                        to,
-                        labels: [None; 3],
-                        card_skip: None,
-                    },
-                )?);
+                steps.push(self.leg(owner, Part::plain(edge, from, to))?);
                 terminal = End {
                     inner: false,
                     ..outer
@@ -405,17 +417,19 @@ impl Plan {
         }
         let [from, to] = contacts;
         let card_skip = if card_grid && !from.inner && !to.inner {
-            let ends = contacts.map(|end| {
-                let site = self.sites[end.site];
-                (rect(context.drawing, site.owner), site.side)
+            let ends = contacts.map(|e| {
+                (
+                    rect(ctx.drawing, self.sites[e.site].owner),
+                    self.sites[e.site].side,
+                )
             });
             CardSkip::between(ends, gutters.tracks(scope), work)?
         } else {
             None
         };
-        if let Some(direction) = card_skip.and_then(CardSkip::perimeter_direction) {
+        if let Some(dir) = card_skip.and_then(CardSkip::perimeter_direction) {
             for end in contacts {
-                self.sites[end.site].perimeter_nudge = Some(direction);
+                self.sites[end.site].perimeter_nudge = Some(dir);
             }
         }
         steps.push(self.leg(
@@ -439,14 +453,16 @@ impl Plan {
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         let part = |slot: &Slot| self.scopes[slot.scope][slot.index];
-        let direction = |site: Site, end: End| normal(site.side).1 * if end.inner { -1 } else { 1 };
+        let dir = |s: Site, e: End| normal(s.side).1 * if e.inner { -1 } else { 1 };
         'paths: for path in &self.paths {
             work.visit(1)?;
-            if path.len() < 2 {
+            let [first, .., last] = path.as_slice() else {
                 continue;
-            }
-            let from = self.sites[part(&path[0]).from.site];
-            let to = self.sites[part(path.last().unwrap()).to.site];
+            };
+            let (from, to) = (
+                self.sites[part(first).from.site],
+                self.sites[part(last).to.site],
+            );
             let sign = normal(from.side).1;
             if from.owner >= node_count
                 || to.owner >= node_count
@@ -457,19 +473,13 @@ impl Plan {
             {
                 continue;
             }
-            // The measured terminal slots and every intermediate contact must already
-            // admit the same column before a title can get credit for preserving it.
             for slot in path {
                 work.visit(1)?;
-                let Part {
-                    from: start,
-                    to: end,
-                    ..
-                } = part(slot);
-                for (end, sign) in [(start, sign), (end, -sign)] {
+                let p = part(slot);
+                for (end, s) in [(p.from, sign), (p.to, -sign)] {
                     let site = self.sites[end.site];
                     if site.side.axis() != Axis::Vertical
-                        || direction(site, end) != sign
+                        || dir(site, end) != s
                         || (site.owner >= node_count
                             && (site.preferred - from.at.x).abs() > SNAP_EPS)
                     {
@@ -479,8 +489,8 @@ impl Plan {
             }
             for slot in path {
                 work.visit(1)?;
-                let Part { from, to, .. } = part(slot);
-                for end in [from, to] {
+                let p = part(slot);
+                for end in [p.from, p.to] {
                     let site = &mut self.sites[end.site];
                     if site.owner >= node_count && site.side == Side::Top {
                         site.straight = true;
@@ -499,7 +509,7 @@ fn site_order(sites: &[Site], work: &mut Work<'_>) -> LayoutResult<Vec<usize>> {
         sites
             .iter()
             .enumerate()
-            .filter_map(|(i, site)| (site.contact != Contact::JunctionCenter).then_some(i)),
+            .filter_map(|(i, s)| (s.contact != Contact::JunctionCenter).then_some(i)),
     );
     sort_sites(sites, &mut indices, work)?;
     Ok(indices)
@@ -507,8 +517,7 @@ fn site_order(sites: &[Site], work: &mut Work<'_>) -> LayoutResult<Vec<usize>> {
 
 fn sort_sites(sites: &[Site], indices: &mut [usize], work: &mut Work<'_>) -> LayoutResult<()> {
     work.sort(indices, |&a, &b| {
-        let u = &sites[a];
-        let v = &sites[b];
+        let (u, v) = (&sites[a], &sites[b]);
         (u.owner, u.side as u8)
             .cmp(&(v.owner, v.side as u8))
             .then_with(|| u.preferred.total_cmp(&v.preferred))
@@ -533,27 +542,20 @@ fn card_face_room(
     } else {
         [Side::Top, Side::Bottom]
     };
-    let low = marked[before as usize];
-    let high = marked[after as usize];
-    let before = if low > 0.0 {
-        (pitch.max(low) - (lo - face_lo)).max(0.0)
-    } else {
-        0.0
+    let inset = |m: f64, margin: f64| {
+        if m > 0.0 {
+            (pitch.max(m) - margin).max(0.0)
+        } else {
+            0.0
+        }
     };
-    let after = if high > 0.0 {
-        (pitch.max(high) - (face_hi - hi)).max(0.0)
-    } else {
-        0.0
-    };
+    let (b, a) = (
+        inset(marked[before as usize], lo - face_lo),
+        inset(marked[after as usize], face_hi - hi),
+    );
     let spare = (hi - lo - slots * pitch).max(0.0);
-    // Keep the measured same-face separation first. Use any remaining span to keep a
-    // marker pitch clear of occupied perpendicular faces, including authored contacts.
-    let scale = if before + after > spare {
-        spare / (before + after)
-    } else {
-        1.0
-    };
-    [before.mul_add(scale, lo), (-after).mul_add(scale, hi)]
+    let scale = if b + a > spare { spare / (b + a) } else { 1.0 };
+    [b.mul_add(scale, lo), (-a).mul_add(scale, hi)]
 }
 
 #[derive(Clone, Copy)]
@@ -567,23 +569,20 @@ struct GroupSlots {
 impl GroupSlots {
     fn beside(self, gap: (f64, f64), preferred: impl Iterator<Item = f64>) -> Self {
         let [lo, hi] = self.range;
-        let left_hi = gap.0.min(hi);
-        let right_lo = gap.1.max(lo);
-        let capacity = |available: f64| {
-            if available < 0.0 {
+        let (left_hi, right_lo) = (gap.0.min(hi), gap.1.max(lo));
+        let cap = |avail: f64| {
+            if avail < 0.0 {
                 0
             } else if self.pitch > 0.0 {
-                ((available / self.pitch).floor() as usize)
+                ((avail / self.pitch).floor() as usize)
                     .saturating_add(1)
                     .min(self.count)
             } else {
                 self.count
             }
         };
-        let left = capacity(left_hi - lo);
-        let right = capacity(hi - right_lo);
-        let middle = gap.0.midpoint(gap.1);
-        let want = preferred.filter(|&x| x < middle).count();
+        let (left, right) = (cap(left_hi - lo), cap(hi - right_lo));
+        let want = preferred.filter(|&x| x < gap.0.midpoint(gap.1)).count();
         let split = if left == 0 && right == 0 {
             if left_hi - lo >= hi - right_lo {
                 self.count
@@ -614,7 +613,12 @@ impl GroupSlots {
         } else {
             (last + pitch).max(lo)
         };
-        preferred.clamp(low.min(high), high)
+        let low = low.min(high);
+        if low <= high {
+            preferred.clamp(low, high)
+        } else {
+            preferred
+        }
     }
 }
 
@@ -634,27 +638,27 @@ impl Routing<'_> {
                 height: self.drawing.bounds.height,
                 ..Rect::default()
             },
-            |group| group.rect,
+            |g| g.rect,
         )
     }
 
     fn title(&self, group: usize) -> Option<Rect> {
         let at = self.drawing.groups.get(group)?.title_center?;
-        let size = self.graph.groups[group].title?;
+        let s = self.graph.groups[group].title?;
         Some(Rect {
-            x: at.x - size.width / 2.0,
-            y: at.y - size.height / 2.0,
-            width: size.width,
-            height: size.height,
+            x: at.x - s.width / 2.0,
+            y: at.y - s.height / 2.0,
+            width: s.width,
+            height: s.height,
         })
     }
 
     fn seat(&self, owner: usize, side: Side, inner: bool) -> [f64; 3] {
         let body = rect(self.drawing, owner);
-        let transverse = 1 - normal(side).0;
-        let [lo, hi] = [Bounds::of(body).x, Bounds::of(body).y][transverse];
+        let trans = 1 - normal(side).0;
+        let [lo, hi] = [Bounds::of(body).x, Bounds::of(body).y][trans];
         if let Some(node) = self.graph.nodes.get(owner) {
-            let center = if transverse == 1 {
+            let center = if trans == 1 {
                 body.y + node.anchor_y.unwrap_or(body.height / 2.0)
             } else {
                 body.center().x
@@ -667,21 +671,19 @@ impl Routing<'_> {
             let half = span.unwrap_or(hi - lo) / 2.0;
             return [(center - half).max(lo), center, (center + half).min(hi)];
         }
-        let border = self
+        let inset = self
             .options
             .spacing
             .corner_clearance
-            .max(self.metrics.separation);
-        let inset = border.min((hi - lo) / 2.0);
+            .max(self.metrics.separation)
+            .min((hi - lo) / 2.0);
         let mut range = [lo + inset, hi - inset];
         if inner
             && matches!(side, Side::Left | Side::Right)
             && let Some(title) = self.title(owner - self.hierarchy.node_count)
         {
-            let group = &self.graph.groups[owner - self.hierarchy.node_count];
-            let title_is_top = place::is_top(group.title_position);
             let clear = self.metrics.separation;
-            if title_is_top {
+            if is_top_title(self.graph.groups[owner - self.hierarchy.node_count].title_position) {
                 range[0] = range[0].max(title.y + title.height + clear);
             } else {
                 range[1] = range[1].min(title.y - clear);
@@ -698,10 +700,9 @@ impl Routing<'_> {
         {
             return None;
         }
-        let group_id = owner - self.hierarchy.node_count;
-        let title = self.title(group_id)?;
-        let title_is_top = place::is_top(self.graph.groups[group_id].title_position);
-        if title_is_top != (side == Side::Top) {
+        let id = owner - self.hierarchy.node_count;
+        let title = self.title(id)?;
+        if is_top_title(self.graph.groups[id].title_position) != (side == Side::Top) {
             return None;
         }
         let clear = self.metrics.separation;
@@ -727,85 +728,76 @@ impl Routing<'_> {
                 marked.fill(0.0);
                 for &i in &indices[cursor..] {
                     work.visit(1)?;
-                    let site = sites[i];
-                    if site.owner != first.owner {
+                    let s = sites[i];
+                    if s.owner != first.owner {
                         break;
                     }
-                    if site.marker.length > 0.0 {
-                        let width = &mut marked[site.side as usize];
-                        *width = width.max(site.marker.width);
+                    if s.marker.length > 0.0 {
+                        marked[s.side as usize] = marked[s.side as usize].max(s.marker.width);
                     }
                 }
             }
-            let mut next = cursor + 1;
-            let mut inner = first.needs_interior_clearance();
-            let mut reach = first.marker.length;
-            let mut marker_width = if first.marker.length > 0.0 {
-                first.marker.width
-            } else {
-                0.0
-            };
-            let mut count = usize::from(first.offset.is_none());
+            let (mut next, mut inner, mut reach, mut marker_width, mut count) =
+                (cursor, false, 0.0_f64, 0.0_f64, 0usize);
             while let Some(&i) = indices.get(next) {
-                let site = sites[i];
-                work.visit(1)?;
-                if site.owner != first.owner || site.side != first.side {
-                    break;
+                let s = sites[i];
+                if next > cursor {
+                    work.visit(1)?;
+                    if s.owner != first.owner || s.side != first.side {
+                        break;
+                    }
                 }
-                inner |= site.needs_interior_clearance();
-                reach = reach.max(site.marker.length);
-                if site.marker.length > 0.0 {
-                    marker_width = marker_width.max(site.marker.width);
+                inner |= s.needs_interior_clearance();
+                reach = reach.max(s.marker.length);
+                if s.marker.length > 0.0 {
+                    marker_width = marker_width.max(s.marker.width);
                 }
-                count += usize::from(site.offset.is_none());
+                count += usize::from(s.offset.is_none());
                 next += 1;
             }
             let body = rect(self.drawing, first.owner);
             let [lo, center, hi] = self.seat(first.owner, first.side, inner);
-            let nest_horizontal = on_card
-                && first.side.axis() == Axis::Horizontal
-                && first.scope != self.hierarchy.root();
-            // When multiple collinear edges share a node face (e.g., Admin and User both
-            // targeting Inventory:L), the farther edge must detour around the closer one.
-            // Nudge the farther edge toward its open gutter so it does not cross the
-            // direct neighbor's straight approach.
+            let nest_card_face = on_card && first.scope != self.hierarchy.root();
             if on_node && count >= 2 {
                 work.visit(next - cursor)?;
-                let min_dist = indices[cursor..next]
+                let nearest = indices[cursor..next]
                     .iter()
                     .filter_map(|&i| {
                         sites[i]
                             .offset
                             .is_none()
-                            .then_some(sites[i].aligned_dist)
+                            .then_some(sites[i].aligned_dist.map(|d| (d, sites[i].preferred)))
                             .flatten()
                     })
-                    .fold(f64::INFINITY, f64::min);
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
                 let mut nudged = false;
-                if min_dist.is_finite() {
+                if let Some((min_dist, min_pref)) = nearest {
                     work.visit(next - cursor)?;
                     for &i in &indices[cursor..next] {
-                        let site = &mut sites[i];
-                        if site.offset.is_none()
-                            && let Some(dist) = site.aligned_dist
+                        let s = &mut sites[i];
+                        if s.offset.is_none()
+                            && let Some(dist) = s.aligned_dist
                             && dist > min_dist + 1.0
+                            && (s.preferred - min_pref).abs() <= 1.0
                         {
-                            let dir = site.perimeter_nudge.unwrap_or_else(|| {
-                                let scope_center =
-                                    cross(first.side, self.bounds(site.scope).center());
-                                if center <= scope_center { 1.0 } else { -1.0 }
+                            let dir = s.perimeter_nudge.unwrap_or_else(|| {
+                                if center <= cross(first.side, self.bounds(s.scope).center()) {
+                                    1.0
+                                } else {
+                                    -1.0
+                                }
                             });
-                            site.preferred = center + dir * 2.0;
+                            s.preferred = center + dir * 2.0;
+                            s.aligned_dist = None;
                             nudged = true;
                         }
                     }
                 }
-                if nudged || nest_horizontal {
-                    let turn_order = |site: Site| {
-                        let delta = site.preferred - center;
-                        if delta < -1.0 {
+                if nudged || nest_card_face {
+                    let turn = |s: Site| {
+                        if s.preferred - center < -1.0 {
                             -1
-                        } else if delta > 1.0 {
+                        } else if s.preferred - center > 1.0 {
                             1
                         } else {
                             0
@@ -813,11 +805,9 @@ impl Routing<'_> {
                     };
                     work.sort(&mut indices[cursor..next], |&a, &b| {
                         let [u, v] = [sites[a], sites[b]];
-                        let nested = if nest_horizontal {
-                            // On the same side of the face center, let the nearer turn leave
-                            // the bundle first so the longer branch can pass outside it.
-                            let [a, b] = [turn_order(u), turn_order(v)];
-                            a.cmp(&b).then_with(|| match a {
+                        let nested = if nest_card_face {
+                            let [oa, ob] = [turn(u), turn(v)];
+                            oa.cmp(&ob).then_with(|| match oa {
                                 -1 => u.target_depth.total_cmp(&v.target_depth),
                                 1 => v.target_depth.total_cmp(&u.target_depth),
                                 _ => std::cmp::Ordering::Equal,
@@ -858,47 +848,40 @@ impl Routing<'_> {
                 [lo, hi]
             };
             let pitch = measured_pitch.min((hi - lo).max(0.0) / span.max(1.0));
-            // If a single unpinned site on a node face is aligned with the face center,
-            // anchor it at `center` so straight direct connections avoid an unnecessary jog.
             let mut anchored_start = None;
-            if on_node && count >= 2 {
+            if on_node && count >= 1 {
                 work.visit(next - cursor)?;
-                let mut aligned_slot = None;
-                let mut aligned_count = 0usize;
-                let mut unpinned_rank = 0usize;
+                let (mut anchor, mut aligned_count, mut rank) = (None, 0usize, 0usize);
                 for &i in &indices[cursor..next] {
-                    if sites[i].offset.is_some() {
+                    let s = sites[i];
+                    if s.offset.is_some() {
                         continue;
                     }
-                    if (sites[i].preferred - center).abs() <= 1.0 {
-                        aligned_slot = Some(unpinned_rank);
+                    let target = if nest_card_face && s.aligned_dist.is_some() {
+                        Some(s.preferred)
+                    } else if (s.preferred - center).abs() <= 1.0 {
+                        Some(center)
+                    } else {
+                        None
+                    };
+                    if let Some(t) = target {
+                        anchor = Some((rank, t));
                         aligned_count += 1;
                     }
-                    unpinned_rank += 1;
+                    rank += 1;
                 }
                 if aligned_count == 1
-                    && let Some(slot) = aligned_slot
+                    && let Some((slot, target)) = anchor
                 {
-                    let candidate = center - slot as f64 * pitch;
-                    if candidate >= lo && candidate + span * pitch <= hi {
-                        anchored_start = Some(candidate);
+                    let cand = target - slot as f64 * pitch;
+                    if cand >= lo && cand + span * pitch <= hi {
+                        anchored_start = Some(cand);
                     }
                 }
             }
-            let start = if nest_horizontal
-                && next == cursor + 1
-                && first.offset.is_none()
-                && first.aligned_dist.is_some()
-                && (lo..=hi).contains(&first.preferred)
-            {
-                // A lone entry in this row can take the peer's contact height. The wall
-                // follows the seated card contact, so a center-to-center jog is unnecessary.
-                first.preferred
-            } else {
-                anchored_start.unwrap_or_else(|| {
-                    (center - span * pitch / 2.0).clamp(lo, (hi - span * pitch).max(lo))
-                })
-            };
+            let start = anchored_start.unwrap_or_else(|| {
+                (center - span * pitch / 2.0).clamp(lo, (hi - span * pitch).max(lo))
+            });
             let mut group_slots = GroupSlots {
                 range: [lo, hi],
                 count,
@@ -913,14 +896,12 @@ impl Routing<'_> {
                 work.visit(next - cursor)?;
                 group_slots = group_slots.beside(
                     gap,
-                    indices[cursor..next].iter().filter_map(|&i| {
-                        let site = sites[i];
-                        site.offset.is_none().then_some(site.preferred)
-                    }),
+                    indices[cursor..next]
+                        .iter()
+                        .filter_map(|&i| sites[i].offset.is_none().then_some(sites[i].preferred)),
                 );
             }
-            let mut rank = 0usize;
-            let mut last = lo - pitch;
+            let (mut rank, mut last) = (0usize, lo - pitch);
             for (ordinal, &i) in indices[cursor..next].iter().enumerate() {
                 work.visit(1)?;
                 let site = &mut sites[i];
@@ -944,12 +925,12 @@ impl Routing<'_> {
                 };
                 let mut along = [bounds.x, bounds.y][axis][usize::from(sign > 0)];
                 if let Some(node) = self.graph.nodes.get(first.owner) {
-                    let depth = [body.width, body.height][axis];
                     let inset = node
                         .contour
                         .inset_at(node.size, first.side, cross - face_center);
                     if inset.is_finite() {
-                        along -= sign as f64 * inset.clamp(0.0, depth);
+                        along -= sign as f64
+                            * inset.clamp(0.0, [body.width, body.height][axis].max(0.0));
                     }
                 }
                 site.at = if axis == 0 {
@@ -974,11 +955,9 @@ impl Routing<'_> {
         } else {
             site.side
         };
-        let body = rect(self.drawing, site.owner);
-        let bounds = Bounds::of(body);
+        let bounds = Bounds::of(rect(self.drawing, site.owner));
         let (axis, sign) = normal(side);
-        let (_, face_sign) = normal(site.side);
-        let face = [bounds.x, bounds.y][axis][usize::from(face_sign > 0)];
+        let face = [bounds.x, bounds.y][axis][usize::from(normal(site.side).1 > 0)];
         let mut at = [site.at.x, site.at.y];
         let d = site.reach + self.metrics.separation;
         at[axis] = if sign > 0 {
@@ -1008,6 +987,150 @@ impl Routing<'_> {
             self.options.caps.max_ortho_grid_nodes,
             work,
         )
+    }
+
+    fn scope_router<'a>(
+        &self,
+        routers: &'a mut Vec<Option<OrthoRouter>>,
+        scope: usize,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<&'a OrthoRouter> {
+        if routers.is_empty() {
+            work.charge(self.hierarchy.scopes.len())?;
+            *routers = reserved(self.hierarchy.scopes.len())?;
+            routers.resize_with(self.hierarchy.scopes.len(), || None);
+        }
+        if routers[scope].is_none() {
+            routers[scope] = Some(self.router(scope, work)?);
+        }
+        Ok(routers[scope].as_ref().unwrap())
+    }
+
+    /// An occluded horizontal Architecture terminal can try an open perpendicular group perimeter.
+    fn prefer_terminal_perimeter(
+        &self,
+        plan: &mut Plan,
+        group_sites: &[usize],
+        routers: &mut Vec<Option<OrthoRouter>>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        let h = self.hierarchy;
+        let sep = self.metrics.separation;
+        let (mut face_uses, mut changed) = (Vec::new(), false);
+        for path in &plan.paths {
+            work.visit(1)?;
+            let [first, .., last] = path.as_slice() else {
+                continue;
+            };
+            let (first, last) = (
+                plan.scopes[first.scope][first.index],
+                plan.scopes[last.scope][last.index],
+            );
+            let terminals = [plan.sites[first.from.site], plan.sites[last.to.site]];
+            if terminals[0].scope == terminals[1].scope
+                || terminals.iter().any(|s| s.owner >= h.node_count)
+            {
+                continue;
+            }
+            for (site, border) in terminals.into_iter().zip([first.to.site, last.from.site]) {
+                work.visit(1)?;
+                let (portal, scope) = (plan.sites[border], site.scope);
+                if scope == h.root()
+                    || portal.owner != h.node_count + scope
+                    || portal.side != site.side
+                    || site.side.axis() != Axis::Horizontal
+                    || h.scopes[scope].items.len() < 2
+                {
+                    continue;
+                }
+                let frame = self.bounds(scope);
+                let bounds = Bounds::of(frame);
+                let (lead, _) = self.lead(site, false);
+                let (_, sign) = normal(site.side);
+                let face = bounds.x[usize::from(sign > 0)];
+                if (face - lead.x) * sign as f64 <= 0.0 {
+                    continue;
+                }
+                let Some(straight) = OrthoSegment::between(
+                    lead,
+                    knot(Point { x: face, y: lead.y }, Axis::Horizontal),
+                ) else {
+                    continue;
+                };
+                if face_uses.is_empty() {
+                    work.charge(self.graph.groups.len())?;
+                    face_uses = filled(self.graph.groups.len(), [0usize; 4])?;
+                    for &i in group_sites {
+                        work.visit(1)?;
+                        let s = plan.sites[i];
+                        face_uses[s.owner - h.node_count][s.side as usize] += 1;
+                    }
+                }
+                if face_uses[scope][portal.side as usize] < 2
+                    || self
+                        .scope_router(routers, scope, work)?
+                        .channel(straight, Some(frame), work)?
+                        .is_some()
+                {
+                    continue;
+                }
+                let parent = Bounds::of(self.bounds(portal.scope));
+                let nearer = if lead.y <= frame.center().y {
+                    Side::Top
+                } else {
+                    Side::Bottom
+                };
+                for side in [nearer, opposite(nearer)] {
+                    if face_uses[scope][side as usize] != 0
+                        || self.border_title_gap(portal.owner, side, true).is_some()
+                    {
+                        continue;
+                    }
+                    let [lo, _, hi] = self.seat(portal.owner, side, true);
+                    let (_, sign) = normal(side);
+                    let y = bounds.y[usize::from(sign > 0)];
+                    if !(lo..=hi).contains(&lead.x) || (y - lead.y) * sign as f64 <= sep {
+                        continue;
+                    }
+                    let contact = Point { x: lead.x, y };
+                    let Some(perim) = OrthoSegment::between(lead, knot(contact, Axis::Vertical))
+                    else {
+                        continue;
+                    };
+                    if self
+                        .scope_router(routers, scope, work)?
+                        .channel(perim, Some(frame), work)?
+                        .is_none()
+                    {
+                        continue;
+                    }
+                    let outside = Point {
+                        y: y + sign as f64 * sep,
+                        ..contact
+                    };
+                    if !self
+                        .scope_router(routers, portal.scope, work)?
+                        .area_is_clear(
+                            Bounds::between(contact, outside),
+                            parent,
+                            Some(frame),
+                            work,
+                        )?
+                    {
+                        continue;
+                    }
+                    let portal = &mut plan.sites[border];
+                    face_uses[scope][portal.side as usize] -= 1;
+                    face_uses[scope][side as usize] += 1;
+                    portal.side = side;
+                    portal.preferred = lead.x;
+                    portal.tie_preferred = lead.x;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        Ok(changed)
     }
 }
 
@@ -1050,7 +1173,7 @@ pub(crate) fn clear(
                 .rev()
                 .find(|&&p| position(p) != position(path[start]))
         };
-        if next.is_none_or(|&next| !leaves(side, path[start], next)) {
+        if next.is_none_or(|&n| !leaves(side, path[start], n)) {
             return Ok(false);
         }
     }
@@ -1097,22 +1220,20 @@ fn fan_channel(
     if !leaves(side, from, to) || cross(side, position(from)) == cross(side, position(to)) {
         return Ok(None);
     }
-    let (a, b) = match side.axis() {
-        Axis::Horizontal => (from.x, to.x),
-        Axis::Vertical => (from.y, to.y),
+    let (a, b) = if side.axis() == Axis::Horizontal {
+        (from.x, to.x)
+    } else {
+        (from.y, to.y)
     };
     if a == b {
         return Ok(None);
     }
-    // Keep the outside branches' turns nearer the fan face. Consecutive branches can
-    // then occupy distinct tracks without crossing each other's approach legs.
-    let ordinal = if cross(side, position(to)) < cross(side, position(from)) {
+    let ord = if cross(side, position(to)) < cross(side, position(from)) {
         lane.ordinal + 1
     } else {
         lane.degree - lane.ordinal
     };
-    let fraction = ordinal as f64 / (lane.degree as f64 + 1.0);
-    let track = (b - a).mul_add(fraction, a);
+    let track = (b - a).mul_add(ord as f64 / (lane.degree as f64 + 1.0), a);
     let path = dogleg(start.0, end.0, side.axis(), track);
     Ok(clear(router, &path, bounds, [start.1, end.1], work)?.then_some(path))
 }
@@ -1139,15 +1260,13 @@ fn caption_corridors(
             continue;
         }
         for [leaf, hub] in [[a, b], [b, a]] {
-            // The aligned spoke is framed by at least two other branches.
-            if hub.lane.degree < 3 || leaf.lane.degree != 1 {
-                continue;
+            if hub.lane.degree >= 3 && leaf.lane.degree == 1 {
+                let (axis, sign) = normal(leaf.side);
+                let needed = [leaf.at.x, leaf.at.y][axis] * sign as f64
+                    + metrics.fan_caption_run([label.width, label.height][axis]);
+                let slot = &mut corridors[hub.owner][hub.side as usize];
+                *slot = Some(slot.map_or(needed, |old| old.max(needed)));
             }
-            let (axis, sign) = normal(leaf.side);
-            let along = [leaf.at.x, leaf.at.y][axis] * sign as f64;
-            let needed = along + metrics.fan_caption_run([label.width, label.height][axis]);
-            let slot = &mut corridors[hub.owner][hub.side as usize];
-            *slot = Some(slot.map_or(needed, |old| old.max(needed)));
         }
     }
     Ok(corridors)
@@ -1159,7 +1278,6 @@ fn beside_fan_caption(
     sites: [Site; 2],
     corridors: &[[Option<f64>; 4]],
     lanes: &LaneUse,
-    bounds: Rect,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<Vec<RoutePoint>>> {
     let [a, b] = sites;
@@ -1167,9 +1285,9 @@ fn beside_fan_caption(
         return Ok(None);
     }
     let hub = usize::from(b.lane.degree > a.lane.degree);
-    let Some(reserved) = corridors
+    let Some(res) = corridors
         .get(sites[hub].owner)
-        .and_then(|sides| sides[sites[hub].side as usize])
+        .and_then(|s| s[sites[hub].side as usize])
     else {
         return Ok(None);
     };
@@ -1182,44 +1300,27 @@ fn beside_fan_caption(
     } else {
         [along(last), along(first)]
     };
-    let first_track = lo.max(reserved);
-    for track in [
-        first_track,
-        first_track + lanes.spacing(),
-        first_track + 2.0 * lanes.spacing(),
-    ] {
+    let base = lo.max(res);
+    for track in [base, base + lanes.spacing(), base + 2.0 * lanes.spacing()] {
         if track > hi {
             break;
         }
         let path = dogleg(first, last, leaf.side.axis(), track * sign as f64);
-        if simple_candidate(&path, span.contacts)
-            && lanes.vacant(&path, work)?
-            && clear(
-                router,
-                &path,
-                bounds,
-                span.leads.map(|(_, side)| side),
-                work,
-            )?
-        {
+        if lanes.vacant(&path, work)? && span.is_clear(router, &path, work)? {
             return Ok(Some(copy_points(&path)?));
         }
     }
     Ok(None)
 }
 
-// The visibility graph may reach its cap on a dense grid. Try the shared channel query
-// on the facing midline and the four open perimeter tracks before declining the route.
 fn span(
     router: &mut OrthoRouter,
     span: GutterSpan<'_>,
-    bounds: Rect,
     separation: f64,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<Vec<RoutePoint>>> {
     let [start, end] = span.leads;
-    let [a, b] = [start.0, end.0];
-    let sides = [start.1, end.1];
+    let ([a, b], sides) = ([start.0, end.0], span.sides());
     if (position(a) != position(b) || start.1 == opposite(end.1))
         && let Some(path) = router.route(
             OrthoRequest {
@@ -1227,7 +1328,7 @@ fn span(
                 end: b,
                 start_side: Some(start.1),
                 end_side: Some(end.1),
-                bounds: Some(bounds),
+                bounds: Some(span.bounds),
             },
             work,
         )?
@@ -1235,35 +1336,34 @@ fn span(
         return Ok(Some(path));
     }
     if position(a) == position(b) {
-        // Opposed leads already meet. The visibility query tested their shared knot.
         if start.1 == opposite(end.1) {
             return Ok(None);
         }
         let (axis, sign) = normal(start.1);
-        let cross = 1 - axis;
         for bend in [separation, -separation] {
-            let mut coords = [a.x, a.y];
+            let mut c = [a.x, a.y];
             let mut path = [a; 5];
-            coords[cross] = [a.x, a.y][cross] + bend;
-            path[1] = knot(point(coords), Axis::Horizontal);
-            coords[axis] += sign as f64 * separation;
-            path[2] = knot(point(coords), Axis::Horizontal);
-            coords[cross] -= bend;
-            path[3] = knot(point(coords), Axis::Horizontal);
-            if clear(router, &path, bounds, sides, work)? {
+            c[1 - axis] += bend;
+            path[1] = knot(point(c), Axis::Horizontal);
+            c[axis] += sign as f64 * separation;
+            path[2] = knot(point(c), Axis::Horizontal);
+            c[1 - axis] -= bend;
+            path[3] = knot(point(c), Axis::Horizontal);
+            if clear(router, &path, span.bounds, sides, work)? {
                 return Ok(Some(copy_points(&path)?));
             }
         }
         return Ok(None);
     }
-    let [x, y] = [Bounds::of(bounds).x, Bounds::of(bounds).y];
+    let Bounds { x, y } = Bounds::of(span.bounds);
     for (axis, values) in [
         (Axis::Horizontal, [a.x.midpoint(b.x), a.x, b.x, x[0], x[1]]),
         (Axis::Vertical, [a.y.midpoint(b.y), a.y, b.y, y[0], y[1]]),
     ] {
         for value in values {
             let path = dogleg(a, b, axis, value);
-            if clear(router, &path, bounds, sides, work)? && simple_candidate(&path, span.contacts)
+            if clear(router, &path, span.bounds, sides, work)?
+                && simple_candidate(&path, span.contacts)
             {
                 return Ok(Some(copy_points(&path)?));
             }
@@ -1289,28 +1389,26 @@ fn add_point(points: &mut Vec<RoutePoint>, mut next: RoutePoint) {
     points.push(next);
 }
 
-/// Align transverse site coordinates that differ only by floating-point ULP noise
-/// (e.g., two nodes of different widths centered on the same grid track), keeping every
-/// snapped site inside its owning face and routing scope bounds.
 fn snap_collinear_sites(
-    context: &Routing<'_>,
+    ctx: &Routing<'_>,
     sites: &mut [Site],
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    let fits = |site: Site, candidate: f64| {
-        let transverse = 1 - normal(site.side).0;
-        let body = Bounds::of(rect(context.drawing, site.owner));
-        let scope = Bounds::of(context.bounds(site.scope));
-        let [face_lo, face_hi] = [body.x, body.y][transverse];
-        let [scope_lo, scope_hi] = [scope.x, scope.y][transverse];
-        candidate >= face_lo.max(scope_lo) && candidate <= face_hi.min(scope_hi)
+    let fits = |site: Site, cand: f64| {
+        let trans = 1 - normal(site.side).0;
+        let (body, scope) = (
+            Bounds::of(rect(ctx.drawing, site.owner)),
+            Bounds::of(ctx.bounds(site.scope)),
+        );
+        let ([flo, fhi], [slo, shi]) = ([body.x, body.y][trans], [scope.x, scope.y][trans]);
+        cand >= flo.max(slo) && cand <= fhi.min(shi)
     };
     for axis in [Axis::Vertical, Axis::Horizontal] {
         let mut indices = reserved(sites.len())?;
         work.charge(sites.len())?;
-        for (i, site) in sites.iter().enumerate() {
+        for (i, s) in sites.iter().enumerate() {
             work.visit(1)?;
-            if site.side.axis() == axis && site.contact != Contact::JunctionCenter {
+            if s.side.axis() == axis && s.contact != Contact::JunctionCenter {
                 indices.push(i);
             }
         }
@@ -1319,21 +1417,22 @@ fn snap_collinear_sites(
         }
         work.charge_sort(indices.len())?;
         indices.sort_unstable_by(|&a, &b| {
-            let ca = cross(sites[a].side, sites[a].at);
-            let cb = cross(sites[b].side, sites[b].at);
-            ca.total_cmp(&cb).then(a.cmp(&b))
+            cross(sites[a].side, sites[a].at)
+                .total_cmp(&cross(sites[b].side, sites[b].at))
+                .then(a.cmp(&b))
         });
         let mut anchor = cross(sites[indices[0]].side, sites[indices[0]].at);
         for &i in &indices[1..] {
             work.visit(1)?;
-            let value = cross(sites[i].side, sites[i].at);
-            if (value - anchor).abs() <= SNAP_EPS && fits(sites[i], anchor) {
-                match axis {
-                    Axis::Vertical => sites[i].at.x = anchor,
-                    Axis::Horizontal => sites[i].at.y = anchor,
+            let v = cross(sites[i].side, sites[i].at);
+            if (v - anchor).abs() <= SNAP_EPS && fits(sites[i], anchor) {
+                if axis == Axis::Vertical {
+                    sites[i].at.x = anchor;
+                } else {
+                    sites[i].at.y = anchor;
                 }
             } else {
-                anchor = value;
+                anchor = v;
             }
         }
     }
@@ -1347,11 +1446,12 @@ pub(crate) enum Gutters<'a> {
 
 impl Gutters<'_> {
     fn tracks(&self, scope: usize) -> [&[f64]; 2] {
-        let axes = match *self {
+        match *self {
             Self::Architecture(axes, _) => axes,
             Self::CardGrid(scopes) => &scopes[scope],
-        };
-        axes.each_ref().map(Vec::as_slice)
+        }
+        .each_ref()
+        .map(Vec::as_slice)
     }
 }
 
@@ -1364,8 +1464,7 @@ fn adapt_auto_titles(
     drawing: &mut LayoutOutput,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    let margin = metrics.margin();
-    let clear = metrics.separation;
+    let (margin, clear) = (metrics.margin(), metrics.separation);
     work.visit(indices.len())?;
     let mut top_faces = indices
         .chunk_by(|&a, &b| (sites[a].owner, sites[a].side) == (sites[b].owner, sites[b].side))
@@ -1375,84 +1474,77 @@ fn adapt_auto_titles(
         work.visit(1)?;
         let owner = graph.nodes.len() + group_id;
         let face = top_faces
-            .next_if(|face| sites[face[0]].owner == owner)
+            .next_if(|f| sites[f[0]].owner == owner)
             .unwrap_or_default();
+        let (Some(title), Some(current)) = (spec.title, geom.title_center) else {
+            continue;
+        };
         if spec.title_position != TitlePosition::TopAuto {
             continue;
         }
-        let Some(title) = spec.title else { continue };
-        let Some(current) = geom.title_center else {
-            continue;
-        };
         let left = geom.rect.x + margin + title.width / 2.0;
         let right = (geom.rect.x + geom.rect.width - margin - title.width / 2.0).max(left);
-        let center = geom.rect.center().x.clamp(left, right);
-        let candidates = [left, right, center];
-        let mut scores = [(0usize, 0usize, 0.0_f64); 3];
-        let x0 = geom.rect.x;
-        let x1 = geom.rect.x + geom.rect.width;
+        let candidates = [left, right, geom.rect.center().x.clamp(left, right)];
+        let (x0, x1) = (geom.rect.x, geom.rect.x + geom.rect.width);
         let inset = options
             .spacing
             .corner_clearance
             .max(clear)
             .min((x1 - x0) / 2.0);
         work.visit(face.len())?;
-        let movable_count = face.iter().filter(|&&i| sites[i].offset.is_none()).count();
         let slots = GroupSlots {
             range: [x0 + inset, x1 - inset],
-            count: movable_count,
+            count: face.iter().filter(|&&i| sites[i].offset.is_none()).count(),
             pitch: options.spacing.port_pitch,
             split: None,
         };
         let seats = if face.iter().any(|&i| sites[i].straight) {
-            let preferred = || {
-                face.iter().filter_map(|&i| {
-                    let site = sites[i];
-                    site.offset.is_none().then_some(site.preferred)
-                })
+            let pref = || {
+                face.iter()
+                    .filter_map(|&i| sites[i].offset.is_none().then_some(sites[i].preferred))
             };
-            for _ in 0..candidates.len() {
-                work.visit(face.len())?;
-            }
+            work.visit(face.len() * candidates.len())?;
             Some(candidates.map(|x| {
                 let start = x - title.width / 2.0;
-                slots.beside((start - clear, start + title.width + clear), preferred())
+                slots.beside((start - clear, start + title.width + clear), pref())
             }))
         } else {
             None
         };
-        let mut natural = slots.range[0];
-        let mut last = [natural; 3];
-        let mut rank = 0;
-        let half = title.width / 2.0 + clear;
-        let face_center = geom.rect.center().x;
+        let (mut scores, mut natural, mut last, mut rank) = (
+            [(0usize, 0usize, 0.0_f64); 3],
+            slots.range[0],
+            [slots.range[0]; 3],
+            0,
+        );
+        let (half, face_center) = (title.width / 2.0 + clear, geom.rect.center().x);
         for &i in face {
             work.visit(1)?;
-            let site = sites[i];
-            let at = if let Some(offset) = site.offset {
-                face_center + offset
-            } else {
-                natural = slots.at(site.preferred, rank, natural);
-                natural
-            };
-            for (index, (detours, hits, shift)) in scores.iter_mut().enumerate() {
+            let s = sites[i];
+            let at = s.offset.map_or_else(
+                || {
+                    natural = slots.at(s.preferred, rank, natural);
+                    natural
+                },
+                |off| face_center + off,
+            );
+            for (idx, (detours, hits, shift)) in scores.iter_mut().enumerate() {
                 if let Some(seats) = seats
-                    && site.offset.is_none()
+                    && s.offset.is_none()
                 {
-                    last[index] = seats[index].at(site.preferred, rank, last[index]);
-                    let lane_blocked = (site.preferred - candidates[index]).abs() + SNAP_EPS < half;
+                    last[idx] = seats[idx].at(s.preferred, rank, last[idx]);
+                    let blocked = (s.preferred - candidates[idx]).abs() + SNAP_EPS < half;
                     *detours += usize::from(
-                        site.straight
-                            && (lane_blocked || (last[index] - site.preferred).abs() > SNAP_EPS),
+                        s.straight && (blocked || (last[idx] - s.preferred).abs() > SNAP_EPS),
                     );
                 }
-                let shortfall = half - (at - candidates[index]).abs();
+                let shortfall = half - (at - candidates[idx]).abs();
                 if shortfall > 0.0 {
                     *hits += 1;
                     *shift += shortfall;
                 }
             }
-            rank += usize::from(site.offset.is_none());
+            rank += usize::from(s.offset.is_none());
         }
         let best = candidates
             .into_iter()
@@ -1484,44 +1576,41 @@ pub(crate) fn draw(
     let card_grid = matches!(gutters, Gutters::CardGrid(_));
     let boundary_channels = card_grid && !graph.groups.is_empty();
     let architecture_channels = matches!(gutters, Gutters::Architecture(..));
-    let track_channels = card_grid || architecture_channels;
     let mut plan = {
-        let context = Routing {
+        let ctx = Routing {
             graph,
             hierarchy,
             drawing,
             metrics,
             options,
         };
-        let mut plan = Plan::new(&context, work)?;
+        let mut plan = Plan::new(&ctx, work)?;
         for (index, &(projection, sides)) in edges.iter().enumerate() {
             work.visit(1)?;
-            plan.edge(&context, projection, sides, index, &gutters, work)?;
+            plan.edge(&ctx, projection, sides, index, &gutters, work)?;
         }
         plan
     };
     let mut indices = site_order(&plan.sites, work)?;
     let mut group_start = 0;
-    let adapt_titles = if options.group_policy.adaptive_title_clearance {
+    let adapt_titles = options.group_policy.adaptive_title_clearance && {
         work.visit(graph.groups.len())?;
         graph
             .groups
             .iter()
-            .any(|group| group.title_position == TitlePosition::TopAuto && group.title.is_some())
-    } else {
-        false
+            .any(|g| g.title_position == TitlePosition::TopAuto && g.title.is_some())
     };
     if adapt_titles || boundary_channels || architecture_channels {
         work.visit(indices.len().max(1).ilog2() as usize + 1)?;
         group_start = indices.partition_point(|&i| plan.sites[i].owner < hierarchy.node_count);
-        let context = Routing {
+        Routing {
             graph,
             hierarchy,
             drawing,
             metrics,
             options,
-        };
-        context.ports(
+        }
+        .ports(
             &mut indices[..group_start],
             &mut plan.sites,
             card_grid,
@@ -1533,10 +1622,12 @@ pub(crate) fn draw(
             for &i in groups.iter() {
                 work.visit(1)?;
                 let site = plan.sites[i];
-                if let Some((terminal, [lo, hi])) = site.projected_contact {
-                    let preferred = cross(site.side, plan.sites[terminal].at).clamp(lo, hi);
-                    changed |= preferred != site.preferred;
-                    plan.sites[i].preferred = preferred;
+                if let Some((terminal, [lo, hi])) = site.projected_contact
+                    && lo <= hi
+                {
+                    let pref = cross(site.side, plan.sites[terminal].at).clamp(lo, hi);
+                    changed |= pref != site.preferred;
+                    plan.sites[i].preferred = pref;
                 }
             }
             if changed {
@@ -1556,7 +1647,7 @@ pub(crate) fn draw(
             work,
         )?;
     }
-    let context = Routing {
+    let ctx = Routing {
         graph,
         hierarchy,
         drawing,
@@ -1566,8 +1657,7 @@ pub(crate) fn draw(
     let mut scope_routers = Vec::new();
     if architecture_channels
         && group_start < indices.len()
-        && architecture::prefer_terminal_perimeter(
-            &context,
+        && ctx.prefer_terminal_perimeter(
             &mut plan,
             &indices[group_start..],
             &mut scope_routers,
@@ -1576,13 +1666,13 @@ pub(crate) fn draw(
     {
         sort_sites(&plan.sites, &mut indices[group_start..], work)?;
     }
-    context.ports(
+    ctx.ports(
         &mut indices[group_start..],
         &mut plan.sites,
         card_grid,
         work,
     )?;
-    snap_collinear_sites(&context, &mut plan.sites, work)?;
+    snap_collinear_sites(&ctx, &mut plan.sites, work)?;
     let caption_corridors = if architecture_channels {
         caption_corridors(&plan, hierarchy.node_count, metrics, work)?
     } else {
@@ -1595,236 +1685,31 @@ pub(crate) fn draw(
         let mut routes = reserved::<Vec<RoutePoint>>(parts.len())?;
         if !parts.is_empty() {
             work.charge(parts.len())?;
-            let scope_bounds = context.bounds(scope);
-            let mut router = match scope_routers.get_mut(scope).and_then(Option::take) {
-                Some(router) => router,
-                None => context.router(scope, work)?,
+            let router = match scope_routers.get_mut(scope).and_then(Option::take) {
+                Some(r) => r,
+                None => ctx.router(scope, work)?,
             };
-            let mut lanes = LaneUse::new(options.spacing.min_port_pitch.max(8.0));
-            let runways = if card_grid {
-                Some(runways::Runways::new(parts, &plan.sites, work)?)
-            } else {
-                None
+            let mut sr = ScopeRouter {
+                ctx: &ctx,
+                is_group: scope != hierarchy.root(),
+                bounds: ctx.bounds(scope),
+                tracks: gutters.tracks(scope),
+                card_grid,
+                architecture_channels,
+                caption_corridors: &caption_corridors,
+                runways: card_grid
+                    .then(|| runways::Runways::new(parts, &plan.sites, work))
+                    .transpose()?,
+                router,
+                lanes: LaneUse::new(options.spacing.min_port_pitch.max(8.0)),
+                recorded: 0,
             };
-            let mut recorded = 0;
             for part in parts {
                 work.visit(1)?;
-                let mut from = plan.sites[part.from.site];
-                let mut to = plan.sites[part.to.site];
-                let junction_wire = from.contact == Contact::JunctionCenter
-                    || to.contact == Contact::JunctionCenter;
-                if junction_wire {
-                    for site in [&mut from, &mut to] {
-                        site.marker = MarkerMetrics::default();
-                        site.reach = 0.0;
-                    }
-                }
-                let start = context.lead(from, part.from.inner);
-                let end = context.lead(to, part.to.inner);
-                let gutter_span = GutterSpan {
-                    leads: [start, end],
-                    contacts: [from.at, to.at],
-                    prefer_row_gutter: [from, to].iter().any(|site| {
-                        site.side.axis() == Axis::Vertical && site.projected_contact.is_some()
-                    }),
-                    runways: None,
-                };
-                let guarded_span = GutterSpan {
-                    runways: runways.as_ref().map(|runways| (runways, part.edge)),
-                    ..gutter_span
-                };
-                let early_gutters = card_grid && position(start.0) != position(end.0);
-                let labelled = part.labels.iter().any(Option::is_some);
-                has_captions |= labelled;
-                let skip_channel = if early_gutters && let Some(skip) = part.card_skip {
-                    skip.route(
-                        &router,
-                        guarded_span,
-                        scope_bounds,
-                        &lanes,
-                        options.spacing.port_pitch,
-                        work,
-                    )?
-                } else {
-                    None
-                };
-                let runways_checked = skip_channel.is_some();
-                let caption_channel = if caption_corridors.is_empty() {
-                    None
-                } else {
-                    beside_fan_caption(
-                        &router,
-                        gutter_span,
-                        [from, to],
-                        &caption_corridors,
-                        &lanes,
-                        scope_bounds,
-                        work,
-                    )?
-                };
-                let ready = skip_channel.or(caption_channel);
-                let mut lane_checked = ready.is_some();
-                let mut shortcut = if ready.is_some() {
-                    ready
-                } else if !labelled
-                    && let Some(fan) = fan_channel(
-                        &router,
-                        [start, end],
-                        [from.lane, to.lane],
-                        scope_bounds,
-                        work,
-                    )?
-                {
-                    // The facing fan assigns each branch its own ordered turn. Moving
-                    // individual turns by the general track pitch can collapse that order.
-                    lane_checked |= architecture_channels;
-                    Some(copy_points(&fan)?)
-                } else if !junction_wire
-                    && options.routing == crate::RoutingStyle::Polyline
-                    && {
-                        // Caption placement seats labels on orthogonal runs of the full route.
-                        let edge = &graph.edges[part.edge];
-                        [edge.label, edge.start_label, edge.end_label]
-                            .iter()
-                            .all(Option::is_none)
-                    }
-                    && let Some(path) = router.direct_polyline(
-                        crate::ortho::OrthogonalSpan { start, end },
-                        Some(scope_bounds),
-                        work,
-                    )?
-                {
-                    Some(path)
-                } else {
-                    None
-                };
-                if early_gutters
-                    && !lane_checked
-                    && let Some(path) = shortcut.as_deref()
-                {
-                    lane_checked = lanes.vacant(path, work)?;
-                }
-                if early_gutters
-                    && !lane_checked
-                    && let Some(path) = card_channel(
-                        &router,
-                        gutter_span,
-                        scope_bounds,
-                        gutters.tracks(scope),
-                        &lanes,
-                        options.spacing.port_pitch,
-                        work,
-                    )?
-                {
-                    shortcut = Some(path);
-                    lane_checked = true;
-                }
-                let ordinary = if shortcut.is_some() {
-                    shortcut
-                } else {
-                    // Channel placement has its own track index. Feed visibility the
-                    // accepted routes, in order, only when a span needs a search.
-                    for points in &routes[recorded..] {
-                        work.visit(1)?;
-                        router.record_route(points, work)?;
-                    }
-                    recorded = routes.len();
-                    span(
-                        &mut router,
-                        gutter_span,
-                        scope_bounds,
-                        metrics.separation,
-                        work,
-                    )?
-                };
-                let mut middle = match ordinary {
-                    Some(points) => Some(points),
-                    None => gutter_route(
-                        &router,
-                        gutter_span,
-                        scope_bounds,
-                        gutters.tracks(scope),
-                        work,
-                    )?,
-                }
-                .ok_or(LayoutError::InvalidInput(
-                    "no clear orthogonal channel in grid scope",
-                ))?;
-                if !runways_checked
-                    && let Some(runways) = &runways
-                    && let runways::Blockage::Middle(blocker) =
-                        runways.blockage(part.edge, gutter_span.contacts, &middle, work)?
-                {
-                    let slid = runways.slide(
-                        part.edge,
-                        (gutter_span.contacts, &middle),
-                        blocker,
-                        metrics.separation,
-                        work,
-                        |path, work| {
-                            Ok(simple_candidate(path, gutter_span.contacts)
-                                && lanes.vacant(path, work)?
-                                && clear(&router, path, scope_bounds, [start.1, end.1], work)?)
-                        },
-                    )?;
-                    let clear = if let Some(path) = slid {
-                        Some(path)
-                    } else {
-                        let tracks = gutters.tracks(scope);
-                        match card_channel(
-                            &router,
-                            guarded_span,
-                            scope_bounds,
-                            tracks,
-                            &lanes,
-                            options.spacing.port_pitch,
-                            work,
-                        )? {
-                            Some(path) => Some(path),
-                            None => {
-                                gutter_route(&router, guarded_span, scope_bounds, tracks, work)?
-                            }
-                        }
-                    };
-                    // Keep the wall-clear route when no bounded candidate clears the runways.
-                    if let Some(path) = clear {
-                        middle = path;
-                        lane_checked = false;
-                    }
-                }
-                if track_channels
-                    && !lane_checked
-                    && let Some(path) = lanes.separate(
-                        &middle,
-                        &router,
-                        guarded_span,
-                        [
-                            !junction_wire
-                                && part.from.inner
-                                && from.marker == MarkerMetrics::default(),
-                            !junction_wire
-                                && part.to.inner
-                                && to.marker == MarkerMetrics::default(),
-                        ],
-                        scope_bounds,
-                        work,
-                    )?
-                {
-                    middle = path;
-                }
-                let point_count = middle
-                    .len()
-                    .checked_add(2)
-                    .ok_or(WorkError::ArithmeticOverflow)?;
-                work.charge(point_count)?;
-                let mut points = reserved(point_count)?;
-                add_point(&mut points, knot(from.at, start.1.axis()));
-                for p in middle {
-                    add_point(&mut points, p);
-                }
-                add_point(&mut points, knot(to.at, end.1.axis()));
-                if track_channels {
-                    lanes.record(&points, work)?;
+                has_captions |= part.labels.iter().any(Option::is_some);
+                let points = sr.route_part(part, &plan.sites, &routes, work)?;
+                if card_grid || architecture_channels {
+                    sr.lanes.record(&points, work)?;
                 }
                 routes.push(points);
             }
@@ -1843,12 +1728,11 @@ pub(crate) fn draw(
             points
                 .try_reserve(route.len())
                 .map_err(|_| LayoutError::AllocationLimit)?;
-            if let Some(previous) = points.last() {
-                if Some(position(*previous)) != route.first().copied().map(position) {
+            if let Some(prev) = points.last() {
+                if Some(position(*prev)) != route.first().copied().map(position) {
                     return Err(LayoutError::InvalidInput("discontinuous grid group route"));
                 }
-                let part = plan.scopes[step.scope][step.index];
-                let site = plan.sites[part.from.site];
+                let site = plan.sites[plan.scopes[step.scope][step.index].from.site];
                 push(
                     &mut stitches,
                     BorderStitch {
@@ -1879,57 +1763,326 @@ pub(crate) fn draw(
         work.visit(1)?;
         junction_wires.push(JunctionWires {
             edge,
-            points: slots.map(|slot| {
-                slot.map_or_else(Vec::new, |slot| {
-                    std::mem::take(&mut routed[slot.scope][slot.index])
-                })
+            points: slots.map(|s| {
+                s.map_or_else(Vec::new, |s| std::mem::take(&mut routed[s.scope][s.index]))
             }),
         });
     }
     drop(routed);
     if has_captions {
-        captions::place(
-            &context,
-            &plan,
-            &mut routes,
-            &junction_wires,
-            card_grid,
-            work,
-        )?;
+        captions::place(&ctx, &plan, &mut routes, &junction_wires, card_grid, work)?;
     }
     drawing.edges = routes;
     drawing.border_stitches = stitches;
     let origin = normalize(graph, drawing, work)?;
-    for wires in &mut junction_wires {
-        for points in &mut wires.points {
-            work.visit(points.len())?;
-            for point in points {
-                point.x -= origin.x;
-                point.y -= origin.y;
-            }
-        }
+    for p in junction_wires
+        .iter_mut()
+        .flat_map(|w| w.points.iter_mut())
+        .flatten()
+    {
+        work.visit(1)?;
+        p.x -= origin.x;
+        p.y -= origin.y;
     }
-    if matches!(gutters, Gutters::Architecture(..))
+    if architecture_channels
         && options.bus_routing
         && options.routing == crate::RoutingStyle::Orthogonal
         && edges.len() >= crate::ortho::comb::MIN_DEGREE
     {
-        // Finish the required routes before spending surplus work on shared buses.
-        let context = Routing {
+        let ctx = Routing {
             graph,
             hierarchy,
             drawing,
             metrics,
             options,
         };
-        for (edge, points) in comb::plan(&context, &plan, origin, work)? {
-            let route = &mut drawing.edges[edge];
-            route.points = points;
-            route.shared_bus = true;
+        for (edge, points) in comb::plan(&ctx, &plan, origin, work)? {
+            drawing.edges[edge].points = points;
+            drawing.edges[edge].shared_bus = true;
         }
     }
     drawing.truncated_routes = plan.truncated;
     Ok(junction_wires)
+}
+
+struct ScopeRouter<'a> {
+    ctx: &'a Routing<'a>,
+    is_group: bool,
+    bounds: Rect,
+    tracks: [&'a [f64]; 2],
+    card_grid: bool,
+    architecture_channels: bool,
+    caption_corridors: &'a [[Option<f64>; 4]],
+    runways: Option<runways::Runways>,
+    router: OrthoRouter,
+    lanes: LaneUse,
+    recorded: usize,
+}
+
+fn inset_bounds(frame: Rect, inset: f64, leads: [RoutePoint; 2]) -> Rect {
+    if inset <= 0.0 {
+        return frame;
+    }
+    let right = frame.x + frame.width;
+    let bottom = frame.y + frame.height;
+    let x0 = (frame.x + inset)
+        .min(leads[0].x)
+        .min(leads[1].x)
+        .max(frame.x);
+    let y0 = (frame.y + inset)
+        .min(leads[0].y)
+        .min(leads[1].y)
+        .max(frame.y);
+    let x1 = (right - inset).max(leads[0].x).max(leads[1].x).min(right);
+    let y1 = (bottom - inset).max(leads[0].y).max(leads[1].y).min(bottom);
+    Rect {
+        x: x0,
+        y: y0,
+        width: (x1 - x0).max(0.0),
+        height: (y1 - y0).max(0.0),
+    }
+}
+
+impl ScopeRouter<'_> {
+    /// Three-stage part router: (1) fast/channel shortcuts, (2) visibility search & gutter
+    /// fallback, (3) runway clearance & parallel lane separation.
+    fn route_part(
+        &mut self,
+        part: &Part,
+        sites: &[Site],
+        routes: &[Vec<RoutePoint>],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<RoutePoint>> {
+        let (mut from, mut to) = (sites[part.from.site], sites[part.to.site]);
+        let junction_wire =
+            from.contact == Contact::JunctionCenter || to.contact == Contact::JunctionCenter;
+        if junction_wire {
+            for s in [&mut from, &mut to] {
+                s.marker = MarkerMetrics::default();
+                s.reach = 0.0;
+            }
+        }
+        let (start, end) = (
+            self.ctx.lead(from, part.from.inner),
+            self.ctx.lead(to, part.to.inner),
+        );
+        let (pitch, sep) = (
+            self.ctx.options.spacing.port_pitch,
+            self.ctx.metrics.separation,
+        );
+        let channel_bounds = if self.is_group {
+            inset_bounds(
+                self.bounds,
+                sep.min(crate::MIN_MARKER_LEAD),
+                [start.0, end.0],
+            )
+        } else {
+            self.bounds
+        };
+        let search_bounds = if self.is_group {
+            inset_bounds(self.bounds, sep, [start.0, end.0])
+        } else {
+            self.bounds
+        };
+        let gspan = GutterSpan {
+            leads: [start, end],
+            contacts: [from.at, to.at],
+            bounds: channel_bounds,
+            prefer_outward_gutter: from.cross_band || to.cross_band,
+            runways: None,
+        };
+        let search_span = GutterSpan {
+            bounds: search_bounds,
+            ..gspan
+        };
+        let guarded = GutterSpan {
+            runways: self.runways.as_ref().map(|r| (r, part.edge)),
+            ..gspan
+        };
+        let early_gutters = self.card_grid && position(start.0) != position(end.0);
+        let labelled = part.labels.iter().any(Option::is_some);
+
+        // Stage 1: fast/channel shortcuts.
+        let skip = if early_gutters && let Some(s) = part.card_skip {
+            s.route(&self.router, guarded, &self.lanes, pitch, work)?
+        } else {
+            None
+        };
+        let runways_checked = skip.is_some();
+        let ready = if skip.is_some() {
+            skip
+        } else if !self.caption_corridors.is_empty() {
+            beside_fan_caption(
+                &self.router,
+                gspan,
+                [from, to],
+                self.caption_corridors,
+                &self.lanes,
+                work,
+            )?
+        } else {
+            None
+        };
+        let mut lane_checked = ready.is_some();
+        let mut candidate = if ready.is_some() {
+            ready
+        } else if !labelled
+            && let Some(fan) = fan_channel(
+                &self.router,
+                [start, end],
+                [from.lane, to.lane],
+                self.bounds,
+                work,
+            )?
+        {
+            lane_checked |= self.architecture_channels;
+            Some(copy_points(&fan)?)
+        } else if !junction_wire
+            && self.ctx.options.routing == crate::RoutingStyle::Polyline
+            && {
+                let e = &self.ctx.graph.edges[part.edge];
+                [e.label, e.start_label, e.end_label]
+                    .iter()
+                    .all(Option::is_none)
+            }
+            && let Some(path) = self.router.direct_polyline(
+                crate::ortho::OrthogonalSpan { start, end },
+                Some(self.bounds),
+                work,
+            )?
+        {
+            Some(path)
+        } else {
+            None
+        };
+        if early_gutters
+            && !lane_checked
+            && let Some(path) = candidate.as_deref()
+        {
+            lane_checked = self.lanes.vacant(path, work)?;
+        }
+        let shorten_border_leads = [
+            !junction_wire && part.from.inner && from.marker == MarkerMetrics::default(),
+            !junction_wire && part.to.inner && to.marker == MarkerMetrics::default(),
+        ];
+        if early_gutters
+            && !lane_checked
+            && let Some(path) = card_channel(
+                &self.router,
+                gspan,
+                self.tracks,
+                &self.lanes,
+                pitch,
+                shorten_border_leads,
+                work,
+            )?
+        {
+            candidate = Some(path);
+            lane_checked = true;
+        }
+
+        // Stage 2: visibility search & gutter fallback.
+        let mut middle = if let Some(path) = candidate {
+            path
+        } else {
+            for pts in &routes[self.recorded..] {
+                work.visit(1)?;
+                self.router.record_route(pts, work)?;
+            }
+            self.recorded = routes.len();
+            match span(&mut self.router, search_span, sep, work)? {
+                Some(path) => path,
+                None => match gutter_route(&self.router, search_span, self.tracks, work)? {
+                    Some(path) => path,
+                    None => match gutter_route(&self.router, gspan, self.tracks, work)? {
+                        Some(path) => path,
+                        None => gutter_route(
+                            &self.router,
+                            GutterSpan {
+                                bounds: self.bounds,
+                                ..gspan
+                            },
+                            self.tracks,
+                            work,
+                        )?
+                        .ok_or(LayoutError::InvalidInput(
+                            "no clear orthogonal channel in grid scope",
+                        ))?,
+                    },
+                },
+            }
+        };
+
+        // Stage 3: runway clearance & parallel lane separation.
+        if !runways_checked
+            && let Some(runways) = &self.runways
+            && let runways::Blockage::Middle(blocker) =
+                runways.blockage(part.edge, gspan.contacts, &middle, work)?
+        {
+            let slid = runways.slide(
+                part.edge,
+                (gspan.contacts, &middle),
+                blocker,
+                sep,
+                work,
+                |path, work| {
+                    Ok(self.lanes.vacant(path, work)?
+                        && gspan.is_clear(&self.router, path, work)?)
+                },
+            )?;
+            let replacement = if slid.is_some() {
+                slid
+            } else {
+                match card_channel(
+                    &self.router,
+                    guarded,
+                    self.tracks,
+                    &self.lanes,
+                    pitch,
+                    shorten_border_leads,
+                    work,
+                )? {
+                    Some(path) => Some(path),
+                    None => match gutter_route(
+                        &self.router,
+                        GutterSpan {
+                            bounds: search_bounds,
+                            ..guarded
+                        },
+                        self.tracks,
+                        work,
+                    )? {
+                        Some(path) => Some(path),
+                        None => gutter_route(&self.router, guarded, self.tracks, work)?,
+                    },
+                }
+            };
+            if let Some(path) = replacement {
+                middle = path;
+                lane_checked = false;
+            }
+        }
+        if (self.card_grid || self.architecture_channels)
+            && !lane_checked
+            && let Some(path) =
+                self.lanes
+                    .separate(&middle, &self.router, guarded, shorten_border_leads, work)?
+        {
+            middle = path;
+        }
+        let point_count = middle
+            .len()
+            .checked_add(2)
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        work.charge(point_count)?;
+        let mut points = reserved(point_count)?;
+        add_point(&mut points, knot(from.at, start.1.axis()));
+        for p in middle {
+            add_point(&mut points, p);
+        }
+        add_point(&mut points, knot(to.at, end.1.axis()));
+        Ok(points)
+    }
 }
 
 fn normalize(
@@ -1938,32 +2091,28 @@ fn normalize(
     work: &mut Work<'_>,
 ) -> LayoutResult<Point> {
     let mut extent: Option<Bounds> = None;
-    let mut include = |bounds| {
-        extent = Some(extent.map_or(bounds, |extent| extent.union(bounds)));
-    };
-    for rect in drawing
+    let mut include = |b| extent = Some(extent.map_or(b, |e| e.union(b)));
+    for r in drawing
         .nodes
         .iter()
         .copied()
-        .chain(drawing.groups.iter().map(|group| group.rect))
+        .chain(drawing.groups.iter().map(|g| g.rect))
     {
         work.visit(1)?;
-        include(Bounds::of(rect));
+        include(Bounds::of(r));
     }
     for (edge, spec) in drawing.edges.iter().zip(&graph.edges) {
-        work.visit(1)?;
-        for &knot in &edge.points {
-            work.visit(1)?;
-            let at = position(knot);
-            include(Bounds::between(at, at));
+        work.visit(edge.points.len() + 1)?;
+        for &k in &edge.points {
+            include(Bounds::between(position(k), position(k)));
         }
-        for (center, size) in [
+        for (c, s) in [
             (edge.label_center, spec.label),
             (edge.start_label_center, spec.start_label),
             (edge.end_label_center, spec.end_label),
         ] {
-            if let (Some(center), Some(size)) = (center, size) {
-                include(Bounds::centered(center, size));
+            if let (Some(c), Some(s)) = (c, s) {
+                include(Bounds::centered(c, s));
             }
         }
     }
@@ -1971,39 +2120,35 @@ fn normalize(
         return Ok(Point::default());
     };
     let origin = [extent.x[0], extent.y[0]];
-    for node in &mut drawing.nodes {
-        work.visit(1)?;
-        node.x -= origin[0];
-        node.y -= origin[1];
-    }
-    let translate = |p: &mut Point| {
-        p.x -= origin[0];
-        p.y -= origin[1];
+    let shift = |x: &mut f64, y: &mut f64| {
+        *x -= origin[0];
+        *y -= origin[1];
     };
-    for group in &mut drawing.groups {
+    for n in &mut drawing.nodes {
         work.visit(1)?;
-        group.rect.x -= origin[0];
-        group.rect.y -= origin[1];
-        if let Some(title) = &mut group.title_center {
-            translate(title);
+        shift(&mut n.x, &mut n.y);
+    }
+    for g in &mut drawing.groups {
+        work.visit(1)?;
+        shift(&mut g.rect.x, &mut g.rect.y);
+        if let Some(t) = &mut g.title_center {
+            shift(&mut t.x, &mut t.y);
         }
     }
-    for edge in &mut drawing.edges {
-        work.visit(1)?;
-        for knot in &mut edge.points {
-            work.visit(1)?;
-            knot.x -= origin[0];
-            knot.y -= origin[1];
+    for e in &mut drawing.edges {
+        work.visit(e.points.len() + 1)?;
+        for k in &mut e.points {
+            shift(&mut k.x, &mut k.y);
         }
-        for center in [
-            &mut edge.label_center,
-            &mut edge.start_label_center,
-            &mut edge.end_label_center,
+        for c in [
+            &mut e.label_center,
+            &mut e.start_label_center,
+            &mut e.end_label_center,
         ]
         .into_iter()
         .flatten()
         {
-            translate(center);
+            shift(&mut c.x, &mut c.y);
         }
     }
     drawing.bounds = Size {
@@ -2027,33 +2172,32 @@ mod tests {
             height: 10.0,
             ..Rect::default()
         };
-        let walls = [point([2.0, 2.75]), point([0.75, 2.0])].map(|center| Rect {
-            x: center.x - 0.125,
-            y: center.y - 0.125,
+        let walls = [point([2.0, 2.75]), point([0.75, 2.0])].map(|c| Rect {
+            x: c.x - 0.125,
+            y: c.y - 0.125,
             width: 0.25,
             height: 0.25,
         });
-        // Disable visibility so the fallback has to test the otherwise clear top track.
         let mut router = OrthoRouter::new(&walls, 0.0, 0, &mut work).unwrap();
         let from = knot(point([2.0, 2.0]), Axis::Horizontal);
         let to = knot(point([4.0, 4.0]), Axis::Horizontal);
         let mut terminals = GutterSpan {
             leads: [(from, Side::Left), (to, Side::Left)],
             contacts: [point([3.0, 2.0]), point([5.0, 4.0])],
-            prefer_row_gutter: false,
+            bounds,
+            prefer_outward_gutter: false,
             runways: None,
         };
         let expected = dogleg(from, to, Axis::Vertical, 0.0);
         assert_eq!(
-            span(&mut router, terminals, bounds, 1.0, &mut work)
+            span(&mut router, terminals, 1.0, &mut work)
                 .unwrap()
                 .as_deref(),
             Some(expected.as_slice())
         );
-
         terminals.contacts[0].x = 4.5;
         assert!(
-            span(&mut router, terminals, bounds, 1.0, &mut work)
+            span(&mut router, terminals, 1.0, &mut work)
                 .unwrap()
                 .is_none()
         );
@@ -2113,27 +2257,11 @@ mod tests {
             metrics,
             options: &options,
         };
-        let make_site = |owner: usize, side: Side, at: Point| Site {
-            owner,
-            side,
-            preferred: cross(side, at),
-            tie_preferred: cross(side, at),
-            offset: None,
-            inner: false,
-            marker: MarkerMetrics::default(),
-            reach: 0.0,
-            at,
-            lane: FaceLane::default(),
-            aligned_dist: None,
-            perimeter_nudge: None,
-            target_depth: 0.0,
-            projected_contact: None,
-            straight: false,
-            scope: 0,
-            contact: Contact::Seated,
+        let make_site = |owner: usize, side: Side, at: Point| {
+            let mut s = Site::new(owner, side, cross(side, at), cross(side, at), 0);
+            s.at = at;
+            s
         };
-        // Site 0 lies 5e-10 left of node 1's left edge (`x = 100.0`); snapping site 1 to site 0
-        // would push site 1 outside node 1's owning face `[100.0, 140.0]`.
         let mut sites = [
             make_site(
                 0,

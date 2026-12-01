@@ -1,4 +1,4 @@
-use super::{fit::Fit, *};
+use super::{fit_title as fit, fit_title as ports, fit_title::Fit, *};
 use crate::compound::{hierarchy, sides};
 use crate::{
     Direction, EdgeId, GroupId, GroupSpec, Insets, MarkerMetrics, NoopWorkControl, Options,
@@ -119,7 +119,8 @@ fn measured_parallel_ports_enter_flat_as_boundary_ranks_and_perpendicular_ports_
         ports: &hints,
         ordered_by_editor: false,
         lane_order_cache: None,
-        leaf_order: None,
+        leaf_orders: None,
+        memo: None,
     };
     let (local, wires) = measure(0, &pass, &[], &mut work).unwrap();
     assert_eq!(local.direction, Direction::Right);
@@ -186,7 +187,8 @@ fn a_proxy_cross_key_does_not_change_the_feedback_edge_in_a_local_cycle() {
         ports: &[],
         ordered_by_editor: false,
         lane_order_cache: None,
-        leaf_order: None,
+        leaf_orders: None,
+        memo: None,
     };
     let (local, _) = measure(0, &pass, &[], &mut work).unwrap();
     let layout = layout(&local, &options).unwrap();
@@ -230,9 +232,10 @@ fn parent_and_child_legs_use_the_same_resolved_contacts_in_all_directions() {
             ports: &ports,
             ordered_by_editor: false,
             lane_order_cache: None,
-            leaf_order: None,
+            leaf_orders: None,
+            memo: None,
         };
-        let mut frames: Vec<Option<Frame>> = (0..3).map(|_| None).collect();
+        let mut frames: Vec<Option<Rc<Frame>>> = (0..3).map(|_| None).collect();
         let mut expanded = Expanded::default();
         for &id in hierarchy.order.iter().rev() {
             frames[id] = Some(level(id, &pass, &frames, &mut expanded, &mut work).unwrap());
@@ -424,7 +427,8 @@ fn a_caption_on_an_ancestor_boundary_does_not_replace_the_nested_member_route() 
         ports: &[None; 4],
         ordered_by_editor: false,
         lane_order_cache: None,
-        leaf_order: None,
+        leaf_orders: None,
+        memo: None,
     };
     let (inner, wires) = measure(1, &pass, &[], &mut work).unwrap();
     assert_eq!(inner.edges.len(), 2);
@@ -608,7 +612,10 @@ fn right_aligned_titles_keep_an_isolated_port_on_its_trunk() {
             .rect;
         let trunk = inner.at.x + fit.offset.x;
         assert!(trunk < title.x - fit.title_margin(), "{position:?}");
-        ports::beside_title(&wires, &mut ports, title, side, &fit, &options, &mut work).unwrap();
+        ports::beside_title(
+            &wires, &mut ports, title, position, &fit, &options, &mut work,
+        )
+        .unwrap();
         assert_eq!(ports[0].x, trunk);
     }
 }
@@ -1009,7 +1016,7 @@ fn fixed_contacts_under_a_title_do_not_consume_either_clear_port_run() {
         &wires,
         &mut points,
         title,
-        Side::Top,
+        TitlePosition::TopCenter,
         &frame,
         &options,
         &mut work,
@@ -1662,4 +1669,293 @@ fn fit_width_preserves_marker_room_when_moving_a_port_beside_the_title() {
     assert!(footprint.x >= title.x + title.width + TITLE_CLEAR);
     assert!(footprint.x + footprint.width <= group.rect.x + group.rect.width);
     assert!(!overlap(footprint, drawing.nodes[1]));
+}
+
+#[test]
+fn beside_title_reports_needs_room_when_shoulders_have_zero_capacity() {
+    let options = Options::default();
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let fit = fit::Fit::new(None, size(100.0, 60.0), &[], &[], 0.0, &options, &mut work).unwrap();
+    let wire = Wire {
+        ends: [
+            End::Border {
+                slot: 0,
+                side: Side::Top,
+                flat: None,
+                hint: PortSideHint::Auto,
+            },
+            End::Item {
+                slot: 0,
+                hint: PortSideHint::Auto,
+                child: None,
+            },
+        ],
+        spec: edge(NodeId(0), NodeId(1)),
+        route: None,
+        contacts: [
+            None,
+            Some(Contact {
+                at: Point { x: 50.0, y: 20.0 },
+                side: Side::Top,
+            }),
+        ],
+    };
+    let mut ports = vec![Point { x: 50.0, y: 0.0 }];
+    // Title spans the entire container width -> zero capacity on both left and right shoulders.
+    let title = Rect {
+        x: 0.0,
+        y: 4.0,
+        width: fit.size.width,
+        height: 16.0,
+    };
+    let yielded = fit_title::beside_title(
+        &[wire],
+        &mut ports,
+        title,
+        TitlePosition::TopCenter,
+        &fit,
+        &options,
+        &mut work,
+    )
+    .unwrap();
+    match yielded {
+        fit_title::TitleYield::NeedsRoom {
+            extra_width,
+            extra_header,
+        } => {
+            assert!(extra_width > 0.0 && extra_header > 0.0);
+        }
+        other => panic!("expected NeedsRoom on zero shoulder capacity, got {other:?}"),
+    }
+}
+
+#[test]
+fn straighten_group_contacts_skips_wires_with_middle_label() {
+    let mut graph = Graph::default();
+    let mut proxy = node(0, 120.0, 60.0, None);
+    proxy.group_proxy = true;
+    graph.nodes = vec![proxy, node(1, 40.0, 20.0, None)];
+    let mut spec = edge(NodeId(0), NodeId(1));
+    spec.label = Some(size(32.0, 14.0));
+    let rects = [
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 120.0,
+            height: 60.0,
+        },
+        Rect {
+            x: 60.0,
+            y: 120.0,
+            width: 40.0,
+            height: 20.0,
+        },
+    ];
+    let orig_pts = vec![
+        RoutePoint::new(40.0, 60.0, Axis::Vertical),
+        RoutePoint::new(40.0, 80.0, Axis::Vertical),
+        RoutePoint::new(80.0, 80.0, Axis::Horizontal),
+        RoutePoint::new(80.0, 120.0, Axis::Vertical),
+    ];
+    let mut wires = vec![Wire {
+        ends: [
+            End::Item {
+                slot: 0,
+                hint: PortSideHint::Auto,
+                child: None,
+            },
+            End::Item {
+                slot: 1,
+                hint: PortSideHint::Auto,
+                child: None,
+            },
+        ],
+        spec,
+        route: Some(EdgeGeometry {
+            points: orig_pts.clone(),
+            ports: (Side::Bottom, Side::Top),
+            label_center: Some(Point { x: 60.0, y: 80.0 }),
+            start_label_center: None,
+            end_label_center: None,
+            corridor_clearance: 0.0,
+            shared_bus: false,
+            reversed_for_ranking: false,
+        }),
+        contacts: [
+            Some(Contact {
+                at: Point { x: 40.0, y: 60.0 },
+                side: Side::Bottom,
+            }),
+            Some(Contact {
+                at: Point { x: 80.0, y: 120.0 },
+                side: Side::Top,
+            }),
+        ],
+    }];
+    let options = Options::default();
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    routes::straighten_group_contacts(&graph, &rects, &mut wires, &options, &mut work).unwrap();
+    assert_eq!(
+        wires[0].route.as_ref().unwrap().points,
+        orig_pts,
+        "wire with a middle label must not be straightened away from its label"
+    );
+    // Without a middle label, the exact same jog is straightened onto x = 80.
+    wires[0].spec.label = None;
+    wires[0].route.as_mut().unwrap().label_center = None;
+    routes::straighten_group_contacts(&graph, &rects, &mut wires, &options, &mut work).unwrap();
+    assert_eq!(wires[0].route.as_ref().unwrap().points.len(), 2);
+    assert_eq!(wires[0].contacts[0].unwrap().at.x, 80.0);
+}
+
+#[test]
+fn title_sweep_preserves_join_axis_on_target_border() {
+    let fit = fit::Fit::new(
+        Some(&group(0, None, Direction::Down)),
+        size(220.0, 140.0),
+        &[Rect {
+            x: 20.0,
+            y: 80.0,
+            width: 60.0,
+            height: 30.0,
+        }],
+        &[],
+        0.0,
+        &Options::default(),
+        &mut Work::new(&mut NoopWorkControl),
+    )
+    .unwrap();
+    let title = Rect {
+        x: 70.0,
+        y: 6.0,
+        width: 80.0,
+        height: 18.0,
+    };
+    let node_rect = Rect {
+        x: 20.0,
+        y: 80.0,
+        width: 60.0,
+        height: 30.0,
+    };
+    // Wire starts at item (border == 1 -> target is Top border at x=190, y=0).
+    // Incoming segment to `join` (110, 60) arrives horizontally from (50, 60).
+    let mut wires = vec![Wire {
+        ends: [
+            End::Item {
+                slot: 0,
+                hint: PortSideHint::Auto,
+                child: None,
+            },
+            End::Border {
+                slot: 0,
+                side: Side::Top,
+                flat: Some(NodeId(1)),
+                hint: PortSideHint::Auto,
+            },
+        ],
+        spec: edge(NodeId(0), NodeId(1)),
+        route: Some(EdgeGeometry {
+            points: vec![
+                RoutePoint::new(50.0, 80.0, Axis::Vertical),
+                RoutePoint::new(50.0, 60.0, Axis::Vertical),
+                RoutePoint::new(110.0, 60.0, Axis::Horizontal),
+                RoutePoint::new(110.0, 20.0, Axis::Vertical),
+            ],
+            ports: (Side::Top, Side::Top),
+            label_center: None,
+            start_label_center: None,
+            end_label_center: None,
+            corridor_clearance: 0.0,
+            shared_bus: false,
+            reversed_for_ranking: false,
+        }),
+        contacts: [
+            Some(Contact {
+                at: Point { x: 50.0, y: 80.0 },
+                side: Side::Top,
+            }),
+            Some(Contact {
+                at: Point { x: 190.0, y: 0.0 },
+                side: Side::Top,
+            }),
+        ],
+    }];
+    let ports = [Point { x: 190.0, y: 0.0 }];
+    let options = Options {
+        routing: crate::RoutingStyle::Curved,
+        ..Options::default()
+    };
+    let legs = routes::finish(
+        &fit,
+        Some(title),
+        &[node_rect],
+        &mut wires,
+        &ports,
+        &options,
+        &mut Work::new(&mut NoopWorkControl),
+    )
+    .unwrap();
+    let pts = &legs[0].points;
+    let join = pts
+        .iter()
+        .find(|p| {
+            (p.x - (110.0 + fit.offset.x)).abs() < 1e-6
+                && (p.y - (60.0 + fit.offset.y)).abs() < 1e-6
+        })
+        .expect("title_sweep should emit the join knot");
+    assert_eq!(
+        join.axis,
+        Axis::Horizontal,
+        "title_sweep must preserve incoming horizontal axis at join on border == 1: {pts:?}"
+    );
+}
+
+#[test]
+fn body_width_rejects_non_finite_padding_sum() {
+    use crate::compound::hierarchy;
+    use std::cell::RefCell;
+
+    let mut graph = Graph::default();
+    let mut g = GroupSpec::new(0);
+    g.padding = Insets {
+        top: 0.0,
+        right: f64::MAX,
+        bottom: 0.0,
+        left: f64::MAX,
+    };
+    graph.groups.push(g);
+    for i in 0..2_u32 {
+        let mut n = NodeSpec::new(size(40.0, 20.0), i);
+        n.parent = Some(GroupId(0));
+        graph.nodes.push(n);
+    }
+    graph.edges.push(edge(NodeId(0), NodeId(1)));
+
+    let options = Options {
+        inline_labels: false,
+        ..Options::default()
+    };
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let hierarchy = hierarchy::build(&graph, &options, &mut work).unwrap();
+    let leaf_orders =
+        RefCell::new(crate::compound::LeafOrders::new(hierarchy.levels.len()).unwrap());
+    let keys = vec![None; graph.nodes.len() + graph.groups.len()];
+    let pass = crate::compound::Pass {
+        graph: &graph,
+        hierarchy: &hierarchy,
+        options: &options,
+        sides: &[],
+        items: &keys,
+        ports: &[],
+        ordered_by_editor: false,
+        lane_order_cache: None,
+        leaf_orders: Some(&leaf_orders),
+        memo: None,
+    };
+    let mut expanded = Expanded::default();
+    let err = super::body_width(0, &pass, &mut expanded, &mut work).unwrap_err();
+    assert_eq!(err, LayoutError::Work(crate::WorkError::ArithmeticOverflow));
 }

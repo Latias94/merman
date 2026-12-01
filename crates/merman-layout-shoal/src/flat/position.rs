@@ -1,14 +1,15 @@
 //! Port spreading and four-way Brandes-Kopf coordinate assignment on the ordered ranks.
 
-use super::{Component, Csr, Expanded, Kind, acyclic::Orientation, to_canonical_port};
+use super::ports::{
+    PortRole as End, SpinePorts, expand_marker_gaps, flow_port_span, held_offset,
+    marker_pair_clearance, prefer_spine,
+};
+use super::{Component, Csr, Expanded, Kind, acyclic::Orientation};
 use crate::scratch::{capacity_bytes, clear_reserve};
 use crate::work::{LayoutResult, Work, filled};
-use crate::{
-    Direction, Graph, LayoutError, NodeSpec, Options, PortSideHint, Side, Spacing, WorkError,
-};
-
-mod spine;
-pub(super) use spine::SpinePorts;
+#[cfg(test)]
+use crate::{Direction, NodeSpec, PortSideHint};
+use crate::{Graph, LayoutError, Options, Side, Spacing, WorkError};
 
 pub(super) fn extents(g: &Expanded, c: &Component, opts: &Options, v: u32) -> (f64, f64) {
     let v = v as usize;
@@ -149,42 +150,6 @@ fn by_peer(
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum End {
-    Held,
-    Leaves,
-    Arrives,
-}
-
-/// A perpendicular attachment contributes the face's x to BK; its offset along y belongs
-/// to the terminal stub router. An explicit zero is just as fixed as a nonzero offset.
-fn held_offset(
-    dir: Direction,
-    node: &NodeSpec,
-    width: f64,
-    natural: Side,
-    hint: PortSideHint,
-) -> Option<f64> {
-    let (face, fixed) = match to_canonical_port(dir, hint) {
-        PortSideHint::Auto => (natural, None),
-        PortSideHint::Side(s) => (s, None),
-        PortSideHint::FixedOffset { side, offset } => (side, Some(offset)),
-    };
-    match face {
-        Side::Left => Some(-width * 0.5),
-        Side::Right => Some(width * 0.5),
-        Side::Top | Side::Bottom => fixed.or_else(|| {
-            if let Some(y) = node.anchor_y
-                && matches!(dir, Direction::Left | Direction::Right)
-            {
-                Some(y - node.size.height * 0.5)
-            } else {
-                (face != natural).then_some(0.0)
-            }
-        }),
-    }
-}
-
 #[derive(Debug, Default)]
 struct Ports {
     source: Vec<f64>,
@@ -194,15 +159,6 @@ struct Ports {
     start_markers: Vec<f64>,
     end_markers: Vec<f64>,
     spine: SpinePorts,
-}
-
-#[inline]
-fn marker_pair_clearance(a: f64, b: f64) -> f64 {
-    if a > 0.0 || b > 0.0 {
-        0.5 * a + 0.5 * b + 4.0
-    } else {
-        0.0
-    }
 }
 
 fn spread_face(
@@ -243,8 +199,6 @@ fn spread_face(
     } else if span / half_tails >= spacing.min_port_pitch {
         (0.5, 1.0, half_tails)
     } else if span / all >= 2.5 {
-        // Retain separate contacts when the face can support a visible gap, even if
-        // the preferred spacing cannot fit. Very dense hubs still use the side-port pass.
         (1.0, 1.0, all)
     } else {
         (0.0, 0.0, mixed as f64)
@@ -252,72 +206,37 @@ fn spread_face(
     if units == 0.0 {
         return Ok(());
     }
-    // If transitions alone exceed the physical span, share the available width among them.
     let desired = if mixed == 0 {
         spacing.port_pitch
     } else {
         spacing.port_pitch.max(spacing.min_port_pitch)
     };
     let pitch = desired.min(span / units);
-    let pair_base = |prev_e: usize, e: usize| {
-        let factor = if role[prev_e] != role[e] {
+    let mut free_edges = crate::work::reserved(gaps + 1)?;
+    free_edges.extend(free());
+    let mut steps = crate::work::reserved(gaps)?;
+    work.visit(free_edges.len())?;
+    for pair in free_edges.windows(2) {
+        let factor = if role[pair[0]] != role[pair[1]] {
             1.0
-        } else if role[prev_e] == End::Leaves {
+        } else if role[pair[0]] == End::Leaves {
             tail_gap
         } else {
             head_gap
         };
-        factor * pitch
-    };
-    let pair_need = |prev_e: usize, e: usize, base: f64| {
-        if base > 0.0 {
-            let clear = marker_pair_clearance(markers[prev_e], markers[e]);
-            if clear > desired {
-                return base.max(clear.min(span));
-            }
-        }
-        base
-    };
-    let mut base_sum = 0.0;
-    let mut target_sum = 0.0;
-    let mut prev_edge = None;
-    work.visit(ids.len())?;
-    for e in free() {
-        if let Some(prev_e) = prev_edge {
-            let base = pair_base(prev_e, e);
-            let need = pair_need(prev_e, e, base);
-            base_sum += base;
-            target_sum += need;
-        }
-        prev_edge = Some(e);
+        steps.push(factor * pitch);
     }
-    let expand = target_sum > base_sum && target_sum.is_finite();
-    let extra_scale = if expand && target_sum > span {
-        ((span - base_sum).max(0.0) / (target_sum - base_sum)).clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    let total_width = if expand {
-        base_sum + extra_scale * (target_sum - base_sum)
-    } else {
-        units * pitch
-    };
+    expand_marker_gaps(&mut steps, span, desired, None, |i| {
+        marker_pair_clearance(markers[free_edges[i]], markers[free_edges[i + 1]])
+    });
+    let total_width: f64 = steps.iter().sum();
     let mut used = 0.0;
-    prev_edge = None;
-    work.visit(ids.len())?;
-    for e in free() {
-        if let Some(prev_e) = prev_edge {
-            let base = pair_base(prev_e, e);
-            let step = if expand {
-                let need = pair_need(prev_e, e, base);
-                base + extra_scale * (need - base)
-            } else {
-                base
-            };
-            used += step;
+    work.visit(free_edges.len())?;
+    for (i, &e) in free_edges.iter().enumerate() {
+        if i > 0 {
+            used += steps[i - 1];
         }
         offsets[e] = used - total_width * 0.5;
-        prev_edge = Some(e);
     }
     Ok(())
 }
@@ -414,11 +333,11 @@ fn spread(
     }
     for (v, &id) in c.ids.iter().enumerate() {
         work.visit(1)?;
-        let width = g.width[v];
-        let span = graph.nodes[id as usize]
-            .port_span
-            .unwrap_or((width - 2.0 * spacing.corner_clearance).max(0.0))
-            .min(width);
+        let span = flow_port_span(
+            &graph.nodes[id as usize],
+            g.width[v],
+            spacing.corner_clearance,
+        );
         spread_face(
             lists.succ.at(v as u32),
             starts,
@@ -974,7 +893,18 @@ fn assign_with_scratch(
     by_peer(g, &g.succ, &g.pred, &g.from, &mut lists.succ, work)?;
     let (source, target) = if let Some(o) = spread_ends {
         spread(g, (c, o), graph, &options.spacing, lists, ports, work)?;
-        lists.prefer_spine(g, (c, o), graph, &options.spacing, ports, work)?;
+        prefer_spine(
+            &mut lists.pred,
+            &mut lists.succ,
+            g,
+            (c, o),
+            graph,
+            &options.spacing,
+            (&mut ports.source, &mut ports.target),
+            (&ports.starts, &ports.ends),
+            &mut ports.spine,
+            work,
+        )?;
         (&ports.source, &ports.target)
     } else {
         (&g.source_offset, &g.target_offset)

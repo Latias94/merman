@@ -1,86 +1,16 @@
 //! A two-way orthogonal decision may exit from its side vertices into clear lanes.
 
-use super::super::{Component, Drawing, Expanded, canonical_size, contour_inset, diamond_offset};
-use super::LEAD;
-use crate::geom::{Bounds, Bvh, BvhEntry};
-use crate::work::{LayoutResult, Work, filled, push, reserved};
-use crate::{
-    Axis, Direction, Graph, MarkerMetrics, Options, Point, PortSideHint, RoutePoint, RoutingStyle,
-    Side, Size,
+use super::super::route_scene::{
+    Scene, Wall, WallOwner, WallShape, bvh_clear, contour_contact, hits_diamond, orthogonal_turn,
+    point,
 };
-use std::ops::ControlFlow::{Break, Continue};
-
-#[derive(Clone, Copy)]
-enum Owner {
-    Node {
-        index: usize,
-        diamond: Option<Bounds>,
-    },
-    Edge(usize),
-}
-
-type Wall = (Bounds, Owner);
-
-fn point(knot: RoutePoint) -> Point {
-    Point {
-        x: knot.x,
-        y: knot.y,
-    }
-}
-
-fn contact(
-    drawing: &Drawing,
-    component: &Component,
-    direction: Direction,
-    node: usize,
-    port: Side,
-    knot: RoutePoint,
-) -> Point {
-    let mut at = point(knot);
-    let center = drawing.nodes[node].center();
-    let offset = match port.axis() {
-        Axis::Horizontal => at.y - center.y,
-        Axis::Vertical => at.x - center.x,
-    };
-    let inset = contour_inset(component.nodes[node], direction, port, offset);
-    match port {
-        Side::Top => at.y += inset,
-        Side::Bottom => at.y -= inset,
-        Side::Left => at.x += inset,
-        Side::Right => at.x -= inset,
-    }
-    at
-}
-
-fn hits_diamond(label: Bounds, diamond: Bounds) -> bool {
-    let distance = |[a, b]: [f64; 2], [low, high]: [f64; 2]| {
-        let center = a.midpoint(b);
-        (center - center.clamp(low, high)).abs() / ((b - a) * 0.5)
-    };
-    distance(diamond.x, label.x) + distance(diamond.y, label.y) < 1.0
-}
-
-fn turn(previous: Point, bend: Point, next: Point, max_radius: f64) -> Option<Bounds> {
-    let (mut horizontal, mut vertical) = (previous, next);
-    if previous.x == bend.x && next.y == bend.y {
-        (horizontal, vertical) = (next, previous);
-    }
-    if horizontal.y != bend.y || vertical.x != bend.x {
-        return None;
-    }
-    let dx = horizontal.x - bend.x;
-    let dy = vertical.y - bend.y;
-    let radius = dx.abs().min(dy.abs()).min(max_radius);
-    (radius > 0.0).then(|| {
-        Bounds::between(
-            bend,
-            Point {
-                x: bend.x + radius.copysign(dx),
-                y: bend.y + radius.copysign(dy),
-            },
-        )
-    })
-}
+use super::super::{Component, Drawing, Expanded, canonical_size, diamond_offset};
+use super::LEAD;
+use crate::geom::{Bounds, Bvh};
+use crate::work::{LayoutResult, Work, filled};
+use crate::{
+    Axis, Graph, MarkerMetrics, Options, Point, PortSideHint, RoutePoint, RoutingStyle, Side, Size,
+};
 
 struct Dock {
     edge: usize,
@@ -127,7 +57,7 @@ impl Dock {
         [
             Some(Bounds::between(self.start, bend)),
             Some(Bounds::between(bend, self.end)),
-            turn(self.start, bend, self.end, self.bend_radius()),
+            orthogonal_turn(self.start, bend, self.end, self.bend_radius()),
         ]
         .into_iter()
         .flatten()
@@ -284,7 +214,7 @@ pub(in crate::flat) fn dock(
                 (source.x + source.width, 1.0)
             };
             let first = RoutePoint::new(x, y, Axis::Horizontal);
-            let start = contact(drawing, component, direction, node, side, first);
+            let start = contour_contact(drawing, component, direction, node, side, first).0;
             if !start.x.is_finite() {
                 return None;
             }
@@ -311,7 +241,8 @@ pub(in crate::flat) fn dock(
             {
                 return None;
             }
-            let painted_end = contact(drawing, component, direction, target, Side::Top, end);
+            let painted_end =
+                contour_contact(drawing, component, direction, target, Side::Top, end).0;
             let arrival_y = end.y.min(painted_end.y);
             if !has_room(end.x)
                 || !painted_end.y.is_finite()
@@ -343,7 +274,7 @@ pub(in crate::flat) fn dock(
         // Use the current route inventory each time a pair is committed. Two new pairs
         // sharing a corridor must also prove clearance against one another.
         if index.is_none() {
-            index = Some(walls(drawing, component, graph, work)?);
+            index = Some(Scene::for_decision(drawing, component, graph, work)?);
         }
         let tree = index.as_ref().expect("decision clearance index");
         for branch in [&left, &right] {
@@ -393,143 +324,59 @@ fn clear(
     endpoints: Option<(usize, usize)>,
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
-    Ok(tree
-        .visit(|entry| -> LayoutResult<_> {
-            work.visit(1)?;
-            Ok(match entry {
-                BvhEntry::Node(wall) => Continue(wall.overlaps(bounds)),
-                BvhEntry::Item((wall, owner)) => {
-                    let check = match owner {
-                        Owner::Node { index, .. } => endpoints
-                            .is_none_or(|(source, target)| *index != source && *index != target),
-                        Owner::Edge(i) => !pair.contains(i),
-                    };
-                    let overlaps = if endpoints.is_some() {
-                        wall.overlaps(bounds)
-                    } else {
-                        wall.overlaps_strictly(bounds)
-                            && match owner {
-                                Owner::Node {
-                                    diamond: Some(diamond),
-                                    ..
-                                } => hits_diamond(bounds, *diamond),
-                                _ => true,
-                            }
-                    };
-                    if check && overlaps {
-                        Break(())
-                    } else {
-                        Continue(true)
+    bvh_clear(
+        tree,
+        None,
+        work,
+        |wall| wall.overlaps(bounds),
+        |wall| {
+            let check = match wall.owner {
+                WallOwner::Node(index) => endpoints.is_none_or(|(source, target)| {
+                    index as usize != source && index as usize != target
+                }),
+                WallOwner::Edge(i) => !pair.contains(&(i as usize)),
+                WallOwner::Static | WallOwner::Marker { .. } => true,
+            };
+            if !check {
+                return false;
+            }
+            if endpoints.is_some() {
+                wall.bounds.overlaps(bounds)
+            } else {
+                wall.bounds.overlaps_strictly(bounds)
+                    && match wall.shape {
+                        WallShape::ShaftOnly => false,
+                        WallShape::Diamond { strict } => hits_diamond(bounds, wall.bounds, strict),
+                        _ => true,
                     }
-                }
-            })
-        })?
-        .is_continue())
+            }
+        },
+    )
 }
 
+#[cfg(test)]
+use crate::Direction;
+
+#[cfg(test)]
+fn contact(
+    drawing: &Drawing,
+    component: &Component,
+    direction: Direction,
+    node: usize,
+    port: Side,
+    knot: RoutePoint,
+) -> Point {
+    contour_contact(drawing, component, direction, node, port, knot).0
+}
+
+#[cfg(test)]
 fn walls(
     drawing: &Drawing,
     component: &Component,
     graph: &Graph,
     work: &mut Work<'_>,
 ) -> LayoutResult<Bvh<Wall>> {
-    work.charge(drawing.nodes.len())?;
-    let mut walls = reserved(drawing.nodes.len())?;
-    walls.extend(drawing.nodes.iter().enumerate().map(|(index, &node)| {
-        let bounds = Bounds::of(node);
-        let diamond =
-            diamond_offset(component.nodes[index].contour, graph.direction).map(|offset| Bounds {
-                x: bounds.x.map(|x| x + offset.x),
-                y: bounds.y.map(|y| y + offset.y),
-            });
-        // Shaft checks use a conservative envelope. Labels can occupy empty diamond corners.
-        let envelope = diamond.map_or(bounds, |diamond| bounds.union(diamond));
-        let diamond = diamond.filter(|diamond| diamond.finite() && diamond.has_area());
-        (envelope, Owner::Node { index, diamond })
-    }));
-    let mut knots: Vec<Point> = Vec::new();
-    for (index, (id, route)) in drawing.edges.iter().enumerate() {
-        let spec = &graph.edges[*id as usize];
-        let owner = Owner::Edge(index);
-        let [source, target] = if let Some(link) = component.links.get(index) {
-            [link.from as usize, link.to as usize]
-        } else {
-            [component.loops[index - component.links.len()].node as usize; 2]
-        };
-        let [first, middle @ .., last] = route.points.as_slice() else {
-            continue;
-        };
-        let start = contact(
-            drawing,
-            component,
-            graph.direction,
-            source,
-            route.ports.0,
-            *first,
-        );
-        let end = contact(
-            drawing,
-            component,
-            graph.direction,
-            target,
-            route.ports.1,
-            *last,
-        );
-        work.visit(route.points.len())?;
-        knots.clear();
-        for at in std::iter::once(start)
-            .chain(middle.iter().copied().map(point))
-            .chain(std::iter::once(end))
-        {
-            if knots.last() == Some(&at) {
-                continue;
-            }
-            if let &[.., a, b] = knots.as_slice()
-                && (a.x == b.x && b.x == at.x && (a.y.min(at.y)..=a.y.max(at.y)).contains(&b.y)
-                    || a.y == b.y && b.y == at.y && (a.x.min(at.x)..=a.x.max(at.x)).contains(&b.x))
-            {
-                knots.pop();
-            }
-            push(&mut knots, at)?;
-        }
-        for leg in knots.windows(2) {
-            work.visit(1)?;
-            push(&mut walls, (Bounds::between(leg[0], leg[1]), owner))?;
-        }
-        for bend in knots.windows(3) {
-            work.visit(1)?;
-            if let Some(bounds) = turn(bend[0], bend[1], bend[2], f64::INFINITY) {
-                push(&mut walls, (bounds, owner))?;
-            }
-        }
-        for bounds in [
-            Bounds::marker_footprint(start, route.ports.0, spec.start_marker),
-            Bounds::marker_footprint(end, route.ports.1, spec.end_marker),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            work.visit(1)?;
-            push(&mut walls, (bounds, owner))?;
-        }
-        for (center, size) in [
-            (route.label_center, spec.label),
-            (route.start_label_center, spec.start_label),
-            (route.end_label_center, spec.end_label),
-        ] {
-            if let (Some(center), Some(size)) = (center, size) {
-                work.visit(1)?;
-                push(
-                    &mut walls,
-                    (
-                        Bounds::centered(center, canonical_size(graph.direction, size)),
-                        owner,
-                    ),
-                )?;
-            }
-        }
-    }
-    Bvh::build_with_work(walls, |wall| wall.0, work)
+    Scene::for_decision(drawing, component, graph, work)
 }
 
 #[cfg(test)]

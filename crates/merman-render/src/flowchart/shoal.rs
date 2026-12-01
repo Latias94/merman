@@ -72,67 +72,61 @@ pub(crate) fn layout(
     prepared_theme: &FlowchartPreparedTheme,
     prepare_for_svg: bool,
 ) -> Result<FlowchartLayout> {
-    let mut work = OperationLayoutWorkControl::new(execution.work_meter());
-    work.charge_adapter(0)?;
-    let config_view = FlowchartConfigView::new(config);
-    let view = FlowchartRenderModelRef::new(model, render_context).with_shoal_svg_text(
-        config_view.node_html_labels(),
-        config_view.effective_html_labels(),
-    );
-    let measurement = FlowchartMeasurement::new(
-        view,
-        class_defs,
-        config,
-        execution.text_measurer(),
-        execution.math_renderer(),
-        labels,
-        edge_styles,
-    )
-    .with_shoal_svg_node_wrapping();
-    let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
-    let (mut graph, bindings) = measure(
-        view,
-        &measurement,
-        config,
-        edge_styles,
-        prepared_theme,
-        fit_width,
-        &mut work,
-    )?;
-    let solve = |graph: &MeasuredGraph, work: &mut OperationLayoutWorkControl| {
-        placement::solve(
-            graph,
-            bindings.nodes.iter().map(|node| node.id.as_str()),
-            bindings
-                .groups
-                .iter()
-                .map(|&i| view.semantic.subgraphs[i].id.as_str()),
-            Some(execution),
-            placement::Constraints {
-                flow_relative_nodes: &bindings.flow_relative_nodes,
-                rank_constraints: &bindings.rank_constraints,
-                allow_turn: true,
-                ..Default::default()
-            },
-            work,
+    OperationLayoutWorkControl::scope(execution.work_meter(), |work| {
+        work.charge_adapter(0)?;
+        let config_view = FlowchartConfigView::new(config);
+        let view = FlowchartRenderModelRef::new(model, render_context).with_shoal_svg_text(
+            config_view.node_html_labels(),
+            config_view.effective_html_labels(),
+        );
+        let measurement = FlowchartMeasurement::new(
+            view,
+            class_defs,
+            config,
+            execution.text_measurer(),
+            execution.math_renderer(),
+            labels,
+            edge_styles,
         )
-    };
-    let (mut solved, mut placement) = solve(&graph, &mut work)?;
-    if view.keyword == "agentflow-beta"
-        && let Some(candidate) =
-            groups::protect_agentflow_titles(&mut graph, &solved, solve, &mut work)?
-    {
-        (solved, placement) = candidate;
-    }
-    drop(graph);
-    bindings.project(
-        view,
-        &measurement,
-        solved,
-        placement,
-        prepare_for_svg,
-        &mut work,
-    )
+        .with_shoal_svg_node_wrapping();
+        let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
+        let (mut graph, bindings) = measure(
+            view,
+            &measurement,
+            config,
+            edge_styles,
+            prepared_theme,
+            fit_width,
+            work,
+        )?;
+        let solve = |graph: &MeasuredGraph, work: &mut OperationLayoutWorkControl| {
+            placement::solve(
+                graph,
+                bindings.nodes.iter().map(|node| node.id.as_str()),
+                bindings
+                    .groups
+                    .iter()
+                    .map(|&i| view.semantic.subgraphs[i].id.as_str()),
+                Some(execution),
+                placement::Constraints {
+                    flow_relative_nodes: &bindings.flow_relative_nodes,
+                    rank_constraints: &bindings.rank_constraints,
+                    allow_turn: true,
+                    ..Default::default()
+                },
+                work,
+            )
+        };
+        let (mut solved, mut placement) = solve(&graph, work)?;
+        if view.keyword == "agentflow-beta"
+            && let Some(candidate) =
+                groups::protect_agentflow_titles(&mut graph, &solved, solve, work)?
+        {
+            (solved, placement) = candidate;
+        }
+        drop(graph);
+        bindings.project(view, &measurement, solved, placement, prepare_for_svg, work)
+    })
 }
 
 /// Nodes and edge keys follow measured occurrence order. The keys carry the original semantic

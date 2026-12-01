@@ -1,8 +1,8 @@
 use merman_layout_shoal::{
     Axis, Direction, EdgeGeometry, EdgeId, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec, Insets,
     LayoutError, LayoutScratch, MarkerMetrics, NodeId, NodeSpec, Options, Point, PortSideHint,
-    RankConstraint, Rect, RoutePoint, RoutingStyle, Side, Size, WidthPolicy, WorkControl,
-    WorkError, layout, layout_with_control,
+    RankConstraint, Rect, RoutePoint, RoutingStyle, ShapeContourHint, Side, Size, WidthPolicy,
+    WorkControl, WorkError, layout, layout_with_control,
 };
 
 const EPS: f64 = 1e-7;
@@ -669,4 +669,475 @@ fn lane_errors_leave_scratch_reusable_and_empty_shells_keep_extent() {
         },
         drawing.groups[0].rect
     ));
+}
+
+#[test]
+fn s43_fit_width_swimlane_turns_within_980px_with_zero_foreign_lane_crossings() {
+    let mut graph = Graph::default();
+    graph.direction = Direction::Right;
+    // Four swimlanes matching S43_fitwidth_500_swimlane_lr.mmd (measured LR titles get
+    // swapped on turn from Right -> Down, so LR sizes have height > width).
+    let lane_titles = [
+        size(22.0, 128.0), // Customer Portal
+        size(22.0, 140.0), // Automated Triage
+        size(22.0, 124.0), // Claims Adjuster
+        size(22.0, 160.0), // Treasury & Settlement
+    ];
+    graph.groups = lane_titles
+        .into_iter()
+        .enumerate()
+        .map(|(i, title)| {
+            let mut spec = GroupSpec::new(i as u32);
+            spec.padding = Insets {
+                top: 8.0,
+                right: 8.0,
+                bottom: 8.0,
+                left: 8.0,
+            };
+            spec.title = Some(title);
+            spec
+        })
+        .collect();
+    graph.lane_order = [0, 1, 2, 3].map(GroupId).into();
+
+    let node_specs = [
+        (0, size(152.0, 41.0)),  // 0: C1 Submit Claim
+        (0, size(152.0, 56.4)),  // 1: C2 Upload Extra Docs
+        (0, size(152.0, 56.4)),  // 2: C3 Receive Payout Notice
+        (1, size(167.0, 167.0)), // 3: T1 Risk Score? (diamond)
+        (1, size(152.0, 41.0)),  // 4: T2 Auto Approve
+        (2, size(152.0, 41.0)),  // 5: A1 Manual Inspection
+        (2, size(152.0, 56.4)),  // 6: A2 Escalate Fraud Team
+        (3, size(152.0, 41.0)),  // 7: P1 Disburse Wire
+        (3, size(144.0, 68.0)),  // 8: P2 Audit Ledger (cylinder)
+    ];
+    graph.nodes = node_specs
+        .into_iter()
+        .enumerate()
+        .map(|(seq, (lane, sz))| {
+            let mut n = NodeSpec::new(sz, seq as u32);
+            n.parent = Some(GroupId(lane));
+            n
+        })
+        .collect();
+    graph.nodes[3].contour = ShapeContourHint::Diamond;
+
+    let edge_specs = [
+        (0, 3, size(96.0, 18.0)), // C1 -->|initial payload| T1
+        (3, 4, size(58.0, 18.0)), // T1 -->|low risk| T2
+        (3, 5, size(86.0, 18.0)), // T1 -->|medium risk| A1
+        (3, 6, size(62.0, 18.0)), // T1 -->|high risk| A2
+        (5, 1, size(74.0, 18.0)), // A1 -->|need proof| C2 (non-adjacent)
+        (1, 5, size(64.0, 18.0)), // C2 -->|resubmit| A1 (non-adjacent)
+        (5, 7, size(66.0, 18.0)), // A1 -->|approved| P1
+        (4, 7, size(78.0, 18.0)), // T2 -->|instant pay| P1 (non-adjacent)
+        (7, 8, size(48.0, 18.0)), // P1 -->|record| P2
+        (7, 2, size(44.0, 18.0)), // P1 -->|notify| C3 (non-adjacent)
+        (6, 2, size(44.0, 18.0)), // A2 -.->|reject| C3 (non-adjacent)
+    ];
+    graph.edges = edge_specs
+        .into_iter()
+        .map(|(s, t, lbl)| {
+            let mut e = edge(NodeId(s), NodeId(t));
+            e.label = Some(lbl);
+            e.end_marker = MarkerMetrics {
+                length: 6.0,
+                width: 8.0,
+            };
+            e
+        })
+        .collect();
+
+    let mut options = Options::default();
+    options.spacing.node = 50.0;
+    options.spacing.rank = 50.0;
+    options.width_policy = WidthPolicy::FitWidth {
+        max_width: 500.0,
+        allow_turn: true,
+        turn_breakpoint: 640.0,
+        fold_wide_ranks: true,
+    };
+
+    #[derive(Default)]
+    struct CappedMeter {
+        units: usize,
+        limit: usize,
+    }
+    impl WorkControl for CappedMeter {
+        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            self.units += units;
+            if self.units > self.limit {
+                Err(WorkError::Interrupted)
+            } else {
+                Ok(())
+            }
+        }
+        fn check(&mut self) -> Result<(), WorkError> {
+            Ok(())
+        }
+    }
+
+    let mut meter = CappedMeter {
+        units: 0,
+        limit: 125_000,
+    };
+    let drawing = layout_with_control(&graph, &options, &mut LayoutScratch::default(), &mut meter)
+        .expect("S43 FitWidth swimlane must complete well inside 125k work units");
+    assert_eq!(drawing.direction, Direction::Down);
+    assert!(
+        drawing.bounds.width <= 980.0,
+        "S43 FitWidth swimlane exceeded 980px target: width={:.2}",
+        drawing.bounds.width
+    );
+    assert_eq!(
+        drawing,
+        layout(&graph, &options).unwrap(),
+        "S43 FitWidth swimlane layout must be deterministic"
+    );
+
+    // Verify 0 foreign-lane crossings: no edge may cut through any lane other than its endpoints'.
+    for (ei, (spec, route)) in graph.edges.iter().zip(&drawing.edges).enumerate() {
+        let Endpoint::Node(s) = spec.source else {
+            unreachable!()
+        };
+        let Endpoint::Node(t) = spec.target else {
+            unreachable!()
+        };
+        let s_lane = graph.nodes[s.0 as usize].parent.unwrap().0 as usize;
+        let t_lane = graph.nodes[t.0 as usize].parent.unwrap().0 as usize;
+        for (lane, shell) in drawing.groups.iter().enumerate() {
+            if lane == s_lane || lane == t_lane {
+                continue;
+            }
+            assert!(
+                !enters(&route.points, shell.rect),
+                "edge {ei} ({}->{}) crossed foreign lane {lane} ({:?}): {:?}",
+                s.0,
+                t.0,
+                shell.rect,
+                route.points
+            );
+        }
+    }
+}
+
+#[test]
+fn horizontal_swimlane_compacted_depth_fits_without_turning_via_pending_lanes() {
+    // 2 horizontal lanes with min_rank_span = 4: uncompacted Round-0 width exceeds max_width,
+    // but compact::close shrinks horizontal flow depth well below max_width.
+    // PendingLanes must not bail prematurely and force a turn to Direction::Down.
+    let mut graph = Graph::default();
+    graph.direction = Direction::Right;
+    graph.groups = vec![
+        group(0, None, size(18.0, 48.0)),
+        group(1, None, size(18.0, 48.0)),
+    ];
+    graph.lane_order = vec![GroupId(0), GroupId(1)];
+    graph.nodes = vec![node(0, 0), node(1, 0), node(2, 1), node(3, 1)];
+    let mut e0 = edge(NodeId(0), NodeId(1));
+    e0.min_rank_span = 4;
+    let mut e1 = edge(NodeId(2), NodeId(3));
+    e1.min_rank_span = 4;
+    graph.edges = vec![e0, e1, edge(NodeId(0), NodeId(2))];
+
+    let mut uncompacted = Options::default();
+    uncompacted.compact_ranks = false;
+    let raw = layout(&graph, &uncompacted).unwrap();
+
+    let mut compacted = Options::default();
+    compacted.compact_ranks = true;
+    let natural_compact = layout(&graph, &compacted).unwrap();
+    assert!(
+        natural_compact.bounds.width + 20.0 < raw.bounds.width,
+        "expected compact_ranks to shrink horizontal depth: compact={:.2}, raw={:.2}",
+        natural_compact.bounds.width,
+        raw.bounds.width
+    );
+
+    let max_width = (natural_compact.bounds.width + raw.bounds.width) * 0.5;
+    let mut fitted = compacted;
+    fitted.width_policy = WidthPolicy::FitWidth {
+        max_width,
+        allow_turn: true,
+        turn_breakpoint: max_width,
+        fold_wide_ranks: true,
+    };
+    let out = layout(&graph, &fitted).unwrap();
+    assert_eq!(
+        out.direction,
+        Direction::Right,
+        "horizontal swimlane that fits after compact::close must not turn prematurely"
+    );
+    assert!(
+        out.bounds.width <= max_width + 1e-6,
+        "fitted horizontal swimlane exceeded max_width {max_width:.2}: got {:.2}",
+        out.bounds.width
+    );
+}
+
+#[test]
+fn vertical_swimlane_converge_retirement_fits_without_tightening_spacing() {
+    // Vertical 2-lane swimlane with a wide labeled cross-lane edge:
+    // Round 0 carries the cross-lane label dummy inside the rank grid (wider),
+    // while `converge()` retires that labeled edge and shrinks width cleanly.
+    // PendingLanes must not bail prematurely to tight spacing when converged width fits.
+    let mut graph = Graph::default();
+    graph.direction = Direction::Down;
+    graph.groups = vec![
+        group(0, None, size(64.0, 18.0)),
+        group(1, None, size(64.0, 18.0)),
+    ];
+    graph.lane_order = vec![GroupId(0), GroupId(1)];
+    graph.nodes = vec![node(0, 0), node(1, 0), node(2, 1), node(3, 1)];
+    let mut cross = edge(NodeId(0), NodeId(3));
+    cross.label = Some(size(96.0, 20.0));
+    graph.edges = vec![
+        edge(NodeId(0), NodeId(1)),
+        edge(NodeId(2), NodeId(3)),
+        cross,
+    ];
+
+    let mut natural_opts = Options::default();
+    natural_opts.spacing.node = 50.0;
+    natural_opts.spacing.rank = 50.0;
+    natural_opts.compact_ranks = false;
+    let natural = layout(&graph, &natural_opts).unwrap();
+
+    // Natural (without FitWidth/compact_ranks) keeps the 96px cross-lane label dummy in-band,
+    // inflating width well past the normal two-lane width (2 * (48 + 50 + 21 + 17) = 272px).
+    // Choose max_width strictly below natural.bounds.width but above the converged normal-spacing width.
+    let max_width = (natural.bounds.width - 10.0).max(280.0);
+    let mut wide_fit = natural_opts;
+    wide_fit.width_policy = WidthPolicy::FitWidth {
+        max_width,
+        allow_turn: false,
+        turn_breakpoint: 0.0,
+        fold_wide_ranks: true,
+    };
+    let out = layout(&graph, &wide_fit).unwrap();
+    assert!(
+        natural.bounds.width > max_width,
+        "natural width should exceed max_width before retirement: natural={:.2}, max={:.2}",
+        natural.bounds.width,
+        max_width
+    );
+    assert!(
+        out.bounds.width <= max_width + 1e-6,
+        "converged vertical swimlane should fit inside {max_width:.2}: got {:.2} (natural={:.2})",
+        out.bounds.width,
+        natural.bounds.width
+    );
+    // Lane 0 must retain full normal spacing.node = 50 (not tightened to 25 by PendingLanes fallback).
+    assert!(
+        out.groups[0].rect.width >= 48.0 + 50.0 + 21.0 + 17.0 - 1e-6,
+        "lane 0 width unexpectedly shrunk via tight fallback: {:?}",
+        out.groups[0].rect
+    );
+}
+
+#[test]
+fn stress_swimlanes_s65b_s71_s96_stay_within_constrained_work_budget() {
+    #[derive(Default)]
+    struct CappedMeter {
+        units: usize,
+        limit: usize,
+    }
+    impl WorkControl for CappedMeter {
+        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            self.units += units;
+            if self.units > self.limit {
+                Err(WorkError::Interrupted)
+            } else {
+                Ok(())
+            }
+        }
+        fn check(&mut self) -> Result<(), WorkError> {
+            Ok(())
+        }
+    }
+
+    let make_lane = |seq: u32, parent: Option<u32>, title: Size| {
+        let mut g = GroupSpec::new(seq);
+        g.parent = parent.map(GroupId);
+        g.padding = Insets {
+            top: 8.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: 8.0,
+        };
+        g.title = Some(title);
+        g
+    };
+    let make_edge = |s: u32, t: u32, lbl: Option<Size>| {
+        let mut e = edge(NodeId(s), NodeId(t));
+        e.label = lbl;
+        e.end_marker = MarkerMetrics {
+            length: 6.0,
+            width: 8.0,
+        };
+        e
+    };
+    let make_node = |seq: u32, parent: u32, sz: Size| {
+        let mut n = NodeSpec::new(sz, seq);
+        n.parent = Some(GroupId(parent));
+        n
+    };
+
+    // S65b: RL 3-lane swimlane with FitWidth 360.
+    let mut s65b = Graph::default();
+    s65b.direction = Direction::Left;
+    s65b.groups = vec![
+        make_lane(0, None, size(22.0, 56.0)),
+        make_lane(1, None, size(22.0, 64.0)),
+        make_lane(2, None, size(22.0, 96.0)),
+    ];
+    s65b.lane_order = vec![GroupId(0), GroupId(1), GroupId(2)];
+    s65b.nodes = vec![
+        make_node(0, 0, size(120.0, 41.0)),
+        make_node(1, 0, size(90.0, 41.0)),
+        {
+            let mut n = make_node(2, 1, size(130.0, 130.0));
+            n.contour = ShapeContourHint::Diamond;
+            n
+        },
+        make_node(3, 1, size(96.0, 41.0)),
+        make_node(4, 2, size(90.0, 41.0)),
+        make_node(5, 2, size(90.0, 41.0)),
+    ];
+    s65b.edges = vec![
+        make_edge(0, 1, None),
+        make_edge(2, 3, None),
+        make_edge(4, 5, None),
+        make_edge(1, 2, Some(size(42.0, 18.0))),
+        make_edge(2, 4, Some(size(30.0, 18.0))),
+        make_edge(5, 3, Some(size(44.0, 18.0))),
+        make_edge(3, 1, Some(size(52.0, 18.0))),
+    ];
+
+    // S71: LR 3-lane feedback storm with FitWidth 500.
+    let mut s71 = Graph::default();
+    s71.direction = Direction::Right;
+    s71.groups = vec![
+        make_lane(0, None, size(22.0, 60.0)),
+        make_lane(1, None, size(22.0, 46.0)),
+        make_lane(2, None, size(22.0, 88.0)),
+    ];
+    s71.lane_order = vec![GroupId(0), GroupId(1), GroupId(2)];
+    s71.nodes = vec![
+        make_node(0, 0, size(84.0, 41.0)),
+        make_node(1, 0, size(96.0, 41.0)),
+        make_node(2, 0, size(96.0, 41.0)),
+        make_node(3, 0, size(96.0, 41.0)),
+        make_node(4, 0, size(84.0, 41.0)),
+        make_node(5, 1, size(84.0, 41.0)),
+        make_node(6, 1, size(90.0, 41.0)),
+        make_node(7, 2, size(96.0, 41.0)),
+        make_node(8, 2, size(104.0, 41.0)),
+    ];
+    s71.edges = vec![
+        make_edge(0, 1, None),
+        make_edge(1, 2, None),
+        make_edge(2, 3, None),
+        make_edge(3, 4, None),
+        make_edge(1, 0, Some(size(32.0, 18.0))),
+        make_edge(2, 0, Some(size(32.0, 18.0))),
+        make_edge(3, 1, Some(size(32.0, 18.0))),
+        make_edge(4, 0, Some(size(52.0, 18.0))),
+        make_edge(5, 6, None),
+        make_edge(7, 8, None),
+        make_edge(0, 8, Some(size(68.0, 18.0))),
+        make_edge(1, 5, Some(size(44.0, 18.0))),
+        make_edge(6, 3, Some(size(56.0, 18.0))),
+        make_edge(3, 7, Some(size(46.0, 18.0))),
+        make_edge(8, 1, Some(size(56.0, 18.0))),
+    ];
+
+    // S96: RL 4-lane swimlane with nested subgroup P2Sub and FitWidth 420.
+    let mut s96 = Graph::default();
+    s96.direction = Direction::Left;
+    s96.groups = vec![
+        make_lane(0, None, size(22.0, 160.0)),
+        make_lane(1, None, size(22.0, 210.0)),
+        {
+            let mut sub = make_lane(2, Some(1), size(136.0, 21.0));
+            sub.padding.top = 30.0;
+            sub
+        },
+        make_lane(3, None, size(22.0, 180.0)),
+        make_lane(4, None, size(22.0, 180.0)),
+    ];
+    s96.lane_order = vec![GroupId(0), GroupId(1), GroupId(3), GroupId(4)];
+    s96.nodes = vec![
+        make_node(0, 0, size(124.0, 41.0)),
+        make_node(1, 0, size(124.0, 41.0)),
+        make_node(2, 2, size(124.0, 41.0)),
+        {
+            let mut n = make_node(3, 2, size(132.0, 132.0));
+            n.contour = ShapeContourHint::Diamond;
+            n
+        },
+        make_node(4, 1, size(124.0, 41.0)),
+        make_node(5, 3, size(128.0, 41.0)),
+        {
+            let mut n = make_node(6, 3, size(96.0, 96.0));
+            n.contour = ShapeContourHint::Diamond;
+            n
+        },
+        make_node(7, 4, size(132.0, 41.0)),
+        make_node(8, 4, size(136.0, 41.0)),
+    ];
+    s96.edges = vec![
+        make_edge(0, 1, None),
+        make_edge(2, 3, None),
+        make_edge(3, 4, Some(size(42.0, 18.0))),
+        make_edge(5, 6, None),
+        make_edge(7, 8, None),
+        make_edge(1, 2, Some(size(52.0, 18.0))),
+        make_edge(3, 5, Some(size(58.0, 18.0))),
+        make_edge(6, 1, Some(size(68.0, 18.0))),
+        make_edge(6, 7, Some(size(68.0, 18.0))),
+        make_edge(4, 7, Some(size(62.0, 18.0))),
+        make_edge(8, 5, Some(size(56.0, 18.0))),
+        make_edge(8, 0, Some(size(52.0, 18.0))),
+    ];
+
+    for (name, graph, max_width) in [
+        ("S65b", &s65b, 360.0),
+        ("S71", &s71, 500.0),
+        ("S96", &s96, 420.0),
+    ] {
+        let mut options = Options::default();
+        options.spacing.node = 50.0;
+        options.spacing.rank = 50.0;
+        options.width_policy = WidthPolicy::FitWidth {
+            max_width,
+            allow_turn: true,
+            turn_breakpoint: 640.0,
+            fold_wide_ranks: true,
+        };
+        let mut meter = CappedMeter {
+            units: 0,
+            limit: 125_000,
+        };
+        let drawing =
+            layout_with_control(graph, &options, &mut LayoutScratch::default(), &mut meter)
+                .unwrap_or_else(|err| {
+                    panic!("{name} FitWidth {max_width} failed inside 125k budget: {err:?}")
+                });
+        assert_eq!(
+            drawing.edges.len(),
+            graph.edges.len(),
+            "{name} missing edges"
+        );
+        assert_eq!(
+            drawing,
+            layout(graph, &options).unwrap(),
+            "{name} must be deterministic"
+        );
+        assert!(
+            meter.units <= 125_000,
+            "{name} exceeded 125k work budget: {}",
+            meter.units
+        );
+    }
 }

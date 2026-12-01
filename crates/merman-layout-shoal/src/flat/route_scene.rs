@@ -1,0 +1,939 @@
+//! Shared obstacle, contact, marker, label, and BVH clearance scene for flat post-routing passes.
+
+use super::{Component, Drawing, canonical_size, contour_inset, diamond_offset};
+use crate::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
+use crate::work::{LayoutResult, Work, push};
+use crate::{
+    Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, MarkerMetrics, Options, Point,
+    Rect, RoutePoint, RoutingStyle, ShapeContourHint, Side, Size, WorkError,
+};
+use std::ops::ControlFlow::{self, Break, Continue};
+
+pub(super) const MAX_SCENE_WALLS: usize = 16 * 1024;
+const MAX_SCENE_KNOTS: usize = 2 * MAX_SCENE_WALLS;
+// Limit speculative inline-label clearance search to two visits per supported wall on average.
+const MAX_CLEARANCE_CHECKS: usize = 2 * MAX_SCENE_WALLS;
+
+#[inline]
+pub(super) fn point(knot: RoutePoint) -> Point {
+    Point {
+        x: knot.x,
+        y: knot.y,
+    }
+}
+
+#[inline]
+pub(super) fn edge_nodes(c: &Component, index: usize) -> [usize; 2] {
+    if let Some(link) = c.links.get(index) {
+        [link.from as usize, link.to as usize]
+    } else {
+        [c.loops[index - c.links.len()].node as usize; 2]
+    }
+}
+
+pub(super) fn contour_contact(
+    drawing: &Drawing,
+    component: &Component,
+    direction: Direction,
+    node: usize,
+    side: Side,
+    knot: RoutePoint,
+) -> (Point, f64) {
+    let mut at = point(knot);
+    let center = drawing.nodes[node].center();
+    let offset = match side.axis() {
+        Axis::Vertical => at.x - center.x,
+        Axis::Horizontal => at.y - center.y,
+    };
+    let inset = contour_inset(component.nodes[node], direction, side, offset);
+    match side {
+        Side::Top => at.y += inset,
+        Side::Bottom => at.y -= inset,
+        Side::Left => at.x += inset,
+        Side::Right => at.x -= inset,
+    }
+    (at, inset)
+}
+
+pub(super) fn node_envelope(
+    rect: Rect,
+    contour: ShapeContourHint,
+    direction: Direction,
+) -> (Bounds, Option<Bounds>) {
+    let bounds = Bounds::of(rect);
+    let diamond = diamond_offset(contour, direction).map(|offset| Bounds {
+        x: bounds.x.map(|x| x + offset.x),
+        y: bounds.y.map(|y| y + offset.y),
+    });
+    let envelope = diamond.map_or(bounds, |d| bounds.union(d));
+    let diamond = diamond.filter(|d| d.finite() && d.has_area());
+    (envelope, diamond)
+}
+
+pub(super) fn path_bounds(points: &[RoutePoint]) -> Bounds {
+    let first = point(points[0]);
+    let mut bounds = Bounds::between(first, first);
+    for &p in &points[1..] {
+        bounds.include(point(p));
+    }
+    bounds
+}
+
+pub(super) fn checked_rect(rect: Rect, precision: LayoutError) -> LayoutResult<Bounds> {
+    let b = Bounds::of(rect);
+    if !b.x[1].is_finite() || !b.y[1].is_finite() {
+        return Err(WorkError::ArithmeticOverflow.into());
+    }
+    if (rect.width > 0.0 && b.x[1] <= b.x[0]) || (rect.height > 0.0 && b.y[1] <= b.y[0]) {
+        return Err(precision);
+    }
+    Ok(b)
+}
+
+pub(super) fn checked_centered(
+    p: Point,
+    size: Size,
+    precision: LayoutError,
+) -> LayoutResult<Bounds> {
+    let b = Bounds::centered(p, size);
+    if !b.finite() {
+        return Err(WorkError::ArithmeticOverflow.into());
+    }
+    if (size.width > 0.0 && (p.x <= b.x[0] || b.x[1] <= p.x))
+        || (size.height > 0.0 && (p.y <= b.y[0] || b.y[1] <= p.y))
+    {
+        return Err(precision);
+    }
+    Ok(b)
+}
+
+pub(super) fn blocks_ortho(bounds: Bounds, a: Point, b: Point) -> bool {
+    let [x0, x1] = bounds.x;
+    let [y0, y1] = bounds.y;
+    if a.x == b.x {
+        x0 < a.x && a.x < x1 && a.y.min(b.y).max(y0) < a.y.max(b.y).min(y1)
+    } else {
+        debug_assert_eq!(a.y, b.y);
+        y0 < a.y && a.y < y1 && a.x.min(b.x).max(x0) < a.x.max(b.x).min(x1)
+    }
+}
+
+pub(super) fn along_side(bounds: Bounds, side: Side) -> (f64, f64) {
+    match side {
+        Side::Right => (bounds.x[0], bounds.x[1]),
+        Side::Left => (-bounds.x[1], -bounds.x[0]),
+        Side::Bottom => (bounds.y[0], bounds.y[1]),
+        Side::Top => (-bounds.y[1], -bounds.y[0]),
+    }
+}
+
+pub(super) fn hits_diamond(rect: Bounds, diamond: Bounds, strict: bool) -> bool {
+    let distance = |[a, b]: [f64; 2], [low, high]: [f64; 2]| {
+        let half = (b - a) * 0.5;
+        if half <= 0.0 {
+            return 0.0;
+        }
+        let center = a.midpoint(b);
+        (center - center.clamp(low, high)).abs() / half
+    };
+    let sum = distance(diamond.x, rect.x) + distance(diamond.y, rect.y);
+    if strict { sum < 1.0 } else { sum <= 1.0 }
+}
+
+pub(super) fn hits_segment(
+    rect: Bounds,
+    bounds: Bounds,
+    [reverse_x, reverse_y]: [bool; 2],
+) -> bool {
+    let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
+    for ([low, high], [a, b], reverse) in
+        [(rect.x, bounds.x, reverse_x), (rect.y, bounds.y, reverse_y)]
+    {
+        if a == b {
+            if a < low || a > high {
+                return false;
+            }
+        } else {
+            // Reversing a segment can change rounding at a clipped boundary.
+            let (a, b) = if reverse { (b, a) } else { (a, b) };
+            let (p, q) = ((low - a) / (b - a), (high - a) / (b - a));
+            enter = enter.max(p.min(q));
+            leave = leave.min(p.max(q));
+        }
+    }
+    enter <= leave
+}
+
+pub(super) fn hits_corner(rect: Bounds, bounds: Bounds, [high_x, high_y]: [bool; 2]) -> bool {
+    let x = bounds.x[usize::from(high_x)];
+    let y = bounds.y[usize::from(high_y)];
+    let dx = (x - x.clamp(rect.x[0], rect.x[1])).abs();
+    let dy = (y - y.clamp(rect.y[0], rect.y[1])).abs();
+    dx / (bounds.x[1] - bounds.x[0]) + dy / (bounds.y[1] - bounds.y[0]) <= 1.0
+}
+
+pub(super) fn orthogonal_turn(
+    previous: Point,
+    bend: Point,
+    next: Point,
+    max_radius: f64,
+) -> Option<Bounds> {
+    let (mut horizontal, mut vertical) = (previous, next);
+    if previous.x == bend.x && next.y == bend.y {
+        (horizontal, vertical) = (next, previous);
+    }
+    if horizontal.y != bend.y || vertical.x != bend.x {
+        return None;
+    }
+    let dx = horizontal.x - bend.x;
+    let dy = vertical.y - bend.y;
+    let radius = dx.abs().min(dy.abs()).min(max_radius);
+    (radius > 0.0).then(|| {
+        Bounds::between(
+            bend,
+            Point {
+                x: bend.x + radius.copysign(dx),
+                y: bend.y + radius.copysign(dy),
+            },
+        )
+    })
+}
+
+fn aligned(a: Point, b: Point) -> bool {
+    a.x == b.x || a.y == b.y
+}
+
+fn between(a: f64, b: f64, c: f64) -> bool {
+    a.min(c) <= b && b <= a.max(c)
+}
+
+pub(super) fn simplify_knots(
+    points: impl Iterator<Item = Point>,
+    out: &mut Vec<Point>,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    out.clear();
+    for p in points {
+        work.visit(1)?;
+        if out.last() == Some(&p) {
+            continue;
+        }
+        if let &[.., a, b] = out.as_slice()
+            && (a.x == b.x && b.x == p.x && between(a.y, b.y, p.y)
+                || a.y == b.y && b.y == p.y && between(a.x, b.x, p.x))
+        {
+            out.pop();
+        }
+        push(out, p)?;
+    }
+    Ok(())
+}
+
+/// Visits every finite placed label bound on `route`. Returns `Ok(false)` when any
+/// center/size pair is mismatched or yields non-finite bounds.
+pub(super) fn visit_edge_labels(
+    route: &EdgeGeometry,
+    spec: &EdgeSpec,
+    direction: Direction,
+    mut visit: impl FnMut(Bounds) -> LayoutResult<()>,
+) -> LayoutResult<bool> {
+    let mut complete = true;
+    for (center, size) in [
+        (route.label_center, spec.label),
+        (route.start_label_center, spec.start_label),
+        (route.end_label_center, spec.end_label),
+    ] {
+        match (center, size) {
+            (None, None) => {}
+            (Some(at), Some(size)) => {
+                let bounds = Bounds::centered(at, canonical_size(direction, size));
+                if bounds.finite() {
+                    visit(bounds)?;
+                } else {
+                    complete = false;
+                }
+            }
+            _ => complete = false,
+        }
+    }
+    Ok(complete)
+}
+
+pub(super) fn consume_budget(
+    remaining: &mut usize,
+    units: usize,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    let Some(left) = remaining.checked_sub(units) else {
+        *remaining = 0;
+        return Ok(false);
+    };
+    *remaining = left;
+    work.visit(units)?;
+    Ok(true)
+}
+
+pub(super) fn bvh_clear<T>(
+    tree: &Bvh<T>,
+    mut remaining: Option<&mut usize>,
+    work: &mut Work<'_>,
+    may_block: impl Fn(Bounds) -> bool,
+    blocks: impl Fn(&T) -> bool,
+) -> LayoutResult<bool> {
+    let result = tree.visit(|entry| -> LayoutResult<ControlFlow<(), bool>> {
+        if let Some(budget) = remaining.as_deref_mut() {
+            if !consume_budget(budget, 1, work)? {
+                return Ok(Break(()));
+            }
+        } else {
+            work.visit(1)?;
+        }
+        Ok(match entry {
+            BvhEntry::Node(bounds) => Continue(may_block(bounds)),
+            BvhEntry::Item(item) if blocks(item) => Break(()),
+            BvhEntry::Item(_) => Continue(true),
+        })
+    })?;
+    Ok(result.is_continue())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WallOwner {
+    Static,
+    Node(u32),
+    Edge(u32),
+    Marker { edge: u32, end: u8 },
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum WallShape {
+    Area,
+    /// Envelope checked for shafts but excluded from label diamond checks (offset diamonds).
+    ShaftOnly,
+    Diamond {
+        strict: bool,
+    },
+    Segment {
+        reverse: [bool; 2],
+    },
+    Corner {
+        high: [bool; 2],
+    },
+}
+
+pub(super) struct Wall {
+    pub(super) bounds: Bounds,
+    pub(super) owner: WallOwner,
+    pub(super) shape: WallShape,
+}
+
+impl Wall {
+    fn blocks_label(&self, label: Bounds, own_edge: Option<u32>) -> bool {
+        if own_edge.is_some_and(|e| self.owner == WallOwner::Edge(e))
+            || !self.bounds.overlaps(label)
+        {
+            return false;
+        }
+        match self.shape {
+            WallShape::Area => true,
+            WallShape::ShaftOnly => false,
+            WallShape::Diamond { strict } => hits_diamond(label, self.bounds, strict),
+            WallShape::Segment { reverse } => hits_segment(label, self.bounds, reverse),
+            WallShape::Corner { high } => hits_corner(label, self.bounds, high),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Scene {
+    walls: Vec<Wall>,
+    knots: Vec<Point>,
+    total_knots: usize,
+    wall_limit: Option<usize>,
+    knot_limit: Option<usize>,
+}
+
+impl Scene {
+    fn bounded() -> Self {
+        Self {
+            wall_limit: Some(MAX_SCENE_WALLS),
+            knot_limit: Some(MAX_SCENE_KNOTS),
+            ..Self::default()
+        }
+    }
+
+    fn add(
+        &mut self,
+        bounds: Bounds,
+        owner: WallOwner,
+        shape: WallShape,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        if self.wall_limit.is_some_and(|cap| self.walls.len() == cap) || !bounds.finite() {
+            return Ok(false);
+        }
+        work.visit(1)?;
+        push(
+            &mut self.walls,
+            Wall {
+                bounds,
+                owner,
+                shape,
+            },
+        )?;
+        Ok(true)
+    }
+
+    fn area(&mut self, bounds: Bounds, work: &mut Work<'_>) -> LayoutResult<bool> {
+        self.add(bounds, WallOwner::Static, WallShape::Area, work)
+    }
+
+    fn diamond(&mut self, bounds: Bounds, work: &mut Work<'_>) -> LayoutResult<bool> {
+        self.add(
+            bounds,
+            WallOwner::Static,
+            WallShape::Diamond { strict: false },
+            work,
+        )
+    }
+
+    fn marker(
+        &mut self,
+        tip: Point,
+        side: Side,
+        marker: MarkerMetrics,
+        owner: WallOwner,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        let Some(bounds) = Bounds::marker_footprint(tip, side, marker) else {
+            return Ok(true);
+        };
+        self.add(bounds, owner, WallShape::Area, work)
+    }
+
+    fn stroke(
+        &mut self,
+        edge: usize,
+        points: &[RoutePoint],
+        style: RoutingStyle,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        if let Some(limit) = self.knot_limit
+            && points.len() > limit - self.total_knots
+        {
+            return Ok(false);
+        }
+        let edge = u32::try_from(edge).map_err(|_| WorkError::ArithmeticOverflow)?;
+        self.total_knots += points.len();
+        simplify_knots(points.iter().copied().map(point), &mut self.knots, work)?;
+        let bends = style != RoutingStyle::Polyline;
+        for i in 1..self.knots.len() {
+            let (a, b) = (self.knots[i - 1], self.knots[i]);
+            let bounds = Bounds::between(a, b);
+            let shape = if bends && !aligned(a, b) {
+                WallShape::Area
+            } else {
+                WallShape::Segment {
+                    reverse: [a.x > b.x, a.y > b.y],
+                }
+            };
+            if !self.add(bounds, WallOwner::Edge(edge), shape, work)? {
+                return Ok(false);
+            }
+            if bends
+                && let Some(&end) = self.knots.get(i + 1)
+                && aligned(a, b)
+                && aligned(b, end)
+                && !aligned(a, end)
+            {
+                let bounds = Bounds::between(a, end);
+                let shape = WallShape::Corner {
+                    high: [b.x > bounds.x[0], b.y > bounds.y[0]],
+                };
+                if !self.add(bounds, WallOwner::Edge(edge), shape, work)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn add_labels(
+        &mut self,
+        route: &EdgeGeometry,
+        spec: &EdgeSpec,
+        direction: Direction,
+        owner: WallOwner,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        for (at, size) in [
+            (route.label_center, spec.label),
+            (route.start_label_center, spec.start_label),
+            (route.end_label_center, spec.end_label),
+        ] {
+            if let (Some(at), Some(size)) = (at, size)
+                && !self.add(
+                    Bounds::centered(at, canonical_size(direction, size)),
+                    owner,
+                    WallShape::Area,
+                    work,
+                )?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Build the bounded clearance scene used to place inline labels in an existing rank gap.
+    pub(super) fn for_inline_labels(
+        drawing: &Drawing,
+        graph: &Graph,
+        component: &Component,
+        options: &Options,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Clearance>> {
+        let mut scene = Self::bounded();
+        for (index, &rect) in drawing.nodes.iter().enumerate() {
+            let (_, diamond) = node_envelope(rect, component.nodes[index].contour, graph.direction);
+            let added = match diamond {
+                Some(d) => scene.diamond(d, work)?,
+                None => scene.area(Bounds::of(rect), work)?,
+            };
+            if !added {
+                return Ok(None);
+            }
+        }
+        for (index, (id, route)) in drawing.edges.iter().enumerate() {
+            work.visit(1)?;
+            let spec = &graph.edges[*id as usize];
+            if !scene.add_labels(route, spec, graph.direction, WallOwner::Static, work)? {
+                return Ok(None);
+            }
+            let [first, .., last] = route.points.as_slice() else {
+                return Ok(None);
+            };
+            let (start_tip, end_tip) = if let Some(&link) = component.links.get(index) {
+                (
+                    contour_contact(
+                        drawing,
+                        component,
+                        graph.direction,
+                        link.from as usize,
+                        route.ports.0,
+                        *first,
+                    )
+                    .0,
+                    contour_contact(
+                        drawing,
+                        component,
+                        graph.direction,
+                        link.to as usize,
+                        route.ports.1,
+                        *last,
+                    )
+                    .0,
+                )
+            } else {
+                (point(*first), point(*last))
+            };
+            if !scene.marker(
+                start_tip,
+                route.ports.0,
+                spec.start_marker,
+                WallOwner::Static,
+                work,
+            )? || !scene.marker(
+                end_tip,
+                route.ports.1,
+                spec.end_marker,
+                WallOwner::Static,
+                work,
+            )? || !scene.stroke(index, &route.points, options.routing, work)?
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(scene.into_clearance(work)?))
+    }
+
+    /// Build the obstacle BVH used by orthogonal decision side-docking.
+    pub(super) fn for_decision(
+        drawing: &Drawing,
+        component: &Component,
+        graph: &Graph,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Bvh<Wall>> {
+        let mut scene = Self::default();
+        for (index, &rect) in drawing.nodes.iter().enumerate() {
+            let owner = WallOwner::Node(index as u32);
+            let (envelope, diamond) =
+                node_envelope(rect, component.nodes[index].contour, graph.direction);
+            if let Some(d) = diamond {
+                if d == envelope {
+                    scene.add(d, owner, WallShape::Diamond { strict: true }, work)?;
+                } else {
+                    scene.add(envelope, owner, WallShape::ShaftOnly, work)?;
+                    scene.add(d, owner, WallShape::Diamond { strict: true }, work)?;
+                }
+            } else {
+                scene.add(envelope, owner, WallShape::Area, work)?;
+            }
+        }
+        for (index, (id, route)) in drawing.edges.iter().enumerate() {
+            let spec = &graph.edges[*id as usize];
+            let owner = WallOwner::Edge(index as u32);
+            let [source, target] = edge_nodes(component, index);
+            let [first, middle @ .., last] = route.points.as_slice() else {
+                continue;
+            };
+            let start = contour_contact(
+                drawing,
+                component,
+                graph.direction,
+                source,
+                route.ports.0,
+                *first,
+            )
+            .0;
+            let end = contour_contact(
+                drawing,
+                component,
+                graph.direction,
+                target,
+                route.ports.1,
+                *last,
+            )
+            .0;
+            simplify_knots(
+                std::iter::once(start)
+                    .chain(middle.iter().copied().map(point))
+                    .chain(std::iter::once(end)),
+                &mut scene.knots,
+                work,
+            )?;
+            for i in 1..scene.knots.len() {
+                let (a, b) = (scene.knots[i - 1], scene.knots[i]);
+                scene.add(Bounds::between(a, b), owner, WallShape::Area, work)?;
+            }
+            for i in 2..scene.knots.len() {
+                let (a, b, c) = (scene.knots[i - 2], scene.knots[i - 1], scene.knots[i]);
+                if let Some(bounds) = orthogonal_turn(a, b, c, f64::INFINITY) {
+                    scene.add(bounds, owner, WallShape::Area, work)?;
+                }
+            }
+            scene.marker(start, route.ports.0, spec.start_marker, owner, work)?;
+            scene.marker(end, route.ports.1, spec.end_marker, owner, work)?;
+            let _ = scene.add_labels(route, spec, graph.direction, owner, work)?;
+        }
+        Bvh::build_with_work(scene.walls, |wall| wall.bounds, work)
+    }
+
+    fn into_clearance(self, work: &mut Work<'_>) -> LayoutResult<Clearance> {
+        Ok(Clearance {
+            walls: Bvh::build_with_work(self.walls, |wall| wall.bounds, work)?,
+            placed: BoundsIndex::default(),
+            remaining: MAX_CLEARANCE_CHECKS,
+        })
+    }
+}
+
+pub(super) struct Clearance {
+    walls: Bvh<Wall>,
+    placed: BoundsIndex,
+    remaining: usize,
+}
+
+impl Clearance {
+    pub(super) fn exhausted(&self) -> bool {
+        self.remaining == 0
+    }
+
+    pub(super) fn visit(&mut self, work: &mut Work<'_>) -> LayoutResult<bool> {
+        consume_budget(&mut self.remaining, 1, work)
+    }
+
+    pub(super) fn occupy(&mut self, label: Bounds, work: &mut Work<'_>) -> LayoutResult<()> {
+        self.placed.insert_with_work(label, work)
+    }
+
+    pub(super) fn clear(
+        &mut self,
+        label: Bounds,
+        own_stroke: usize,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        let own_edge = u32::try_from(own_stroke).ok();
+        if !bvh_clear(
+            &self.walls,
+            Some(&mut self.remaining),
+            work,
+            |bounds| label.overlaps(bounds),
+            |wall| wall.blocks_label(label, own_edge),
+        )? {
+            return Ok(false);
+        }
+        let remaining = &mut self.remaining;
+        let blocked = self.placed.visit_overlaps_while(
+            label,
+            work,
+            |work| consume_budget(remaining, 1, work),
+            |_, _| Ok(true),
+        )?;
+        Ok(!blocked)
+    }
+}
+
+/// Restrict node-only corridor certificates to the final placed label scene.
+pub(super) fn certify_final_clearance(
+    drawing: &mut Drawing,
+    graph: &Graph,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    work.visit(drawing.edges.len())?;
+    if !drawing
+        .edges
+        .iter()
+        .any(|(_, route)| route.corridor_clearance > 0.0)
+    {
+        return Ok(());
+    }
+    let mut labels = Vec::new();
+    for (id, route) in &drawing.edges {
+        work.visit(1)?;
+        let spec = &graph.edges[*id as usize];
+        if !visit_edge_labels(route, spec, graph.direction, |b| push(&mut labels, b))? {
+            work.visit(drawing.edges.len())?;
+            for (_, r) in &mut drawing.edges {
+                r.corridor_clearance = 0.0;
+            }
+            return Ok(());
+        }
+    }
+    if labels.is_empty() {
+        return Ok(());
+    }
+    let sep = |a: Bounds, b: Bounds| {
+        let gap = |[a0, a1]: [f64; 2], [b0, b1]: [f64; 2]| (a0 - b1).max(b0 - a1);
+        gap(a.x, b.x).max(gap(a.y, b.y)).max(0.0) * 0.99
+    };
+    let tree = (labels.len() > 1)
+        .then(|| Bvh::from_bounds(std::mem::take(&mut labels), work))
+        .transpose()?;
+    for (_, route) in &mut drawing.edges {
+        work.visit(1)?;
+        let margin = &mut route.corridor_clearance;
+        if *margin <= 0.0 {
+            continue;
+        }
+        let [first, .., last] = route.points.as_slice() else {
+            *margin = 0.0;
+            continue;
+        };
+        let hull = Bounds::between(point(*first), point(*last));
+        if let Some(tree) = &tree {
+            let _ = tree.visit(|entry| -> LayoutResult<_> {
+                work.visit(1)?;
+                Ok(match entry {
+                    BvhEntry::Node(envelope) => Continue(sep(hull, envelope) < *margin),
+                    BvhEntry::Item(label) => {
+                        *margin = margin.min(sep(hull, *label));
+                        if *margin == 0.0 {
+                            Break(())
+                        } else {
+                            Continue(true)
+                        }
+                    }
+                })
+            })?;
+        } else {
+            *margin = margin.min(sep(hull, labels[0]));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::NoopWorkControl;
+
+    #[test]
+    fn a_linear_shaft_uses_segment_intersection_and_a_curved_shaft_reserves_its_sweep() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let points = [
+            RoutePoint::new(0.0, 0.0, Axis::Vertical),
+            RoutePoint::new(40.0, 40.0, Axis::Vertical),
+        ];
+        let hit = Bounds {
+            x: [19.0, 21.0],
+            y: [19.0, 21.0],
+        };
+        let corner = Bounds {
+            x: [10.0, 12.0],
+            y: [25.0, 27.0],
+        };
+        for (style, fits_corner) in [
+            (RoutingStyle::Polyline, true),
+            (RoutingStyle::Curved, false),
+        ] {
+            let mut scene = Scene::bounded();
+            assert!(scene.stroke(1, &points, style, &mut work).unwrap());
+            assert!(
+                scene
+                    .marker(
+                        point(points[1]),
+                        Side::Top,
+                        MarkerMetrics {
+                            length: 9.0,
+                            width: 8.0
+                        },
+                        WallOwner::Static,
+                        &mut work
+                    )
+                    .unwrap()
+            );
+            let mut clearance = scene.into_clearance(&mut work).unwrap();
+            assert!(!clearance.clear(hit, 0, &mut work).unwrap());
+            assert!(clearance.clear(hit, 1, &mut work).unwrap());
+            assert_eq!(clearance.clear(corner, 0, &mut work).unwrap(), fits_corner);
+            let marker = Bounds {
+                x: [41.0, 42.0],
+                y: [34.0, 35.0],
+            };
+            assert!(!clearance.clear(marker, 1, &mut work).unwrap());
+        }
+    }
+
+    #[test]
+    fn compact_shaft_clearance_preserves_direction_at_a_floating_point_contact() {
+        let (x, y) = (2.0_f64.powi(512), 2.0_f64.powi(-512));
+        let start = RoutePoint::new(-0.0, 0.0, Axis::Vertical);
+        let end = RoutePoint::new(10.0 * x, 3.0 * y, Axis::Vertical);
+        let label = Bounds {
+            x: [0.0, x],
+            y: [0.30000000000000004 * y, y],
+        };
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let edge = u32::MAX as usize - 1;
+        for (points, clear) in [([start, end], true), ([end, start], false)] {
+            let mut scene = Scene::bounded();
+            assert!(
+                scene
+                    .stroke(edge, &points, RoutingStyle::Polyline, &mut work)
+                    .unwrap()
+            );
+            let mut index = scene.into_clearance(&mut work).unwrap();
+            assert_eq!(index.clear(label, 0, &mut work).unwrap(), clear);
+            assert!(index.clear(label, edge, &mut work).unwrap());
+        }
+        assert!(std::mem::size_of::<Wall>() <= 48);
+    }
+
+    #[test]
+    fn an_offset_diamond_blocks_its_sloping_boundary_and_leaves_empty_corners_clear() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let mut scene = Scene::bounded();
+        assert!(
+            scene
+                .diamond(
+                    Bounds {
+                        x: [13., 33.],
+                        y: [-9., 3.]
+                    },
+                    &mut work
+                )
+                .unwrap()
+        );
+        let mut index = scene.into_clearance(&mut work).unwrap();
+        for (label, clear) in [
+            (
+                Bounds {
+                    x: [28., 29.],
+                    y: [0., 1.],
+                },
+                false,
+            ),
+            (
+                Bounds {
+                    x: [30., 31.],
+                    y: [0., 1.],
+                },
+                true,
+            ),
+            (
+                Bounds {
+                    x: [9., 11.],
+                    y: [0., 2.],
+                },
+                true,
+            ),
+        ] {
+            assert_eq!(index.clear(label, 0, &mut work).unwrap(), clear);
+        }
+    }
+
+    #[test]
+    fn exhausting_the_search_budget_does_not_approve_an_unexamined_candidate() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let mut scene = Scene::bounded();
+        for i in 0..20 {
+            let x = f64::from(i) * 10.0;
+            assert!(
+                scene
+                    .area(
+                        Bounds {
+                            x: [x, x + 5.0],
+                            y: [0.0, 5.0]
+                        },
+                        &mut work
+                    )
+                    .unwrap()
+            );
+        }
+        let mut index = scene.into_clearance(&mut work).unwrap();
+        let between = Bounds {
+            x: [6.0, 8.0],
+            y: [1.0, 2.0],
+        };
+        assert!(index.clear(between, 0, &mut work).unwrap());
+        index.remaining = 1;
+        assert!(!index.clear(between, 0, &mut work).unwrap());
+        assert!(index.exhausted());
+    }
+
+    #[test]
+    fn seated_labels_block_closed_contact_across_index_batches() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let mut clearance = Scene::bounded().into_clearance(&mut work).unwrap();
+        for row in 0..19 {
+            let y = f64::from(row) * 10.0;
+            clearance
+                .occupy(
+                    Bounds {
+                        x: [0.0, 4.0],
+                        y: [y, y + 4.0],
+                    },
+                    &mut work,
+                )
+                .unwrap();
+        }
+        for y in [0.0, 90.0, 180.0] {
+            let touching = Bounds {
+                x: [4.0, 9.0],
+                y: [y + 4.0, y + 8.0],
+            };
+            assert!(!clearance.clear(touching, 0, &mut work).unwrap());
+            let separate = Bounds {
+                x: [4.0_f64.next_up(), 9.0],
+                ..touching
+            };
+            assert!(clearance.clear(separate, 0, &mut work).unwrap());
+        }
+    }
+}

@@ -216,13 +216,13 @@ fn projection_respects_boundary_pins_group_proxies_and_protected_forks() {
     let mut geometry_scratch = GeometryScratch::default();
     let mut s = case.geom(&initial, &mut geometry_scratch, &mut work);
     s.data.protected[1] = true;
-    mental_map::stabilize(
+    stabilize_mental_map(
         &mut s,
         &case.c,
         Direction::Down,
         &case.options,
         &mut PassScratch::default(),
-        &mut mental_map::ProjectionScratch::default(),
+        &mut ProjectionScratch::default(),
         &mut work,
     )
     .unwrap();
@@ -503,7 +503,10 @@ fn held_ports_partition_pava_including_reversed_semantic_ends_and_horizontal_anc
         offset: 0.,
     };
     c.g.source_offset.copy_from_slice(&[-20., -8., 0., 8., 20.]);
-    c.graph.edges[4].source_port = PortSideHint::Side(Side::Right);
+    c.graph.edges[4].source_port = PortSideHint::FixedOffset {
+        side: Side::Right,
+        offset: 20.,
+    };
     let x = [100., 0., 48., 100., 152., 204.];
     let mut control = NoopWorkControl;
     let mut work = Work::new(&mut control);
@@ -523,6 +526,24 @@ fn held_ports_partition_pava_including_reversed_semantic_ends_and_horizontal_anc
     assert!(s.data.dx[BOTTOM][1] <= -8.);
     assert!(s.data.dx[BOTTOM][3] >= 8.);
     assert!(s.data.dx[BOTTOM].windows(2).all(|p| p[1] - p[0] >= 8.));
+
+    // A natural-face PortSideHint::Side is free to settle rather than pinned as Role::Held.
+    c.graph.edges[4].source_port = PortSideHint::Side(Side::Right);
+    let mut free_geom = GeometryScratch::default();
+    let mut free_s = c.geom(&x, &mut free_geom, &mut work);
+    assert_ne!(free_s.data.role[BOTTOM][4], Role::Held);
+    settle(
+        &mut free_s,
+        6,
+        &c.options,
+        &mut PassScratch::default(),
+        &mut work,
+    )
+    .unwrap();
+    assert!(
+        free_s.data.dx[BOTTOM][4] < 20.
+            && free_s.data.dx[BOTTOM][4] - free_s.data.dx[BOTTOM][3] >= 8.
+    );
 }
 
 #[test]
@@ -1051,5 +1072,121 @@ fn er_four_edge_scaled_marker_gaps_never_abort_weighted_pava() {
     assert!(
         pava(&mut values, gaps, f.bounds, ZeroGap::Equal, &mut pools),
         "weighted_pava must not abort on ER 4-edge span=110, marker_width=36"
+    );
+}
+
+#[test]
+fn declined_mental_map_trial_preserves_shared_port_runs_for_straighten() {
+    use crate::{OrderHint, Point, PositionHint};
+
+    struct OptionalCap {
+        budget: usize,
+        used: usize,
+        declined: bool,
+    }
+    impl WorkControl for OptionalCap {
+        fn check(&mut self) -> Result<(), WorkError> {
+            Ok(())
+        }
+        fn charge(&mut self, _: usize) -> Result<(), WorkError> {
+            Ok(())
+        }
+        fn try_charge_optional(&mut self, units: usize, _: usize) -> Result<bool, WorkError> {
+            if self.used + units > self.budget {
+                self.declined = true;
+                return Ok(false);
+            }
+            self.used += units;
+            Ok(true)
+        }
+    }
+
+    let make_case = |with_hints: bool| {
+        let mut case = Case::new(4, &[&[0], &[1, 2, 3]], &[&[0, 1], &[0, 2], &[0, 3]]);
+        case.g.width[0] = 120.0;
+        case.c.nodes[0].size.width = 120.0;
+        case.graph.nodes[0].size.width = 120.0;
+        if with_hints {
+            for (i, cx) in [80.0, 20.0, 80.0, 140.0].into_iter().enumerate() {
+                let rank = i32::from(i > 0);
+                let hint = PositionHint {
+                    center: Point {
+                        x: cx,
+                        y: f64::from(rank) * 80.0,
+                    },
+                    size: case.c.nodes[i].size,
+                    incident_signature: Some(i as u64 + 1),
+                };
+                for node in [&mut case.c.nodes[i], &mut case.graph.nodes[i]] {
+                    node.order_hint = Some(OrderHint {
+                        rank,
+                        cross_key: cx,
+                    });
+                    node.order_hint_direction = Some(Direction::Down);
+                    node.set_position_hint(hint, Some(i as u64 + 1));
+                }
+            }
+        }
+        case
+    };
+
+    let initial = [0.0, -40.0, 0.0, 40.0];
+    let mut baseline = make_case(false);
+    let mut expected_x = initial;
+    baseline
+        .run(&mut expected_x, &mut Work::new(&mut NoopWorkControl))
+        .unwrap();
+    let expected_runs = baseline.g.refine_scratch.passes.ports.runs.len();
+    let expected_edges = baseline.g.refine_scratch.passes.ports.edges.clone();
+    assert!(expected_runs > 0 && expected_edges.len() == 3);
+
+    // Probe total optional work needed for the mental-map trial, then decline mid-settle at
+    // every partial budget so `port_runs` inside the trial aborts partway through.
+    let mut probe_case = make_case(true);
+    let mut probe_ctrl = OptionalCap {
+        budget: usize::MAX,
+        used: 0,
+        declined: false,
+    };
+    let mut probe_x = initial;
+    probe_case
+        .run(&mut probe_x, &mut Work::new(&mut probe_ctrl))
+        .unwrap();
+    assert!(probe_ctrl.used > 0);
+
+    let mut saw_decline = false;
+    for cap in 0..probe_ctrl.used {
+        let mut case = make_case(true);
+        let mut ctrl = OptionalCap {
+            budget: cap,
+            used: 0,
+            declined: false,
+        };
+        let mut x = initial;
+        case.run(&mut x, &mut Work::new(&mut ctrl)).unwrap();
+        if ctrl.declined {
+            saw_decline = true;
+            assert_eq!(
+                x, expected_x,
+                "budget {cap}: declined trial must match baseline x"
+            );
+            assert_eq!(
+                case.g.source_offset, baseline.g.source_offset,
+                "budget {cap}: declined trial must match baseline source_offset"
+            );
+            assert_eq!(
+                case.g.refine_scratch.passes.ports.runs.len(),
+                expected_runs,
+                "budget {cap}: passes.ports must not be truncated by declined trial"
+            );
+            assert_eq!(
+                case.g.refine_scratch.passes.ports.edges, expected_edges,
+                "budget {cap}: passes.ports edges must stay intact"
+            );
+        }
+    }
+    assert!(
+        saw_decline,
+        "expected at least one declined optional budget"
     );
 }

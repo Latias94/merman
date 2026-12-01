@@ -1,10 +1,18 @@
 //! Place all visible lane contents on one set of flat ranks.
 
 use super::{
-    Expanded, Link, bus, expand, extras, hub, order, pack, position, refine, routing, validate,
+    Constraint, Drawing, Expanded, Link, bus, expand, extras, hub, order, pack, physical_side,
+    position, refine, routing, validate,
 };
+use crate::geom::Bounds;
 use crate::work::{LayoutResult, Work, filled, reserved};
-use crate::{Axis, Graph, LayoutError, LayoutOutput, LayoutStats, Options, Size, WorkError};
+use crate::{
+    Axis, Direction, EdgeGeometry, Endpoint, Graph, LayoutError, LayoutOutput, LayoutStats,
+    Options, Point, Rect, Side, Size, WidthPolicy, WorkError,
+};
+use std::borrow::Cow;
+
+const PRECISION: LayoutError = LayoutError::InvalidInput("layout exceeds coordinate precision");
 
 #[derive(Clone, Copy)]
 pub(crate) struct Column {
@@ -112,6 +120,7 @@ pub(crate) struct LanePlacement<'a> {
     placement: &'a Placement,
     links: &'a [Link],
     reversed: &'a [bool],
+    deferred: &'a [bool],
 }
 
 // These are the inputs consumed by the constrained rank-order pass, before any column
@@ -240,12 +249,14 @@ pub(crate) enum OrderSource<'a> {
     Fresh,
     Cached(&'a mut OrderCache),
     Retained(&'a RetainedOrder),
+    RetainedOrCached(&'a RetainedOrder, &'a mut OrderCache),
 }
 
 /// Order of a completed lane drawing, addressed by real item and by edge waypoint rank.
 pub(crate) struct RetainedOrder {
+    nodes: usize,
     vertices: Vec<(usize, u32)>,
-    chain_starts: Vec<usize>,
+    chains: Vec<(u32, usize, usize)>,
 }
 
 impl RetainedOrder {
@@ -278,17 +289,20 @@ impl RetainedOrder {
                 vertices[vertex as usize] = (rank, slot as u32);
             }
         }
-        work.charge(g.chains.len() + 1)?;
-        let mut chain_starts = reserved(g.chains.len() + 1)?;
-        chain_starts.push(nodes);
+        work.charge(g.chains.len())?;
+        let mut chains = reserved(g.chains.len())?;
         let mut next = nodes;
-        for chain in &g.chains {
+        for (i, chain) in g.chains.iter().enumerate() {
+            work.visit(1)?;
+            let start = next;
             next += chain.len().saturating_sub(2);
-            chain_starts.push(next);
+            let edge = g.chain_edges.get(i).copied().unwrap_or(i as u32);
+            chains.push((edge, start, next));
         }
         Ok(Self {
+            nodes,
             vertices,
-            chain_starts,
+            chains,
         })
     }
 
@@ -300,7 +314,7 @@ impl RetainedOrder {
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
         let nodes = c.nodes.len();
-        if self.chain_starts.len() != g.chains.len() + 1 || self.chain_starts[0] != nodes {
+        if self.nodes != nodes || g.chains.len() > self.chains.len() {
             return Ok(false);
         }
         let ranks = Self::ranks(g, nodes, work)?;
@@ -314,12 +328,25 @@ impl RetainedOrder {
             }
             positions[v] = slot;
         }
-        for (chain, range) in g.chains.iter().zip(self.chain_starts.windows(2)) {
+        let mut cursor = 0usize;
+        for (i, chain) in g.chains.iter().enumerate() {
             work.visit(1)?;
+            let edge = g.chain_edges.get(i).copied().unwrap_or(i as u32);
+            while cursor < self.chains.len() && self.chains[cursor].0 < edge {
+                work.visit(1)?;
+                cursor += 1;
+            }
+            let Some(&(captured_edge, start, end)) = self.chains.get(cursor) else {
+                return Ok(false);
+            };
+            if captured_edge != edge {
+                return Ok(false);
+            }
+            cursor += 1;
             let [_, interior @ .., _] = chain.as_slice() else {
                 continue;
             };
-            let mut prior = self.vertices[range[0]..range[1]].iter().peekable();
+            let mut prior = self.vertices[start..end].iter().peekable();
             for &vertex in interior {
                 work.visit(1)?;
                 let vertex = vertex as usize;
@@ -349,11 +376,22 @@ impl RetainedOrder {
 }
 
 impl LanePlacement<'_> {
-    pub(crate) fn reversed_edges(&self) -> impl Iterator<Item = usize> {
+    pub(crate) fn reversed_edges(&self) -> impl Iterator<Item = usize> + '_ {
+        let mut cursor = 0usize;
+        let mut skipped = 0usize;
         self.links
             .iter()
             .zip(self.reversed)
-            .filter_map(|(link, &reversed)| reversed.then_some(link.edge as usize))
+            .filter_map(move |(link, &reversed)| {
+                let edge = link.edge as usize;
+                while cursor < edge {
+                    if self.deferred.get(cursor).copied().unwrap_or(false) {
+                        skipped += 1;
+                    }
+                    cursor += 1;
+                }
+                reversed.then_some(edge - skipped)
+            })
     }
 
     pub(crate) fn nearer_after(&self, lane: usize, [from, to]: [usize; 2]) -> bool {
@@ -397,7 +435,7 @@ fn place(columns: &[Column], spans: &[[f64; 2]], work: &mut Work<'_>) -> LayoutR
 fn place_with_feedback<T>(
     columns: &mut [Column],
     spans: &[[f64; 2]],
-    (centers, links, reversed): (&[f64], &[Link], &[bool]),
+    (centers, links, reversed, deferred): (&[f64], &[Link], &[bool], &[bool]),
     reserve_feedback: impl FnOnce(
         LanePlacement<'_>,
         &mut [Column],
@@ -412,6 +450,7 @@ fn place_with_feedback<T>(
             placement: &placement,
             links,
             reversed,
+            deferred,
         },
         columns,
         work,
@@ -420,6 +459,265 @@ fn place_with_feedback<T>(
         placement = place(columns, spans, work)?;
     }
     Ok((placement, feedback))
+}
+
+fn transform_drawing(drawing: &mut Drawing, direction: Direction, origin: Point) {
+    let point = |x: f64, y: f64| {
+        let (x, y) = match direction {
+            Direction::Down => (x, y),
+            Direction::Up => (x, -y),
+            Direction::Right => (y, x),
+            Direction::Left => (-y, x),
+        };
+        Point {
+            x: x - origin.x,
+            y: y - origin.y,
+        }
+    };
+    let swap_axes = matches!(direction, Direction::Right | Direction::Left);
+    for rect in &mut drawing.nodes {
+        let far = point(rect.x + rect.width, rect.y + rect.height);
+        let near = point(rect.x, rect.y);
+        rect.x = near.x.min(far.x);
+        rect.y = near.y.min(far.y);
+        if swap_axes {
+            std::mem::swap(&mut rect.width, &mut rect.height);
+        }
+    }
+    for (_, e) in &mut drawing.edges {
+        e.ports = (
+            physical_side(direction, e.ports.0),
+            physical_side(direction, e.ports.1),
+        );
+        for p in &mut e.points {
+            let q = point(p.x, p.y);
+            (p.x, p.y) = (q.x, q.y);
+            if swap_axes {
+                p.axis = match p.axis {
+                    Axis::Vertical => Axis::Horizontal,
+                    Axis::Horizontal => Axis::Vertical,
+                };
+            }
+        }
+        for p in [
+            &mut e.label_center,
+            &mut e.start_label_center,
+            &mut e.end_label_center,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *p = point(p.x, p.y);
+        }
+    }
+}
+
+fn snap_to_faces(edge: &mut EdgeGeometry, source: Rect, target: Rect) -> LayoutResult<()> {
+    let [first, .., last] = edge.points.as_mut_slice() else {
+        return Err(LayoutError::InvalidInput("missing route endpoints"));
+    };
+    for (p, side, r) in [(first, edge.ports.0, source), (last, edge.ports.1, target)] {
+        match side {
+            Side::Top | Side::Bottom => {
+                p.x = p.x.clamp(r.x, r.x + r.width);
+                p.y = if side == Side::Top {
+                    r.y
+                } else {
+                    r.y + r.height
+                };
+            }
+            Side::Left | Side::Right => {
+                p.y = p.y.clamp(r.y, r.y + r.height);
+                p.x = if side == Side::Left {
+                    r.x
+                } else {
+                    r.x + r.width
+                };
+            }
+        }
+        p.axis = side.axis();
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_deferred(
+    ids: Vec<u32>,
+    ranks: Vec<u32>,
+    mut drawing: Drawing,
+    placement: &mut Placement,
+    graph: &Graph,
+    options: &Options,
+    deferred: &[bool],
+    edge_reversed: &[bool],
+    stats: LayoutStats,
+    work: &mut Work<'_>,
+) -> LayoutResult<LayoutOutput> {
+    transform_drawing(&mut drawing, graph.direction, Point::default());
+    let include_markers = matches!(options.width_policy, WidthPolicy::FitWidth { .. });
+    let mut box_ = Bounds {
+        x: [f64::INFINITY, f64::NEG_INFINITY],
+        y: [f64::INFINITY, f64::NEG_INFINITY],
+    };
+    let mut include = |b: Bounds| -> LayoutResult<()> {
+        if !b.finite() {
+            return Err(PRECISION);
+        }
+        box_ = box_.union(b);
+        Ok(())
+    };
+    for &r in &drawing.nodes {
+        work.visit(1)?;
+        include(Bounds::of(r))?;
+    }
+    for (id, geom) in &drawing.edges {
+        let e = &graph.edges[*id as usize];
+        for (center, size) in [
+            (geom.label_center, e.label),
+            (geom.start_label_center, e.start_label),
+            (geom.end_label_center, e.end_label),
+        ] {
+            match (center, size) {
+                (Some(p), Some(s)) => {
+                    work.visit(1)?;
+                    include(Bounds::centered(p, s))?;
+                }
+                (None, None) => {}
+                _ => {
+                    return Err(LayoutError::InvalidInput(
+                        "missing or unexpected label geometry",
+                    ));
+                }
+            }
+        }
+        for p in &geom.points {
+            work.visit(1)?;
+            include(Bounds {
+                x: [p.x; 2],
+                y: [p.y; 2],
+            })?;
+        }
+        if include_markers {
+            for (contact, side, marker) in [
+                (geom.points.first(), geom.ports.0, e.start_marker),
+                (geom.points.last(), geom.ports.1, e.end_marker),
+            ] {
+                if marker.length == 0.0 || marker.width == 0.0 {
+                    continue;
+                }
+                work.visit(1)?;
+                let contact = contact.ok_or(PRECISION)?;
+                if let Some(m) = Bounds::marker_footprint(
+                    Point {
+                        x: contact.x,
+                        y: contact.y,
+                    },
+                    side,
+                    marker,
+                ) {
+                    include(m)?;
+                }
+            }
+        }
+    }
+    let (width, height) = (box_.x[1] - box_.x[0], box_.y[1] - box_.y[0]);
+    if !width.is_finite() || !height.is_finite() {
+        return Err(PRECISION);
+    }
+    let mut bounds = Rect {
+        x: box_.x[0],
+        y: box_.y[0],
+        width,
+        height,
+    };
+    let (start, length) = match graph.direction.axis() {
+        Axis::Vertical => (&mut bounds.x, &mut bounds.width),
+        Axis::Horizontal => (&mut bounds.y, &mut bounds.height),
+    };
+    let end = (*start + *length).max(placement.span);
+    *start = start.min(0.0);
+    *length = end - *start;
+    if !length.is_finite() {
+        return Err(PRECISION);
+    }
+    let shift = -*start;
+    work.visit(placement.shells.len())?;
+    for column in &mut placement.shells {
+        column[0] += shift;
+        column[1] += shift;
+    }
+    transform_drawing(
+        &mut drawing,
+        Direction::Down,
+        Point {
+            x: bounds.x,
+            y: bounds.y,
+        },
+    );
+    work.charge(graph.nodes.len())?;
+    let mut nodes = filled(graph.nodes.len(), Rect::default())?;
+    let mut node_ranks = if options.capture_node_ranks {
+        work.charge(graph.nodes.len())?;
+        filled(graph.nodes.len(), 0)?
+    } else {
+        Vec::new()
+    };
+    for (&id, rank) in ids.iter().zip(ranks) {
+        work.visit(1)?;
+        node_ranks[id as usize] = rank;
+    }
+    for (id, r) in ids.into_iter().zip(drawing.nodes) {
+        work.visit(1)?;
+        if (r.width > 0.0 && r.x + r.width <= r.x) || (r.height > 0.0 && r.y + r.height <= r.y) {
+            return Err(PRECISION);
+        }
+        nodes[id as usize] = r;
+    }
+    work.charge(graph.edges.len())?;
+    let mut slots = filled(graph.edges.len(), None)?;
+    for (id, e) in drawing.edges {
+        work.visit(e.points.len() + 1)?;
+        slots[id as usize] = Some(e);
+    }
+    work.charge(graph.edges.len())?;
+    let mut routes = reserved(graph.edges.len())?;
+    for (idx, (pending, spec)) in slots.into_iter().zip(&graph.edges).enumerate() {
+        work.visit(1)?;
+        if let Some(mut route) = pending {
+            let (Endpoint::Node(from), Endpoint::Node(to)) = (spec.source, spec.target) else {
+                return Err(LayoutError::Unsupported("subgraphs"));
+            };
+            snap_to_faces(&mut route, nodes[from.0 as usize], nodes[to.0 as usize])?;
+            routes.push(route);
+        } else if expand::is_deferred(deferred, idx as u32) {
+            routes.push(EdgeGeometry {
+                points: Vec::new(),
+                ports: (Side::Top, Side::Top),
+                label_center: None,
+                start_label_center: None,
+                end_label_center: None,
+                corridor_clearance: 0.0,
+                shared_bus: false,
+                reversed_for_ranking: edge_reversed[idx],
+            });
+        } else {
+            return Err(LayoutError::InvalidInput("missing edge occurrence"));
+        }
+    }
+    Ok(LayoutOutput {
+        nodes,
+        node_ranks,
+        groups: Vec::new(),
+        edges: routes,
+        truncated_routes: Vec::new(),
+        border_stitches: Vec::new(),
+        direction: graph.direction,
+        bounds: Size {
+            width: bounds.width,
+            height: bounds.height,
+        },
+        stats,
+    })
 }
 
 pub(crate) fn run<T>(
@@ -445,10 +743,15 @@ pub(crate) fn run<T>(
     options.inline_labels = false;
     work.charge(columns.len())?;
     let mut spans = filled(columns.len(), [f64::INFINITY, f64::NEG_INFINITY])?;
-    let Some(c) = validate::collect(graph, &options, true, work)?.pop() else {
+    let Some(mut c) = validate::collect(graph, &options, true, work)?.pop() else {
         spans.fill([0.0, 0.0]);
-        let (placement, feedback) =
-            place_with_feedback(columns, &spans, (&[], &[], &[]), reserve_feedback, work)?;
+        let (placement, feedback) = place_with_feedback(
+            columns,
+            &spans,
+            (&[], &[], &[], &[]),
+            reserve_feedback,
+            work,
+        )?;
         let bounds = match graph.direction.axis() {
             Axis::Vertical => Size {
                 width: placement.span,
@@ -471,14 +774,97 @@ pub(crate) fn run<T>(
     };
     let options = &options;
     let ranking = expand::Ranking::new(&c, options, work)?;
-    expand::build(&c, &ranking, graph, options, (&[], deferred), work, g)?;
-    let orientation = ranking.orientation;
+    let total_reversed_edges = ranking.orientation.reversed.iter().filter(|&&r| r).count();
+    let cyclic_sccs = ranking.orientation.cyclic_sccs;
+    work.charge(graph.edges.len())?;
+    let mut edge_reversed = filled(graph.edges.len(), false)?;
+    let mut has_deferred = false;
+    for (link, &rev) in c.links.iter().zip(&ranking.orientation.reversed) {
+        work.visit(1)?;
+        edge_reversed[link.edge as usize] = rev;
+        has_deferred |= expand::is_deferred(deferred, link.edge);
+    }
+    let orientation = if has_deferred {
+        // Deferred edges participated in `Ranking::new` with their exact original declaration
+        // index, weight, and min_rank_span. Move their oriented arcs into `constraints` so
+        // downstream dummy expansion, flat routing, and extras skip them while rank precedence
+        // and `OrderInput` remain intact.
+        let orig_m = c.links.len();
+        let orig_c = c.constraints.len();
+        let total_arcs = orig_m
+            .checked_add(orig_c)
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        work.charge(
+            total_arcs
+                .checked_mul(2)
+                .ok_or(WorkError::ArithmeticOverflow)?,
+        )?;
+        let mut active_links = reserved(orig_m)?;
+        let mut active_rev = reserved(orig_m)?;
+        let mut active_arcs = reserved(orig_m)?;
+        let mut deferred_arcs = reserved(orig_m)?;
+        let mut extra_constraints = reserved(orig_m)?;
+        let expand::Ranking {
+            mut orientation,
+            arcs,
+            raw,
+        } = ranking;
+        let (link_arcs, constraint_arcs) = arcs.split_at(orig_m);
+        for ((&link, &rev), &arc) in c.links.iter().zip(&orientation.reversed).zip(link_arcs) {
+            work.visit(1)?;
+            if expand::is_deferred(deferred, link.edge) {
+                deferred_arcs.push(arc);
+                extra_constraints.push(Constraint {
+                    from: arc.from,
+                    to: arc.to,
+                    span: arc.span,
+                });
+            } else {
+                active_links.push(link);
+                active_rev.push(rev);
+                active_arcs.push(arc);
+            }
+        }
+        let new_len = active_arcs
+            .len()
+            .checked_add(constraint_arcs.len())
+            .and_then(|v| v.checked_add(deferred_arcs.len()))
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        let mut next_arcs = reserved(new_len)?;
+        next_arcs.extend(active_arcs);
+        next_arcs.extend_from_slice(constraint_arcs);
+        next_arcs.extend(deferred_arcs);
+        drop(arcs);
+        c.constraints
+            .try_reserve(extra_constraints.len())
+            .map_err(|_| LayoutError::AllocationLimit)?;
+        c.constraints.extend(extra_constraints);
+        c.links = active_links;
+        orientation.reversed = active_rev;
+        let filtered = expand::Ranking {
+            orientation,
+            arcs: Cow::Owned(next_arcs),
+            raw,
+        };
+        expand::build(&c, &filtered, graph, options, (&[], &[]), work, g)?;
+        filtered.orientation
+    } else {
+        expand::build(&c, &ranking, graph, options, (&[], &[]), work, g)?;
+        ranking.orientation
+    };
     g.exterior_lanes.clear();
     let owners = expanded_owners(g, items, order, work)?;
     let topological_crossings = match order_source {
         OrderSource::Cached(cache) => cache.order(g, &c, &owners, options, work)?,
         OrderSource::Retained(order) if order.apply(g, &c, &owners, work)? => {
             order::count_ordered(g, work)?
+        }
+        OrderSource::RetainedOrCached(order, cache) => {
+            if order.apply(g, &c, &owners, work)? {
+                order::count_ordered(g, work)?
+            } else {
+                cache.order(g, &c, &owners, options, work)?
+            }
         }
         _ => order::constrained_lanes(g, &c, &owners, options, work)?,
     };
@@ -508,7 +894,7 @@ pub(crate) fn run<T>(
     let (mut placement, feedback) = place_with_feedback(
         columns,
         &spans,
-        (&x, &c.links, &orientation.reversed),
+        (&x, &c.links, &orientation.reversed, deferred),
         reserve_feedback,
         work,
     )?;
@@ -547,15 +933,10 @@ pub(crate) fn run<T>(
     bus::bundle(&mut drawing, &c, graph, options, Some(items), work)?;
     let stats = LayoutStats {
         components: 1,
-        scc_cyclic_count: orientation.cyclic_sccs,
-        reversed_edges: orientation.reversed.iter().filter(|&&r| r).count(),
+        scc_cyclic_count: cyclic_sccs,
+        reversed_edges: total_reversed_edges,
         dummy_nodes: g.rank.len() - c.nodes.len(),
-        direct_fallback_edges: g
-            .direct
-            .iter()
-            .zip(&c.links)
-            .filter(|&(&direct, link)| direct && !expand::is_deferred(deferred, link.edge))
-            .count(),
+        direct_fallback_edges: g.direct.iter().filter(|&&direct| direct).count(),
         topological_crossings,
         ..Default::default()
     };
@@ -567,17 +948,32 @@ pub(crate) fn run<T>(
     } else {
         Vec::new()
     };
-    let mut tile = pack::Tile::new(c.ids, ranks, drawing, graph, options.width_policy, work)?;
-    let shift = tile.cover_columns(placement.span, graph.direction)?;
-    work.visit(placement.shells.len())?;
-    for column in &mut placement.shells {
-        column[0] += shift;
-        column[1] += shift;
-    }
-    work.charge(1)?;
-    let mut tiles = reserved(1)?;
-    tiles.push(tile);
-    let drawing = pack::assemble(tiles, graph, options, stats, work)?;
+    let drawing = if has_deferred {
+        assemble_deferred(
+            c.ids,
+            ranks,
+            drawing,
+            &mut placement,
+            graph,
+            options,
+            deferred,
+            &edge_reversed,
+            stats,
+            work,
+        )?
+    } else {
+        let mut tile = pack::Tile::new(c.ids, ranks, drawing, graph, options.width_policy, work)?;
+        let shift = tile.cover_columns(placement.span, graph.direction)?;
+        work.visit(placement.shells.len())?;
+        for column in &mut placement.shells {
+            column[0] += shift;
+            column[1] += shift;
+        }
+        work.charge(1)?;
+        let mut tiles = reserved(1)?;
+        tiles.push(tile);
+        pack::assemble(tiles, graph, options, stats, work)?
+    };
     Ok((drawing, placement.shells, feedback))
 }
 

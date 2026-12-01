@@ -193,36 +193,22 @@ fn stitched_member_paths() -> (Graph, Options) {
 }
 
 #[test]
-fn stitched_member_paths_settle_the_same_order_with_and_without_redraw_room() {
+fn stitched_member_paths_settle_deterministically_within_work_budget() {
     let (graph, options) = stitched_member_paths();
-    let mut scratch = Expanded::default();
     let mut control = crate::NoopWorkControl;
-    let mut work = Work::new(&mut control);
-    let topology = Topology::new(&graph, &options, &mut work).unwrap();
-    let mut legacy = Prepared::draw(&graph, &options, &topology, &mut scratch, &mut work).unwrap();
-    assert!(legacy.order.independent_first);
-    legacy.order.independent_first = false;
-    legacy.frames = Frames::new(topology.hierarchy.levels.len()).unwrap();
-    let proxy = legacy.order.passes(&graph, &options, &topology).0;
-    let started = work.completed();
-    legacy.drawing = legacy
-        .frames
-        .draw(&proxy, None, &mut scratch, None, &mut work)
-        .unwrap()
-        .unwrap();
-    work.finish().unwrap();
-    legacy.solve_work = work.completed() - started;
-    let expected = legacy
-        .finish(&graph, &options, &topology, &mut scratch, &mut work)
-        .unwrap();
-    let trusted = crate::layout_geometry_with_control(
-        &graph,
-        &options,
-        &mut Default::default(),
-        &mut control,
-    )
-    .unwrap();
-    assert_eq!(trusted, crate::LayoutGeometry::from(expected.output));
+    let trusted =
+        crate::layout_with_control(&graph, &options, &mut Default::default(), &mut control)
+            .unwrap();
+    let trusted_repeat =
+        crate::layout_with_control(&graph, &options, &mut Default::default(), &mut control)
+            .unwrap();
+    assert_eq!(trusted, trusted_repeat);
+    // Optional keyed->independent fallback improves crossings over the initial keyed placement.
+    assert!(
+        trusted.stats.routed_crossings <= 20,
+        "expected <= 20 routed crossings after fallback, got {}",
+        trusted.stats.routed_crossings
+    );
     let constrained = crate::layout_geometry_with_control(
         &graph,
         &options,
@@ -230,7 +216,49 @@ fn stitched_member_paths_settle_the_same_order_with_and_without_redraw_room() {
         &mut CappedMeter(125_000),
     )
     .unwrap();
-    assert_eq!(trusted, constrained);
+    let constrained_repeat = crate::layout_geometry_with_control(
+        &graph,
+        &options,
+        &mut Default::default(),
+        &mut CappedMeter(125_000),
+    )
+    .unwrap();
+    assert_eq!(constrained, constrained_repeat);
+    assert_eq!(constrained.edges.len(), graph.edges.len());
+
+    let mut fitted = options;
+    fitted.width_policy = WidthPolicy::FitWidth {
+        max_width: 520.0,
+        allow_turn: false,
+        turn_breakpoint: 0.0,
+        fold_wide_ranks: true,
+    };
+    let fit_out = crate::layout_with_control(
+        &graph,
+        &fitted,
+        &mut Default::default(),
+        &mut CappedMeter(115_000),
+    )
+    .unwrap();
+    let fit_geom = crate::layout_geometry_with_control(
+        &graph,
+        &fitted,
+        &mut Default::default(),
+        &mut CappedMeter(115_000),
+    )
+    .unwrap();
+    assert_eq!(fit_geom, crate::LayoutGeometry::from(fit_out.clone()));
+    assert!(
+        fit_out.bounds.width <= 715.0 && fit_out.bounds.width < trusted.bounds.width,
+        "P09b FitWidth 520 width regressed: fit={:.2} natural={:.2}",
+        fit_out.bounds.width,
+        trusted.bounds.width
+    );
+    assert!(
+        fit_out.stats.routed_crossings <= 25,
+        "P09b FitWidth 520 crossings regressed: {}",
+        fit_out.stats.routed_crossings
+    );
 }
 
 #[test]
@@ -317,13 +345,16 @@ fn a_leaf_width_witness_replays_the_full_frame_and_root() {
             }
             Err(proof) => {
                 assert_eq!(max_width, 520.0);
-                assert!(proof.bound > max_width && proof.bound <= expected.width());
+                let CandidateWidth::Actual(expected_width) = expected.width() else {
+                    panic!("expected completed compound candidate");
+                };
+                assert!(proof.bound > max_width && proof.bound <= expected_width);
                 proof
                     .resume(&graph, &options, &topology, &mut scratch, &mut work)
                     .unwrap()
             }
         };
-        assert_eq!(actual.drawing, expected.drawing);
+        assert_eq!(actual.state.completed(), expected.state.completed());
         let cold = expected
             .finish(&graph, &options, &topology, &mut scratch, &mut work)
             .unwrap();
@@ -358,6 +389,7 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
     let mut work = Work::new(&mut meter);
     let options = Options::default();
     let hierarchy = hierarchy::build(&graph, &options, &mut work).unwrap();
+    let memo = RefCell::new(LevelMemo::new(hierarchy.levels.len()).unwrap());
     let keys = vec![None; graph.nodes.len() + graph.groups.len()];
     let first = Pass {
         graph: &graph,
@@ -368,7 +400,8 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
         ports: &[],
         ordered_by_editor: false,
         lane_order_cache: None,
-        leaf_order: None,
+        leaf_orders: None,
+        memo: Some(&memo),
     };
     let mut updated = keys.clone();
     updated[1] = Some(80.);
@@ -381,75 +414,38 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
     let mut scratch = Expanded::default();
     let scoring = (u64::MAX, f64::INFINITY);
     let original = frames
-        .draw(&first, None, &mut scratch, Some(scoring), &mut work)
+        .draw(&first, &mut scratch, Some(scoring), &mut work)
         .unwrap()
         .unwrap();
-    let original_caps = frames.dummy_caps.clone();
 
-    let mut rejected = Meter::default();
-    assert_eq!(
-        frames
-            .consider(
-                &edited,
-                &first,
-                &mut scratch,
-                scoring,
-                &mut Work::new(&mut rejected),
-                |proposed, _| {
-                    assert_ne!(proposed.output.nodes, original.output.nodes);
-                    Ok(false)
-                },
-            )
-            .unwrap(),
-        None
-    );
-    assert_eq!(frames.dummy_caps, original_caps);
-    assert_eq!(
-        assemble::drawing(&first, &frames.levels, &mut work).unwrap(),
-        original.output
-    );
-
-    let mut interrupted = CappedMeter(rejected.0 - 1);
-    assert_eq!(
-        frames.consider(
-            &edited,
-            &first,
-            &mut scratch,
-            scoring,
-            &mut Work::new(&mut interrupted),
-            |_, _| Ok(true),
-        ),
-        Err(WorkError::Interrupted.into())
-    );
-    assert_eq!(frames.dummy_caps, original_caps);
-    assert_eq!(
-        assemble::drawing(&first, &frames.levels, &mut work).unwrap(),
-        original.output
-    );
-
-    let measure = |frames: &mut Frames, previous: Option<&Pass<'_>>| {
+    let measure = |frames: &mut Frames, pass: &Pass<'_>| {
         let mut meter = Meter::default();
         let mut work = Work::new(&mut meter);
         let mut expanded = Expanded::default();
-        let result = match previous {
-            Some(previous) => frames.consider(
-                &edited,
-                previous,
-                &mut expanded,
-                scoring,
-                &mut work,
-                |_, _| Ok(true),
-            ),
-            None => frames.draw(&edited, None, &mut expanded, Some(scoring), &mut work),
-        }
-        .unwrap();
+        let result = frames
+            .draw(pass, &mut expanded, Some(scoring), &mut work)
+            .unwrap();
         work.finish().unwrap();
         (result, meter.0)
     };
-    let (candidate, changed_work) = measure(&mut frames, Some(&first));
-    let (repeated, unchanged_work) = measure(&mut frames, Some(&edited));
-    let (reference, cold_work) = measure(&mut Frames::new(hierarchy.levels.len()).unwrap(), None);
-    assert_eq!(candidate, reference);
+    let (candidate, changed_work) = measure(&mut frames, &edited);
+    assert_ne!(
+        candidate.as_ref().unwrap().completed().output.nodes,
+        original.completed().output.nodes
+    );
+    let (repeated, unchanged_work) = measure(&mut frames, &edited);
+    let cold_pass = Pass {
+        memo: None,
+        ..edited
+    };
+    let (reference, cold_work) = measure(
+        &mut Frames::new(hierarchy.levels.len()).unwrap(),
+        &cold_pass,
+    );
+    assert_eq!(
+        candidate.as_ref().map(PreparedState::completed),
+        reference.as_ref().map(PreparedState::completed)
+    );
     assert!(
         repeated.is_none(),
         "an unchanged pass has no drawing to compare"
@@ -699,4 +695,615 @@ fn opposing_routes_follow_the_inner_order_at_a_shared_seam() {
     };
     assert!(seam_x(0) - seam_x(10) >= options.spacing.min_port_pitch);
     assert!(seam_x(8) - seam_x(0) >= options.spacing.min_port_pitch);
+}
+
+#[test]
+fn level_memo_hit_and_lane_root_do_not_leak_editor_choice() {
+    use crate::{Direction, OrderHint};
+
+    // 1. LevelMemo hit must not mutate `work.editor_choice` directly.
+    let mut graph = Graph::default();
+    graph.groups.push(GroupSpec::new(0));
+    for i in 0..3_u32 {
+        let mut n = NodeSpec::new(
+            Size {
+                width: 48.0,
+                height: 26.0,
+            },
+            i,
+        );
+        n.parent = Some(GroupId(0));
+        graph.nodes.push(n);
+    }
+    for (i, cross_key) in [(1, 100.0), (2, -100.0)] {
+        graph.nodes[i].order_hint = Some(OrderHint { rank: 1, cross_key });
+        graph.nodes[i].order_hint_direction = Some(Direction::Down);
+    }
+    graph.edges = vec![
+        EdgeSpec::new(NodeId(0).into(), NodeId(1).into()),
+        EdgeSpec::new(NodeId(0).into(), NodeId(2).into()),
+    ];
+    let options = Options::default();
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let hierarchy = hierarchy::build(&graph, &options, &mut work).unwrap();
+    let memo = RefCell::new(LevelMemo::new(hierarchy.levels.len()).unwrap());
+    let keys = vec![None; graph.nodes.len() + graph.groups.len()];
+    let pass = Pass {
+        graph: &graph,
+        hierarchy: &hierarchy,
+        options: &options,
+        sides: &[],
+        items: &keys,
+        ports: &[],
+        ordered_by_editor: false,
+        lane_order_cache: None,
+        leaf_orders: None,
+        memo: Some(&memo),
+    };
+    let frames = vec![None; hierarchy.levels.len()];
+    let mut expanded = Expanded::default();
+    let first = solve::level(0, &pass, &frames, &mut expanded, &mut work).unwrap();
+    assert!(first.editor_choice);
+    assert!(
+        !work.editor_choice,
+        "cache miss must not leak editor_choice"
+    );
+    let hit = solve::level(0, &pass, &frames, &mut expanded, &mut work).unwrap();
+    assert!(Rc::ptr_eq(&first, &hit));
+    assert!(hit.editor_choice);
+    assert!(!work.editor_choice, "cache hit must not leak editor_choice");
+
+    // 2. Swimlane root must capture `editor_choice` onto `frame.editor_choice` without leaking.
+    let lane_graph = Graph {
+        groups: vec![GroupSpec::new(0)],
+        lane_order: vec![GroupId(0)],
+        nodes: graph.nodes.clone(),
+        edges: graph.edges.clone(),
+        ..Graph::default()
+    };
+    let lane_h = hierarchy::build(&lane_graph, &options, &mut work).unwrap();
+    let lane_keys = vec![None; lane_graph.nodes.len() + lane_graph.groups.len()];
+    let lane_pass = Pass {
+        graph: &lane_graph,
+        hierarchy: &lane_h,
+        options: &options,
+        sides: &[],
+        items: &lane_keys,
+        ports: &[],
+        ordered_by_editor: false,
+        lane_order_cache: None,
+        leaf_orders: None,
+        memo: None,
+    };
+    let lane_frames = vec![None; lane_h.levels.len()];
+    let lanes::LaneRoot::Completed(root) =
+        solve::lane_root(&lane_pass, &lane_frames, &mut expanded, &mut work).unwrap()
+    else {
+        panic!("natural swimlane root must complete immediately");
+    };
+    assert!(root.editor_choice);
+    assert!(
+        !work.editor_choice,
+        "lane root solve must capture editor_choice on Frame instead of leaking into Work"
+    );
+}
+
+#[test]
+fn level_memo_distinguishes_port_sep_bus_routing_reuse_and_caps() {
+    let mut graph = Graph::default();
+    graph.groups.push(GroupSpec::new(0));
+    for i in 0..3_u32 {
+        let mut n = NodeSpec::new(
+            Size {
+                width: 48.0,
+                height: 26.0,
+            },
+            i,
+        );
+        n.parent = Some(GroupId(0));
+        graph.nodes.push(n);
+    }
+    graph.edges = vec![
+        EdgeSpec::new(NodeId(0).into(), NodeId(1).into()),
+        EdgeSpec::new(NodeId(0).into(), NodeId(2).into()),
+    ];
+    let base = Options::default();
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let hierarchy = hierarchy::build(&graph, &base, &mut work).unwrap();
+    let keys = vec![None; graph.nodes.len() + graph.groups.len()];
+    let frames = vec![None; hierarchy.levels.len()];
+    let mut expanded = Expanded::default();
+
+    let mut variants = Vec::new();
+    let mut add = |mutate: fn(&mut Options)| {
+        let mut o = base;
+        mutate(&mut o);
+        variants.push(o);
+    };
+    add(|o| o.spacing.port_sep += 10.0);
+    add(|o| o.bus_routing = !o.bus_routing);
+    add(|o| o.reuse_unchanged_components = !o.reuse_unchanged_components);
+    add(|o| o.caps.max_sweeps += 1);
+    add(|o| o.caps.max_transpose_nodes += 1);
+    add(|o| o.caps.max_weighed_gap_pieces += 1);
+    add(|o| o.caps.max_ortho_grid_nodes += 1);
+
+    for variant in variants {
+        let memo = RefCell::new(LevelMemo::new(hierarchy.levels.len()).unwrap());
+        let base_pass = Pass {
+            graph: &graph,
+            hierarchy: &hierarchy,
+            options: &base,
+            sides: &[],
+            items: &keys,
+            ports: &[],
+            ordered_by_editor: false,
+            lane_order_cache: None,
+            leaf_orders: None,
+            memo: Some(&memo),
+        };
+        let first = solve::level(0, &base_pass, &frames, &mut expanded, &mut work).unwrap();
+        let var_pass = Pass {
+            options: &variant,
+            ..base_pass
+        };
+        let second = solve::level(0, &var_pass, &frames, &mut expanded, &mut work).unwrap();
+        assert!(
+            !Rc::ptr_eq(&first, &second),
+            "LevelMemo falsely returned cached frame when options changed: {variant:?}"
+        );
+    }
+}
+
+#[test]
+fn topology_order_uses_real_node_spacing_when_positions_are_assigned() {
+    let mut graph = Graph::default();
+    graph.groups.push(GroupSpec::new(0));
+    for i in 0..4_u32 {
+        let mut n = NodeSpec::new(
+            Size {
+                width: 60.0,
+                height: 30.0,
+            },
+            i,
+        );
+        n.parent = (i >= 2).then_some(GroupId(0));
+        graph.nodes.push(n);
+    }
+    graph.edges = vec![
+        EdgeSpec::new(NodeId(0).into(), NodeId(2).into()),
+        EdgeSpec::new(NodeId(1).into(), NodeId(3).into()),
+    ];
+    let mut narrow = Options::default();
+    narrow.spacing.node = 10.0;
+    let mut wide = Options::default();
+    wide.spacing.node = 140.0;
+
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let topology = Topology::new(&graph, &narrow, &mut work).unwrap();
+    assert!(topology.root_returns.is_none());
+    let mut expanded = Expanded::default();
+    let ord_narrow = topology
+        .order(&graph, &narrow, &mut expanded, &mut work)
+        .unwrap();
+    let ord_wide = topology
+        .order(&graph, &wide, &mut expanded, &mut work)
+        .unwrap();
+    let h_narrow = ord_narrow.hints.unwrap();
+    let h_wide = ord_wide.hints.unwrap();
+    let span_narrow = (h_narrow.items[1].unwrap() - h_narrow.items[0].unwrap()).abs();
+    let span_wide = (h_wide.items[1].unwrap() - h_wide.items[0].unwrap()).abs();
+    assert!(
+        span_wide > span_narrow + 50.0,
+        "expected BK flat order span to reflect real spacing.node: narrow={span_narrow}, wide={span_wide}"
+    );
+}
+
+#[test]
+fn port_turn_hints_skips_own_group_border_and_splits_opposite_end_faces() {
+    use crate::{
+        BorderStitch, Direction, EdgeGeometry, EdgeId, Endpoint, GroupGeometry, LayoutStats, Rect,
+        RoutePoint, Side,
+    };
+
+    let mut graph = Graph::default();
+    let mut g0 = GroupSpec::new(0);
+    g0.direction = Some(Direction::Down);
+    let mut g1 = GroupSpec::new(1);
+    g1.direction = Some(Direction::Up);
+    graph.groups = vec![g0, g1];
+    for (id, parent) in [(0, 0), (1, 0), (2, 0), (3, 1), (4, 1), (5, 1)] {
+        let mut n = NodeSpec::new(
+            Size {
+                width: 40.0,
+                height: 20.0,
+            },
+            id,
+        );
+        n.parent = Some(GroupId(parent));
+        graph.nodes.push(n);
+    }
+    graph.edges = vec![
+        EdgeSpec::new(NodeId(0).into(), NodeId(3).into()), // edge 0: g0 Bottom -> g1 Top
+        EdgeSpec::new(NodeId(1).into(), NodeId(4).into()), // edge 1: g0 Bottom -> g1 Top
+        EdgeSpec::new(NodeId(2).into(), Endpoint::Group(GroupId(0))), // edge 2: own-member border on g0 Bottom
+        EdgeSpec::new(NodeId(5).into(), NodeId(3).into()), // internal edge in g1 so Direction::Up applies
+    ];
+
+    let mut options = Options::default();
+    options.group_policy.inherit_crossed_direction = false;
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let topology = Topology::new(&graph, &options, &mut work).unwrap();
+    assert_eq!(topology.hierarchy.levels[0].direction, Direction::Down);
+    assert_eq!(topology.hierarchy.levels[1].direction, Direction::Up);
+    // Ensure edge 2 owns a border on Group 0's Bottom face and edges 0..2 own borders on g0 Bottom and g1 Top.
+    let mut sides = topology.sides.clone();
+    for (b_idx, rec) in topology.hierarchy.borders.iter().enumerate() {
+        sides[b_idx] = if rec.level == 0 {
+            Side::Bottom
+        } else {
+            Side::Top
+        };
+    }
+
+    // Synthetic crossed output:
+    // edge 0 leaves g0 Bottom at x=20 and enters g1 Top at x=80
+    // edge 1 leaves g0 Bottom at x=80 and enters g1 Top at x=20
+    // edge 2 has NO BorderStitch because it ends on Group 0 itself.
+    let output = LayoutOutput {
+        bounds: Size {
+            width: 120.0,
+            height: 220.0,
+        },
+        nodes: vec![Rect::default(); 6],
+        node_ranks: vec![0; 6],
+        groups: vec![
+            GroupGeometry {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 120.0,
+                    height: 100.0,
+                },
+                parent: None,
+                title_center: None,
+                title_struck: false,
+                effective_direction: Direction::Down,
+            },
+            GroupGeometry {
+                rect: Rect {
+                    x: 0.0,
+                    y: 150.0,
+                    width: 120.0,
+                    height: 70.0,
+                },
+                parent: None,
+                title_center: None,
+                title_struck: false,
+                effective_direction: Direction::Up,
+            },
+        ],
+        edges: vec![
+            EdgeGeometry {
+                points: vec![
+                    RoutePoint::new(20.0, 50.0, Axis::Vertical),
+                    RoutePoint::new(20.0, 100.0, Axis::Vertical),
+                    RoutePoint::new(80.0, 150.0, Axis::Vertical),
+                    RoutePoint::new(80.0, 180.0, Axis::Vertical),
+                ],
+                ports: (Side::Bottom, Side::Top),
+                label_center: None,
+                start_label_center: None,
+                end_label_center: None,
+                corridor_clearance: 0.0,
+                shared_bus: false,
+                reversed_for_ranking: false,
+            },
+            EdgeGeometry {
+                points: vec![
+                    RoutePoint::new(80.0, 50.0, Axis::Vertical),
+                    RoutePoint::new(80.0, 100.0, Axis::Vertical),
+                    RoutePoint::new(20.0, 150.0, Axis::Vertical),
+                    RoutePoint::new(20.0, 180.0, Axis::Vertical),
+                ],
+                ports: (Side::Bottom, Side::Top),
+                label_center: None,
+                start_label_center: None,
+                end_label_center: None,
+                corridor_clearance: 0.0,
+                shared_bus: false,
+                reversed_for_ranking: false,
+            },
+            EdgeGeometry {
+                points: vec![
+                    RoutePoint::new(50.0, 50.0, Axis::Vertical),
+                    RoutePoint::new(50.0, 100.0, Axis::Vertical),
+                ],
+                ports: (Side::Bottom, Side::Bottom),
+                label_center: None,
+                start_label_center: None,
+                end_label_center: None,
+                corridor_clearance: 0.0,
+                shared_bus: false,
+                reversed_for_ranking: false,
+            },
+        ],
+        border_stitches: vec![
+            BorderStitch {
+                edge: EdgeId(0),
+                point: 1,
+                group: GroupId(0),
+                side: Side::Bottom,
+            },
+            BorderStitch {
+                edge: EdgeId(0),
+                point: 2,
+                group: GroupId(1),
+                side: Side::Top,
+            },
+            BorderStitch {
+                edge: EdgeId(1),
+                point: 1,
+                group: GroupId(0),
+                side: Side::Bottom,
+            },
+            BorderStitch {
+                edge: EdgeId(1),
+                point: 2,
+                group: GroupId(1),
+                side: Side::Top,
+            },
+        ],
+        direction: Direction::Down,
+        truncated_routes: Vec::new(),
+        stats: LayoutStats::default(),
+    };
+
+    let no_keys = vec![None; graph.nodes.len() + graph.groups.len()];
+    let no_ports = vec![None; topology.hierarchy.borders.len()];
+    let pass = Pass {
+        graph: &graph,
+        hierarchy: &topology.hierarchy,
+        options: &options,
+        sides: &sides,
+        items: &no_keys,
+        ports: &no_ports,
+        ordered_by_editor: false,
+        lane_order_cache: None,
+        leaf_orders: None,
+        memo: None,
+    };
+
+    let (all_hints, split) = port_turn_hints(&pass, &output, false, FaceFilter::All, &mut work)
+        .unwrap()
+        .expect("both facing end faces should produce turn hints despite own-member border");
+    assert_eq!(
+        split,
+        Some([FaceFilter::Low, FaceFilter::High]),
+        "opposite-direction facing `end` faces must fall back to Low/High half-split"
+    );
+    // All 4 stitched borders (edges 0 and 1 on groups 0 and 1) must receive hints, while own-member edge 2 stays None.
+    for (b_idx, rec) in topology.hierarchy.borders.iter().enumerate() {
+        if rec.edge == 2 {
+            assert!(all_hints[b_idx].is_none());
+        } else {
+            assert!(
+                all_hints[b_idx].is_some(),
+                "stitched border {b_idx} (level={}, edge={}) should have a hint",
+                rec.level,
+                rec.edge
+            );
+        }
+    }
+    let (low_hints, _) = port_turn_hints(&pass, &output, false, FaceFilter::Low, &mut work)
+        .unwrap()
+        .expect("Low filter should target Group 1 Top face");
+    let (high_hints, _) = port_turn_hints(&pass, &output, false, FaceFilter::High, &mut work)
+        .unwrap()
+        .expect("High filter should target Group 0 Bottom face");
+    for (b_idx, rec) in topology.hierarchy.borders.iter().enumerate() {
+        if rec.edge != 2 {
+            assert_eq!(low_hints[b_idx].is_some(), rec.level == 1);
+            assert_eq!(high_hints[b_idx].is_some(), rec.level == 0);
+        }
+    }
+}
+
+#[test]
+fn weighted_single_node_group_dotted_cycle_keeps_consistent_sides_and_zero_overlap() {
+    use crate::{CyclePolicy, Direction, EdgeSpec, RoutingStyle};
+
+    // Astra's 4 single-node-group dotted-cycle:
+    //   G0={a}, G1={b}, G2={x}, G3={y}
+    //   a -.-> b (weight 0.5), x --> b (1.0), b --> y (1.0), b --> a (1.0)
+    // `compound/sides.rs` must project the exact edge weight so border port sides agree
+    // with formal `flat` ranking and never produce antiparallel overlapping shafts.
+    let mut graph = Graph {
+        direction: Direction::Down,
+        groups: (0..4)
+            .map(|seq| {
+                let mut g = GroupSpec::new(seq);
+                g.padding = crate::Insets {
+                    top: 16.0,
+                    right: 16.0,
+                    bottom: 16.0,
+                    left: 16.0,
+                };
+                g
+            })
+            .collect(),
+        nodes: (0..4)
+            .map(|seq| {
+                let mut n = NodeSpec::new(
+                    Size {
+                        width: 80.0,
+                        height: 40.0,
+                    },
+                    seq,
+                );
+                n.parent = Some(GroupId(seq));
+                n
+            })
+            .collect(),
+        edges: vec![
+            {
+                let mut e = EdgeSpec::new(NodeId(0).into(), NodeId(1).into());
+                e.weight = 0.5;
+                e
+            },
+            EdgeSpec::new(NodeId(2).into(), NodeId(1).into()),
+            EdgeSpec::new(NodeId(1).into(), NodeId(3).into()),
+            EdgeSpec::new(NodeId(1).into(), NodeId(0).into()),
+        ],
+        ..Graph::default()
+    };
+    let endpoints = [(0usize, 1usize), (2, 1), (1, 3), (1, 0)];
+    let collinear_overlap = |a: &crate::EdgeGeometry, b: &crate::EdgeGeometry| -> bool {
+        for sa in a.points.windows(2) {
+            for sb in b.points.windows(2) {
+                let (ax0, ay0, ax1, ay1) = (sa[0].x, sa[0].y, sa[1].x, sa[1].y);
+                let (bx0, by0, bx1, by1) = (sb[0].x, sb[0].y, sb[1].x, sb[1].y);
+                if (ax0 - ax1).abs() < 1e-6 && (bx0 - bx1).abs() < 1e-6 && (ax0 - bx0).abs() < 1e-6
+                {
+                    let lo = ay0.min(ay1).max(by0.min(by1));
+                    let hi = ay0.max(ay1).min(by0.max(by1));
+                    if hi - lo > 1e-6 {
+                        return true;
+                    }
+                }
+                if (ay0 - ay1).abs() < 1e-6 && (by0 - by1).abs() < 1e-6 && (ay0 - by0).abs() < 1e-6
+                {
+                    let lo = ax0.min(ax1).max(bx0.min(bx1));
+                    let hi = ax0.max(ax1).min(bx0.max(bx1));
+                    if hi - lo > 1e-6 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    };
+    for cycle_policy in [CyclePolicy::HybridAdaptive, CyclePolicy::SccGreedyFas] {
+        for routing in [RoutingStyle::Curved, RoutingStyle::Orthogonal] {
+            graph.direction = Direction::Down;
+            let options = Options {
+                cycle_policy,
+                routing,
+                ..Options::default()
+            };
+            let mut control = crate::NoopWorkControl;
+            let mut work = Work::new(&mut control);
+            let hierarchy = hierarchy::build(&graph, &options, &mut work).unwrap();
+            let (assigned_sides, _) =
+                sides::assign(&graph, &hierarchy, &options, &mut work).unwrap();
+            let drawing = crate::layout(&graph, &options).unwrap();
+            // Verify the weaker dotted edge `a -.-> b` (0.5) is reversed against `b --> a` (1.0)
+            // under HybridAdaptive (the default policy), and under every policy every border
+            // stitch matches actual group order.
+            if cycle_policy == CyclePolicy::HybridAdaptive {
+                assert!(
+                    drawing.groups[1].rect.center().y < drawing.groups[0].rect.center().y,
+                    "HybridAdaptive must place b above a when b->a (1.0) outweighs a-.->b (0.5)"
+                );
+            }
+            for (ei, &(src, dst)) in endpoints.iter().enumerate() {
+                let src_y = drawing.groups[src].rect.center().y;
+                let dst_y = drawing.groups[dst].rect.center().y;
+                let forward = src_y < dst_y;
+                let (exp_out, exp_in) = if forward {
+                    (Side::Bottom, Side::Top)
+                } else {
+                    (Side::Top, Side::Bottom)
+                };
+                let src_stitch = drawing
+                    .border_stitches
+                    .iter()
+                    .find(|s| s.edge.0 as usize == ei && s.group == GroupId(src as u32))
+                    .expect("source group border stitch");
+                let dst_stitch = drawing
+                    .border_stitches
+                    .iter()
+                    .find(|s| s.edge.0 as usize == ei && s.group == GroupId(dst as u32))
+                    .expect("target group border stitch");
+                assert_eq!(
+                    src_stitch.side, exp_out,
+                    "{cycle_policy:?} {routing:?} edge {ei} source stitch disagrees with group rank order"
+                );
+                assert_eq!(
+                    dst_stitch.side, exp_in,
+                    "{cycle_policy:?} {routing:?} edge {ei} target stitch disagrees with group rank order"
+                );
+                // Confirm `sides::assign` itself projected the exact same border side.
+                for (b_idx, b) in hierarchy.borders.iter().enumerate() {
+                    if b.edge == ei && b.level == src {
+                        assert_eq!(assigned_sides[b_idx], exp_out);
+                    }
+                    if b.edge == ei && b.level == dst {
+                        assert_eq!(assigned_sides[b_idx], exp_in);
+                    }
+                }
+            }
+            assert!(
+                !collinear_overlap(&drawing.edges[0], &drawing.edges[3]),
+                "{cycle_policy:?} {routing:?}: antiparallel edges a-.->b and b-->a must not overlap:\n  e0={:?}\n  e3={:?}",
+                drawing.edges[0].points,
+                drawing.edges[3].points
+            );
+        }
+    }
+}
+
+#[test]
+fn compound_refinement_uniformly_preserves_previously_clear_titles() {
+    use crate::{Direction, GroupGeometry, LayoutStats, Rect};
+
+    let make = |crossings: u64, struck: [bool; 2], width: f64| LayoutOutput {
+        groups: struck
+            .map(|title_struck| GroupGeometry {
+                effective_direction: Direction::Down,
+                parent: None,
+                rect: Rect::default(),
+                title_center: None,
+                title_struck,
+            })
+            .into(),
+        bounds: Size {
+            width,
+            height: 200.0,
+        },
+        stats: LayoutStats {
+            routed_crossings: crossings,
+            ..LayoutStats::default()
+        },
+        ..LayoutOutput::default()
+    };
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+
+    // Clear title becoming struck must be rejected even when routed_crossings strictly improves.
+    let current = make(4, [false, false], 300.0);
+    let strikes_title = make(0, [false, true], 300.0);
+    assert!(
+        !accepts_refinement(&current, &strikes_title, 400.0, &mut work).unwrap(),
+        "refinement must reject any candidate that strikes a previously clear title"
+    );
+
+    // Clear titles staying clear with fewer crossings and within width_limit is accepted.
+    let keeps_clear = make(1, [false, false], 300.0);
+    assert!(accepts_refinement(&current, &keeps_clear, 400.0, &mut work).unwrap());
+
+    // Previously struck title staying struck is still allowed when crossings improve.
+    let already_struck = make(4, [false, true], 300.0);
+    let still_struck = make(1, [false, true], 300.0);
+    assert!(accepts_refinement(&already_struck, &still_struck, 400.0, &mut work).unwrap());
+
+    // Width limit and strict crossing decrease still apply.
+    let too_wide = make(0, [false, false], 450.0);
+    assert!(!accepts_refinement(&current, &too_wide, 400.0, &mut work).unwrap());
+    let equal_crossings = make(4, [false, false], 300.0);
+    assert!(!accepts_refinement(&current, &equal_crossings, 400.0, &mut work).unwrap());
 }

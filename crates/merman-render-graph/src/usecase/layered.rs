@@ -96,21 +96,23 @@ pub fn prepare(
 ) -> std::result::Result<UsecasePrepared, UsecaseLayeredError> {
     work.checkpoint(OperationPhase::Layout)?;
     let css = resolve_css(config, native, canvas);
-    let mut control = OperationLayoutWorkControl::new(Arc::clone(work));
-    let (nodes, edges) =
-        measure::measure_layered(model, config, &css, measurer, math_renderer, &mut control)?;
-    let mut prepared =
-        prepare_measured(model, config, UsecaseMeasured { css, nodes, edges }, work)?;
-    measure::prepare_layered_boundary_labels(
-        model,
-        config,
-        &prepared.measured.css,
-        measurer,
-        math_renderer,
-        &mut prepared.measured.nodes,
-        &mut control,
-    )?;
-    Ok(prepared)
+    OperationLayoutWorkControl::try_scope(Arc::clone(work), |control| {
+        let (nodes, edges) =
+            measure::measure_layered(model, config, &css, measurer, math_renderer, control)?;
+        let mut prepared = control.try_with_direct_meter(|work| {
+            prepare_measured(model, config, UsecaseMeasured { css, nodes, edges }, work)
+        })?;
+        measure::prepare_layered_boundary_labels(
+            model,
+            config,
+            &prepared.measured.css,
+            measurer,
+            math_renderer,
+            &mut prepared.measured.nodes,
+            control,
+        )?;
+        Ok(prepared)
+    })
 }
 
 fn prepare_measured(

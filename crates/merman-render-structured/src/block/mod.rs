@@ -274,10 +274,7 @@ impl BlockPreparedHtmlLabel {
             Err(_) => String::new(),
         };
         work_meter.checkpoint(merman_model::OperationPhase::Layout)?;
-        let work_control = merman_render_core::layout_work::OperationLayoutWorkControl::new(
-            Arc::clone(work_meter),
-        );
-        let reservation = work_control
+        let reservation = work_meter
             .reserve_prepared_text_retained_bytes(owner_bytes.saturating_add(xhtml.capacity()))?;
         Ok(Self {
             xhtml,

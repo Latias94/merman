@@ -1,15 +1,95 @@
 //! Build the proper layered graph over occupied ranks. Numeric gaps stay in `logical_rank`.
 
-mod proxy;
-
 use super::acyclic::Orientation;
 use super::{
-    BoundaryRank, Component, Expanded, Kind, Link, boundary, canonical_size, label_place, rank,
+    BoundaryRank, Component, Expanded, Kind, Link, canonical_size, label_place, rank,
+    to_canonical_port,
 };
+use crate::scratch::clear_reserve;
 use crate::work::{LayoutResult, Work, filled, push, reserved};
-use crate::{Graph, LayoutError, Options, PortSideHint, Size, WorkError};
+use crate::{
+    Direction, EdgeSpec, Graph, LayoutError, NodeSpec, Options, PortSideHint, Side, Size, WorkError,
+};
 use std::borrow::Cow;
-use std::collections::HashSet;
+
+struct ProxyPorts<'a> {
+    nodes: &'a [NodeSpec],
+    reversed: &'a [bool],
+    clearance: f64,
+}
+
+impl ProxyPorts<'_> {
+    fn separated(
+        self,
+        arcs: &[Link],
+        ranks: &[u64],
+        graph: &Graph,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<(u32, u32)>> {
+        let mut lanes = Vec::new();
+        for (i, arc) in arcs.iter().enumerate() {
+            work.visit(1)?;
+            let (from, to) = (arc.from as usize, arc.to as usize);
+            if (!self.nodes[from].group_proxy && !self.nodes[to].group_proxy)
+                || ranks[to].checked_sub(ranks[from]) != Some(1)
+            {
+                continue;
+            }
+            let spec = graph
+                .edges
+                .get(arc.edge as usize)
+                .ok_or(LayoutError::InvalidInput("invalid global edge occurrence"))?;
+            let ports = proxy_contacts(spec, self.reversed[i], graph.direction);
+            push(&mut lanes, ((arc.from, arc.to), ports))?;
+        }
+        work.charge_sort(lanes.len())?;
+        lanes.sort_unstable_by(|(pa, a), (pb, b)| {
+            let src = |p: &Option<[(f64, f64); 2]>| p.map_or(f64::NEG_INFINITY, |p| p[0].0);
+            pa.cmp(pb).then_with(|| src(a).total_cmp(&src(b)))
+        });
+        let mut separated = Vec::new();
+        for bundle in lanes.chunk_by(|a, b| a.0 == b.0) {
+            work.visit(bundle.len())?;
+            if bundle.len() >= 2
+                && bundle.windows(2).all(|pair| {
+                    let (Some(left), Some(right)) = (pair[0].1, pair[1].1) else {
+                        return false;
+                    };
+                    left.into_iter()
+                        .zip(right)
+                        .all(|((a_off, a_half), (b_off, b_half))| {
+                            b_off > a_off && b_off - a_off >= a_half + self.clearance + b_half
+                        })
+                })
+            {
+                push(&mut separated, bundle[0].0)?;
+            }
+        }
+        Ok(separated)
+    }
+}
+
+fn proxy_contacts(
+    edge: &EdgeSpec,
+    reversed: bool,
+    direction: Direction,
+) -> Option<[(f64, f64); 2]> {
+    if edge.label.is_some() || edge.start_label.is_some() || edge.end_label.is_some() {
+        return None;
+    }
+    let mut ends = [
+        (edge.source_port, edge.start_marker.width * 0.5),
+        (edge.target_port, edge.end_marker.width * 0.5),
+    ];
+    if reversed {
+        ends.swap(0, 1);
+    }
+    let fixed = |(port, half), face| match to_canonical_port(direction, port) {
+        PortSideHint::FixedOffset { side, offset } if side == face => Some((offset, half)),
+        _ => None,
+    };
+    Some([fixed(ends[0], Side::Bottom)?, fixed(ends[1], Side::Top)?])
+}
 
 fn add(a: usize, b: usize) -> LayoutResult<usize> {
     a.checked_add(b).ok_or(WorkError::ArithmeticOverflow.into())
@@ -17,12 +97,6 @@ fn add(a: usize, b: usize) -> LayoutResult<usize> {
 
 fn count(value: usize) -> LayoutResult<u32> {
     u32::try_from(value).map_err(|_| WorkError::ArithmeticOverflow.into())
-}
-
-fn clear_reserve<T>(vec: &mut Vec<T>, len: usize) -> LayoutResult<()> {
-    vec.clear();
-    vec.try_reserve_exact(len)
-        .map_err(|_| LayoutError::AllocationLimit)
 }
 
 fn rows(vec: &mut Vec<Vec<u32>>, len: usize) -> LayoutResult<()> {
@@ -66,8 +140,8 @@ pub(super) fn oriented<'a>(
 
 pub(super) struct Ranking<'a> {
     pub(super) orientation: Orientation,
-    arcs: Cow<'a, [Link]>,
-    raw: Vec<u64>,
+    pub(super) arcs: Cow<'a, [Link]>,
+    pub(super) raw: Vec<u64>,
 }
 
 impl<'a> Ranking<'a> {
@@ -91,7 +165,7 @@ impl<'a> Ranking<'a> {
             }
             Cow::Owned(links)
         };
-        let orientation = boundary::orient(&c.nodes, &links, c.boundaries, options, work)?;
+        let orientation = rank::orient(&c.nodes, &links, c.boundaries, options, work)?;
         Self::assign(c, links, orientation, options, work)
     }
 
@@ -114,7 +188,8 @@ impl<'a> Ranking<'a> {
             &arcs,
             &orientation.topo,
             options.rank_policy,
-            c.boundaries.then_some(c.nodes.as_slice()),
+            Some(c.nodes.as_slice()),
+            c.boundaries,
             work,
         )?;
         orientation.reversed.truncate(c.links.len());
@@ -132,7 +207,7 @@ fn sublayers(
     raw: &[u64],
     arcs: &[Link],
     graph: &Graph,
-    proxies: Option<proxy::ProxyPorts<'_>>,
+    proxies: Option<ProxyPorts<'_>>,
     (inline, deferred): (Option<label_place::GapPolicy<'_>>, &[bool]),
     g: &mut Expanded,
     work: &mut Work<'_>,
@@ -203,10 +278,84 @@ fn sublayers(
     g.inline_labels.clear();
     g.has_parallel_links = false;
     g.has_local_parallel_links = false;
-    let mut pairs = HashSet::new();
-    pairs
-        .try_reserve(arcs.len())
-        .map_err(|_| LayoutError::AllocationLimit)?;
+    let repeated_edge = if arcs.len() >= 2 {
+        work.charge(n)?;
+        let mut first = filled(n, u32::MAX)?;
+        let mut need_multi = false;
+        let mut repeated = Vec::new();
+        for (index, edge) in arcs.iter().enumerate() {
+            work.visit(1)?;
+            if is_deferred(deferred, edge.edge) {
+                continue;
+            }
+            let slot = &mut first[edge.from as usize];
+            if *slot == u32::MAX {
+                *slot = edge.to;
+            } else if *slot == edge.to {
+                if repeated.is_empty() {
+                    work.charge(arcs.len())?;
+                    repeated = filled(arcs.len(), false)?;
+                }
+                repeated[index] = true;
+            } else {
+                need_multi = true;
+            }
+        }
+        if need_multi {
+            let count = add(n, 1)?;
+            work.charge(count)?;
+            let mut start = filled(count, 0u32)?;
+            for edge in arcs {
+                work.visit(1)?;
+                if !is_deferred(deferred, edge.edge) {
+                    start[edge.from as usize + 1] += 1;
+                }
+            }
+            for i in 1..count {
+                work.visit(1)?;
+                start[i] += start[i - 1];
+            }
+            work.charge(start[n] as usize)?;
+            let mut entries = filled(start[n] as usize, 0u32)?;
+            for (index, edge) in arcs.iter().enumerate() {
+                work.visit(1)?;
+                if !is_deferred(deferred, edge.edge) {
+                    let cursor = &mut start[edge.from as usize];
+                    entries[*cursor as usize] = index as u32;
+                    *cursor += 1;
+                }
+            }
+            start.copy_within(..n, 1);
+            start[0] = 0;
+            // Reuse `first` as a per-source timestamp table for O(n + m) duplicate detection.
+            work.visit(n)?;
+            first.fill(u32::MAX);
+            for u in 0..n {
+                work.visit(1)?;
+                let slice = &entries[start[u] as usize..start[u + 1] as usize];
+                if slice.len() < 2 {
+                    continue;
+                }
+                let stamp = u as u32;
+                for &idx in slice {
+                    work.visit(1)?;
+                    let to = arcs[idx as usize].to as usize;
+                    if first[to] == stamp {
+                        if repeated.is_empty() {
+                            work.charge(arcs.len())?;
+                            repeated = filled(arcs.len(), false)?;
+                        }
+                        repeated[idx as usize] = true;
+                    } else {
+                        first[to] = stamp;
+                    }
+                }
+            }
+        }
+        repeated
+    } else {
+        Vec::new()
+    };
     for (index, edge) in arcs.iter().enumerate() {
         work.visit(1)?;
         if is_deferred(deferred, edge.edge) {
@@ -223,7 +372,7 @@ fn sublayers(
         let adjacent = b - a == 1;
         let gap = (a + (b - a - 1) / 2) as usize;
         let ends = (edge.from, edge.to);
-        let repeated = !pairs.insert(ends);
+        let repeated = repeated_edge.get(index).copied().unwrap_or(false);
         g.has_parallel_links |= repeated;
         if repeated
             && !g.has_local_parallel_links
@@ -475,6 +624,10 @@ pub(super) fn build(
     work: &mut Work<'_>,
     g: &mut Expanded,
 ) -> LayoutResult<()> {
+    g.generation = g.generation.wrapping_add(1);
+    if g.generation == 0 {
+        g.generation = 1;
+    }
     let nodes = component.nodes.as_slice();
     let orientation = &ranking.orientation;
     let n = nodes.len();
@@ -491,7 +644,7 @@ pub(super) fn build(
             *target = constraints[*target as usize].to;
         }
     }
-    let proxies = component.group_proxies.then_some(proxy::ProxyPorts {
+    let proxies = component.group_proxies.then_some(ProxyPorts {
         nodes,
         reversed: &orientation.reversed,
         clearance: options.spacing.edge,
@@ -550,6 +703,7 @@ pub(super) fn build(
     clear_reserve(&mut g.source_offset, segments)?;
     clear_reserve(&mut g.target_offset, segments)?;
     clear_reserve(&mut g.label_vertex, m)?;
+    clear_reserve(&mut g.chain_edges, m)?;
     rows(&mut g.chains, m)?;
     for (v, node) in nodes.iter().enumerate() {
         work.visit(1)?;
@@ -566,6 +720,7 @@ pub(super) fn build(
     let mut inline = g.inline_labels.iter().map(|label| label.edge).peekable();
     for (i, e) in arcs.iter().enumerate() {
         work.visit(1)?;
+        g.chain_edges.push(e.edge);
         let (a, b) = (g.rank[e.from as usize], g.rank[e.to as usize]);
         let chain = &mut g.chains[i];
         if g.direct[i] {
@@ -635,6 +790,10 @@ pub(super) fn build(
     g.pred.rebuild(vertices, g.to.iter().copied(), work)?;
     g.succ.rebuild(vertices, g.from.iter().copied(), work)
 }
+
+#[cfg(test)]
+#[path = "expand/proxy/tests.rs"]
+mod proxy_tests;
 
 #[cfg(test)]
 mod tests {

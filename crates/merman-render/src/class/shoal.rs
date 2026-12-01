@@ -3,14 +3,14 @@ use super::{
     measured::{ShoalMeasurement, measure_for_shoal},
 };
 use crate::graph_layout::canonical::{CanonicalRoutes, CaptionClearance};
-use crate::graph_layout::ir::Endpoint;
+use crate::graph_layout::ir::{Direction, Endpoint};
 use crate::graph_layout::placement::layered as placement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{
     Bounds, ClassDiagramLayout, ClassRenderItem, ClassRenderRoot, ClassRenderRootId,
     ClassRenderTree, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint,
 };
-use crate::{LayoutExecution, Result};
+use crate::{LayoutAdaptation, LayoutExecution, Result};
 use merman_model::presentation::PresentationConfig;
 use merman_theme_contract::v2::EdgeStyle;
 
@@ -37,6 +37,7 @@ pub(crate) fn layout(
     )?;
     let solve = |measured: &ShoalMeasurement<'_>,
                  edge_ports: &[ports::PortHints],
+                 locked_direction: Option<Direction>,
                  work: &mut OperationLayoutWorkControl| {
         placement::solve(
             &measured.graph,
@@ -46,6 +47,7 @@ pub(crate) fn layout(
             placement::Constraints {
                 edge_ports,
                 adaptive_centered_titles: true,
+                locked_direction,
                 ..Default::default()
             },
             work,
@@ -58,13 +60,13 @@ pub(crate) fn layout(
     let presized = ports::reserve_dense_terminal_faces(&mut measured, shaft_outset, work)?;
     let has_presized_faces = !presized.is_empty();
     let mut refine_ports = true;
-    let (mut solved, mut placement) = match solve(&measured, &[], work) {
+    let (mut solved, mut placement) = match solve(&measured, &[], None, work) {
         Err(crate::Error::InvalidModel { .. }) if has_presized_faces => {
             // Presizing may close a compound corridor. Use the second solve for the
             // original geometry and seat its labels without another port trial.
             presized.restore(&mut measured, work)?;
             refine_ports = false;
-            solve(&measured, &[], work)?
+            solve(&measured, &[], None, work)?
         }
         result => result?,
     };
@@ -95,7 +97,9 @@ pub(crate) fn layout(
             work,
         )?;
         if !edge_ports.is_empty() {
-            match solve(&measured, &edge_ports, work) {
+            let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
+            let locked = fit_width.then_some(solved.direction);
+            match solve(&measured, &edge_ports, locked, work) {
                 Ok(result) => {
                     (solved, placement) = result;
                     seated = false;
@@ -205,13 +209,15 @@ pub(crate) fn layout(
             .iter()
             .map(|node| ClassRenderItem::Node(node.id.clone())),
     );
+    let mut roots = work.try_vec_with_capacity(1)?;
+    roots.push(ClassRenderRoot {
+        namespace_id: None,
+        cluster_ids,
+        edge_ids,
+        items,
+    });
     let render_tree = ClassRenderTree {
-        roots: vec![ClassRenderRoot {
-            namespace_id: None,
-            cluster_ids,
-            edge_ids,
-            items,
-        }],
+        roots,
         top: ClassRenderRootId(0),
     };
     let bounds = (!nodes.is_empty() || !clusters.is_empty()).then_some(Bounds {
@@ -220,6 +226,7 @@ pub(crate) fn layout(
         max_x: solved.bounds.width,
         max_y: solved.bounds.height,
     });
+    work.finish()?;
     Ok((
         ClassDiagramLayout {
             nodes,
@@ -233,4 +240,171 @@ pub(crate) fn layout(
         labels.prepared_labels,
         routes,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::environment::RenderEnvironment;
+    use crate::{LayoutAdaptation, LayoutOptions, RenderResourcePolicy};
+    use merman_core::{MermaidEngine, ParseOptions};
+
+    fn parse(source: &str) -> merman_model::presentation::PresentationDiagram {
+        MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation()
+    }
+
+    #[test]
+    fn class_shoal_fit_width_port_refinement_avoids_redundant_multi_orientation_solves() {
+        // Three labeled parallel relations trigger `ports::parallel_ports` and dense terminal
+        // multiplicity labels trigger `ports::reserve_terminal_faces`, exercising the Solve 3
+        // port-refinement path under FitWidth.
+        let source = r#"---
+config:
+  layout: shoal
+---
+classDiagram
+  direction TB
+  class OrderService {
+    +createOrder(userId, items)
+    +cancelOrder(orderId)
+    +refundOrder(orderId)
+  }
+  class PaymentGateway {
+    +authorize(amount)
+    +capture(txId)
+    +void(txId)
+  }
+  class InventoryService {
+    +reserve(sku, qty)
+    +release(sku, qty)
+  }
+  class NotificationClient {
+    +sendEmail(to, body)
+    +sendSms(phone, body)
+  }
+  OrderService "1" --> "0..*" PaymentGateway : authorize
+  OrderService "1" --> "0..*" PaymentGateway : capture
+  OrderService "1" --> "0..*" PaymentGateway : refund
+  OrderService "1" --> "1..*" InventoryService : reserve
+  OrderService "1" --> "0..*" NotificationClient : notify
+"#;
+        let parsed = parse(source);
+
+        for width in [900.0_f64, 360.0_f64] {
+            let session = RenderEnvironment::deterministic()
+                .with_resource_policy(RenderResourcePolicy::interactive())
+                .begin_session()
+                .unwrap();
+            let options = LayoutOptions::headless_svg_defaults()
+                .with_adaptation(LayoutAdaptation::FitWidth)
+                .with_container_size(width, 600.0);
+            let prepared = crate::family::prepare(&parsed, &options, session).unwrap();
+            let rendered = prepared
+                .render_svg(&Default::default(), &Default::default())
+                .unwrap();
+            let (svg, report) = rendered.into_completion().into_output_and_report();
+            assert!(svg.contains("<svg"), "expected valid SVG for width {width}");
+            assert!(
+                svg.contains("OrderService")
+                    && svg.contains("PaymentGateway")
+                    && svg.contains("authorize")
+                    && svg.contains("refund"),
+                "expected class boxes and parallel edge labels for width {width}"
+            );
+            assert!(report.session_report().layout_work_units() > 0);
+        }
+    }
+
+    #[test]
+    fn locked_direction_fit_width_runs_a_single_shot_solve() {
+        use crate::family::FamilyExecutionView;
+        use crate::graph_layout::ir::{
+            Direction, Endpoint, Marker, MeasuredEdge, MeasuredGraph, MeasuredNode, RoutingStyle,
+            Size,
+        };
+        use crate::graph_layout::placement::layered;
+        use crate::layout_backend::GraphLayoutBackend;
+        use crate::layout_work::OperationLayoutWorkControl;
+        use crate::resources::OperationWorkMeter;
+        use crate::{DiagramFamilyId, LayoutExecution};
+        use std::sync::Arc;
+
+        let size = Size {
+            width: 140.0,
+            height: 60.0,
+        };
+        let graph = MeasuredGraph {
+            direction: Direction::Right,
+            routing: RoutingStyle::Orthogonal,
+            node_spacing: 44.0,
+            rank_spacing: 48.0,
+            component_spacing: 50.0,
+            inherit_crossed_group_direction: true,
+            nodes: (0..6)
+                .map(|seq| MeasuredNode::new(size, seq, None))
+                .collect(),
+            groups: Vec::new(),
+            edges: (0..5)
+                .map(|i| MeasuredEdge {
+                    source: Endpoint::Node(i),
+                    target: Endpoint::Node(i + 1),
+                    min_rank_span: 1,
+                    weight: 1.0,
+                    label: None,
+                    start_label: None,
+                    end_label: None,
+                    start_marker: Marker::default(),
+                    end_marker: Marker::default(),
+                })
+                .collect(),
+        };
+        let node_ids = ["N0", "N1", "N2", "N3", "N4", "N5"];
+
+        let run = |locked_direction| {
+            let session = RenderEnvironment::deterministic()
+                .with_resource_policy(RenderResourcePolicy::unbounded_for_trusted_input())
+                .begin_session()
+                .unwrap();
+            let options = LayoutOptions::headless_svg_defaults()
+                .with_adaptation(LayoutAdaptation::FitWidth)
+                .with_container_size(320.0, 600.0);
+            let family = FamilyExecutionView::for_test(
+                &session,
+                DiagramFamilyId::CLASS,
+                GraphLayoutBackend::Shoal,
+            );
+            let execution = LayoutExecution::new(&options, family, None);
+            let meter = Arc::new(OperationWorkMeter::new(
+                RenderResourcePolicy::unbounded_for_trusted_input(),
+            ));
+            let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+            let (solved, placement) = layered::solve(
+                &graph,
+                node_ids.iter().copied(),
+                std::iter::empty(),
+                Some(&execution),
+                layered::Constraints {
+                    allow_turn: true,
+                    locked_direction,
+                    ..Default::default()
+                },
+                &mut work,
+            )
+            .unwrap();
+            work.finish().unwrap();
+            (solved, placement, meter.used())
+        };
+
+        let (adaptive, _, adaptive_work) = run(None);
+        let (locked, locked_placement, locked_work) = run(Some(adaptive.direction));
+        assert_eq!(locked.direction, adaptive.direction);
+        assert!(locked_placement.adaptation.is_some());
+        assert!(
+            locked_work < adaptive_work,
+            "locked single-shot FitWidth ({locked_work}) should spend strictly less work than multi-trial FitWidth ({adaptive_work})"
+        );
+    }
 }

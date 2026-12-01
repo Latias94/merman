@@ -153,8 +153,8 @@ For supported diagrams, request a width with `merman-cli render diagram.mmd --fi
 In the Merman SVG preview, use **Tools → Fit preview width** when the diagram selects Shoal. In VS Code, select a
 Shoal-enabled CLI with `merman.cli.path` and set `merman.preview.fitWidth` to the desired width in
 CSS pixels. Use `0` for natural placement. The extension reuses hints across successive SVG
-previews when the CLI advertises frame support. Swimlane can capture a placement frame with its
-shared rank grid. Swimlane and Block use their natural geometry width. [Width and frame support](rendering/HEADLESS_LAYOUT.md#shoal-width-adaptation-and-preview-frames)
+previews when the CLI advertises frame support. Swimlane supports `FitWidth` alongside placement
+frames while keeping its shared rank grid and lane order; Block uses its natural geometry width. [Width and frame support](rendering/HEADLESS_LAYOUT.md#shoal-width-adaptation-and-preview-frames)
 [Host integration](rendering/HEADLESS_LAYOUT.md#shoal-width-adaptation-and-preview-frames) ·
 [Playground experiment](../platforms/web/README.md#try-shoal-in-playground) ·
 [Layout benchmark](performance/2026-11-24-shoal.md)

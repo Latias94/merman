@@ -1,6 +1,6 @@
 use crate::model::RoutePoint;
 use crate::ortho::visibility::Node;
-use crate::ortho::{OrthoSegment, at, axis_id};
+use crate::ortho::{OrthoSegment, axis_id};
 use crate::work::{LayoutError, LayoutResult, Work, WorkError, push};
 
 const CROSS_COST: f64 = 80.0;
@@ -25,9 +25,7 @@ impl Line {
     ) -> LayoutResult<f64> {
         for [a, b] in self.spans() {
             work.visit(1)?;
-            let overlap = b.min(leg.max) - a.max(leg.min);
-            // A visibility event can split the overlap across consecutive legs.
-            cost += overlap.max(0.0) * OVERLAP_COST;
+            cost += (b.min(leg.max) - a.max(leg.min)).max(0.0) * OVERLAP_COST;
         }
         Ok(cost)
     }
@@ -52,7 +50,7 @@ fn add_crossings(
 }
 
 fn find(lines: &[Line], fixed: f64) -> Result<usize, usize> {
-    lines.binary_search_by(|line| line.fixed.total_cmp(&fixed))
+    lines.binary_search_by(|l| l.fixed.total_cmp(&fixed))
 }
 
 #[derive(Default)]
@@ -103,22 +101,18 @@ impl TrailLookup {
         self.positions
             .try_reserve(runs.len())
             .map_err(|_| LayoutError::AllocationLimit)?;
-        let horizontal = runs.partition_point(|run| axis_id(run.axis) == 0);
-        // Both sets of ordinates are ordered. Each cursor advances over a track
-        // line at most once, even when multiple grid runs share that ordinate.
+        let horizontal = runs.partition_point(|r| axis_id(r.axis) == 0);
         for (runs, lines) in [&runs[..horizontal], &runs[horizontal..]]
             .into_iter()
             .zip(&trails.lines)
         {
-            let mut before = 0;
-            let mut first = 0;
-            let mut end = 0;
+            let (mut before, mut first, mut end) = (0, 0, 0);
             for run in runs {
                 work.visit(1)?;
                 let fixed = run.fixed;
                 while lines
                     .get(before)
-                    .is_some_and(|line| line.fixed.total_cmp(&fixed).is_lt())
+                    .is_some_and(|l| l.fixed.total_cmp(&fixed).is_lt())
                 {
                     work.visit(1)?;
                     before += 1;
@@ -127,22 +121,20 @@ impl TrailLookup {
                     + usize::from(
                         lines
                             .get(before)
-                            .is_some_and(|line| line.fixed.total_cmp(&fixed).is_eq()),
+                            .is_some_and(|l| l.fixed.total_cmp(&fixed).is_eq()),
                     );
                 let nearby = if trails.spacing > 0.0 {
-                    // Match both the rounded search interval and the exact spacing
-                    // comparison. Their boundary can differ by one float step.
-                    while lines.get(first).is_some_and(|line| {
-                        line.fixed < fixed - trails.spacing
-                            || (line.fixed < fixed && fixed - line.fixed >= trails.spacing)
+                    while lines.get(first).is_some_and(|l| {
+                        l.fixed < fixed - trails.spacing
+                            || (l.fixed < fixed && fixed - l.fixed >= trails.spacing)
                     }) {
                         work.visit(1)?;
                         first += 1;
                     }
                     end = end.max(after);
-                    while lines.get(end).is_some_and(|line| {
-                        line.fixed <= fixed + trails.spacing
-                            && (line.fixed <= fixed || line.fixed - fixed < trails.spacing)
+                    while lines.get(end).is_some_and(|l| {
+                        l.fixed <= fixed + trails.spacing
+                            && (l.fixed <= fixed || l.fixed - fixed < trails.spacing)
                     }) {
                         work.visit(1)?;
                         end += 1;
@@ -176,8 +168,10 @@ impl TrailLookup {
         let [first, end] = self.positions[from.runs[axis]].nearby;
         let forward = super::project(leg.axis, from.at).0 == leg.min;
         let (a, b) = if forward { (from, to) } else { (to, from) };
-        let low = self.positions[a.runs[1 - axis]];
-        let high = self.positions[b.runs[1 - axis]];
+        let (low, high) = (
+            self.positions[a.runs[1 - axis]],
+            self.positions[b.runs[1 - axis]],
+        );
         let parallel = &trails.lines[axis][first..end];
         let crossing = &trails.lines[1 - axis];
         let interior = &crossing[low.after..high.before];
@@ -208,8 +202,6 @@ impl TrailLookup {
             cost = price.cost;
         }
         if include_start {
-            // All crossing increments are identical. Count the continuing leg's
-            // start contact after the cached interior crossings.
             let start = if forward { low } else { high };
             cost = add_crossings(leg, cost, &crossing[start.before..start.after], work)?;
         }
@@ -232,28 +224,8 @@ impl Trails {
     ) -> LayoutResult<()> {
         work.check()?;
         self.pending.clear();
-        let mut continuous = false;
-        for pair in points.windows(2) {
-            work.visit(1)?;
-            if at(pair[0]) == at(pair[1]) {
-                continue;
-            }
-            let Some(leg) = OrthoSegment::between(pair[0], pair[1]) else {
-                continuous = false;
-                continue;
-            };
-            if continuous
-                && let Some(last) = self.pending.last_mut()
-                && leg.axis == last.axis
-                && leg.fixed == last.fixed
-            {
-                last.min = last.min.min(leg.min);
-                last.max = last.max.max(leg.max);
-            } else {
-                push(&mut self.pending, leg)?;
-            }
-            continuous = true;
-        }
+        let pending = &mut self.pending;
+        OrthoSegment::visit_merged(points, work, |leg, _| push(pending, leg))?;
         let mut inserted = 0;
         let result = (|| {
             for leg in &self.pending {
@@ -263,7 +235,6 @@ impl Trails {
                 match find(lines, leg.fixed) {
                     Ok(row) => push(&mut lines[row].rest, span)?,
                     Err(row) => {
-                        // A failed transaction can shift the same suffix back in reverse order.
                         let shifts = (lines.len() - row)
                             .checked_mul(2)
                             .ok_or(WorkError::ArithmeticOverflow)?;
@@ -307,16 +278,18 @@ impl Trails {
         let occupied = self.parallel_candidates(leg, work)?;
         let crossing = &self.lines[1 - axis];
         work.visit(crossing.len().checked_ilog2().unwrap_or(0) as usize + 1)?;
-        let include_min = include_start == Some(leg.min);
-        let include_max = include_start == Some(leg.max);
-        let first = crossing.partition_point(|line| {
-            let order = line.fixed.total_cmp(&leg.min);
-            order.is_lt() || (order.is_eq() && !include_min)
+        let (inc_min, inc_max) = (
+            include_start == Some(leg.min),
+            include_start == Some(leg.max),
+        );
+        let first = crossing.partition_point(|l| {
+            let o = l.fixed.total_cmp(&leg.min);
+            o.is_lt() || (o.is_eq() && !inc_min)
         });
         let crossing = &crossing[first..];
-        let end = crossing.partition_point(|line| {
-            let order = line.fixed.total_cmp(&leg.max);
-            order.is_lt() || (order.is_eq() && include_max)
+        let end = crossing.partition_point(|l| {
+            let o = l.fixed.total_cmp(&leg.max);
+            o.is_lt() || (o.is_eq() && inc_max)
         });
         work.visit(crossing.len().checked_ilog2().unwrap_or(0) as usize + 1)?;
         let parallel_cost = self.parallel_cost(leg, occupied, work)?;
@@ -333,10 +306,9 @@ impl Trails {
         }
         for pair in path.windows(2) {
             work.visit(1)?;
-            let Some(leg) = OrthoSegment::between(pair[0], pair[1]) else {
-                continue;
-            };
-            if self.parallel_cost(leg, self.parallel_candidates(leg, work)?, work)? > 0.0 {
+            if let Some(leg) = OrthoSegment::between(pair[0], pair[1])
+                && self.parallel_cost(leg, self.parallel_candidates(leg, work)?, work)? > 0.0
+            {
                 return Ok(true);
             }
         }
@@ -347,8 +319,7 @@ impl Trails {
         let lines = &self.lines[axis_id(leg.axis)];
         work.visit(lines.len().checked_ilog2().unwrap_or(0) as usize + 1)?;
         Ok(if self.spacing > 0.0 {
-            let first = lines.partition_point(|line| line.fixed < leg.fixed - self.spacing);
-            &lines[first..]
+            &lines[lines.partition_point(|l| l.fixed < leg.fixed - self.spacing)..]
         } else {
             find(lines, leg.fixed).map_or(&[][..], |row| &lines[row..row + 1])
         })
@@ -366,10 +337,9 @@ impl Trails {
             if line.fixed > leg.fixed + self.spacing {
                 break;
             }
-            if line.fixed != leg.fixed && (line.fixed - leg.fixed).abs() >= self.spacing {
-                continue;
+            if line.fixed == leg.fixed || (line.fixed - leg.fixed).abs() < self.spacing {
+                cost = line.add_overlap(leg, cost, work)?;
             }
-            cost = line.add_overlap(leg, cost, work)?;
         }
         Ok(cost)
     }
@@ -470,7 +440,6 @@ mod tests {
             self.checks += 1;
             Ok(())
         }
-
         fn charge(&mut self, units: usize) -> Result<(), WorkError> {
             self.units += units;
             Ok(())

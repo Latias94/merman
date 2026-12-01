@@ -121,23 +121,61 @@ fn disjoint_routes_charge_for_projection_and_edge_bounds() {
             ..Default::default()
         };
         let mut meter = Meter::default();
-        let mut work = Work::new(&mut meter);
-        let routes = Routes::new(&drawing.edges, &mut work).unwrap();
-        for i in [0, edge_count / 2, edge_count - 1] {
-            let score = routes
-                .quality(i, routes.edge_bounds[i], routes.view(i), &mut work)
-                .unwrap();
-            assert_eq!((score.crossings, score.overlaps), (0, 0));
-            assert_eq!((score.bends, score.length), (legs - 1, legs as f64));
+        let routes = {
+            let mut work = Work::new(&mut meter);
+            let routes = Routes::new(&drawing.edges, &mut work).unwrap();
+            work.finish().unwrap();
+            routes
+        };
+        let build_units = meter.0;
+        {
+            let mut work = Work::new(&mut meter);
+            for i in 0..edge_count {
+                let score = routes
+                    .quality(i, routes.edge_bounds[i], routes.view(i), &mut work)
+                    .unwrap();
+                assert_eq!((score.crossings, score.overlaps), (0, 0));
+                assert_eq!((score.bends, score.length), (legs - 1, legs as f64));
+            }
+            work.finish().unwrap();
         }
-        work.finish().unwrap();
+        let query_units = meter.0 - build_units;
+        assert!(build_units >= edge_count * legs, "{build_units}");
+        assert!(query_units >= edge_count, "{query_units}");
+        // BVH-indexed quality queries stay O(E log E) across all edges rather than O(E^2).
         assert!(
-            meter.0 >= edge_count * legs + (edge_count - 1) * 3,
-            "{}",
-            meter.0
+            query_units <= edge_count * 32,
+            "query_units={query_units} for edge_count={edge_count}"
         );
-        assert!(meter.0 <= edge_count * (legs + 8), "{}", meter.0);
     }
+}
+
+#[test]
+fn routes_dirty_tracking_and_bvh_rebuild_find_expanded_crossings() {
+    let n = 40;
+    let edges: Vec<_> = (0..n)
+        .map(|i| {
+            let x = i as f64 * 10.0;
+            edge(&[(x, 0.0), (x, 20.0)], (Side::Bottom, Side::Top))
+        })
+        .collect();
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut routes = Routes::new(&edges, &mut work).unwrap();
+    // Expand 35 edges beyond their initial bounds to cross the dirty rebuild threshold (32).
+    for i in 0..35 {
+        let x = i as f64 * 10.0;
+        let expanded = knots(&[(x, 0.0), (x, 10.0), (x + 15.0, 10.0), (x + 15.0, 20.0)]);
+        routes
+            .replace(i, Candidate::new(expanded, &mut work).unwrap(), &mut work)
+            .unwrap();
+    }
+    assert!(routes.dirty.len() < 32);
+    // Edge 35 (vertical at x=350) is crossed by edge 34's expanded horizontal leg [340..355] at y=10.
+    let score = routes
+        .quality(35, routes.edge_bounds[35], routes.view(35), &mut work)
+        .unwrap();
+    assert_eq!((score.crossings, score.overlaps), (1, 0));
 }
 
 #[test]
@@ -164,7 +202,13 @@ fn quality_sees_new_envelopes_and_legs_after_each_replacement() {
         ),
         (&edges[1].points[..], (0, 0)),
     ] {
-        routes.replace(1, Candidate::new(replacement.to_vec(), &mut work).unwrap());
+        routes
+            .replace(
+                1,
+                Candidate::new(replacement.to_vec(), &mut work).unwrap(),
+                &mut work,
+            )
+            .unwrap();
         let score = routes
             .quality(0, routes.edge_bounds[0], routes.view(0), &mut work)
             .unwrap();

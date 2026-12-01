@@ -1,15 +1,21 @@
 //! Cross-rank coordinate polish after compaction. All moves respect the original rank order,
 //! asymmetric extents and component envelope. Port offsets are relative to their own vertex.
 
+use super::ports::{
+    Interval, Pool, PortRole as Role, ZeroGap, expand_marker_gaps, flow_port_span,
+    marker_pair_clearance, pava, weighted_pava,
+};
 use super::{
     Component, Expanded, Kind, acyclic::Orientation, position::extents, to_canonical_port,
 };
 use crate::scratch::{capacity_bytes, clear_reserve};
 use crate::work::{LayoutResult, Work, filled};
 use crate::{Direction, Graph, LayoutError, Options, PortSideHint, RoutingStyle, Side, WorkError};
+use std::cmp::Reverse;
 
-mod mental_map;
-
+const MAX_BAND_SHIFT: u32 = 8;
+const MAX_BAND_DRIFT: u32 = 1;
+const MENTAL_MAP_SWEEPS: usize = 4;
 const INLINE: f64 = 0.5;
 const COLLINEAR: f64 = 0.01;
 const NODE_SNAP: f64 = 12.;
@@ -30,38 +36,6 @@ fn fill<T: Copy>(out: &mut Vec<T>, len: usize, value: T) -> LayoutResult<()> {
     clear_reserve(out, len)?;
     out.resize(len, value);
     Ok(())
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Interval {
-    lo: f64,
-    hi: f64,
-}
-
-impl Interval {
-    const ALL: Self = Self {
-        lo: f64::NEG_INFINITY,
-        hi: f64::INFINITY,
-    };
-    fn intersect(self, other: Self) -> Self {
-        Self {
-            lo: self.lo.max(other.lo),
-            hi: self.hi.min(other.hi),
-        }
-    }
-    fn closest(self, x: f64) -> Option<f64> {
-        (self.lo <= self.hi).then(|| x.clamp(self.lo, self.hi))
-    }
-    fn contains(self, x: f64) -> bool {
-        self.lo <= x && x <= self.hi
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Role {
-    Leaves,
-    Arrives,
-    Held,
 }
 
 fn incident(g: &Expanded, v: usize, side: usize) -> &[u32] {
@@ -103,6 +77,47 @@ struct GeometryScratch {
 }
 
 impl GeometryScratch {
+    #[allow(clippy::too_many_arguments)]
+    fn room_bounds(
+        &self,
+        g: &Expanded,
+        x: &[f64],
+        columns: Option<super::lanes::Columns<'_>>,
+        envelope: Interval,
+        v: usize,
+        same: impl Fn(usize) -> bool,
+        node_slack: f64,
+    ) -> Interval {
+        let row = &g.layers[g.rank[v] as usize];
+        let i = self.pos[v];
+        let (l, r) = self.extent[v];
+        let slack = |neighbor| {
+            if g.kind[neighbor] == Kind::Node {
+                node_slack
+            } else {
+                0.0
+            }
+        };
+        let [left, right] = columns.map_or([envelope.lo, envelope.hi], |columns| {
+            columns.content[columns.owners[v]]
+        });
+        let mut lo = left + l;
+        let mut hi = right - r;
+        if i > 0 {
+            let p = row[i - 1] as usize;
+            if !same(p) {
+                lo = lo.max(x[p] + (self.extent[p].1 - slack(p)) + l);
+            }
+        }
+        if i + 1 < row.len() {
+            let q = row[i + 1] as usize;
+            if !same(q) {
+                hi = hi.min(x[q] - (self.extent[q].0 - slack(q)) - r);
+            }
+        }
+        Interval { lo, hi }
+    }
+
     fn retained_bytes(&self) -> usize {
         capacity_bytes(&self.x)
             + self.dx.iter().map(capacity_bytes).sum::<usize>()
@@ -185,15 +200,10 @@ impl<'a> Geometry<'a> {
             s.envelope.lo = s.envelope.lo.min(center - left);
             s.envelope.hi = s.envelope.hi.max(center + right);
             if let Some(node) = c.nodes.get(v) {
-                s.has_position_hints |= c.nodes.len() > 1
-                    && !s.has_position_hints
-                    && node.position_hint_in(graph.direction, g.rank[v]).is_some();
-                s.data.span[v] = node
-                    .port_span
-                    .unwrap_or((g.width[v] - 2. * options.spacing.corner_clearance).max(0.))
-                    .min(g.width[v]);
+                s.data.span[v] = flow_port_span(node, g.width[v], options.spacing.corner_clearance);
             }
         }
+        let mut occupied_rank = 0u32;
         for row in &g.layers {
             s.data
                 .bare
@@ -202,8 +212,35 @@ impl<'a> Geometry<'a> {
                 row.iter().all(|&v| g.kind[v as usize].interior())
                     && row.iter().any(|&v| g.kind[v as usize] == Kind::Label),
             );
+            let mut has_real = false;
             for (i, &v) in row.iter().enumerate() {
-                s.data.pos[v as usize] = i;
+                let v = v as usize;
+                s.data.pos[v] = i;
+                if let Some(node) = c.nodes.get(v) {
+                    has_real = true;
+                    if c.nodes.len() > 1 && !s.has_position_hints {
+                        s.has_position_hints = node
+                            .position_hint_in_band(
+                                graph.direction,
+                                occupied_rank,
+                                0,
+                                MAX_BAND_SHIFT,
+                            )
+                            .is_some()
+                            || (g.rank[v] != occupied_rank
+                                && node
+                                    .position_hint_in_band(
+                                        graph.direction,
+                                        g.rank[v],
+                                        0,
+                                        MAX_BAND_SHIFT,
+                                    )
+                                    .is_some());
+                    }
+                }
+            }
+            if has_real {
+                occupied_rank += 1;
             }
         }
         let mut start = 0;
@@ -269,16 +306,23 @@ impl<'a> Geometry<'a> {
                     .then_some(c.nodes[v].anchor_y)
                     .flatten()
                     .map(|p| p - g.width[v] * 0.5);
+                let natural = if side == BOTTOM {
+                    Side::Bottom
+                } else {
+                    Side::Top
+                };
                 let fixed = match to_canonical_port(graph.direction, hint) {
                     PortSideHint::Auto => {
                         anchor.or_else(|| g.spine_ports.centered(v, side, e).then_some(0.0))
                     }
+                    PortSideHint::Side(face) if face == natural => anchor,
                     PortSideHint::FixedOffset {
                         side: Side::Top | Side::Bottom,
                         offset,
                     } => Some(offset),
-                    // The transverse coordinate of a side stub is the face itself. Its offset
-                    // along the flow remains the router's (possibly signed) side parameter.
+                    // The transverse coordinate of a lateral or opposite-face stub stays
+                    // pinned in cross-rank polish; extras.rs spreads explicit same-side ports
+                    // on their requested face afterward.
                     PortSideHint::FixedOffset { .. } | PortSideHint::Side(_) => {
                         Some(s.data.dx[side][e])
                     }
@@ -332,36 +376,15 @@ impl<'a> Geometry<'a> {
     }
 
     fn room_with_slack(&self, v: usize, same: impl Fn(usize) -> bool, node_slack: f64) -> Interval {
-        let row = &self.g.layers[self.g.rank[v] as usize];
-        let i = self.data.pos[v];
-        let (l, r) = self.data.extent[v];
-        let slack = |neighbor| {
-            if self.g.kind[neighbor] == Kind::Node {
-                node_slack
-            } else {
-                0.0
-            }
-        };
-        let [left, right] = self
-            .columns
-            .map_or([self.envelope.lo, self.envelope.hi], |columns| {
-                columns.content[columns.owners[v]]
-            });
-        let mut lo = left + l;
-        let mut hi = right - r;
-        if i > 0 {
-            let p = row[i - 1] as usize;
-            if !same(p) {
-                lo = lo.max(self.data.x[p] + (self.data.extent[p].1 - slack(p)) + l);
-            }
-        }
-        if i + 1 < row.len() {
-            let q = row[i + 1] as usize;
-            if !same(q) {
-                hi = hi.min(self.data.x[q] - (self.data.extent[q].0 - slack(q)) - r);
-            }
-        }
-        Interval { lo, hi }
+        self.data.room_bounds(
+            self.g,
+            &self.data.x,
+            self.columns,
+            self.envelope,
+            v,
+            same,
+            node_slack,
+        )
     }
 
     fn movable(&self, v: usize) -> Interval {
@@ -720,102 +743,6 @@ fn align_labels(s: &mut Geometry<'_>, work: &mut Work<'_>) -> LayoutResult<()> {
 }
 
 #[derive(Debug)]
-struct Pool {
-    mean: f64,
-    count: usize,
-    weight: f64,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ZeroGap {
-    Equal,
-    Ordered,
-}
-
-fn pava(
-    values: &mut [f64],
-    gap: &[f64],
-    bounds: Interval,
-    zero_gap: ZeroGap,
-    pools: &mut Vec<Pool>,
-) -> bool {
-    weighted_pava(values, gap, bounds, zero_gap, pools, |_| 1.)
-}
-
-/// Subtract cumulative separations to turn ordered coordinates into an isotonic sequence.
-/// The transformed bounds are common to all pools.
-fn weighted_pava(
-    values: &mut [f64],
-    gap: &[f64],
-    bounds: Interval,
-    zero_gap: ZeroGap,
-    pools: &mut Vec<Pool>,
-    weight: impl Fn(usize) -> f64,
-) -> bool {
-    if values.is_empty() {
-        return true;
-    }
-    if bounds.contains(values[0])
-        && bounds.contains(values[values.len() - 1])
-        && values
-            .windows(2)
-            .zip(gap.iter().skip(1))
-            .all(|(pair, &gap)| {
-                if zero_gap == ZeroGap::Equal && gap == 0.0 {
-                    pair[0] == pair[1]
-                } else {
-                    pair[1] - pair[0] >= gap
-                }
-            })
-    {
-        return true;
-    }
-    let total = gap.iter().skip(1).sum::<f64>();
-    let hi = bounds.hi - total;
-    if bounds.lo.is_nan() || hi.is_nan() || bounds.lo > hi {
-        return false;
-    }
-    pools.clear();
-    let mut before = 0.;
-    for (i, &target) in values.iter().enumerate() {
-        if i > 0 {
-            before += gap[i];
-        }
-        pools.push(Pool {
-            mean: target - before,
-            count: 1,
-            weight: weight(i),
-        });
-        let mut together = zero_gap == ZeroGap::Equal && i > 0 && gap[i] == 0.;
-        while pools.len() > 1 {
-            let last = pools.len() - 1;
-            if !together && pools[last - 1].mean <= pools[last].mean {
-                break;
-            }
-            let right = pools.pop().unwrap();
-            let left = pools.last_mut().unwrap();
-            left.count += right.count;
-            left.weight += right.weight;
-            left.mean += (right.mean - left.mean) * (right.weight / left.weight);
-            together = false;
-        }
-    }
-    before = 0.;
-    let mut i = 0;
-    for pool in pools.iter() {
-        let level = pool.mean.clamp(bounds.lo, hi);
-        for _ in 0..pool.count {
-            if i > 0 {
-                before += gap[i];
-            }
-            values[i] = level + before;
-            i += 1;
-        }
-    }
-    true
-}
-
-#[derive(Debug)]
 struct PortRun {
     v: usize,
     side: usize,
@@ -833,6 +760,22 @@ struct PortRuns {
 impl PortRuns {
     fn retained_bytes(&self) -> usize {
         capacity_bytes(&self.runs) + capacity_bytes(&self.edges) + capacity_bytes(&self.gaps)
+    }
+
+    fn slot_bounds(&self, f: &PortRun, i: usize, dx: &[f64]) -> (f64, f64) {
+        let edges = &self.edges[f.edges.clone()];
+        let gaps = &self.gaps[f.edges.clone()];
+        let lo = if i == 0 {
+            f.bounds.lo
+        } else {
+            dx[edges[i - 1]] + gaps[i]
+        };
+        let hi = if i + 1 == edges.len() {
+            f.bounds.hi
+        } else {
+            dx[edges[i + 1]] - gaps[i + 1]
+        };
+        (lo, hi)
     }
 }
 
@@ -934,13 +877,10 @@ fn port_runs(
                         *step *= pitch;
                     }
                     let marker_clear = |a: usize, b: usize| {
-                        let wa = s.data.marker_width[side][a];
-                        let wb = s.data.marker_width[side][b];
-                        if wa > 0.0 || wb > 0.0 {
-                            0.5 * wa + 0.5 * wb + 4.0
-                        } else {
-                            0.0
-                        }
+                        marker_pair_clearance(
+                            s.data.marker_width[side][a],
+                            s.data.marker_width[side][b],
+                        )
                     };
                     let mut lo_gap = pitch;
                     let mut hi_gap = pitch;
@@ -956,7 +896,6 @@ fn port_runs(
                             hi_gap = hi_gap.max(clear);
                         }
                     }
-                    // Keep held-port bounds feasible before applying expanded marker gaps.
                     let base_lo = left.map_or(-half, |x| (x + pitch).max(-half));
                     let base_hi = right.map_or(half, |x| (x - pitch).min(half));
                     let want_lo = left.map_or(-half, |x| (x + lo_gap).max(-half));
@@ -974,72 +913,9 @@ fn port_runs(
                         }
                     };
                     let avail = (bounds.hi - bounds.lo).max(0.0);
-                    if free.len() >= 2 && avail > 0.0 {
-                        let pair_need = |a: usize, b: usize, base: f64| {
-                            if base > 0.0 {
-                                let clear = marker_clear(a, b);
-                                if clear > requested {
-                                    return base.max(clear.min(avail));
-                                }
-                            }
-                            base
-                        };
-                        let mut target_sum = 0.0;
-                        for (pair, &base) in free.windows(2).zip(&gap[1..]) {
-                            target_sum += pair_need(pair[0], pair[1], base);
-                        }
-                        if target_sum > base_sum && target_sum.is_finite() {
-                            let scale = if target_sum > avail {
-                                ((avail - base_sum).max(0.0) / (target_sum - base_sum))
-                                    .clamp(0.0, 1.0)
-                            } else {
-                                1.0
-                            };
-                            for (pair, step) in free.windows(2).zip(&mut gap[1..]) {
-                                let need = pair_need(pair[0], pair[1], *step);
-                                if need > *step {
-                                    *step += scale * (need - *step);
-                                }
-                            }
-                            // Ensure IEEE-754 rounding in the scaled gaps cannot exceed `avail`
-                            // by a few ULPs and silently abort `weighted_pava`.
-                            for _ in 0..8 {
-                                let total: f64 = gap[1..].iter().sum();
-                                if bounds.lo <= bounds.hi - total {
-                                    break;
-                                }
-                                let excess = (bounds.lo - (bounds.hi - total)).max(0.0);
-                                let mut count = free
-                                    .windows(2)
-                                    .zip(&gap[1..])
-                                    .filter(|(pair, step)| {
-                                        **step > 0.0 && marker_clear(pair[0], pair[1]) > requested
-                                    })
-                                    .count();
-                                let only_expanded = count > 0;
-                                if !only_expanded {
-                                    count = gap[1..].iter().filter(|&&step| step > 0.0).count();
-                                }
-                                if count == 0 {
-                                    break;
-                                }
-                                let trim = excess / count as f64;
-                                for (pair, step) in free.windows(2).zip(&mut gap[1..]) {
-                                    if *step > 0.0
-                                        && (!only_expanded
-                                            || marker_clear(pair[0], pair[1]) > requested)
-                                    {
-                                        let shrunk = (*step - trim).max(0.0);
-                                        *step = if shrunk < *step {
-                                            shrunk
-                                        } else {
-                                            step.next_down().max(0.0)
-                                        };
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    expand_marker_gaps(&mut gap[1..], avail, requested, Some(bounds), |i| {
+                        marker_clear(free[i], free[i + 1])
+                    });
                     crate::work::push(
                         runs,
                         PortRun {
@@ -1098,9 +974,21 @@ fn settle(
     let PassScratch {
         ports,
         indices,
-        row: RowScratch { values, pools, .. },
+        row,
         ..
     } = scratch;
+    settle_with_ports(s, real, options, ports, indices, row, work)
+}
+
+fn settle_with_ports(
+    s: &mut Geometry<'_>,
+    real: usize,
+    options: &Options,
+    ports: &mut PortRuns,
+    indices: &mut Vec<usize>,
+    RowScratch { values, pools, .. }: &mut RowScratch,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
     port_runs(s, real, options, ports, indices, work)?;
     let widest = ports.runs.iter().map(|f| f.edges.len()).max().unwrap_or(0);
     clear_reserve(values, widest)?;
@@ -1344,18 +1232,7 @@ fn port_accepts(
     }) else {
         return false;
     };
-    let edges = &ports.edges[f.edges.clone()];
-    let gaps = &ports.gaps[f.edges.clone()];
-    let lo = if i == 0 {
-        f.bounds.lo
-    } else {
-        s.data.dx[side][edges[i - 1]] + gaps[i]
-    };
-    let hi = if i + 1 == edges.len() {
-        f.bounds.hi
-    } else {
-        s.data.dx[side][edges[i + 1]] - gaps[i + 1]
-    };
+    let (lo, hi) = ports.slot_bounds(f, i, &s.data.dx[side]);
     lo <= want && want <= hi
 }
 
@@ -1462,26 +1339,15 @@ fn snap_micro_ports(
 ) -> LayoutResult<()> {
     for f in &ports.runs {
         let edges = &ports.edges[f.edges.clone()];
-        let gaps = &ports.gaps[f.edges.clone()];
         work.visit(edges.len())?;
         for (i, &e) in edges.iter().enumerate() {
             let follow = s.data.follow[f.side][e];
             let want = s.at(follow, 1 - f.side) - s.data.x[f.v];
-            let cur = s.data.dx[f.side][e];
-            let delta = (want - cur).abs();
+            let delta = (want - s.data.dx[f.side][e]).abs();
             if delta <= COLLINEAR || delta > MICRO_DRIFT {
                 continue;
             }
-            let lo = if i == 0 {
-                f.bounds.lo
-            } else {
-                s.data.dx[f.side][edges[i - 1]] + gaps[i]
-            };
-            let hi = if i + 1 == edges.len() {
-                f.bounds.hi
-            } else {
-                s.data.dx[f.side][edges[i + 1]] - gaps[i + 1]
-            };
+            let (lo, hi) = ports.slot_bounds(f, i, &s.data.dx[f.side]);
             if lo <= want && want <= hi {
                 s.data.dx[f.side][e] = want;
             }
@@ -1741,11 +1607,319 @@ struct PassScratch {
     ranges: Vec<(usize, usize)>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Anchor {
+    cross: f64,
+    weight: f64,
+}
+
+#[derive(Debug, Default)]
+struct ProjectionScratch {
+    x: Vec<f64>,
+    dx: [Vec<f64>; 2],
+    ports: PortRuns,
+    anchors: Vec<Option<Anchor>>,
+    weights: Vec<f64>,
+    occupied_rank: Vec<u32>,
+    deltas: Vec<i32>,
+}
+
+impl ProjectionScratch {
+    fn retained_bytes(&self) -> usize {
+        capacity_bytes(&self.x)
+            + self.dx.iter().map(capacity_bytes).sum::<usize>()
+            + self.ports.retained_bytes()
+            + capacity_bytes(&self.anchors)
+            + capacity_bytes(&self.weights)
+            + capacity_bytes(&self.occupied_rank)
+            + capacity_bytes(&self.deltas)
+    }
+}
+
+fn stabilize_mental_map(
+    s: &mut Geometry<'_>,
+    c: &Component,
+    direction: Direction,
+    options: &Options,
+    passes: &mut PassScratch,
+    trial: &mut ProjectionScratch,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    let accepted = work.compare(|work| {
+        match project_and_settle(s, c, direction, options, passes, trial, work) {
+            Err(LayoutError::AllocationLimit) => Ok(false),
+            result => result,
+        }
+    })?;
+    if accepted == Some(true) {
+        std::mem::swap(&mut s.data.x, &mut trial.x);
+        std::mem::swap(&mut s.data.dx, &mut trial.dx);
+        std::mem::swap(&mut passes.ports, &mut trial.ports);
+        work.editor_choice = true;
+    }
+    Ok(())
+}
+
+fn project_and_settle(
+    s: &mut Geometry<'_>,
+    c: &Component,
+    direction: Direction,
+    options: &Options,
+    passes: &mut PassScratch,
+    trial: &mut ProjectionScratch,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    if !project_mental_map(s, c, direction, &mut passes.row, trial, work)? {
+        return Ok(false);
+    }
+    work.charge(s.data.dx[TOP].len())?;
+    work.charge(s.data.dx[BOTTOM].len())?;
+    copy_into(&mut trial.dx[TOP], &s.data.dx[TOP])?;
+    copy_into(&mut trial.dx[BOTTOM], &s.data.dx[BOTTOM])?;
+    std::mem::swap(&mut s.data.x, &mut trial.x);
+    std::mem::swap(&mut s.data.dx, &mut trial.dx);
+    let settled = settle_with_ports(
+        s,
+        c.nodes.len(),
+        options,
+        &mut trial.ports,
+        &mut passes.indices,
+        &mut passes.row,
+        work,
+    );
+    std::mem::swap(&mut s.data.x, &mut trial.x);
+    std::mem::swap(&mut s.data.dx, &mut trial.dx);
+    settled?;
+    Ok(trial.dx.iter().flatten().all(|x| x.is_finite()))
+}
+
+fn select_band_delta(
+    c: &Component,
+    direction: Direction,
+    ranks: &[u32],
+    deltas: &mut Vec<i32>,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<(i32, usize, usize)>> {
+    work.visit(c.nodes.len())?;
+    deltas.clear();
+    for (v, node) in c.nodes.iter().enumerate() {
+        if node
+            .position_hint_in_band(direction, ranks[v], 0, MAX_BAND_SHIFT)
+            .is_some()
+            && let Some(hint_rank) = node.order_rank()
+        {
+            deltas.push((i64::from(ranks[v]) - i64::from(hint_rank)) as i32);
+        }
+    }
+    if deltas.is_empty() {
+        return Ok(None);
+    }
+    work.charge_sort(deltas.len())?;
+    deltas.sort_unstable();
+    let Some(band_delta) = deltas
+        .chunk_by(|a, b| a == b)
+        .max_by(|a, b| {
+            a.len()
+                .cmp(&b.len())
+                .then_with(|| b[0].unsigned_abs().cmp(&a[0].unsigned_abs()))
+                .then_with(|| a[0].cmp(&b[0]))
+        })
+        .map(|chunk| chunk[0])
+    else {
+        return Ok(None);
+    };
+    let (mut matched, mut exact) = (0usize, 0usize);
+    for (v, node) in c.nodes.iter().enumerate() {
+        if let Some((_, _, drift)) =
+            node.position_hint_in_band(direction, ranks[v], band_delta, MAX_BAND_DRIFT)
+        {
+            matched += 1;
+            exact += usize::from(drift == 0);
+        }
+    }
+    Ok(Some((band_delta, matched, exact)))
+}
+
+fn project_mental_map(
+    s: &Geometry<'_>,
+    c: &Component,
+    direction: Direction,
+    row: &mut RowScratch,
+    ProjectionScratch {
+        x,
+        anchors,
+        weights,
+        occupied_rank,
+        deltas,
+        ..
+    }: &mut ProjectionScratch,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    work.charge(s.g.layers.len() + c.nodes.len())?;
+    fill(occupied_rank, c.nodes.len(), 0)?;
+    let mut logical_ranks = 0u32;
+    for layer in &s.g.layers {
+        let mut has_real = false;
+        for &v in layer {
+            if (v as usize) < c.nodes.len() {
+                occupied_rank[v as usize] = logical_ranks;
+                has_real = true;
+            }
+        }
+        logical_ranks += u32::from(has_real);
+    }
+    clear_reserve(deltas, c.nodes.len())?;
+    let mut best = select_band_delta(c, direction, occupied_rank, deltas, work)?
+        .map(|(d, m, e)| (false, d, m, e));
+    if usize::try_from(logical_ranks).ok() != Some(s.g.layers.len())
+        && let Some((rd, rm, re)) =
+            select_band_delta(c, direction, &s.g.rank[..c.nodes.len()], deltas, work)?
+        && best.is_none_or(|(_, bd, bm, be)| {
+            (rm, re, Reverse(rd.unsigned_abs())) > (bm, be, Reverse(bd.unsigned_abs()))
+        })
+    {
+        best = Some((true, rd, rm, re));
+    }
+    let Some((use_raw_rank, band_delta, _, _)) = best else {
+        return Ok(false);
+    };
+    let ranks = if use_raw_rank {
+        &s.g.rank[..c.nodes.len()]
+    } else {
+        occupied_rank.as_slice()
+    };
+    work.charge(c.nodes.len())?;
+    clear_reserve(anchors, c.nodes.len())?;
+    for (v, node) in c.nodes.iter().enumerate() {
+        anchors.push(
+            node.position_hint_in_band(direction, ranks[v], band_delta, MAX_BAND_DRIFT)
+                .map(|(cross, unchanged, drift)| Anchor {
+                    cross,
+                    weight: match (drift, unchanged) {
+                        (0, true) => 32.0,
+                        (0, false) | (1, true) => 8.0,
+                        _ => 2.0,
+                    },
+                }),
+        );
+    }
+    let origin = |coords: &[f64], work: &mut Work<'_>| -> LayoutResult<f64> {
+        work.visit(c.nodes.len())?;
+        Ok(c.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.boundary.is_none() && !n.group_proxy)
+            .map(|(i, _)| coords[i] - s.g.width[i] * 0.5)
+            .fold(f64::INFINITY, f64::min))
+    };
+    let anchor_error = |coords: &[f64], orig: f64| -> f64 {
+        anchors
+            .iter()
+            .zip(coords)
+            .filter_map(|(a, &cx)| a.map(|a| a.weight * ((cx - orig) - a.cross).powi(2)))
+            .sum()
+    };
+    let before = anchor_error(&s.data.x, origin(&s.data.x, work)?);
+    work.visit(anchors.len())?;
+    if !before.is_finite() || before <= 1e-12 {
+        return Ok(false);
+    }
+    work.charge(s.data.x.len())?;
+    copy_into(x, &s.data.x)?;
+    let widest = s.g.layers.iter().map(Vec::len).max().unwrap_or(0);
+    clear_reserve(&mut row.values, widest)?;
+    clear_reserve(weights, widest)?;
+    clear_reserve(&mut row.gaps, widest)?;
+    clear_reserve(&mut row.pools, widest)?;
+    let locked = |v: usize| {
+        s.data.protected[v]
+            || c.nodes
+                .get(v)
+                .is_some_and(|n| n.pin != 0 || n.boundary.is_some() || n.group_proxy)
+    };
+    for sweep in 0..MENTAL_MAP_SWEEPS {
+        let orig = origin(x, work)?;
+        let layers = &s.g.layers;
+        for index in 0..layers.len() {
+            let vertices = &layers[if sweep % 2 == 0 {
+                index
+            } else {
+                layers.len() - 1 - index
+            }];
+            work.visit(vertices.len())?;
+            for run in vertices
+                .chunk_by(|&a, &b| s.same_lane(a as usize, b as usize))
+                .flat_map(|lane| lane.split(|&v| locked(v as usize)))
+                .filter(|run| !run.is_empty())
+            {
+                row.values.clear();
+                weights.clear();
+                row.gaps.clear();
+                row.gaps.push(0.0);
+                row.gaps.extend(
+                    run.windows(2)
+                        .map(|p| s.data.extent[p[0] as usize].1 + s.data.extent[p[1] as usize].0),
+                );
+                for &v in run {
+                    let v = v as usize;
+                    let (mut mean, mut weight) = match anchors.get(v).copied().flatten() {
+                        Some(a) => (orig + a.cross, a.weight),
+                        None => (s.data.x[v], 1.0),
+                    };
+                    for side in [TOP, BOTTOM] {
+                        let segments = incident(s.g, v, side);
+                        work.visit(segments.len())?;
+                        let other = 1 - side;
+                        for &segment in segments {
+                            let e = segment as usize;
+                            let target =
+                                x[vertex(s.g, e, other)] + s.data.dx[other][e] - s.data.dx[side][e];
+                            let spring = f64::from(s.g.weight[e]).clamp(0.25, 4.0);
+                            weight += spring;
+                            mean += (target - mean) * (spring / weight);
+                        }
+                    }
+                    if !mean.is_finite() {
+                        return Ok(false);
+                    }
+                    row.values.push(mean);
+                    weights.push(weight);
+                }
+                let bounds = Interval {
+                    lo: s.room(run[0] as usize, |_| false).lo,
+                    hi: s.room(run[run.len() - 1] as usize, |_| false).hi,
+                };
+                if weighted_pava(
+                    &mut row.values,
+                    &row.gaps,
+                    bounds,
+                    ZeroGap::Ordered,
+                    &mut row.pools,
+                    |i| weights[i],
+                ) {
+                    for (&v, &target) in run.iter().zip(row.values.iter()) {
+                        let half = s.g.width[v as usize] * 0.5;
+                        if !target.is_finite()
+                            || half > 0.0 && !(target - half < target && target < target + half)
+                        {
+                            return Ok(false);
+                        }
+                        x[v as usize] = target;
+                    }
+                }
+            }
+        }
+    }
+    let after = anchor_error(x, origin(x, work)?);
+    work.visit(anchors.len())?;
+    Ok(after < before)
+}
+
 #[derive(Debug, Default)]
 pub(super) struct RefineScratch {
     geometry: GeometryScratch,
     passes: PassScratch,
-    mental_map: mental_map::ProjectionScratch,
+    mental_map: ProjectionScratch,
 }
 
 impl RefineScratch {
@@ -1862,7 +2036,7 @@ fn refine_with_scratch(
     settle(&mut s, c.nodes.len(), options, passes, work)?;
     snap(&mut s, passes, work)?;
     if s.has_position_hints {
-        mental_map::stabilize(
+        stabilize_mental_map(
             &mut s,
             c,
             graph.direction,
@@ -1944,26 +2118,18 @@ pub(super) fn follow_final_ports(
             let v = v as usize;
             let desired = on_chord(v, from, to);
             let previous = on_chord(v, old_from, old_to);
-            let room = {
-                let row = &g.layers[g.rank[v] as usize];
-                let slot = geometry.pos[v];
-                let (left, right) = geometry.extent[v];
-                let lo = slot.checked_sub(1).map_or(f64::NEG_INFINITY, |slot| {
-                    let neighbor = row[slot];
-                    x[neighbor as usize] + geometry.extent[neighbor as usize].1 + left
-                });
-                let hi = row.get(slot + 1).map_or(f64::INFINITY, |&neighbor| {
-                    x[neighbor as usize] - geometry.extent[neighbor as usize].0 - right
-                });
-                let [lane_lo, lane_hi] = columns
-                    .map_or([f64::NEG_INFINITY, f64::INFINITY], |columns| {
-                        columns.content[columns.owners[v]]
-                    });
+            let room = geometry.room_bounds(
+                g,
+                x,
+                columns,
                 Interval {
-                    lo: lo.max(lane_lo + left),
-                    hi: hi.min(lane_hi - right),
-                }
-            };
+                    lo: f64::NEG_INFINITY,
+                    hi: f64::INFINITY,
+                },
+                v,
+                |_| false,
+                0.0,
+            );
             if g.kind[v] == Kind::Dummy
                 && !geometry.protected[v]
                 && x[v] == geometry.x[v]

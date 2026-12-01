@@ -45,12 +45,12 @@ impl Scene<'_> {
             {
                 work.visit(1)?;
                 if let [
-                    ProjectedLeg::Orthogonal(before),
+                    ProjectedLeg::Orthogonal(b),
                     ProjectedLeg::Orthogonal(line),
-                    ProjectedLeg::Orthogonal(after),
+                    ProjectedLeg::Orthogonal(a),
                 ] = *joint
-                    && before.axis != line.axis
-                    && after.axis != line.axis
+                    && b.axis != line.axis
+                    && a.axis != line.axis
                 {
                     push(
                         &mut legs,
@@ -69,8 +69,8 @@ impl Scene<'_> {
                 .cmp(&(b.line.axis == Axis::Vertical))
                 .then_with(|| a.line.fixed.total_cmp(&b.line.fixed))
                 .then_with(|| a.line.min.total_cmp(&b.line.min))
-                .then_with(|| a.edge.cmp(&b.edge))
-                .then_with(|| a.at.cmp(&b.at))
+                .then(a.edge.cmp(&b.edge))
+                .then(a.at.cmp(&b.at))
         });
         work.check()?;
         let mut removed = 0;
@@ -79,8 +79,7 @@ impl Scene<'_> {
         {
             let mut first = 0;
             while first < track.len() {
-                let mut end = first + 1;
-                let mut extent = track[first].line.max;
+                let (mut end, mut extent) = (first + 1, track[first].line.max);
                 while end < track.len() && track[end].line.min < extent {
                     work.visit(1)?;
                     extent = extent.max(track[end].line.max);
@@ -105,14 +104,13 @@ impl Scene<'_> {
         let mut common = [f64::NEG_INFINITY, f64::INFINITY];
         for &leg in legs {
             work.visit(lanes.len() + 1)?;
-            if lanes.iter().any(|lane: &Lane| lane.leg.edge == leg.edge) {
+            if lanes.iter().any(|l: &Lane| l.leg.edge == leg.edge) {
                 return Ok(0);
             }
             let Some(lane) = self.lane(leg, routes, work)? else {
                 return Ok(0);
             };
-            common[0] = common[0].max(lane.room[0]);
-            common[1] = common[1].min(lane.room[1]);
+            common = [common[0].max(lane.room[0]), common[1].min(lane.room[1])];
             lanes.push(lane);
         }
         let intervals = (lanes.len() - 1) as f64;
@@ -127,8 +125,7 @@ impl Scene<'_> {
         let start = (legs[0].line.fixed - width * 0.5)
             .max(common[0])
             .min((common[1] - width).max(common[0]));
-        let mut last = f64::NEG_INFINITY;
-        let mut proposed = reserved(lanes.len())?;
+        let (mut last, mut proposed) = (f64::NEG_INFINITY, reserved(lanes.len())?);
         for (rank, lane) in order.into_iter().map(|i| &lanes[i]).enumerate() {
             let target = (rank as f64).mul_add(pitch, start).min(common[1]);
             if target <= last {
@@ -146,7 +143,7 @@ impl Scene<'_> {
         let (before, after) = self.conflicts(&proposed, routes, work)?;
         if after.0 <= before.0 && after.1 < before.1 {
             for (edge, candidate) in proposed {
-                routes.replace(edge, candidate);
+                routes.replace(edge, candidate, work)?;
             }
             return Ok(before.0 - after.0);
         }
@@ -160,18 +157,16 @@ impl Scene<'_> {
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Lane>> {
         let route = routes.points(leg.edge);
-        let before = route[leg.at - 1];
-        let after = route[leg.at + 2];
-        // A neighboring channel may have changed one of these corners in a previous trial.
+        let (before, after) = (route[leg.at - 1], route[leg.at + 2]);
         let [
-            ProjectedLeg::Orthogonal(incoming),
+            ProjectedLeg::Orthogonal(inc),
             ProjectedLeg::Orthogonal(line),
-            ProjectedLeg::Orthogonal(outgoing),
+            ProjectedLeg::Orthogonal(out),
         ] = routes.projections[leg.edge].legs.as_slice()[leg.at - 1..leg.at + 2]
         else {
             return Ok(None);
         };
-        if line != leg.line || incoming.axis == line.axis || outgoing.axis == line.axis {
+        if line != leg.line || inc.axis == line.axis || out.axis == line.axis {
             return Ok(None);
         }
         let Some(mut room) = self.router.channel(leg.line, Some(self.bounds), work)? else {
@@ -182,7 +177,7 @@ impl Scene<'_> {
         let last = (leg.at + 3 == route.len()).then_some(spec.end_marker);
         for (joint, terminal) in [(before, first), (after, last)] {
             let at = across(leg.line.axis, joint);
-            let lead = terminal.map_or(0.0, |marker| marker.length.max(MIN_MARKER_LEAD));
+            let lead = terminal.map_or(0.0, |m| m.length.max(MIN_MARKER_LEAD));
             if at < leg.line.fixed {
                 room[0] = room[0].max((at + lead).max(at.next_up()));
             } else {
@@ -206,16 +201,11 @@ impl Scene<'_> {
         let Leg { edge, at, line } = lane.leg;
         let route = routes.points(edge);
         for (i, approach) in (at..at + 2).zip(lane.approach) {
-            let old = route[i];
-            let new = shifted(line.axis, old, target);
-            // Shortening a neighboring leg adds no ink. Check any newly extended interval.
+            let (old, new) = (route[i], shifted(line.axis, route[i], target));
             if (target - across(line.axis, approach)).abs()
                 > (line.fixed - across(line.axis, approach)).abs()
-                && let Some(extension) = OrthoSegment::between(old, new)
-                && self
-                    .router
-                    .channel(extension, Some(self.bounds), work)?
-                    .is_none()
+                && let Some(ext) = OrthoSegment::between(old, new)
+                && self.router.channel(ext, Some(self.bounds), work)?.is_none()
             {
                 return Ok(None);
             }
@@ -234,65 +224,74 @@ impl Scene<'_> {
         routes: &Routes<'_>,
         work: &mut Work<'_>,
     ) -> LayoutResult<((u64, usize), (u64, usize))> {
-        let mut before = (0, 0);
-        let mut after = (0, 0);
-        for (edge, candidate) in proposed {
-            let original = routes.view(*edge);
-            let current_bounds = routes.edge_bounds[*edge];
-            let mut pending = proposed.iter().peekable();
-            work.visit(routes.edge_bounds.len())?;
-            for (other, &prior_bounds) in routes.edge_bounds.iter().enumerate() {
-                let replacement = pending.next_if(|(index, _)| *index == other);
-                // Compare each pair of simultaneously moved routes once.
-                if replacement.is_some() && other <= *edge {
-                    continue;
+        let (mut before, mut after) = ((0, 0), (0, 0));
+        let add = |acc: &mut (u64, usize),
+                   a: (Bounds, RouteView<'_>),
+                   b: (Bounds, RouteView<'_>),
+                   work: &mut Work<'_>|
+         -> LayoutResult<()> {
+            if a.0.overlaps(b.0) {
+                let (c, o) = intersections(a.1, b.1, work)?;
+                acc.0 += c;
+                acc.1 += o;
+            }
+            Ok(())
+        };
+        for &(edge, ref cand) in proposed {
+            let cur = (routes.edge_bounds[edge], routes.view(edge));
+            routes.visit_overlaps(cur.0.union(cand.bounds), work, |other, work| {
+                if proposed
+                    .binary_search_by_key(&other, |&(id, _)| id)
+                    .is_err()
+                {
+                    let peer = (routes.edge_bounds[other], routes.view(other));
+                    add(&mut before, cur, peer, work)?;
+                    add(&mut after, (cand.bounds, cand.view()), peer, work)?;
                 }
-                if current_bounds.overlaps(prior_bounds) {
-                    let (crossings, overlaps) = intersections(original, routes.view(other), work)?;
-                    before.0 += crossings;
-                    before.1 += overlaps;
-                }
-                let next_bounds = replacement.map_or(prior_bounds, |(_, route)| route.bounds);
-                if candidate.bounds.overlaps(next_bounds) {
-                    let next =
-                        replacement.map_or_else(|| routes.view(other), |(_, route)| route.view());
-                    let (crossings, overlaps) = intersections(candidate.view(), next, work)?;
-                    after.0 += crossings;
-                    after.1 += overlaps;
-                }
+                Ok(())
+            })?;
+        }
+        for (i, &(e1, ref c1)) in proposed.iter().enumerate() {
+            let cur1 = (routes.edge_bounds[e1], routes.view(e1));
+            for &(e2, ref c2) in &proposed[i + 1..] {
+                work.visit(1)?;
+                add(
+                    &mut before,
+                    cur1,
+                    (routes.edge_bounds[e2], routes.view(e2)),
+                    work,
+                )?;
+                add(
+                    &mut after,
+                    (c1.bounds, c1.view()),
+                    (c2.bounds, c2.view()),
+                    work,
+                )?;
             }
         }
         Ok((before, after))
     }
 }
 
-fn across(axis: Axis, point: RoutePoint) -> f64 {
-    match axis {
-        Axis::Horizontal => point.y,
-        Axis::Vertical => point.x,
-    }
+fn across(axis: Axis, p: RoutePoint) -> f64 {
+    if axis == Axis::Horizontal { p.y } else { p.x }
 }
 
-fn along(axis: Axis, point: RoutePoint) -> f64 {
-    match axis {
-        Axis::Horizontal => point.x,
-        Axis::Vertical => point.y,
-    }
+fn along(axis: Axis, p: RoutePoint) -> f64 {
+    if axis == Axis::Horizontal { p.x } else { p.y }
 }
 
-fn shifted(axis: Axis, point: RoutePoint, fixed: f64) -> RoutePoint {
-    match axis {
-        Axis::Horizontal => RoutePoint { y: fixed, ..point },
-        Axis::Vertical => RoutePoint { x: fixed, ..point },
+fn shifted(axis: Axis, p: RoutePoint, fixed: f64) -> RoutePoint {
+    if axis == Axis::Horizontal {
+        RoutePoint { y: fixed, ..p }
+    } else {
+        RoutePoint { x: fixed, ..p }
     }
 }
 
 fn order(lanes: &[Lane], work: &mut Work<'_>) -> LayoutResult<Option<Vec<usize>>> {
-    // A leg whose approach is inside a peer's span must stay on its approach side of that peer.
-    // A cyclic ordering requires another route, so leave that channel to the visibility pass.
     let n = lanes.len();
-    let mut precedes = filled(n, 0u32)?;
-    let mut incoming = filled(n, 0u32)?;
+    let (mut precedes, mut incoming) = (filled(n, 0u32)?, filled(n, 0u32)?);
     for (a, lane) in lanes.iter().enumerate() {
         let line = lane.leg.line;
         for (b, peer) in lanes.iter().enumerate().filter(|(b, _)| *b != a) {
@@ -314,23 +313,23 @@ fn order(lanes: &[Lane], work: &mut Work<'_>) -> LayoutResult<Option<Vec<usize>>
             }
         }
     }
-    let mut order = reserved(n)?;
-    let mut taken = 0u32;
+    let (mut order, mut taken) = (reserved(n)?, 0u32);
     for _ in 0..n {
         work.visit(n)?;
-        let next = (0..n)
+        let Some(next) = (0..n)
             .filter(|&i| taken & (1 << i) == 0 && incoming[i] == 0)
             .min_by_key(|&i| {
                 let lane = &lanes[i];
-                let line = lane.leg.line;
                 let down = lane
                     .approach
                     .into_iter()
-                    .filter(|&p| across(line.axis, p) > line.fixed)
+                    .filter(|&p| across(lane.leg.line.axis, p) > lane.leg.line.fixed)
                     .count();
                 (down, lane.leg.edge, lane.leg.at)
-            });
-        let Some(next) = next else { return Ok(None) };
+            })
+        else {
+            return Ok(None);
+        };
         taken |= 1 << next;
         order.push(next);
         let mut children = precedes[next];

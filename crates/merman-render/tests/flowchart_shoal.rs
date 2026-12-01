@@ -2088,12 +2088,24 @@ fn agentflow_shoal_exterior_return_uses_one_sweep() {
             _ => None,
         })
         .collect();
-    let [sweep] = curves.as_slice() else {
-        panic!("expected one exterior sweep: {d}");
+    // With `client` anchored at the top above `root_flow`, `done -> client` exits
+    // upward onto the exterior rail (two rounded right-angle corners) and merges
+    // into `client` via one clean vertical exterior S-sweep.
+    let sweeps: Vec<_> = curves
+        .iter()
+        .copied()
+        .filter(|curve| {
+            (curve.p0.x - curve.p1.x).abs() < 1e-6 && (curve.p2.x - curve.p3.x).abs() < 1e-6
+        })
+        .collect();
+    let [sweep] = sweeps.as_slice() else {
+        panic!("expected one exterior vertical sweep: {d}");
     };
-    assert_eq!(sweep.p0.x, sweep.p1.x);
-    assert_eq!(sweep.p2.x, sweep.p3.x);
-    assert!(sweep.p0.y < sweep.p1.y && sweep.p1.y <= sweep.p2.y && sweep.p2.y < sweep.p3.y);
+    assert_eq!(curves.len(), 3, "expected 2 exit corners + 1 sweep: {d}");
+    assert!(
+        sweep.p0.y > sweep.p1.y && sweep.p1.y >= sweep.p2.y && sweep.p2.y > sweep.p3.y,
+        "expected upward return sweep into top client: {sweep:?}"
+    );
 }
 
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]

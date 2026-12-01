@@ -188,3 +188,42 @@ fn duplicate_solver_id_releases_the_attempt_and_host_errors_stay_typed() {
     assert!(!interrupted.is_recoverable());
     assert_eq!(cancelled.prepared_text_retained_bytes(), 0);
 }
+
+#[test]
+fn usecase_layered_prepare_rejects_at_exact_off_by_one_ceiling_including_boundary_label_work() {
+    let mut model = model();
+    // Single-byte boundary title triggers a trailing 1-unit buffered adapter charge after
+    // prepare_measured's direct-meter phase.
+    model.boundaries[0].label = "S".into();
+    let config = presentation_config(serde_json::json!({"htmlLabels": true}));
+    let measurer = DeterministicTextMeasurer::default();
+    let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+
+    let probe = Arc::new(OperationWorkMeter::new(policy));
+    prepare(&model, &config, None, None, &measurer, None, &probe).unwrap();
+    let exact = probe.used();
+    assert!(exact > 1);
+
+    let exact_meter = Arc::new(OperationWorkMeter::new(
+        policy
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, exact)
+            .unwrap(),
+    ));
+    prepare(&model, &config, None, None, &measurer, None, &exact_meter).unwrap();
+    assert_eq!(exact_meter.used(), exact);
+
+    let off_by_one = Arc::new(OperationWorkMeter::new(
+        policy
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, exact - 1)
+            .unwrap(),
+    ));
+    let err = prepare(&model, &config, None, None, &measurer, None, &off_by_one).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            UsecaseLayeredError::Host(Error::ResourceLimitExceeded(ref limit))
+                if limit.limit == "max_layout_work_units" && limit.max == exact - 1
+        ),
+        "expected off-by-1 max_layout_work_units rejection, got {err:?}"
+    );
+}

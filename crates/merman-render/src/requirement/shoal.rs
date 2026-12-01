@@ -28,7 +28,19 @@ pub(super) fn layout(
     work_meter: &Arc<OperationWorkMeter>,
     execution: Option<&crate::LayoutExecution<'_>>,
 ) -> Result<RequirementPreparedArtifact> {
-    let mut work = OperationLayoutWorkControl::new(Arc::clone(work_meter));
+    OperationLayoutWorkControl::scope(Arc::clone(work_meter), |work| {
+        layout_with_work(model, config, text_measurer, css_binding, execution, work)
+    })
+}
+
+fn layout_with_work(
+    model: &RequirementDiagramModel,
+    config: &MermaidConfig,
+    text_measurer: &dyn TextMeasurer,
+    css_binding: &RequirementCssBinding,
+    execution: Option<&crate::LayoutExecution<'_>>,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<RequirementPreparedArtifact> {
     let node_count = work.checked_add(model.requirements.len(), model.elements.len())?;
     work.charge_adapter(work.checked_add(node_count, model.relationships.len())?)?;
     let fit_execution =
@@ -49,7 +61,9 @@ pub(super) fn layout(
         mut nodes,
         styles,
         binding: measurement_binding,
-    } = measure_requirement(model, config, text_measurer, settings, work_meter)?;
+    } = work.with_direct_meter(|meter| {
+        measure_requirement(model, config, text_measurer, settings, meter)
+    })?;
     u32::try_from(nodes.len()).map_err(|_| work.record_arithmetic_overflow())?;
 
     let project_node = |index: usize, width, height| {
@@ -130,19 +144,19 @@ pub(super) fn layout(
         nodes.keys().map(AsRef::as_ref),
         execution,
         fit,
-        &mut work,
+        work,
     )?;
     if let Some(execution) = fit_execution {
         let width = (execution.container_width - 2.0 * viewport_x_outset).max(1.0);
         // Reflow can move a caption farther outside the card span as its edge follows
         // the narrower rank. Recheck the measured overhang within a bounded trial count.
         for _ in 0..5 {
-            let caps = crowded_rank_widths(&solved, width, &mut work)?;
+            let caps = crowded_rank_widths(&solved, width, work)?;
             let mut trial = work.try_vec_with_capacity(caps.len())?;
             for (index, cap) in caps {
-                if let Some(measured) =
-                    nodes[index].fit_shoal_width(cap, text_measurer, &styles, work_meter)?
-                {
+                if let Some(measured) = work.with_direct_meter(|meter| {
+                    nodes[index].fit_shoal_width(cap, text_measurer, &styles, meter)
+                })? {
                     let (node, profile) = project_node(index, measured.width, measured.height);
                     let old_node = std::mem::replace(&mut graph.nodes[index], node);
                     trial.push((index, old_node, measured, profile));
@@ -156,7 +170,7 @@ pub(super) fn layout(
                 nodes.keys().map(AsRef::as_ref),
                 Some(execution),
                 fit,
-                &mut work,
+                work,
             )?;
             if candidate.bounds.width < solved.bounds.width {
                 for (index, _, node, profile) in trial {
@@ -179,7 +193,7 @@ pub(super) fn layout(
         |_| 0.0,
         measured_edges.iter().map(|edge| edge.identity().name),
         CaptionClearance::Avoid,
-        &mut work,
+        work,
     )?;
     canonical_routes.placement = placement;
     let mut layout_nodes = work.try_vec_with_capacity(nodes.len())?;

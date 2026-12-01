@@ -5,8 +5,6 @@ use super::Bounds;
 use crate::model::Axis;
 use crate::ortho::{OrthoSegment, axis_id, reset, sort, zero};
 use crate::work::{LayoutResult, Work, WorkError, filled, push, reserved};
-use std::collections::{HashMap, HashSet, hash_map::Entry};
-use std::hash::Hash;
 
 const MAX_DIRECT_TRACE_RECTS: usize = 16;
 
@@ -25,6 +23,19 @@ struct Seed {
     outward: usize,
 }
 
+#[derive(Clone, Copy)]
+struct FaceSeed {
+    fixed: f64,
+    along: [f64; 2],
+}
+
+fn face_seed_order(a: &FaceSeed, b: &FaceSeed) -> std::cmp::Ordering {
+    a.fixed
+        .total_cmp(&b.fixed)
+        .then_with(|| a.along[0].total_cmp(&b.along[0]))
+        .then_with(|| a.along[1].total_cmp(&b.along[1]))
+}
+
 pub(super) fn corridors(
     guides: &[Bounds],
     rects: &[Bounds],
@@ -32,10 +43,45 @@ pub(super) fn corridors(
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<OrthoSegment>> {
     let mut lines = Vec::new();
-    let mut known = HashSet::new();
+    if mode == CorridorSeeds::Faces && rects.len() > MAX_DIRECT_TRACE_RECTS {
+        for axis in [Axis::Horizontal, Axis::Vertical] {
+            trace_faces(axis, guides, rects, &mut lines, work)?;
+        }
+        return Ok(lines);
+    }
     let mut midlines = [Vec::new(), Vec::new()];
-    let include_midlines = mode != CorridorSeeds::Faces;
-    let include_faces = mode != CorridorSeeds::Centerlines;
+    if mode == CorridorSeeds::Centerlines && rects.len() > MAX_DIRECT_TRACE_RECTS {
+        for axis in [Axis::Horizontal, Axis::Vertical] {
+            trace_centerline_seeds(axis, guides, rects, &mut midlines[1 - axis_id(axis)], work)?;
+        }
+        for (axis, seeds) in [Axis::Horizontal, Axis::Vertical]
+            .into_iter()
+            .zip(&mut midlines)
+        {
+            let rays = trace(axis, rects, seeds, work)?;
+            for (&seed, ray) in seeds.iter().zip(rays) {
+                work.visit(1)?;
+                if let Some([min, max]) = ray
+                    && min < max
+                {
+                    let seg = OrthoSegment {
+                        axis,
+                        fixed: seed.fixed,
+                        min,
+                        max,
+                    };
+                    if lines.last() != Some(&seg) {
+                        push(&mut lines, seg)?;
+                    }
+                }
+            }
+        }
+        return Ok(lines);
+    }
+    let (include_midlines, include_faces) = (
+        mode != CorridorSeeds::Faces,
+        mode != CorridorSeeds::Centerlines,
+    );
     let count = guides
         .len()
         .checked_mul(4 * usize::from(include_faces) + 2 * usize::from(include_midlines))
@@ -70,35 +116,37 @@ pub(super) fn corridors(
         let rays = trace(axis, rects, &mut seeds, work)?;
         for (&seed, ray) in seeds.iter().zip(rays) {
             work.visit(1)?;
-            let Some([min, max]) = ray else {
-                continue;
-            };
+            let Some([min, max]) = ray else { continue };
             if seed.corner && min < max {
-                append_run(
-                    &mut lines,
-                    &mut known,
-                    OrthoSegment {
-                        axis,
-                        fixed: seed.fixed,
-                        min,
-                        max,
-                    },
-                    work,
-                )?;
+                let seg = OrthoSegment {
+                    axis,
+                    fixed: seed.fixed,
+                    min,
+                    max,
+                };
+                if lines.last() != Some(&seg) {
+                    push(&mut lines, seg)?;
+                }
             }
             let wall = [min, max][seed.outward];
             if include_midlines && wall.is_finite() && wall != seed.along {
                 let fixed = zero(seed.along.midpoint(wall));
                 if fixed != seed.along && fixed != wall {
-                    push(
-                        &mut midlines[1 - axis_id(axis)],
-                        Seed {
-                            along: seed.fixed,
-                            fixed,
-                            corner: false,
-                            outward: 0,
-                        },
-                    )?;
+                    let target = &mut midlines[1 - axis_id(axis)];
+                    if target.last().is_none_or(|prev: &Seed| {
+                        prev.fixed.total_cmp(&fixed).is_ne()
+                            || prev.along.total_cmp(&seed.fixed).is_ne()
+                    }) {
+                        push(
+                            target,
+                            Seed {
+                                along: seed.fixed,
+                                fixed,
+                                corner: false,
+                                outward: 0,
+                            },
+                        )?;
+                    }
                 }
             }
         }
@@ -113,53 +161,441 @@ pub(super) fn corridors(
             if let Some([min, max]) = ray
                 && min < max
             {
-                append_run(
-                    &mut lines,
-                    &mut known,
-                    OrthoSegment {
-                        axis,
-                        fixed: seed.fixed,
-                        min,
-                        max,
-                    },
-                    work,
-                )?;
+                let seg = OrthoSegment {
+                    axis,
+                    fixed: seed.fixed,
+                    min,
+                    max,
+                };
+                if lines.last() != Some(&seg) {
+                    push(&mut lines, seg)?;
+                }
             }
         }
+    }
+    if include_faces && include_midlines {
+        sort(&mut lines, super::grid::line_order, work)?;
+        work.visit(lines.len())?;
+        lines.dedup();
     }
     Ok(lines)
 }
 
-fn append_run(
-    lines: &mut Vec<OrthoSegment>,
-    known: &mut HashSet<(usize, u64, u64, u64)>,
-    run: OrthoSegment,
+fn trace_centerline_seeds(
+    axis: Axis,
+    guides: &[Bounds],
+    rects: &[Bounds],
+    out_midlines: &mut Vec<Seed>,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    work.visit(1)?;
-    let key = (
-        axis_id(run.axis),
-        run.fixed.to_bits(),
-        run.min.to_bits(),
-        run.max.to_bits(),
-    );
-    if insert_distinct(known, key)? {
-        push(lines, run)?;
+    if guides.is_empty() {
+        return Ok(());
+    }
+    let mut faces = reserved(guides.len())?;
+    for &r in guides {
+        work.visit(1)?;
+        let (along, fixed) = r.project(axis);
+        faces.push(FaceSeed {
+            fixed: zero(fixed[0].midpoint(fixed[1])),
+            along,
+        });
+    }
+    sort(&mut faces, face_seed_order, work)?;
+    work.visit(faces.len())?;
+    faces.dedup_by(|a, b| {
+        a.fixed.total_cmp(&b.fixed).is_eq()
+            && a.along[0].total_cmp(&b.along[0]).is_eq()
+            && a.along[1].total_cmp(&b.along[1]).is_eq()
+    });
+    work.charge(faces.len())?;
+    let mut fixed = Vec::new();
+    let mut row_ends = Vec::new();
+    for (i, face) in faces.iter().enumerate() {
+        work.visit(1)?;
+        if fixed
+            .last()
+            .is_none_or(|prev: &f64| prev.total_cmp(&face.fixed).is_ne())
+        {
+            if i != 0 {
+                push(&mut row_ends, i)?;
+            }
+            push(&mut fixed, face.fixed)?;
+        }
+    }
+    push(&mut row_ends, faces.len())?;
+
+    let mut blocks = reserved(rects.len())?;
+    let lookup = fixed.len().ilog2() as usize + 1;
+    let (min_fixed, max_fixed) = (fixed[0], fixed[fixed.len() - 1]);
+    let mut incidences = 0usize;
+    for &r in rects {
+        let (along, across) = r.project(axis);
+        if across[1] <= min_fixed || across[0] >= max_fixed {
+            work.visit(1)?;
+            continue;
+        }
+        work.visit(lookup)?;
+        let first = fixed.partition_point(|&x| x <= across[0]);
+        if fixed.get(first).is_none_or(|&x| x >= across[1]) {
+            continue;
+        }
+        let end = if fixed.get(first + 1).is_none_or(|&x| x >= across[1]) {
+            work.visit(1)?;
+            first + 1
+        } else {
+            work.visit(lookup)?;
+            first + 1 + fixed[first + 1..].partition_point(|&x| x < across[1])
+        };
+        incidences = incidences.saturating_add(end - first);
+        blocks.push(Block { along, first, end });
+    }
+    if blocks.is_empty() {
+        return Ok(());
+    }
+    if incidences
+        > faces
+            .len()
+            .saturating_mul(2)
+            .saturating_add(blocks.len())
+            .saturating_mul(4)
+    {
+        let mut seeds = reserved(
+            faces
+                .len()
+                .checked_mul(2)
+                .ok_or(WorkError::ArithmeticOverflow)?,
+        )?;
+        for face in &faces {
+            work.visit(1)?;
+            for (outward, along) in face.along.into_iter().enumerate() {
+                seeds.push(Seed {
+                    along,
+                    fixed: face.fixed,
+                    corner: false,
+                    outward,
+                });
+            }
+        }
+        let rays = trace(axis, rects, &mut seeds, work)?;
+        for (&seed, ray) in seeds.iter().zip(rays) {
+            work.visit(1)?;
+            let Some([min, max]) = ray else { continue };
+            let wall = [min, max][seed.outward];
+            if wall.is_finite() && wall != seed.along {
+                let mid = zero(seed.along.midpoint(wall));
+                if mid != seed.along && mid != wall {
+                    push(
+                        out_midlines,
+                        Seed {
+                            along: seed.fixed,
+                            fixed: mid,
+                            corner: false,
+                            outward: 0,
+                        },
+                    )?;
+                }
+            }
+        }
+        return Ok(());
+    }
+    sort(&mut blocks, |a, b| a.along[0].total_cmp(&b.along[0]), work)?;
+    work.charge(row_ends.len() + faces.len())?;
+    let mut rows = filled(row_ends.len(), Vec::<[f64; 2]>::new())?;
+    for block in &blocks {
+        for runs in &mut rows[block.first..block.end] {
+            work.visit(1)?;
+            if let Some(last) = runs.last_mut()
+                && block.along[0] < last[1]
+            {
+                last[1] = last[1].max(block.along[1]);
+            } else {
+                push(runs, block.along)?;
+            }
+        }
+    }
+    let mut emit = |row_y: f64, along: f64, wall: f64| -> LayoutResult<()> {
+        if wall.is_finite() && wall != along {
+            let mid = zero(along.midpoint(wall));
+            if mid != along
+                && mid != wall
+                && out_midlines.last().is_none_or(|prev: &Seed| {
+                    prev.fixed.total_cmp(&mid).is_ne() || prev.along.total_cmp(&row_y).is_ne()
+                })
+            {
+                push(
+                    out_midlines,
+                    Seed {
+                        along: row_y,
+                        fixed: mid,
+                        corner: false,
+                        outward: 0,
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    };
+    let mut start = 0;
+    for ((&y, runs), &end) in fixed.iter().zip(&rows).zip(&row_ends) {
+        let mut cursor = 0;
+        for face in &faces[start..end] {
+            work.visit(1)?;
+            let [a0, a1] = face.along;
+            while cursor < runs.len() && runs[cursor][1] <= a0 {
+                work.visit(1)?;
+                cursor += 1;
+            }
+            let left0 = cursor
+                .checked_sub(1)
+                .map_or(f64::NEG_INFINITY, |i| runs[i][1]);
+            let right0 = runs.get(cursor).map_or(f64::INFINITY, |r| r[0]);
+            if a0 <= right0 {
+                emit(y, a0, left0)?;
+            }
+            let mut c1 = cursor;
+            while c1 < runs.len() && runs[c1][1] <= a1 {
+                work.visit(1)?;
+                c1 += 1;
+            }
+            let right1 = runs.get(c1).map_or(f64::INFINITY, |r| r[0]);
+            if a1 <= right1 {
+                emit(y, a1, right1)?;
+            }
+        }
+        start = end;
     }
     Ok(())
 }
 
-fn insert_distinct<T: Eq + Hash>(set: &mut HashSet<T>, key: T) -> LayoutResult<bool> {
-    // Check for an existing key before growing a full table. When a bucket is
-    // already available, insert performs the only lookup and cannot grow.
-    if set.len() == set.capacity() {
-        if set.contains(&key) {
-            return Ok(false);
-        }
-        set.try_reserve(1)
-            .map_err(|_| crate::LayoutError::AllocationLimit)?;
+fn trace_faces(
+    axis: Axis,
+    guides: &[Bounds],
+    rects: &[Bounds],
+    lines: &mut Vec<OrthoSegment>,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    if guides.is_empty() {
+        return Ok(());
     }
-    Ok(set.insert(key))
+    let count = guides
+        .len()
+        .checked_mul(2)
+        .ok_or(WorkError::ArithmeticOverflow)?;
+    let mut faces = reserved(count)?;
+    for &r in guides {
+        work.visit(1)?;
+        let (along, fixed) = r.project(axis);
+        faces.push(FaceSeed {
+            fixed: fixed[0],
+            along,
+        });
+        faces.push(FaceSeed {
+            fixed: fixed[1],
+            along,
+        });
+    }
+    sort(&mut faces, face_seed_order, work)?;
+    work.visit(faces.len())?;
+    faces.dedup_by(|a, b| {
+        a.fixed.total_cmp(&b.fixed).is_eq()
+            && a.along[0].total_cmp(&b.along[0]).is_eq()
+            && a.along[1].total_cmp(&b.along[1]).is_eq()
+    });
+    work.charge(faces.len())?;
+    let mut fixed = Vec::new();
+    let mut row_ends = Vec::new();
+    for (i, face) in faces.iter().enumerate() {
+        work.visit(1)?;
+        if fixed
+            .last()
+            .is_none_or(|prev: &f64| prev.total_cmp(&face.fixed).is_ne())
+        {
+            if i != 0 {
+                push(&mut row_ends, i)?;
+            }
+            push(&mut fixed, face.fixed)?;
+        }
+    }
+    push(&mut row_ends, faces.len())?;
+
+    let mut blocks = reserved(rects.len())?;
+    let lookup = fixed.len().ilog2() as usize + 1;
+    let (min_fixed, max_fixed) = (fixed[0], fixed[fixed.len() - 1]);
+    let mut incidences = 0usize;
+    for &r in rects {
+        let (along, across) = r.project(axis);
+        if across[1] <= min_fixed || across[0] >= max_fixed {
+            work.visit(1)?;
+            continue;
+        }
+        work.visit(lookup)?;
+        let first = fixed.partition_point(|&x| x <= across[0]);
+        if fixed.get(first).is_none_or(|&x| x >= across[1]) {
+            continue;
+        }
+        let end = if fixed.get(first + 1).is_none_or(|&x| x >= across[1]) {
+            work.visit(1)?;
+            first + 1
+        } else {
+            work.visit(lookup)?;
+            first + 1 + fixed[first + 1..].partition_point(|&x| x < across[1])
+        };
+        incidences = incidences.saturating_add(end - first);
+        blocks.push(Block { along, first, end });
+    }
+    if blocks.is_empty() {
+        for &y in &fixed {
+            work.visit(1)?;
+            let seg = OrthoSegment {
+                axis,
+                fixed: y,
+                min: f64::NEG_INFINITY,
+                max: f64::INFINITY,
+            };
+            if lines.last() != Some(&seg) {
+                push(lines, seg)?;
+            }
+        }
+        return Ok(());
+    }
+    if incidences
+        > faces
+            .len()
+            .saturating_mul(2)
+            .saturating_add(blocks.len())
+            .saturating_mul(4)
+    {
+        let mut seeds = reserved(
+            faces
+                .len()
+                .checked_mul(2)
+                .ok_or(WorkError::ArithmeticOverflow)?,
+        )?;
+        for face in &faces {
+            work.visit(1)?;
+            for along in face.along {
+                seeds.push(Seed {
+                    along,
+                    fixed: face.fixed,
+                    corner: true,
+                    outward: 0,
+                });
+            }
+        }
+        let rays = trace(axis, rects, &mut seeds, work)?;
+        for (&seed, ray) in seeds.iter().zip(rays) {
+            work.visit(1)?;
+            if let Some([min, max]) = ray
+                && min < max
+            {
+                let seg = OrthoSegment {
+                    axis,
+                    fixed: seed.fixed,
+                    min,
+                    max,
+                };
+                if lines.last() != Some(&seg) {
+                    push(lines, seg)?;
+                }
+            }
+        }
+        return Ok(());
+    }
+    sort(&mut blocks, |a, b| a.along[0].total_cmp(&b.along[0]), work)?;
+    work.charge(row_ends.len() + faces.len())?;
+    let mut rows = filled(row_ends.len(), Vec::<[f64; 2]>::new())?;
+    for block in &blocks {
+        for runs in &mut rows[block.first..block.end] {
+            work.visit(1)?;
+            if let Some(last) = runs.last_mut()
+                && block.along[0] < last[1]
+            {
+                last[1] = last[1].max(block.along[1]);
+            } else {
+                push(runs, block.along)?;
+            }
+        }
+    }
+    let mut start = 0;
+    for ((&y, runs), &end) in fixed.iter().zip(&rows).zip(&row_ends) {
+        let row_start = lines.len();
+        let mut row_unsorted = false;
+        let mut cursor = 0;
+        for face in &faces[start..end] {
+            work.visit(1)?;
+            let [a0, a1] = face.along;
+            while cursor < runs.len() && runs[cursor][1] <= a0 {
+                work.visit(1)?;
+                cursor += 1;
+            }
+            let left0 = cursor
+                .checked_sub(1)
+                .map_or(f64::NEG_INFINITY, |i| runs[i][1]);
+            let right0 = runs.get(cursor).map_or(f64::INFINITY, |r| r[0]);
+            if a0 <= right0 {
+                if left0 < right0 {
+                    let seg = OrthoSegment {
+                        axis,
+                        fixed: y,
+                        min: left0,
+                        max: right0,
+                    };
+                    if lines[row_start..].last() != Some(&seg) {
+                        if lines[row_start..]
+                            .last()
+                            .is_some_and(|prev| prev.min > seg.min)
+                        {
+                            row_unsorted = true;
+                        }
+                        push(lines, seg)?;
+                    }
+                }
+                if a1 <= right0 {
+                    continue;
+                }
+            } else if a1 < runs[cursor][1] {
+                continue;
+            }
+            let mut c1 = cursor + usize::from(a0 > right0);
+            while c1 < runs.len() && runs[c1][1] <= a1 {
+                work.visit(1)?;
+                c1 += 1;
+            }
+            let left1 = c1.checked_sub(1).map_or(f64::NEG_INFINITY, |i| runs[i][1]);
+            let right1 = runs.get(c1).map_or(f64::INFINITY, |r| r[0]);
+            if a1 <= right1 && left1 < right1 {
+                let seg = OrthoSegment {
+                    axis,
+                    fixed: y,
+                    min: left1,
+                    max: right1,
+                };
+                if lines[row_start..].last() != Some(&seg) {
+                    if lines[row_start..]
+                        .last()
+                        .is_some_and(|prev| prev.min > seg.min)
+                    {
+                        row_unsorted = true;
+                    }
+                    push(lines, seg)?;
+                }
+            }
+        }
+        if row_unsorted {
+            sort(&mut lines[row_start..], super::grid::line_order, work)?;
+            let mut written = row_start;
+            for read in row_start..lines.len() {
+                work.visit(1)?;
+                if written == row_start || lines[read] != lines[written - 1] {
+                    lines[written] = lines[read];
+                    written += 1;
+                }
+            }
+            lines.truncate(written);
+        }
+        start = end;
+    }
+    Ok(())
 }
 
 struct Block {
@@ -187,8 +623,14 @@ const EMPTY: Cell = Cell {
     last_wall: f64::NEG_INFINITY,
 };
 
-/// Forward and reverse sweeps get the nearest wall on either side of each seed.
-/// A range update touches only O(log n) tree cells, independent of its height.
+fn seed_order(a: &Seed, b: &Seed) -> std::cmp::Ordering {
+    a.fixed
+        .total_cmp(&b.fixed)
+        .then_with(|| a.along.total_cmp(&b.along))
+        .then(a.corner.cmp(&b.corner))
+        .then(a.outward.cmp(&b.outward))
+}
+
 fn trace(
     axis: Axis,
     rects: &[Bounds],
@@ -198,29 +640,19 @@ fn trace(
     if seeds.is_empty() {
         return Ok(Vec::new());
     }
-    // Only the dense sweep needs seeds ordered along the travel axis. Keep the
-    // first occurrence of each exact seed for the direct and sparse cases.
-    let mut seen = HashSet::new();
-    let mut write = 0;
-    for read in 0..seeds.len() {
-        work.visit(1)?;
-        let seed = seeds[read];
-        let key = (
-            seed.along.to_bits(),
-            seed.fixed.to_bits(),
-            seed.corner,
-            seed.outward,
-        );
-        if insert_distinct(&mut seen, key)? {
-            seeds[write] = seed;
-            write += 1;
-        }
-    }
-    seeds.truncate(write);
+    sort(seeds, seed_order, work)?;
+    work.visit(seeds.len())?;
+    seeds.dedup_by(|a, b| {
+        a.fixed.total_cmp(&b.fixed).is_eq()
+            && a.along.total_cmp(&b.along).is_eq()
+            && a.corner == b.corner
+            && a.outward == b.outward
+    });
     if rects.len() <= MAX_DIRECT_TRACE_RECTS {
-        return trace_direct(axis, rects, seeds, work);
+        trace_direct(axis, rects, seeds, work)
+    } else {
+        trace_sorted(axis, rects, seeds, work)
     }
-    trace_swept(axis, rects, seeds, work)
 }
 
 fn trace_direct(
@@ -231,7 +663,15 @@ fn trace_direct(
 ) -> LayoutResult<Vec<Option<[f64; 2]>>> {
     work.charge(seeds.len())?;
     let mut rays = reserved(seeds.len())?;
-    'seed: for seed in seeds {
+    'seed: for (i, seed) in seeds.iter().enumerate() {
+        if i > 0
+            && seeds[i - 1].fixed.total_cmp(&seed.fixed).is_eq()
+            && seeds[i - 1].along.total_cmp(&seed.along).is_eq()
+        {
+            work.visit(1)?;
+            rays.push(rays[i - 1]);
+            continue;
+        }
         work.visit(rects.len() + 1)?;
         let mut span = [f64::NEG_INFINITY, f64::INFINITY];
         for &rect in rects {
@@ -252,58 +692,86 @@ fn trace_direct(
     Ok(rays)
 }
 
+#[cfg(test)]
 fn trace_swept(
     axis: Axis,
     rects: &[Bounds],
-    seeds: &mut [Seed],
+    seeds: &[Seed],
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<Option<[f64; 2]>>> {
-    let mut ordinates = HashMap::new();
+    if seeds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut order: Vec<usize> = (0..seeds.len()).collect();
+    order.sort_by(|&a, &b| seed_order(&seeds[a], &seeds[b]).then(a.cmp(&b)));
+    let sorted: Vec<Seed> = order.iter().map(|&i| seeds[i]).collect();
+    let sorted_rays = trace_sorted(axis, rects, &sorted, work)?;
+    let mut rays = vec![None; seeds.len()];
+    for (pos, &orig) in order.iter().enumerate() {
+        rays[orig] = sorted_rays[pos];
+    }
+    Ok(rays)
+}
+
+/// Traces rays for `seeds` already sorted by `(fixed, along)`.
+fn trace_sorted(
+    axis: Axis,
+    rects: &[Bounds],
+    seeds: &[Seed],
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<Option<[f64; 2]>>> {
+    if seeds.is_empty() {
+        return Ok(Vec::new());
+    }
+    work.charge(seeds.len())?;
     let mut fixed = Vec::new();
-    for seed in seeds.iter() {
+    let mut row_ends = Vec::new();
+    for (i, seed) in seeds.iter().enumerate() {
         work.visit(1)?;
-        let bits = seed.fixed.to_bits();
-        if ordinates.len() == ordinates.capacity() {
-            if ordinates.contains_key(&bits) {
-                continue;
+        if fixed
+            .last()
+            .is_none_or(|prev: &f64| prev.total_cmp(&seed.fixed).is_ne())
+        {
+            if i != 0 {
+                push(&mut row_ends, i)?;
             }
-            ordinates
-                .try_reserve(1)
-                .map_err(|_| crate::LayoutError::AllocationLimit)?;
-        }
-        if let Entry::Vacant(entry) = ordinates.entry(bits) {
-            entry.insert(0);
             push(&mut fixed, seed.fixed)?;
         }
     }
-    sort(&mut fixed, f64::total_cmp, work)?;
-    // Reuse the compressed row for every seed on the same ordinate.
-    for (row, fixed) in fixed.iter().enumerate() {
-        work.visit(1)?;
-        *ordinates.get_mut(&fixed.to_bits()).expect("known row") = row;
-    }
+    push(&mut row_ends, seeds.len())?;
 
     let mut blocks = reserved(rects.len())?;
     let lookup = fixed.len().ilog2() as usize + 1;
+    let (min_fixed, max_fixed) = (fixed[0], fixed[fixed.len() - 1]);
     let mut incidences = 0usize;
     for &r in rects {
-        work.visit(2 * lookup)?;
         let (along, across) = r.project(axis);
-        let first = fixed.partition_point(|&x| x <= across[0]);
-        let end = fixed.partition_point(|&x| x < across[1]);
-        if first < end {
-            incidences = incidences.saturating_add(end - first);
-            blocks.push(Block { along, first, end });
+        if across[1] <= min_fixed || across[0] >= max_fixed {
+            work.visit(1)?;
+            continue;
         }
+        work.visit(lookup)?;
+        let first = fixed.partition_point(|&x| x <= across[0]);
+        if fixed.get(first).is_none_or(|&x| x >= across[1]) {
+            continue;
+        }
+        let end = if fixed.get(first + 1).is_none_or(|&x| x >= across[1]) {
+            work.visit(1)?;
+            first + 1
+        } else {
+            work.visit(lookup)?;
+            first + 1 + fixed[first + 1..].partition_point(|&x| x < across[1])
+        };
+        incidences = incidences.saturating_add(end - first);
+        blocks.push(Block { along, first, end });
     }
     if blocks.is_empty() {
         work.charge(seeds.len())?;
         return filled(seeds.len(), Some([f64::NEG_INFINITY, f64::INFINITY]));
     }
-    if incidences <= seeds.len().saturating_add(blocks.len()).saturating_mul(2) {
-        return trace_projected(&mut blocks, &ordinates, seeds, work);
+    if incidences <= seeds.len().saturating_add(blocks.len()).saturating_mul(4) {
+        return trace_projected(&mut blocks, &row_ends, seeds, work);
     }
-    sort(seeds, |a, b| a.along.total_cmp(&b.along), work)?;
     let size = fixed
         .len()
         .checked_next_power_of_two()
@@ -316,12 +784,16 @@ fn trace_swept(
             .ok_or(WorkError::ArithmeticOverflow)?,
     )?;
     let mut tree = Vec::new();
-    work.charge(seeds.len())?;
+    work.charge(
+        seeds
+            .len()
+            .checked_mul(3)
+            .ok_or(WorkError::ArithmeticOverflow)?,
+    )?;
     let mut rays = filled(seeds.len(), Some([f64::NEG_INFINITY, f64::INFINITY]))?;
     for block in &blocks {
         work.visit(1)?;
-        let [a, b] = block.along;
-        for (at, opens) in [(a, true), (b, false)] {
+        for (at, opens) in [(block.along[0], true), (block.along[1], false)] {
             events.push(Event {
                 at,
                 first: block.first,
@@ -332,22 +804,37 @@ fn trace_swept(
     }
     sort(
         &mut events,
-        |a, b| a.at.total_cmp(&b.at).then_with(|| a.opens.cmp(&b.opens)),
+        |a, b| a.at.total_cmp(&b.at).then(a.opens.cmp(&b.opens)),
         work,
     )?;
     let mut rows = reserved(seeds.len())?;
-    for seed in seeds.iter() {
-        work.visit(1)?;
-        rows.push(size + ordinates[&seed.fixed.to_bits()]);
+    let mut start = 0;
+    for (row_id, &end) in row_ends.iter().enumerate() {
+        rows.resize(end, size + row_id);
+        let _ = start;
+        start = end;
     }
+    let mut by_along = reserved(seeds.len())?;
+    by_along.extend(0..seeds.len());
+    sort(
+        &mut by_along,
+        |&a, &b| seeds[a].along.total_cmp(&seeds[b].along).then(a.cmp(&b)),
+        work,
+    )?;
     for reverse in [false, true] {
         reset(&mut tree, cells, EMPTY, work)?;
         let mut next = 0;
-        for i in 0..seeds.len() {
-            let i = if reverse { seeds.len() - 1 - i } else { i };
-            let seed = seeds[i];
-            let at = if reverse { -seed.along } else { seed.along };
-            // Ends before a seed and starts after it keep exact wall faces legal.
+        for idx in 0..by_along.len() {
+            let i = if reverse {
+                by_along[by_along.len() - 1 - idx]
+            } else {
+                by_along[idx]
+            };
+            let at = if reverse {
+                -seeds[i].along
+            } else {
+                seeds[i].along
+            };
             while next < events.len() {
                 let e = if reverse {
                     let e = events[events.len() - 1 - next];
@@ -365,9 +852,7 @@ fn trace_swept(
                 update(&mut tree, e, size, work)?;
                 next += 1;
             }
-            let mut index = rows[i];
-            let mut wall = f64::NEG_INFINITY;
-            let mut blocked = false;
+            let (mut index, mut wall, mut blocked) = (rows[i], f64::NEG_INFINITY, false);
             while index != 0 {
                 work.visit(1)?;
                 let cell = tree[index];
@@ -385,17 +870,15 @@ fn trace_swept(
     Ok(rays)
 }
 
-/// Sparse projections enumerate row/obstacle incidences once. An unordered
-/// seed then looks up only the wall intervals in its own row.
 fn trace_projected(
     blocks: &mut [Block],
-    ordinates: &HashMap<u64, usize>,
+    row_ends: &[usize],
     seeds: &[Seed],
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<Option<[f64; 2]>>> {
     sort(blocks, |a, b| a.along[0].total_cmp(&b.along[0]), work)?;
-    work.charge(ordinates.len())?;
-    let mut rows = filled(ordinates.len(), Vec::<[f64; 2]>::new())?;
+    work.charge(row_ends.len() + seeds.len())?;
+    let mut rows = filled(row_ends.len(), Vec::<[f64; 2]>::new())?;
     for block in blocks {
         for runs in &mut rows[block.first..block.end] {
             work.visit(1)?;
@@ -409,16 +892,22 @@ fn trace_projected(
         }
     }
     let mut rays = reserved(seeds.len())?;
-    for seed in seeds {
-        work.visit(1)?;
-        let runs = &rows[ordinates[&seed.fixed.to_bits()]];
-        work.visit(runs.len().checked_ilog2().unwrap_or_default() as usize + 1)?;
-        let cursor = runs.partition_point(|run| run[1] <= seed.along);
-        let left = cursor
-            .checked_sub(1)
-            .map_or(f64::NEG_INFINITY, |i| runs[i][1]);
-        let right = runs.get(cursor).map_or(f64::INFINITY, |run| run[0]);
-        rays.push((seed.along <= right).then_some([left, right]));
+    let mut start = 0;
+    for (runs, &end) in rows.iter().zip(row_ends) {
+        let mut cursor = 0;
+        for seed in &seeds[start..end] {
+            work.visit(1)?;
+            while cursor < runs.len() && runs[cursor][1] <= seed.along {
+                work.visit(1)?;
+                cursor += 1;
+            }
+            let left = cursor
+                .checked_sub(1)
+                .map_or(f64::NEG_INFINITY, |i| runs[i][1]);
+            let right = runs.get(cursor).map_or(f64::INFINITY, |r| r[0]);
+            rays.push((seed.along <= right).then_some([left, right]));
+        }
+        start = end;
     }
     Ok(rays)
 }
@@ -473,7 +962,7 @@ mod tests {
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
         for axis in [Axis::Horizontal, Axis::Vertical] {
-            let mut seeds: Vec<_> = [-5., 0., 5., 8., 10., 12., 15., 20.]
+            let seeds: Vec<_> = [-5., 0., 5., 8., 10., 12., 15., 20.]
                 .into_iter()
                 .flat_map(|along| {
                     [-5., 0., 5., 8., 10., 12., 15., 20.]
@@ -488,7 +977,7 @@ mod tests {
                 .collect();
             assert_eq!(
                 trace_direct(axis, &walls, &seeds, &mut work).unwrap(),
-                trace_swept(axis, &walls, &mut seeds, &mut work).unwrap(),
+                trace_swept(axis, &walls, &seeds, &mut work).unwrap(),
             );
         }
     }
@@ -501,7 +990,7 @@ mod tests {
                 y: [0.0, 40.0],
             })
             .collect();
-        let mut seeds: Vec<_> = [0.0, 39.0, 40.0, 80.0]
+        let seeds: Vec<_> = [0.0, 39.0, 40.0, 80.0]
             .into_iter()
             .flat_map(|along| {
                 (0..=40).map(move |row| Seed {
@@ -515,8 +1004,35 @@ mod tests {
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
         assert_eq!(
-            trace_swept(Axis::Horizontal, &walls, &mut seeds, &mut work).unwrap(),
+            trace_swept(Axis::Horizontal, &walls, &seeds, &mut work).unwrap(),
             trace_direct(Axis::Horizontal, &walls, &seeds, &mut work).unwrap(),
         );
+    }
+
+    #[test]
+    fn trace_faces_does_not_compare_first_vertical_row_against_horizontal_tail() {
+        // Construct > MAX_DIRECT_TRACE_RECTS (16) walls where the last horizontal face
+        // shares its fixed coordinate with the first vertical face (x == y == 0.0),
+        // exercising the row_start guard in trace_faces across axes.
+        let mut walls = Vec::new();
+        for i in 0..20 {
+            let x = f64::from(i) * 10.0;
+            walls.push(Bounds {
+                x: [x, x + 4.0],
+                y: [-20.0, 0.0],
+            });
+        }
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let lines = corridors(&walls, &walls, CorridorSeeds::Faces, &mut work).unwrap();
+        let split = lines.partition_point(|l| l.axis == Axis::Horizontal);
+        assert!(split > 0 && split < lines.len());
+        for slice in [&lines[..split], &lines[split..]] {
+            assert!(
+                slice
+                    .windows(2)
+                    .all(|w| super::super::grid::line_order(&w[0], &w[1]).is_le())
+            );
+        }
     }
 }

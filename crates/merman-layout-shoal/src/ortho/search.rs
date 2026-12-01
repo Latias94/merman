@@ -26,7 +26,6 @@ fn turn(from: Option<Axis>, to: Option<Axis>) -> f64 {
 }
 
 fn lower_bound(from: Point, to: Point, incoming: Option<Axis>, outgoing: Option<Axis>) -> f64 {
-    // Cover every required displacement axis with the fewest possible switches.
     let bends = |first: Axis, last: Axis| {
         turn(incoming, Some(first)) + turn(Some(first), Some(last)) + turn(Some(last), outgoing)
     };
@@ -76,20 +75,16 @@ impl Goal {
     }
 
     pub(super) fn has_terminal_leg(&self) -> bool {
-        self.rays.iter().any(|ray| ray.min < ray.max)
+        self.rays.iter().any(|r| r.min < r.max)
     }
 
     pub(super) fn lower_bound(&self, from: Point, incoming: Option<Axis>) -> f64 {
         if from == self.end {
             return 0.0;
         }
-        // Relax the intermediate walls but keep the final leg on an accessible ray.
-        // Clamping the current ordinate minimizes length and can only remove a
-        // displacement axis from the prefix. The ray endpoint is also allowed as
-        // the infimum of a final leg of positive length.
         let mut best = f64::INFINITY;
         for ray in self.rays {
-            if ray.min == ray.max {
+            if ray.min.partial_cmp(&ray.max) != Some(std::cmp::Ordering::Less) {
                 continue;
             }
             let along = project(ray.axis, from).0.clamp(ray.min, ray.max);
@@ -122,7 +117,6 @@ pub(super) struct Quick {
 
 impl Quick {
     pub(super) fn emit(&self, request: OrthoRequest) -> LayoutResult<Vec<RoutePoint>> {
-        // Leave room for the physical contacts when the caller supplied marker leads.
         let mut points = reserved(4 + usize::from(self.via.is_some()))?;
         points.push(request.start);
         points.extend(self.via);
@@ -140,24 +134,23 @@ pub(super) fn quick(
     let (a, b) = (at(request.start), at(request.end));
     let mut best: Option<Quick> = None;
     let mut candidate = |via: Option<Point>, first_axis: Axis| -> LayoutResult<()> {
-        let first_end = via.unwrap_or(b);
-        let last_start = via.unwrap_or(a);
+        let (first_end, last_start) = (via.unwrap_or(b), via.unwrap_or(a));
         if !leaves(request.start_side, a, first_end) || !leaves(request.end_side, b, last_start) {
             return Ok(());
         }
         let first = rays[0][axis_id(first_axis)];
-        let (along, _) = project(first_axis, first_end);
-        if along < first.min || along > first.max {
-            return Ok(());
-        }
         let last_axis = if via.is_some() {
             other_axis(first_axis)
         } else {
             first_axis
         };
         let last = rays[1][axis_id(last_axis)];
-        let (along, _) = project(last_axis, last_start);
-        if along < last.min || along > last.max {
+        let (f_along, l_along) = (
+            project(first_axis, first_end).0,
+            project(last_axis, last_start).0,
+        );
+        if !(first.min..=first.max).contains(&f_along) || !(last.min..=last.max).contains(&l_along)
+        {
             return Ok(());
         }
         let mut cost = distance(a, b)
@@ -170,9 +163,9 @@ pub(super) fn quick(
             .take(1 + usize::from(via.is_some()))
         {
             let leg = OrthoSegment::from_points(p, q).expect("nonzero orthogonal shortcut");
-            let trail_cost = trails.cost(leg, None, work)?;
-            contested |= trail_cost > 0.0;
-            cost += trail_cost;
+            let tc = trails.cost(leg, None, work)?;
+            contested |= tc > 0.0;
+            cost += tc;
         }
         if cost.is_finite() && best.as_ref().is_none_or(|old| cost < old.cost) {
             best = Some(Quick {
@@ -233,13 +226,11 @@ impl Search {
         self.begin_query(states, work)?;
         self.trail_lookup
             .prepare(trails, &grid.lines, states, work)?;
-        let first_axis = request.start_side.map(Side::axis);
-        let final_axis = goal.axis;
+        let (first_axis, final_axis) = (request.start_side.map(Side::axis), goal.axis);
         let start = grid.node(source).at;
         self.queue
             .reset(goal.lower_bound(start, first_axis).to_bits());
-        let mut incumbent = f64::INFINITY;
-        let mut target_state = None;
+        let (mut incumbent, mut target_state) = (f64::INFINITY, None);
         for axis in AXES {
             if first_axis.is_none_or(|expected| axis == expected) {
                 let state = source * 2 + axis_id(axis);
@@ -270,10 +261,7 @@ impl Search {
             }
             if remaining_expansions == 0 {
                 return target_state
-                    .map(|state| {
-                        self.emit(state, grid, request, work)
-                            .map(|path| (path, incumbent))
-                    })
+                    .map(|s| self.emit(s, grid, request, work).map(|p| (p, incumbent)))
                     .transpose();
             }
             remaining_expansions -= 1;
@@ -289,13 +277,13 @@ impl Search {
                 let next_index = grid.node_index(next) * 2 + axis_id(axis);
                 let destination = grid.node(next);
                 let to = destination.at;
-                let previous = self.best[next_index];
-                let previous = if previous.generation == self.generation {
-                    previous
+                let prev = self.best[next_index];
+                let prev = if prev.generation == self.generation {
+                    prev
                 } else {
                     UNREACHED
                 };
-                if previous.settled
+                if prev.settled
                     || (node == source && !leaves(request.start_side, from, to))
                     || (next == target && !leaves(request.end_side, to, from))
                 {
@@ -308,18 +296,13 @@ impl Search {
                     price += turn(Some(axis), final_axis);
                 }
                 let remaining = goal.lower_bound(to, Some(axis));
-                // A trail can only add cost. Skip its lookup when even the obstacle-free
-                // continuation cannot improve the shortcut.
-                if price >= previous.cost
+                if price >= prev.cost
                     || price + remaining >= cutoff
                     || price + remaining > incumbent
                 {
                     continue;
                 }
-                // A straight leg split by a lattice vertex still crosses exactly once.
                 let include = node != source && incoming == axis;
-                // Sweep order numbers the left and top vertices first. Each
-                // vertex owns one undirected leg in each positive direction.
                 let leg_key = grid.node_index(node.min(next)) * 2 + axis_id(axis);
                 let Some(trail_cost) = self.trail_lookup.cost(
                     trails,
@@ -332,12 +315,11 @@ impl Search {
                     continue;
                 };
                 price += trail_cost;
-                if price >= previous.cost {
+                if price >= prev.cost {
                     continue;
                 }
                 let estimate = price + remaining;
                 if estimate < cutoff && estimate <= incumbent {
-                    // Keep ties in the queue to retain the established route order.
                     if next == target {
                         incumbent = price;
                         target_state = Some(next_state);
@@ -357,7 +339,6 @@ impl Search {
     }
 
     fn begin_query(&mut self, states: usize, work: &mut Work<'_>) -> LayoutResult<()> {
-        // Stamped entries are initialized when reached, even after a cancelled search.
         self.generation = self
             .generation
             .checked_add(1)
@@ -393,13 +374,12 @@ impl Search {
         points.push(request.start);
         for triple in self.chain.windows(3).rev() {
             work.visit(1)?;
-            let (previous, p, next) = (triple[2], triple[1], triple[0]);
-            let incoming =
-                OrthoSegment::from_points(previous, p).expect("path uses adjacent vertices");
-            let outgoing = OrthoSegment::from_points(p, next).expect("path uses adjacent vertices");
-            let reversal = incoming.min.max(outgoing.min) < incoming.max.min(outgoing.max);
-            if incoming.axis != outgoing.axis || reversal {
-                push(&mut points, RoutePoint::new(p.x, p.y, incoming.axis))?;
+            let (prev, p, next) = (triple[2], triple[1], triple[0]);
+            let inc = OrthoSegment::from_points(prev, p).expect("path uses adjacent vertices");
+            let out = OrthoSegment::from_points(p, next).expect("path uses adjacent vertices");
+            let reversal = inc.min.max(out.min) < inc.max.min(out.max);
+            if inc.axis != out.axis || reversal {
+                push(&mut points, RoutePoint::new(p.x, p.y, inc.axis))?;
             }
         }
         push(&mut points, request.end)?;

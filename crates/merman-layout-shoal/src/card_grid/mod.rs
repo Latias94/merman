@@ -78,12 +78,12 @@ pub fn layout_with_hints(
     place::group_items(&mut hierarchy, &mut work)?;
     let mut metrics = Metrics::new(options);
     let projections = hierarchy.edges(graph, &mut metrics, &mut work)?;
-    let caption_demands =
-        place::caption_demands(graph, &hierarchy, &projections, metrics, &mut work)?;
+    let demands = place::caption_demands(graph, &hierarchy, &projections, metrics, &mut work)?;
     let (mut drawing, gutters) = place::place(
         graph,
         &hierarchy,
-        &caption_demands,
+        &projections,
+        &demands,
         metrics,
         options,
         hints,
@@ -118,35 +118,34 @@ pub fn layout_with_hints(
 }
 
 fn facing(projection: Projection, drawing: &LayoutOutput) -> [Side; 2] {
-    let [source, target] = projection.items;
-    match (source, target) {
-        (Some(a), Some(b)) if a != b => {
+    match projection.items {
+        [Some(a), Some(b)] if a != b => {
             let (a, b) = (rect(drawing, a), rect(drawing, b));
-            let (source, target) = (a.center(), b.center());
-            let horizontal = if source.x <= target.x {
+            let (s, t) = (a.center(), b.center());
+            let horiz = if s.x <= t.x {
                 [Side::Right, Side::Left]
             } else {
                 [Side::Left, Side::Right]
             };
-            let vertical = if source.y <= target.y {
+            let vert = if s.y <= t.y {
                 [Side::Bottom, Side::Top]
             } else {
                 [Side::Top, Side::Bottom]
             };
-            let x_overlap = a.x < b.x + b.width && b.x < a.x + a.width;
-            let y_overlap = a.y < b.y + b.height && b.y < a.y + a.height;
-            match (x_overlap, y_overlap) {
-                (true, false) => vertical,
-                (false, true) => horizontal,
-                // Diagonal relations leave toward the open row or column beside the target.
-                _ if source.y < target.y => [vertical[0], horizontal[1]],
-                _ => [horizontal[0], vertical[1]],
+            match (
+                a.x < b.x + b.width && b.x < a.x + a.width,
+                a.y < b.y + b.height && b.y < a.y + a.height,
+            ) {
+                (true, false) => vert,
+                (false, true) => horiz,
+                _ if s.y < t.y => [vert[0], horiz[1]],
+                _ => [horiz[0], vert[1]],
             }
         }
-        (None, Some(child)) => {
+        [None, Some(child)] => {
             [inner_face(rect(drawing, projection.ends[0]), rect(drawing, child)); 2]
         }
-        (Some(child), None) => {
+        [Some(child), None] => {
             [inner_face(rect(drawing, projection.ends[1]), rect(drawing, child)); 2]
         }
         _ => [Side::Right; 2],
@@ -154,18 +153,12 @@ fn facing(projection: Projection, drawing: &LayoutOutput) -> [Side; 2] {
 }
 
 /// Connecting to a containing boundary uses an inward lead on the nearest physical face.
-fn inner_face(boundary: Rect, child: Rect) -> Side {
+fn inner_face(b: Rect, c: Rect) -> Side {
     [
-        (child.x - boundary.x, Side::Left),
-        (
-            boundary.y + boundary.height - child.y - child.height,
-            Side::Bottom,
-        ),
-        (
-            boundary.x + boundary.width - child.x - child.width,
-            Side::Right,
-        ),
-        (child.y - boundary.y, Side::Top),
+        (c.x - b.x, Side::Left),
+        (b.y + b.height - c.y - c.height, Side::Bottom),
+        (b.x + b.width - c.x - c.width, Side::Right),
+        (c.y - b.y, Side::Top),
     ]
     .into_iter()
     .min_by(|a, b| a.0.total_cmp(&b.0))
