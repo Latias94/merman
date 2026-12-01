@@ -169,19 +169,48 @@ pub(crate) fn collect_tag_ids<E>(
     ids: &mut Vec<String>,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
 ) -> std::result::Result<(), E> {
+    let mut error = None;
+    let mut check_dyn = || match checkpoint() {
+        Ok(()) => true,
+        Err(err) => {
+            error = Some(err);
+            false
+        }
+    };
+    if collect_tag_ids_dyn(raw_tag, ids, &mut check_dyn) {
+        Ok(())
+    } else {
+        Err(error.expect("aborted tag ID scan records an error"))
+    }
+}
+
+fn collect_tag_ids_dyn(
+    raw_tag: &str,
+    ids: &mut Vec<String>,
+    checkpoint: &mut dyn FnMut() -> bool,
+) -> bool {
+    let mut ok_check = || if checkpoint() { Ok(()) } else { Err(()) };
     let mut cursor = 0;
-    while let Some(attr) = next_svg_quoted_attr_with_checkpoints(raw_tag, cursor, checkpoint)? {
+    while let Some(attr) =
+        match next_svg_quoted_attr_with_checkpoints(raw_tag, cursor, &mut ok_check) {
+            Ok(attr) => attr,
+            Err(()) => return false,
+        }
+    {
         cursor = attr.full_end;
         if &raw_tag[attr.name_start..attr.name_end] != "id" {
             continue;
         }
         let raw_value = &raw_tag[attr.value_start..attr.value_end];
-        if let Some(decoded) = XmlCssSource::new(raw_value, CssXmlLocation::Attribute, checkpoint)?
-        {
+        let decoded = match XmlCssSource::new(raw_value, CssXmlLocation::Attribute, &mut ok_check) {
+            Ok(decoded) => decoded,
+            Err(()) => return false,
+        };
+        if let Some(decoded) = decoded {
             ids.push(decoded.logical().to_owned());
         }
     }
-    Ok(())
+    true
 }
 
 fn consume_values(

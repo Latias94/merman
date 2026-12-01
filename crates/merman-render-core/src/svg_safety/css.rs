@@ -238,35 +238,13 @@ impl StyleElementRewriter {
                 });
                 let sanitized =
                     sanitize_css_with_lowerer(&logical_css, lowerer, out.len(), execution)?;
-                let mut encoded_len = 0usize;
-                for (index, character) in sanitized.chars().enumerate() {
-                    checkpoint_loop(index, &mut checkpoint)?;
-                    if !crate::xml::is_xml_1_0_char(character) {
-                        continue;
-                    }
-                    encoded_len = encoded_len.saturating_add(match character {
-                        '&' => 5,
-                        '<' | '>' => 4,
-                        _ => character.len_utf8(),
-                    });
-                }
-                execution.preflight_svg_byte_count(
-                    out.len()
-                        .saturating_add(encoded_len)
-                        .saturating_add(close_end - close_start),
+                append_xml_escaped_style_text(
+                    &mut out,
+                    &sanitized,
+                    close_end - close_start,
+                    &mut checkpoint,
+                    &mut |bytes| execution.preflight_svg_byte_count(bytes),
                 )?;
-                for (index, character) in sanitized.chars().enumerate() {
-                    checkpoint_loop(index, &mut checkpoint)?;
-                    if !crate::xml::is_xml_1_0_char(character) {
-                        continue;
-                    }
-                    match character {
-                        '&' => out.push_str("&amp;"),
-                        '<' => out.push_str("&lt;"),
-                        '>' => out.push_str("&gt;"),
-                        _ => out.push(character),
-                    }
-                }
             }
             execution
                 .preflight_svg_byte_count(out.len().saturating_add(close_end - close_start))?;
@@ -316,16 +294,137 @@ fn sanitize_css_with_lowerer(
     Ok(result.unwrap_or_default())
 }
 
+fn append_xml_escaped_style_text<E>(
+    out: &mut String,
+    sanitized: &str,
+    close_len: usize,
+    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+    admit: &mut impl FnMut(usize) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    let mut error = None;
+    let mut check_dyn = || match checkpoint() {
+        Ok(()) => true,
+        Err(err) => {
+            error = Some(err);
+            false
+        }
+    };
+    let mut admit_error = None;
+    let mut admit_dyn = |bytes| match admit(bytes) {
+        Ok(()) => true,
+        Err(err) => {
+            admit_error = Some(err);
+            false
+        }
+    };
+    if append_xml_escaped_style_text_dyn(out, sanitized, close_len, &mut check_dyn, &mut admit_dyn)
+    {
+        Ok(())
+    } else if let Some(err) = error.or(admit_error) {
+        Err(err)
+    } else {
+        Ok(())
+    }
+}
+
+fn append_xml_escaped_style_text_dyn(
+    out: &mut String,
+    sanitized: &str,
+    close_len: usize,
+    checkpoint: &mut dyn FnMut() -> bool,
+    admit: &mut dyn FnMut(usize) -> bool,
+) -> bool {
+    let mut encoded_len = 0usize;
+    for (index, character) in sanitized.chars().enumerate() {
+        if index.is_multiple_of(64) && !checkpoint() {
+            return false;
+        }
+        if !crate::xml::is_xml_1_0_char(character) {
+            continue;
+        }
+        encoded_len = encoded_len.saturating_add(match character {
+            '&' => 5,
+            '<' | '>' => 4,
+            _ => character.len_utf8(),
+        });
+    }
+    if !admit(
+        out.len()
+            .saturating_add(encoded_len)
+            .saturating_add(close_len),
+    ) {
+        return false;
+    }
+    for (index, character) in sanitized.chars().enumerate() {
+        if index.is_multiple_of(64) && !checkpoint() {
+            return false;
+        }
+        if !crate::xml::is_xml_1_0_char(character) {
+            continue;
+        }
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(character),
+        }
+    }
+    true
+}
+
 pub fn sanitize_style_elements<'a, E>(
     svg: Cow<'a, str>,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
     admit: &mut impl FnMut(usize) -> std::result::Result<(), E>,
 ) -> std::result::Result<Cow<'a, str>, E> {
-    checkpoint()?;
+    let mut check_error = None;
+    let mut admit_error = None;
+    let mut check_dyn = || match checkpoint() {
+        Ok(()) => true,
+        Err(err) => {
+            check_error = Some(err);
+            false
+        }
+    };
+    let mut admit_dyn = |bytes| match admit(bytes) {
+        Ok(()) => true,
+        Err(err) => {
+            admit_error = Some(err);
+            false
+        }
+    };
+    match sanitize_style_elements_dyn(svg, &mut check_dyn, &mut admit_dyn) {
+        Some(rewritten) => Ok(rewritten),
+        None => Err(check_error
+            .or(admit_error)
+            .expect("aborted style sanitization records an error")),
+    }
+}
+
+fn bool_checkpoint<'a>(
+    checkpoint: &'a mut dyn FnMut() -> bool,
+) -> impl FnMut() -> std::result::Result<(), ()> + 'a {
+    move || if checkpoint() { Ok(()) } else { Err(()) }
+}
+
+fn sanitize_style_elements_dyn<'a>(
+    svg: Cow<'a, str>,
+    checkpoint: &mut dyn FnMut() -> bool,
+    admit: &mut dyn FnMut(usize) -> bool,
+) -> Option<Cow<'a, str>> {
+    if !checkpoint() {
+        return None;
+    }
     let mut output = None;
     let mut scanner = SvgTagScanner::new(&svg);
     let mut cursor = 0;
-    while let Some(open) = scanner.next_with_checkpoints(checkpoint)? {
+    loop {
+        let Some(open) = scanner
+            .next_with_checkpoints(&mut bool_checkpoint(checkpoint))
+            .ok()?
+        else {
+            break;
+        };
         if open.is_self_closing()
             || !start_tag_name(open.raw())
                 .and_then(|name| name.rsplit(':').next())
@@ -333,61 +432,61 @@ pub fn sanitize_style_elements<'a, E>(
         {
             continue;
         }
-        let Some(close) = scanner.matching_end_with_checkpoints(open, checkpoint)? else {
+        let Some(close) = scanner
+            .matching_end_with_checkpoints(open, &mut bool_checkpoint(checkpoint))
+            .ok()?
+        else {
             break;
         };
         let content_start = open.end();
         let close_end = close.end();
         let out = output.get_or_insert_with(|| String::with_capacity(svg.len()));
-        admit(out.len().saturating_add(content_start - cursor))?;
+        if !admit(out.len().saturating_add(content_start - cursor)) {
+            return None;
+        }
         out.push_str(&svg[cursor..content_start]);
-        if let Some(logical_css) =
-            decode_xml_style_text_with_checkpoints(&svg[content_start..close.start()], checkpoint)?
-        {
-            let logical_css = normalize_stylesheet_line_endings(&logical_css, checkpoint)?;
-            let sanitized = sanitize_css_with_checkpoints(&logical_css, checkpoint)?;
-            let mut encoded_len = 0usize;
-            for (index, character) in sanitized.chars().enumerate() {
-                checkpoint_loop(index, checkpoint)?;
-                if !crate::xml::is_xml_1_0_char(character) {
-                    continue;
-                }
-                encoded_len = encoded_len.saturating_add(match character {
-                    '&' => 5,
-                    '<' | '>' => 4,
-                    _ => character.len_utf8(),
-                });
-            }
-            admit(
-                out.len()
-                    .saturating_add(encoded_len)
-                    .saturating_add(close_end - close.start()),
-            )?;
-            for (index, character) in sanitized.chars().enumerate() {
-                checkpoint_loop(index, checkpoint)?;
-                if !crate::xml::is_xml_1_0_char(character) {
-                    continue;
-                }
-                match character {
-                    '&' => out.push_str("&amp;"),
-                    '<' => out.push_str("&lt;"),
-                    '>' => out.push_str("&gt;"),
-                    _ => out.push(character),
-                }
+        let decoded = decode_xml_style_text_with_checkpoints(
+            &svg[content_start..close.start()],
+            &mut bool_checkpoint(checkpoint),
+        )
+        .ok()?;
+        if let Some(logical_css) = decoded {
+            let logical_css =
+                normalize_stylesheet_line_endings(&logical_css, &mut bool_checkpoint(checkpoint))
+                    .ok()?;
+            let sanitized =
+                sanitize_css_with_checkpoints(&logical_css, &mut bool_checkpoint(checkpoint))
+                    .ok()?;
+            if !append_xml_escaped_style_text_dyn(
+                out,
+                &sanitized,
+                close_end - close.start(),
+                checkpoint,
+                admit,
+            ) {
+                return None;
             }
         }
-        admit(out.len().saturating_add(close_end - close.start()))?;
+        if !admit(out.len().saturating_add(close_end - close.start())) {
+            return None;
+        }
         out.push_str(&svg[close.start()..close_end]);
         cursor = close_end;
     }
     let Some(mut out) = output else {
-        checkpoint()?;
-        return Ok(svg);
+        if !checkpoint() {
+            return None;
+        }
+        return Some(svg);
     };
-    admit(out.len().saturating_add(svg.len() - cursor))?;
+    if !admit(out.len().saturating_add(svg.len() - cursor)) {
+        return None;
+    }
     out.push_str(&svg[cursor..]);
-    checkpoint()?;
-    Ok(Cow::Owned(out))
+    if !checkpoint() {
+        return None;
+    }
+    Some(Cow::Owned(out))
 }
 
 #[cfg(test)]
@@ -402,10 +501,30 @@ fn normalize_stylesheet_line_endings<'a, E>(
     css: &'a str,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
 ) -> std::result::Result<Cow<'a, str>, E> {
+    let mut error = None;
+    let mut check_dyn = || match checkpoint() {
+        Ok(()) => true,
+        Err(err) => {
+            error = Some(err);
+            false
+        }
+    };
+    match normalize_stylesheet_line_endings_dyn(css, &mut check_dyn) {
+        Some(normalized) => Ok(normalized),
+        None => Err(error.expect("aborted line-ending normalization records an error")),
+    }
+}
+
+fn normalize_stylesheet_line_endings_dyn<'a>(
+    css: &'a str,
+    checkpoint: &mut dyn FnMut() -> bool,
+) -> Option<Cow<'a, str>> {
     let mut normalized = None;
     let mut retained_start = 0;
     for (index, byte) in css.bytes().enumerate() {
-        checkpoint_loop(index, checkpoint)?;
+        if index.is_multiple_of(64) && !checkpoint() {
+            return None;
+        }
         if byte != b'\r' {
             continue;
         }
@@ -418,13 +537,15 @@ fn normalize_stylesheet_line_endings<'a, E>(
             retained_start += 1;
         }
     }
-    checkpoint()?;
+    if !checkpoint() {
+        return None;
+    }
 
     let Some(mut normalized) = normalized else {
-        return Ok(Cow::Borrowed(css));
+        return Some(Cow::Borrowed(css));
     };
     normalized.push_str(&css[retained_start..]);
-    Ok(Cow::Owned(normalized))
+    Some(Cow::Owned(normalized))
 }
 
 #[cfg(test)]
