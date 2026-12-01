@@ -30,7 +30,7 @@
     "seeded_renderer_sha256": "ce4093ffe0100f9da018dbbcd273ed99d33d801468d1a6c582ef35b7a224101e",
     "terminal_harness_sha256": "5e321d056b74bc2914b6e211d61920f4e5ec70dabb92801cc1c28acf45046016",
     "package_json_sha256": "48acd5c6263ca16f446dcb7703c44875665f3dd5d1ebcc4fd71745dc56b8cb68",
-    "package_lock_sha256": "45c0c88a0e6423dff639be326af21ca009f2396e0c31d9aaf09d6254a67e7c86",
+    "package_lock_sha256": "b10c84598d5a1de302441c8ae6a117f195c623ef21b659a8eaae18da7e3b93c0",
     "mermaid_config_sha256": "da34e9d1dae1882d3b32a479e6223bad495f31877e6d0a3f0a3e3a157832eacc",
     "viewport": {
       "width": 800,

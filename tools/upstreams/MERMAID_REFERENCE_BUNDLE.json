@@ -258,7 +258,7 @@
     },
     "workspace": "tools/mermaid-cli",
     "packageJsonSha256": "48acd5c6263ca16f446dcb7703c44875665f3dd5d1ebcc4fd71745dc56b8cb68",
-    "packageLockSha256": "45c0c88a0e6423dff639be326af21ca009f2396e0c31d9aaf09d6254a67e7c86",
+    "packageLockSha256": "b10c84598d5a1de302441c8ae6a117f195c623ef21b659a8eaae18da7e3b93c0",
     "configSha256": "da34e9d1dae1882d3b32a479e6223bad495f31877e6d0a3f0a3e3a157832eacc"
   },
   "rendererTools": [
