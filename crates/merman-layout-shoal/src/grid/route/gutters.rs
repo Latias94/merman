@@ -177,6 +177,25 @@ fn lane_bounds(seg: OrthoSegment) -> Bounds {
     }
 }
 
+fn has_tight_return(path: &[RoutePoint], min_width: f64) -> bool {
+    let mut last = [None::<OrthoSegment>; 2];
+    for pair in path.windows(2) {
+        let Some(leg) = OrthoSegment::between(pair[0], pair[1]) else {
+            continue;
+        };
+        if let [Some(outer), Some(turn)] = last
+            && outer.axis == leg.axis
+            && turn.axis != leg.axis
+            && turn.max - turn.min <= min_width
+            && outer.min.max(leg.min) < outer.max.min(leg.max)
+        {
+            return true;
+        }
+        last = [last[1], Some(leg)];
+    }
+    false
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct GutterSpan<'a> {
     pub(super) leads: [(RoutePoint, Side); 2],
@@ -184,6 +203,7 @@ pub(super) struct GutterSpan<'a> {
     pub(super) bounds: Rect,
     pub(super) prefer_outward_gutter: bool,
     pub(super) runways: Option<(&'a runways::Runways, usize)>,
+    pub(super) min_return_width: f64,
 }
 
 impl GutterSpan<'_> {
@@ -218,6 +238,7 @@ pub(super) struct CardSkip {
     turns: [f64; 2],
     tracks: [f64; 2],
     exterior: [bool; 2],
+    preferred_side: usize,
 }
 
 impl CardSkip {
@@ -256,21 +277,32 @@ impl CardSkip {
         if before == 0 || after == across.len() {
             return Ok(None);
         }
+        let tracks = [across[before - 1], across[after]];
+        let center = a_lo.midpoint(a_hi).midpoint(b_lo.midpoint(b_hi));
         Ok(Some(Self {
             turns: if forward {
                 [along[first], along[last]]
             } else {
                 [along[last], along[first]]
             },
-            tracks: [across[before - 1], across[after]],
+            tracks,
             exterior: [before == 1, after + 1 == across.len()],
+            preferred_side: usize::from(tracks[1] - center < center - tracks[0]),
         }))
     }
 
-    pub(super) fn perimeter_direction(self) -> Option<f64> {
+    pub(super) fn perimeter_direction(self, face_load: [usize; 2]) -> Option<f64> {
         match self.exterior {
             [true, false] => Some(-1.0),
             [false, true] => Some(1.0),
+            [true, true] => {
+                let side = if face_load[0] == face_load[1] {
+                    self.preferred_side
+                } else {
+                    usize::from(face_load[1] < face_load[0])
+                };
+                Some(if side == 0 { -1.0 } else { 1.0 })
+            }
             _ => None,
         }
     }
@@ -521,6 +553,64 @@ fn track_index(lines: &[f64], at: f64, work: &mut Work<'_>) -> LayoutResult<usiz
     Ok(lines.partition_point(|&line| line < at))
 }
 
+/// Give branches sharing a fan face the gutter in order of transverse distance, while
+/// retaining their original slots among unrelated routes in the scope.
+pub(super) fn fan_order(
+    parts: &[Part],
+    sites: &[Site],
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<usize>> {
+    let mut fans = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        work.visit(1)?;
+        let a = sites[part.from.site];
+        let b = sites[part.to.site];
+        if a.side != opposite(b.side) || a.lane.degree == b.lane.degree {
+            continue;
+        }
+        let [hub, branch] = if a.lane.degree > b.lane.degree {
+            [a, b]
+        } else {
+            [b, a]
+        };
+        if hub.lane.degree >= 3 && !hub.inner && !branch.inner {
+            let distance = (cross(hub.side, hub.at) - cross(hub.side, branch.at)).abs();
+            push(&mut fans, ((hub.owner, hub.side as u8), index, distance))?;
+        }
+    }
+    if fans.len() < 2 {
+        return Ok(Vec::new());
+    }
+    work.charge_sort(fans.len())?;
+    fans.sort_unstable_by_key(|&(key, index, _)| (key, index));
+    let mut order = reserved(parts.len())?;
+    work.charge(parts.len())?;
+    order.extend(0..parts.len());
+    let mut slots = Vec::new();
+    let mut start = 0;
+    while start < fans.len() {
+        let key = fans[start].0;
+        let mut end = start;
+        slots.clear();
+        while let Some(&(face, index, _)) = fans.get(end) {
+            work.visit(1)?;
+            if face != key {
+                break;
+            }
+            push(&mut slots, index)?;
+            end += 1;
+        }
+        work.charge_sort(end - start)?;
+        fans[start..end].sort_unstable_by(|a, b| a.2.total_cmp(&b.2).then(a.1.cmp(&b.1)));
+        work.visit(slots.len())?;
+        for (&slot, &(_, index, _)) in slots.iter().zip(&fans[start..end]) {
+            order[slot] = index;
+        }
+        start = end;
+    }
+    Ok(order)
+}
+
 impl Lines<'_> {
     fn new(axes: [&[f64]; 2], bounds: Rect) -> Lines<'_> {
         let b = Bounds::of(bounds);
@@ -616,9 +706,21 @@ fn trace_gutter(
         [None; 4]
     };
     let k = |coords| knot(point(coords), Axis::Horizontal);
-    let usable = |path: &[RoutePoint], work: &mut Work<'_>| -> LayoutResult<bool> {
+    let mut fallback = None;
+    let mut usable = |path: &[RoutePoint], work: &mut Work<'_>| -> LayoutResult<bool> {
         work.visit(path.len())?;
-        span.is_clear(router, path, work)
+        if !span.is_clear(router, path, work)? {
+            return Ok(false);
+        }
+        if span.min_return_width > 0.0 && has_tight_return(path, span.min_return_width) {
+            if fallback.is_none() {
+                let mut points = [path[0]; 6];
+                points[..path.len()].copy_from_slice(path);
+                fallback = Some((points, path.len()));
+            }
+            return Ok(false);
+        }
+        Ok(true)
     };
     for from in first.into_iter().flatten() {
         let mut p = a;
@@ -649,7 +751,9 @@ fn trace_gutter(
             }
         }
     }
-    Ok(None)
+    fallback
+        .map(|(points, len)| copy_points(&points[..len]))
+        .transpose()
 }
 
 /// Candidate spans have at most five legs between their two reserved terminal leads.
@@ -706,6 +810,7 @@ mod tests {
             bounds,
             prefer_outward_gutter: false,
             runways: None,
+            min_return_width: 0.0,
         };
         let mut used = LaneUse::new(8.0);
         used.record(
@@ -746,6 +851,7 @@ mod tests {
             bounds,
             prefer_outward_gutter: false,
             runways: None,
+            min_return_width: 0.0,
         };
         let mut used = LaneUse::new(8.0);
         for y in [29.0, 37.0, 45.0] {
@@ -783,6 +889,7 @@ mod tests {
             bounds,
             prefer_outward_gutter: false,
             runways: None,
+            min_return_width: 0.0,
         };
         let path = gutter_route(&router, span, [&[6.0], &[1.0]], &mut work)
             .unwrap()

@@ -40,9 +40,8 @@ fn overlaps(a: InkRect, b: InkRect) -> bool {
     overlaps_x(a, b) && a.y0 < b.y1 && b.y0 < a.y1
 }
 
-/// A taller caption enlarges both halves of a grid card's routing box. When that
-/// makes a top departure step up briefly, the emitted icon can still clear the
-/// straight approach to the first border stitch.
+/// A title above an icon can add room to its routing box. If a top departure steps
+/// up briefly, the painted icon can still clear the straight approach to the first border stitch.
 fn top_jog(points: &[RoutePoint], reverse: bool, max_step: f64) -> Option<Range<usize>> {
     if points.len() < 6 {
         return None;
@@ -286,11 +285,10 @@ pub(super) fn flatten_top_corridors(
 }
 
 pub(super) fn node_ink(
-    body: Rect,
+    center: LayoutPoint,
     title: Option<&ArchitectureShoalTitle>,
     painted_size: Size,
 ) -> PaintedNodeBounds {
-    let center = body.center();
     PaintedNodeBounds {
         shape: InkRect::from_center_size(
             (center.x, center.y),

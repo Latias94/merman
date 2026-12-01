@@ -101,6 +101,29 @@ pub fn layout_with_group_port_anchors(
     options: &Options,
     control: &mut impl WorkControl,
 ) -> Result<GroupPortLayout, LayoutError> {
+    layout_grid(graph, hints, group_ports, options, true, control)
+}
+
+/// Tries natural and compact track spacing without folding the grid. The drawing can exceed
+/// the target width, allowing callers to try tighter measurements before enabling folds.
+pub fn layout_unfolded_with_group_port_anchors(
+    graph: &Graph,
+    hints: PlacementHints<'_>,
+    group_ports: &[[Option<GroupPortAnchor>; 2]],
+    options: &Options,
+    control: &mut impl WorkControl,
+) -> Result<GroupPortLayout, LayoutError> {
+    layout_grid(graph, hints, group_ports, options, false, control)
+}
+
+fn layout_grid(
+    graph: &Graph,
+    hints: PlacementHints<'_>,
+    group_ports: &[[Option<GroupPortAnchor>; 2]],
+    options: &Options,
+    allow_folds: bool,
+    control: &mut impl WorkControl,
+) -> Result<GroupPortLayout, LayoutError> {
     let mut work = Work::new(control);
     work.check()?;
     validate::options(options)?;
@@ -164,6 +187,13 @@ pub fn layout_with_group_port_anchors(
             work.visit(1)?;
             if alike == (sides[0] == sides[1]) {
                 hierarchy.link(proj, sides, Some(edge))?;
+                hierarchy.reserve_border_lanes(
+                    proj,
+                    sides,
+                    &graph.edges[edge],
+                    metrics,
+                    &mut work,
+                )?;
             }
         }
     }
@@ -201,6 +231,7 @@ pub fn layout_with_group_port_anchors(
         hints.junctions,
         metrics,
         options,
+        allow_folds,
         draw,
         &mut work,
     )
@@ -330,6 +361,10 @@ impl Metrics {
         self.label_clearance
     }
 
+    fn title_inset(self) -> f64 {
+        self.separation.max(10.0)
+    }
+
     fn fan_caption_run(self, span: f64) -> f64 {
         span + self.separation
     }
@@ -357,6 +392,8 @@ pub(crate) struct Scope {
     depth: usize,
     pub(crate) caption: Size,
     pub(crate) port_minimum: Size,
+    port_padding: [f64; 4],
+    has_border_route: bool,
 }
 
 pub(crate) struct Hierarchy {
@@ -382,9 +419,16 @@ impl Hierarchy {
             work.visit(1)?;
             for (end, ep) in [edge.source, edge.target].into_iter().enumerate() {
                 if let Endpoint::Group(id) = ep
-                    && anchors[end].is_some()
+                    && let Some(anchor) = anchors[end]
                 {
-                    let (count, width) = &mut demand[id.0 as usize][sides[end] as usize];
+                    let side = sides[end] as usize;
+                    let scope = &mut self.scopes[id.0 as usize];
+                    scope.has_border_route = true;
+                    if matches!(anchor, GroupPortAnchor::Junction(_)) {
+                        scope.port_padding[side] =
+                            scope.port_padding[side].max(2.0 * metrics.separation);
+                    }
+                    let (count, width) = &mut demand[id.0 as usize][side];
                     *count = count.checked_add(1).ok_or(WorkError::ArithmeticOverflow)?;
                     *width = width.max([edge.start_marker, edge.end_marker][end].width);
                 }
@@ -415,12 +459,7 @@ impl Hierarchy {
                     Side::Left | Side::Right => (
                         &mut scope.port_minimum.height,
                         if group.title.is_some() {
-                            let pad = if is_top_title(group.title_position) {
-                                group.padding.top
-                            } else {
-                                group.padding.bottom
-                            };
-                            title.height + pad.max(metrics.margin()) + metrics.separation
+                            title.height + metrics.title_inset() + metrics.separation
                         } else {
                             0.0
                         },
@@ -431,6 +470,45 @@ impl Hierarchy {
                     return Err(WorkError::ArithmeticOverflow.into());
                 }
                 *min = min.max(extent);
+            }
+        }
+        Ok(())
+    }
+
+    fn reserve_border_lanes(
+        &mut self,
+        projection: Projection,
+        sides: [Side; 2],
+        edge: &crate::EdgeSpec,
+        metrics: Metrics,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let markers = [edge.start_marker.length, edge.end_marker.length];
+        let aisle = 2.0 * metrics.separation;
+        for (end, (item, side)) in projection.ends.into_iter().zip(sides).enumerate() {
+            if item == self.node_count + projection.scope {
+                let scope = &mut self.scopes[projection.scope];
+                scope.has_border_route = true;
+                let child = if sides[0] == sides[1] {
+                    markers[1 - end]
+                } else {
+                    0.0
+                };
+                let pad = &mut scope.port_padding[side as usize];
+                *pad = pad.max(aisle + markers[end] + child);
+                continue;
+            }
+            // Only the immediate border aisle has to accommodate this terminal's marker.
+            let mut reach = markers[end];
+            let mut owner = self.parent[item];
+            while owner != projection.scope {
+                work.visit(1)?;
+                let scope = &mut self.scopes[owner];
+                scope.has_border_route = true;
+                let pad = &mut scope.port_padding[side as usize];
+                *pad = pad.max(aisle + reach);
+                owner = self.parent[self.node_count + owner];
+                reach = 0.0;
             }
         }
         Ok(())
@@ -736,26 +814,32 @@ pub(crate) fn is_top_title(position: TitlePosition) -> bool {
     )
 }
 
-pub(crate) fn group_padding(group: Option<&GroupSpec>, margin: f64) -> Insets {
+fn architecture_group_padding(group: &GroupSpec, scope: &Scope, metrics: Metrics) -> Insets {
+    let min = metrics.separation;
+    let [top, right, bottom, left] = scope.port_padding;
     let mut pad = Insets {
-        left: margin,
-        top: margin,
-        right: margin,
-        bottom: margin,
+        left: group.padding.left.max(left).max(min),
+        top: group.padding.top.max(top).max(min),
+        right: group.padding.right.max(right).max(min),
+        bottom: group.padding.bottom.max(bottom).max(min),
     };
-    if let Some(g) = group {
-        pad.left = pad.left.max(g.padding.left);
-        pad.top = pad.top.max(g.padding.top);
-        pad.right = pad.right.max(g.padding.right);
-        pad.bottom = pad.bottom.max(g.padding.bottom);
-        if let Some(title) = g.title {
-            let runway = if is_top_title(g.title_position) {
-                &mut pad.top
-            } else {
-                &mut pad.bottom
-            };
-            *runway = runway.max(title.height + 2.0 * margin);
+    if let Some(title) = group.title {
+        if top > 0.0 || bottom > 0.0 {
+            // A title can displace an entry from the top or bottom face into a side aisle.
+            pad.left = pad.left.max(2.0 * min);
+            pad.right = pad.right.max(2.0 * min);
         }
+        let (band, port) = if is_top_title(group.title_position) {
+            (&mut pad.top, top)
+        } else {
+            (&mut pad.bottom, bottom)
+        };
+        let aisle = if scope.has_border_route {
+            2.0 * min
+        } else {
+            min
+        };
+        *band = band.max(metrics.title_inset() + title.height + aisle.max(12.0).max(port));
     }
     pad
 }

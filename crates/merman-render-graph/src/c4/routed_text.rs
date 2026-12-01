@@ -15,7 +15,7 @@ use super::{
     geometry::C4TextRenderPlan, typography::C4PreparedFont,
 };
 
-const RELATION_WRAP_WIDTH: f64 = 190.0;
+const RELATION_WRAP_WIDTH: f64 = 120.0;
 pub const SHAFT_CLEARANCE: f64 = 2.0;
 pub const CLASSIC_SHAFT_OUTLINE_WIDTH: f64 = 2.0;
 const PLATE_PAD_X: f64 = 6.0;

@@ -11,6 +11,8 @@ pub(super) struct ArchitectureRenderSettings {
     pub(super) icon_size_px: f64,
     pub(super) half_icon: f64,
     pub(super) padding_px: f64,
+    pub(super) viewport_padding_px: f64,
+    pub(super) group_icon_size_px: f64,
     pub(super) arch_font_size_px: f64,
     pub(super) edge_stroke_outset: f64,
     pub(super) group_stroke_outset: f64,
@@ -64,6 +66,8 @@ impl ArchitectureRenderSettings {
             icon_size_px: binding.icon_size_px,
             half_icon: binding.icon_size_px / 2.0,
             padding_px: binding.padding_px,
+            viewport_padding_px: binding.padding_px,
+            group_icon_size_px: binding.padding_px * 0.75,
             arch_font_size_px: binding.arch_font_size_px,
             edge_stroke_outset: binding.edge_stroke_outset(),
             group_stroke_outset: binding.group_stroke_outset(),
@@ -76,6 +80,21 @@ impl ArchitectureRenderSettings {
                 |native| native.layout_text.clone(),
             ),
         }
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub(super) fn with_native_shoal_layout(
+        mut self,
+        binding: &ArchitectureCssBinding,
+        service_icon_size: Option<f64>,
+    ) -> Self {
+        if let Some(icon_size) = service_icon_size {
+            self.icon_size_px = icon_size;
+            self.half_icon = icon_size / 2.0;
+        }
+        self.viewport_padding_px = binding.shoal_viewport_padding_px();
+        self.group_icon_size_px = binding.native_shoal_group_icon_size_px();
+        self
     }
 }
 

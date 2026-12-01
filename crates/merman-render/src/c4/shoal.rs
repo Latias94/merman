@@ -49,6 +49,7 @@ pub(crate) struct C4ShoalGeometry {
     routed: C4RoutedGeometry,
     shafts: Vec<C4PaintedShaft>,
     rough_centerlines: Vec<Option<String>>,
+    viewport_padding: Option<[f64; 2]>,
 }
 
 struct PaintedRelation {
@@ -65,6 +66,7 @@ impl C4ShoalGeometry {
 
     pub(crate) const fn routed(&self) -> C4ShoalSvgRoutes<'_> {
         C4ShoalSvgRoutes::new(&self.routed, self.shafts.as_slice())
+            .with_viewport_padding(self.viewport_padding)
     }
 
     pub(crate) fn rough_centerlines(&self) -> &[Option<String>] {
@@ -208,7 +210,9 @@ fn layout_c4_shoal_with_work(
         relation_count,
     )?)?;
 
-    let conf = C4ConfigView::new(effective_config).layout_settings();
+    let native = typography.native_style();
+    let conf = C4ConfigView::new(effective_config)
+        .routed_layout_settings(native.is_some(), execution.presentation_config);
     let measurer = execution.text_measurer();
     let mut node_indices = FxHashMap::default();
     for (ordinal, shape) in model.shapes.iter().enumerate() {
@@ -274,9 +278,8 @@ fn layout_c4_shoal_with_work(
             })
     };
 
-    let padding = conf.c4_shape_padding.max(C4_ROUNDED_RADIUS);
-    let spacing = conf.c4_shape_margin.max(2.0 * C4_ROUNDED_RADIUS);
-    let native = typography.native_style();
+    let padding = conf.c4_shape_padding;
+    let spacing = conf.c4_shape_margin;
     let node_radius = native.map_or(C4_ROUNDED_RADIUS, |theme| theme.radius);
     let marker_glyph = native.and_then(|theme| theme.relation_marker());
     let authored_background = cluster_theme.has_authored_background();
@@ -410,7 +413,7 @@ fn layout_c4_shoal_with_work(
                     parent(&boundary.parent_boundary)?
                 },
                 direction: None,
-                padding: Insets::new(padding, padding + height, padding, padding),
+                padding: Insets::uniform(padding),
                 min_size: Size {
                     width: 2.0 * padding,
                     height: 2.0 * padding,
@@ -435,13 +438,6 @@ fn layout_c4_shoal_with_work(
         RouteStyle::Curved => RouteStyle::Rounded(5.0),
         style => style,
     };
-    // Reserve the maximum inward movement of a rounded bend and the sketch pen's wobble.
-    let shaft_outset = stroke_outset
-        + match paint_style {
-            RouteStyle::Rounded(radius) => radius,
-            _ => 0.0,
-        }
-        + if sketch.is_some() { 1.0 } else { 0.0 };
     let measure_ink_later = merman_render_core::text::measurement::measurement_reuse_key(
         measurer,
         crate::environment::TextMeasurementOperation::MermaidCalculateTextDimensions,
@@ -486,7 +482,7 @@ fn layout_c4_shoal_with_work(
                 Ok((layout, label))
             })?
         };
-        let label_size = label.as_ref().map(|label| label.size(shaft_outset));
+        let label_size = label.as_ref().map(labels::RelationLabel::size);
         let source = endpoint(&rel.from_alias, "from")?;
         let target = endpoint(&rel.to_alias, "to")?;
         let (start, end) = super::c4_relation_markers(&rel.rel_type);
@@ -528,7 +524,8 @@ fn layout_c4_shoal_with_work(
         hints: &hints,
         ..Default::default()
     };
-    let options = input.options_for(&graph);
+    let mut options = input.options_for(&graph);
+    options.spacing.edge = (2.0 * stroke_outset).max(8.0);
     let measured = project_input(&graph, &input, work)?;
     let row_limit = |value: f64| (value.is_finite() && value >= 1.0).then_some(value as usize);
     let rows = if let Some(authored) = authored_rows {
@@ -879,6 +876,7 @@ fn layout_c4_shoal_with_work(
             placement,
             shafts,
             rough_centerlines: rough_centerlines.unwrap_or_default(),
+            viewport_padding: native.map(|_| conf.viewport_padding()),
             routed: C4RoutedGeometry {
                 boundary_titles,
                 relations: geometry,
@@ -899,6 +897,77 @@ mod tests {
     use merman_core::{MermaidEngine, ParseOptions};
     use merman_model::presentation::RenderSemanticModel;
     use merman_render_graph::c4::measure_c4_relation_label;
+
+    #[test]
+    fn c4_shoal_fit_width_uses_the_emitted_canvas_padding_and_preserves_authored_margins() {
+        let theme = crate::theme::ThemeCompiler::new()
+            .compile_preset(crate::theme::BuiltinPreset::Studio, None)
+            .unwrap();
+        let width = 560.0;
+        let options = crate::LayoutOptions::headless_svg_defaults()
+            .with_adaptation(LayoutAdaptation::FitWidth)
+            .with_container_size(width, 600.0);
+        for (native, margins, [pad_x, pad_y], fits_two_columns) in [
+            (true, "", [16.0, 16.0], true),
+            (true, ", diagramMarginX: 40", [40.0, 16.0], false),
+            (true, ", diagramMarginY: 6", [16.0, 6.0], true),
+            (false, "", [50.0, 10.0], false),
+        ] {
+            let source = format!(
+                "---\nconfig:\n  layout: shoal\n  c4: {{width: 216, c4ShapeMargin: 62{margins}}}\n---\n\
+                 C4Context\nSystem(a, \"First\")\nSystem(b, \"Second\")\n\
+                 UpdateLayoutConfig($c4ShapeInRow=\"2\")\n"
+            );
+            let parsed = MermaidEngine::new()
+                .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+                .unwrap()
+                .unwrap();
+            let environment = RenderEnvironment::deterministic();
+            let session = if native {
+                environment
+                    .begin_session_with_native_theme(crate::theme::NativeTheme::new(theme.clone()))
+            } else {
+                environment.begin_session()
+            }
+            .unwrap();
+            let artifact =
+                crate::family::prepare(parsed.presentation(), &options, session).unwrap();
+            let json = artifact.layout_json().unwrap();
+            let layout: C4DiagramLayout =
+                serde_json::from_value(json["layout"]["C4Diagram"].clone()).unwrap();
+            let svg = artifact
+                .render_svg(&Default::default(), &Default::default())
+                .unwrap();
+            let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+            let viewport = doc.root_element().attribute("viewBox").unwrap();
+            let [x, y, w, h]: [f64; 4] = viewport
+                .split_whitespace()
+                .map(|v| v.parse().unwrap())
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            let bounds = layout.bounds.unwrap();
+            assert!(w <= width);
+            for (actual, expected) in [
+                (x, bounds.min_x - pad_x),
+                (y, bounds.min_y - pad_y),
+                (w, layout.width),
+                (h, layout.height),
+            ] {
+                assert!(
+                    (actual - expected).abs() < 1e-7,
+                    "{native} {margins}: {actual} vs {expected}"
+                );
+            }
+            let [first, second] = layout.shapes.as_slice() else {
+                panic!("expected two C4 cards");
+            };
+            assert_eq!(first.y == second.y, fits_two_columns, "{native} {margins}");
+            if fits_two_columns {
+                assert!((second.x - first.x - first.width - 62.0).abs() < 1e-7);
+            }
+        }
+    }
 
     #[test]
     fn exterior_c4_marker_wings_expand_the_layout_beyond_the_shaft() {

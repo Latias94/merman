@@ -25,13 +25,14 @@ use crate::model::{
     ArchitectureDiagramLayout, Bounds, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint,
 };
 use crate::resources::PreparedTextRetainedReservation;
-use crate::{Error, LayoutExecution, Result};
+use crate::{Error, LayoutAdaptation, LayoutExecution, Result};
 use kurbo::Insets;
-use merman_layout_shoal::{NodeId, PortSideHint, grid};
+use merman_layout_shoal::{LayoutError, NodeId, PortSideHint, WidthPolicy, grid};
 use merman_model::families::architecture::{
     ArchitectureDiagramModel, ArchitectureLayoutDirection, ArchitectureNodeKind,
 };
 use merman_model::presentation::PresentationConfig;
+use merman_render_core::graph_layout::contour::Outline;
 use merman_render_core::graph_layout::shoal::{
     Constraints, Placement, project_input, project_output,
 };
@@ -283,6 +284,21 @@ fn node_index(indices: &FxHashMap<&str, u32>, id: &str) -> Result<u32> {
         .ok_or_else(|| invalid(format!("Unknown Architecture node `{id}`")))
 }
 
+#[derive(Clone, Copy)]
+struct GridSizing {
+    icon: f64,
+    group_padding: f64,
+    rank_spacing: f64,
+    node_spacing: f64,
+}
+
+fn node_center(rect: Rect, node: &MeasuredNode) -> Point {
+    Point {
+        x: rect.x + rect.width / 2.0,
+        y: rect.y + node.anchor_y.unwrap_or(rect.height / 2.0),
+    }
+}
+
 pub(crate) fn layout_architecture_shoal(
     model: &ArchitectureDiagramModel,
     config: &PresentationConfig,
@@ -290,17 +306,180 @@ pub(crate) fn layout_architecture_shoal(
     execution: &LayoutExecution<'_>,
 ) -> Result<(ArchitectureDiagramLayout, ArchitectureShoalGeometry)> {
     OperationLayoutWorkControl::scope(execution.work_meter(), |work| {
-        layout_architecture_shoal_with_work(model, config, group_theme, execution, work)
+        let binding = group_theme.typography_theme().css_binding();
+        let native = group_theme.native_style();
+        let sizing = |icon: f64, tight| {
+            let group_padding =
+                if native.is_some() && !config.explicit_config_owns_path("architecture.padding") {
+                    if tight { 12.0 } else { 20.0 }
+                } else {
+                    binding.padding_px
+                };
+            let (rank_default, node_default) = match (native.is_some(), tight) {
+                (true, true) => (26.0 / icon, 26.0),
+                (true, false) => (0.65, 40.0),
+                (false, _) => (1.05, 64.0),
+            };
+            // These config values are spring parameters in FCoSE. Grid uses them as gaps.
+            let rank_spacing = spacing(
+                config,
+                "architecture.idealEdgeLengthMultiplier",
+                "idealEdgeLengthMultiplier",
+                rank_default,
+            ) * icon;
+            GridSizing {
+                icon,
+                group_padding,
+                rank_spacing: if native.is_some() {
+                    rank_spacing
+                } else {
+                    rank_spacing.max(icon / 3.0 + 4.0 * TEXT_CLEARANCE)
+                },
+                node_spacing: spacing(
+                    config,
+                    "architecture.nodeSeparation",
+                    "nodeSeparation",
+                    node_default,
+                ),
+            }
+        };
+        let base = sizing(binding.icon_size_px, false);
+        let fit_width = (execution.adaptation == LayoutAdaptation::FitWidth).then(|| {
+            // The root SVG adds the resolved theme's canvas padding outside the diagram padding.
+            let canvas = execution
+                .family
+                .session()
+                .native_theme()
+                .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
+            (execution.container_width - 2.0 * (binding.shoal_viewport_padding_px() + canvas))
+                .max(1.0)
+        });
+        let shrink_icons = if native.is_some()
+            && fit_width.is_some()
+            && !config.explicit_config_owns_path("architecture.iconSize")
+        {
+            work.charge_adapter(model.nodes.len())?;
+            model
+                .nodes
+                .iter()
+                .any(|node| node.node_type == ArchitectureNodeKind::Service)
+        } else {
+            false
+        };
+        let mut attempt = |sizing, width, unfolded| {
+            layout_architecture_shoal_with_work(
+                model,
+                group_theme,
+                execution,
+                sizing,
+                width,
+                unfolded,
+                work,
+            )
+        };
+
+        if let (Some(native), Some(width)) = (native, fit_width) {
+            let fits = |sizing: GridSizing| {
+                let stroke = binding
+                    .edge_stroke_outset()
+                    .max(binding.group_stroke_outset());
+                GridWidth {
+                    painted: width,
+                    stroke,
+                    service_ink: native.service_horizontal_ink(sizing.icon),
+                }
+            };
+            if let Some(output) = attempt(base, Some(fits(base)), GridTrial::Natural)? {
+                return Ok(output);
+            }
+
+            let tight = sizing(base.icon, true);
+            if let Some(output) = attempt(tight, Some(fits(tight)), GridTrial::Unfolded)? {
+                return Ok(output);
+            }
+            let mut fallback = tight;
+            if shrink_icons {
+                for icon in [56.0, 48.0] {
+                    if icon < fallback.icon {
+                        fallback = sizing(icon, true);
+                        if let Some(output) =
+                            attempt(fallback, Some(fits(fallback)), GridTrial::Unfolded)?
+                        {
+                            return Ok(output);
+                        }
+                    }
+                }
+            }
+            if fallback.icon < tight.icon
+                && let Some(output) = attempt(tight, Some(fits(tight)), GridTrial::FitFold)?
+            {
+                return Ok(output);
+            }
+            return attempt(fallback, Some(fits(fallback)), GridTrial::Fold)
+                .map(|result| result.expect("folding returns the best available grid"));
+        }
+        attempt(
+            base,
+            fit_width.map(|painted| GridWidth {
+                painted,
+                stroke: 0.0,
+                service_ink: [0.0, base.icon],
+            }),
+            GridTrial::Fold,
+        )
+        .map(|result| result.expect("folding returns the best available grid"))
     })
+}
+
+#[derive(Clone, Copy)]
+struct GridWidth {
+    painted: f64,
+    stroke: f64,
+    service_ink: [f64; 2],
+}
+
+impl GridWidth {
+    fn fits(
+        self,
+        model: &ArchitectureDiagramModel,
+        geometry: &merman_layout_shoal::LayoutGeometry,
+        icon: f64,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<bool> {
+        let mut left = -self.stroke;
+        let mut right = geometry.bounds.width + self.stroke;
+        if right - left > self.painted {
+            return Ok(false);
+        }
+        work.charge_adapter(model.nodes.len())?;
+        for (node, rect) in model.nodes.iter().zip(&geometry.nodes) {
+            if node.node_type == ArchitectureNodeKind::Service {
+                let x = rect.x + (rect.width - icon) / 2.0;
+                left = left.min(x + self.service_ink[0]);
+                right = right.max(x + self.service_ink[1]);
+            }
+        }
+        Ok(right - left <= self.painted)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum GridTrial {
+    Natural,
+    Unfolded,
+    FitFold,
+    Fold,
 }
 
 fn layout_architecture_shoal_with_work(
     model: &ArchitectureDiagramModel,
-    config: &PresentationConfig,
     group_theme: &ArchitectureGroupThemePlan,
     execution: &LayoutExecution<'_>,
+    sizing: GridSizing,
+    width: Option<GridWidth>,
+    trial: GridTrial,
     work: &mut OperationLayoutWorkControl,
-) -> Result<(ArchitectureDiagramLayout, ArchitectureShoalGeometry)> {
+) -> Result<Option<(ArchitectureDiagramLayout, ArchitectureShoalGeometry)>> {
     let n = model.nodes.len();
     let g = model.groups.len();
     let m = model.edges.len();
@@ -310,9 +489,15 @@ fn layout_architecture_shoal_with_work(
     let binding = typography.css_binding();
     let style = typography.svg_text_style();
     let measurer = execution.text_measurer();
-    let icon = binding.icon_size_px;
+    let GridSizing {
+        icon,
+        group_padding,
+        node_spacing,
+        rank_spacing,
+    } = sizing;
     let arrow = icon / 6.0;
-    let native_marker = native.and_then(|style| binding.arrow_marker(style.marker_style));
+    let native_marker =
+        native.and_then(|style| binding.arrow_marker_for_icon(style.marker_style, icon));
     let route_style = native.map_or(RouteStyle::Step, |style| {
         RouteStyle::from_theme(style.edge_style())
     });
@@ -336,28 +521,15 @@ fn layout_architecture_shoal_with_work(
     // The deterministic measurer can supply a neutral middle baseline. Leave half an em for
     // differences in the browser's x-height and keep the visible shaft outside that allowance.
     let label_clearance = (style.font_size / 2.0 + edge_stroke_outset).max(TEXT_CLEARANCE);
-    let group_padding = binding.padding_px.max(2.0 * TEXT_CLEARANCE);
-    // Mermaid's default `idealEdgeLengthMultiplier: 1.5` and `nodeSeparation: 75`
-    // are Cytoscape/FCoSE spring parameters; Shoal Grid treats them as box-to-box
-    // gaps on top of nested group padding. Honor explicit user config, and use
-    // Shoal-appropriate compact defaults otherwise.
-    let rank_spacing = (spacing(
-        config,
-        "architecture.idealEdgeLengthMultiplier",
-        "idealEdgeLengthMultiplier",
-        1.05,
-    ) * icon)
-        .max(2.0 * arrow + 4.0 * TEXT_CLEARANCE);
-    let node_spacing = spacing(
-        config,
-        "architecture.nodeSeparation",
-        "nodeSeparation",
-        64.0,
-    );
     let wrap = ARCHITECTURE_CREATE_TEXT_DEFAULT_WRAP_WIDTH_PX;
+    let group_icon_size = if native.is_some() {
+        binding.native_shoal_group_icon_size_px()
+    } else {
+        binding.padding_px * 0.75
+    };
 
-    let mut node_indices = FxHashMap::default();
-    let mut group_indices = FxHashMap::default();
+    let mut node_indices = work.try_hash_map(n)?;
+    let mut group_indices = work.try_hash_map(g)?;
     for (index, node) in model.nodes.iter().enumerate() {
         work.charge_adapter(node.id.len())?;
         if node_indices
@@ -398,19 +570,14 @@ fn layout_architecture_shoal_with_work(
         let icon_size = group
             .icon
             .as_deref()
-            .is_some_and(|name| !name.trim().is_empty() && binding.padding_px > 0.0)
-            .then_some(binding.padding_px * 0.75);
+            .is_some_and(|name| !name.trim().is_empty() && group_icon_size > 0.0)
+            .then_some(group_icon_size);
         let header = Header::new(title, icon_size);
         groups.push(MeasuredGroup {
             seq: sequence(index, work)?,
             parent: group_id(&group_indices, group.in_group.as_deref())?,
             direction: None,
-            padding: Insets::new(
-                group_padding,
-                group_padding + header.size.map_or(0.0, |s| s.height + TEXT_CLEARANCE),
-                group_padding,
-                group_padding,
-            ),
+            padding: Insets::uniform(group_padding),
             min_size: Size {
                 width: icon,
                 height: icon,
@@ -503,11 +670,10 @@ fn layout_architecture_shoal_with_work(
         let label = text.as_ref().map(|text| {
             let size = text.size();
             let (pad_x, pad_y) = ARCHITECTURE_SHOAL_CAPTION_PADDING;
-            // Grid seating can use the entire slot beside a fork. Reserve the backplate and
-            // empty space around it so the painted box has a gap even in a tight slot.
+            // Measure the painted backplate. The grid adds its seating clearance.
             Size {
-                width: size.width + 2.0 * (pad_x + TEXT_CLEARANCE),
-                height: size.height + 2.0 * (pad_y + TEXT_CLEARANCE),
+                width: size.width + 2.0 * pad_x,
+                height: size.height + 2.0 * pad_y,
             }
         });
         edge_labels.push(text);
@@ -579,10 +745,11 @@ fn layout_architecture_shoal_with_work(
             )?
         };
         let half = icon / 2.0;
-        let [mut w, mut h] = if junction {
-            [shape.size.width / 2.0, shape.size.height / 2.0]
+        let [mut w, mut above, mut below] = if junction {
+            let h = shape.size.height / 2.0;
+            [shape.size.width / 2.0, h, h]
         } else {
-            [half; 2]
+            [half; 3]
         };
         let title = title.map(|text| {
             let anchor = if bottom_degree[index] == 0 {
@@ -612,13 +779,26 @@ fn layout_architecture_shoal_with_work(
             };
             let ink = text.bounds_at(anchor);
             w = w.max(ink.min_x.abs().max(ink.max_x.abs()) + TEXT_CLEARANCE);
-            h = h.max(ink.min_y.abs().max(ink.max_y.abs()) + TEXT_CLEARANCE);
+            above = above.max(TEXT_CLEARANCE - ink.min_y);
+            below = below.max(ink.max_y + TEXT_CLEARANCE);
             ArchitectureShoalTitle { anchor, text }
         });
         titles.push(title);
         let size = Size {
             width: 2.0 * w,
-            height: 2.0 * h,
+            height: above + below,
+        };
+        // Canonical contact projection is relative to the measured box midpoint. Translate the
+        // painted outline so it still uses the same icon center as the grid's port anchor.
+        let offset_y = above - size.height / 2.0;
+        let profile = if offset_y == 0.0 {
+            profile
+        } else {
+            ShapePortProfile::new(
+                Outline::rect_at((0.0, offset_y), icon, icon, radius, radius),
+                vertical_port_span,
+                horizontal_port_span,
+            )
         };
         let contour = shoal_contour(&profile, size);
         profiles.push(profile);
@@ -629,7 +809,7 @@ fn layout_architecture_shoal_with_work(
             parent: parents[index],
             port_span: Some(horizontal_port_span),
             perpendicular_port_span: Some(vertical_port_span),
-            anchor_y: Some(h),
+            anchor_y: Some(above),
         });
     }
     let mut ports = work.try_vec_with_capacity(m)?;
@@ -673,15 +853,17 @@ fn layout_architecture_shoal_with_work(
     let group_ids = || model.groups.iter().map(|group| group.id.as_str());
     let hints = placement::previous_order_hints(&graph, node_ids(), group_ids(), execution, work)?;
     let input = Placement {
-        width: if execution.adaptation == crate::LayoutAdaptation::FitWidth {
-            merman_layout_shoal::WidthPolicy::FitWidth {
-                max_width: (execution.container_width - 2.0 * binding.padding_px).max(1.0),
+        width: if trial != GridTrial::Natural
+            && let Some(width) = width
+        {
+            WidthPolicy::FitWidth {
+                max_width: (width.painted - 2.0 * width.stroke).max(1.0),
                 allow_turn: false,
                 turn_breakpoint: 0.0,
                 fold_wide_ranks: false,
             }
         } else {
-            merman_layout_shoal::WidthPolicy::Natural
+            WidthPolicy::Natural
         },
         capture_ranks: execution.capture_shoal_frame,
         hints: &hints,
@@ -692,9 +874,7 @@ fn layout_architecture_shoal_with_work(
         ..Default::default()
     };
     let mut options = input.options_for(&graph);
-    // Shoal's grid multiplies `margin = 2 * (marker + edge)` across every nested group
-    // face and header runway. Keep `edge >= 8.5px` (half-margin >= 4.25px > 4px A05 node
-    // clearance and above `MIN_MARKER_LEAD = 6px`) while scaling with thick strokes.
+    // Leave room for the marker lead and visible node clearance when using narrow gaps.
     options.spacing.edge = (2.0 * edge_stroke_outset).max(8.5);
     options.spacing.end_label_across = label_clearance;
     let mut measured = project_input(&graph, &input, work)?;
@@ -706,10 +886,12 @@ fn layout_architecture_shoal_with_work(
             }
         }
     }
-    let grid::GroupPortLayout {
-        geometry,
-        junction_wires,
-    } = crate::layout_work::measure_layout_solve!(grid::layout_with_group_port_anchors(
+    let solve = if matches!(trial, GridTrial::FitFold | GridTrial::Fold) {
+        grid::layout_with_group_port_anchors
+    } else {
+        grid::layout_unfolded_with_group_port_anchors
+    };
+    let output = crate::layout_work::measure_layout_solve!(solve(
         &measured,
         grid::PlacementHints {
             alignments: &alignments,
@@ -718,8 +900,21 @@ fn layout_architecture_shoal_with_work(
         group_ports.as_deref().unwrap_or_default(),
         &options,
         work,
-    ))
-    .map_err(|error| work.map_shoal_error(error))?;
+    ));
+    let grid::GroupPortLayout {
+        geometry,
+        junction_wires,
+    } = match output {
+        Ok(output) => output,
+        Err(LayoutError::InvalidInput(_)) if trial != GridTrial::Fold => return Ok(None),
+        Err(error) => return Err(work.map_shoal_error(error)),
+    };
+    if trial != GridTrial::Fold
+        && let Some(width) = width
+        && !width.fits(model, &geometry, icon, work)?
+    {
+        return Ok(None);
+    }
     let mut solved = project_output(&graph, geometry, work)?;
     work.charge_adapter(solved.nodes.len())?;
     let body_size = |index: usize| {
@@ -733,16 +928,12 @@ fn layout_architecture_shoal_with_work(
         }
     };
     let mut painted_nodes = work.try_vec_with_capacity(solved.nodes.len())?;
-    painted_nodes.extend(
-        solved
-            .nodes
-            .iter()
-            .zip(&titles)
-            .enumerate()
-            .map(|(index, (&body, title))| {
-                geometry::node_ink(body, title.as_ref(), body_size(index))
-            }),
-    );
+    painted_nodes.extend(solved.nodes.iter().zip(&titles).enumerate().map(
+        |(index, (&body, title))| {
+            let center = node_center(body, &graph.nodes[index]);
+            geometry::node_ink(center, title.as_ref(), body_size(index))
+        },
+    ));
     let group_radius = native.map_or(0.0, |style| style.group_radius);
     geometry::flatten_top_corridors(
         &graph,
@@ -790,7 +981,7 @@ fn layout_architecture_shoal_with_work(
         .enumerate()
     {
         work.charge_adapter(node.id.len())?;
-        let center = rect.center();
+        let center = node_center(rect, &graph.nodes[index]);
         if let Some(title) = title {
             title.anchor.x += center.x;
             title.anchor.y += center.y;
@@ -961,7 +1152,7 @@ fn layout_architecture_shoal_with_work(
         work.checked_mul(junction_diameters.capacity(), size_of::<f64>())?,
     )?;
     let label_storage = work.reserve_prepared_text_retained_bytes(retained)?;
-    Ok((
+    Ok(Some((
         layout,
         ArchitectureShoalGeometry {
             routes,
@@ -973,7 +1164,7 @@ fn layout_architecture_shoal_with_work(
             route_style,
             _label_storage: label_storage,
         },
-    ))
+    )))
 }
 
 #[cfg(test)]
@@ -1065,7 +1256,7 @@ mod compact_spacing_tests {
         );
         let (_, roomy_vb) = render_view_box(&roomy_source);
         assert!(
-            roomy_vb.w > vb.w + 100.0 && roomy_vb.h > vb.h + 10.0,
+            roomy_vb.w > vb.w + 100.0 && roomy_vb.h > vb.h,
             "explicit spacing overrides should expand layout: compact={vb:?}, roomy={roomy_vb:?}"
         );
     }

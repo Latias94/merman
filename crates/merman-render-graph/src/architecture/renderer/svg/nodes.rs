@@ -597,7 +597,7 @@ pub(super) fn push_architecture_groups<'a, O: SvgOutput>(
             let y = grp.y;
             let w = grp.w;
             let h = grp.h;
-            let group_icon_size_px = settings.padding_px * 0.75;
+            let group_icon_size_px = settings.group_icon_size_px;
             let x1 = x - settings.half_icon;
             let y1 = y - settings.half_icon;
             #[cfg(feature = "layout-shoal")]

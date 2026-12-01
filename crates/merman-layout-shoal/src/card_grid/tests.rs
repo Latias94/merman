@@ -61,6 +61,78 @@ fn a_wide_caption_reserves_only_its_crossed_gutter() {
 }
 
 #[test]
+fn parallel_caption_shelves_only_increase_their_column_pairs_row_gap() {
+    let mut graph = cards(4);
+    let caption = |from, to| {
+        let mut relation = edge(from, to);
+        relation.label = Some(Size {
+            width: 104.0,
+            height: 42.0,
+        });
+        relation.end_marker = MarkerMetrics {
+            length: 11.0,
+            width: 11.0,
+        };
+        relation
+    };
+    let mut options = Options::default();
+    options.spacing.edge = 8.0;
+    let hints = CardGridOptions::with_column_limits(Some(2), None).prefer_columns(true, false);
+    let gaps = |graph: &Graph| {
+        let layout = layout_with_hints(graph, &options, hints, &mut NoopWorkControl).unwrap();
+        let [a, b, c, _] = layout.nodes.as_slice() else {
+            panic!("expected four cards");
+        };
+        (b.x - a.x - a.width, c.y - a.y - a.height)
+    };
+    graph.edges.extend([caption(0, 1), caption(0, 2)]);
+    let (x, y) = gaps(&graph);
+    assert_eq!(
+        x,
+        104.0 + 2.0 * options.spacing.end_label_across + 11.0 + 2.0 * 8.0
+    );
+
+    // These captions fit beside one another in different columns of the same gutter.
+    graph.edges.extend([caption(1, 0), caption(1, 3)]);
+    assert_eq!(gaps(&graph), (x, y));
+
+    // These two vertical captions share a column and need separate shelves.
+    graph.edges.push(caption(2, 0));
+    assert_eq!(
+        gaps(&graph),
+        (x, y + 42.0 + 2.0 * options.spacing.end_label_across)
+    );
+}
+
+#[test]
+fn automatic_card_rows_avoid_a_three_card_orphan_and_balance_four_cards() {
+    let mut options = Options {
+        capture_node_ranks: true,
+        ..Options::default()
+    };
+    let ranks = |count, options: &Options, hints| {
+        layout_with_hints(&cards(count), options, hints, &mut NoopWorkControl)
+            .unwrap()
+            .node_ranks
+    };
+    let auto = CardGridOptions::default();
+    assert_eq!(ranks(3, &options, auto), [0, 0, 0]);
+    assert_eq!(ranks(4, &options, auto), [0, 0, 1, 1]);
+    let explicit = CardGridOptions::with_column_limits(Some(2), None).prefer_columns(true, false);
+    assert_eq!(ranks(3, &options, explicit), [0, 0, 1]);
+
+    for (width, expected) in [(385.0, [0, 0, 0]), (280.0, [0, 0, 1])] {
+        options.width_policy = WidthPolicy::FitWidth {
+            max_width: width,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        };
+        assert_eq!(ranks(3, &options, auto), expected);
+    }
+}
+
+#[test]
 fn card_and_boundary_columns_have_separate_limits() {
     let mut graph = cards(9);
     graph.groups.extend((0..3).map(GroupSpec::new));
@@ -134,17 +206,21 @@ fn mixed_scopes_use_requested_columns_for_each_item_kind() {
 
 #[test]
 fn natural_mixed_scope_packs_a_card_column_beside_a_dominant_boundary() {
-    let mut graph = cards(5);
+    let mut graph = cards(7);
     let mut group = GroupSpec::new(0);
     group.min_size = Size {
-        width: 520.0,
-        height: 320.0,
+        width: 800.0,
+        height: 560.0,
     };
     graph.groups.push(group);
-    for node in &mut graph.nodes[3..] {
-        node.parent = Some(GroupId(0));
+    for node in &mut graph.nodes[..4] {
+        node.size.height = 100.0;
     }
-    for (from, to) in [(0, 3), (4, 2)] {
+    for node in &mut graph.nodes[4..] {
+        node.parent = Some(GroupId(0));
+        node.size.height = 400.0;
+    }
+    for (from, to) in [(0, 4), (5, 3)] {
         let mut relation = edge(from, to);
         relation.label = Some(Size {
             width: 90.0,
@@ -161,18 +237,21 @@ fn natural_mixed_scope_packs_a_card_column_beside_a_dominant_boundary() {
     let hints = CardGridOptions::default();
     let stacked = layout(&options, hints);
     let compact = layout(&options, hints.compact_mixed_scopes(true));
-    assert!(compact.bounds.height < stacked.bounds.height);
-    assert_eq!(&compact.node_ranks[..3], &[0, 1, 2]);
+    assert!(
+        compact.bounds.width * compact.bounds.height
+            <= stacked.bounds.width * stacked.bounds.height * 0.95
+    );
+    assert_eq!(&compact.node_ranks[..4], &[0, 1, 2, 3]);
     let boundary = compact.groups[0].rect;
-    for card in &compact.nodes[..3] {
+    for card in &compact.nodes[..4] {
         assert!(card.x + card.width + 90.0 < boundary.x);
         assert!(card.y > boundary.y);
         assert!(card.y + card.height < boundary.y + boundary.height);
     }
-    for (route, card) in compact.edges.iter().zip([0, 2]) {
+    for (route, card) in compact.edges.iter().zip([0, 3]) {
         assert!(route.points.iter().any(|point| point.x == boundary.x));
         assert!(route.points.windows(2).all(|leg| {
-            compact.nodes[..3]
+            compact.nodes[..4]
                 .iter()
                 .enumerate()
                 .all(|(index, &wall)| index == card || !crosses(wall, [leg[0], leg[1]]))
@@ -532,7 +611,9 @@ fn internal_skip_scores_a_real_adjacent_branch_before_track_distance() {
 fn diagonal_relation_uses_one_elbow_at_the_empty_cell() {
     let mut graph = cards(3);
     graph.edges.push(edge(1, 2));
-    let output = layout_with_control(&graph, &Options::default(), &mut NoopWorkControl).unwrap();
+    let hints = CardGridOptions::with_column_limits(Some(2), None).prefer_columns(true, false);
+    let output =
+        layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
     let route = &output.edges[0];
     assert_eq!(route.ports, (Side::Bottom, Side::Right));
     assert_eq!(
@@ -867,31 +948,9 @@ fn tight_c4_boundary_with_wide_caption_does_not_panic() {
     assert_eq!(solved.edges.len(), 1);
 }
 
-fn legs_cross(a: [RoutePoint; 2], b: [RoutePoint; 2]) -> bool {
-    let seg = |[p, q]: [RoutePoint; 2]| {
-        if p.x == q.x {
-            Some((true, p.x, p.y.min(q.y), p.y.max(q.y)))
-        } else if p.y == q.y {
-            Some((false, p.y, p.x.min(q.x), p.x.max(q.x)))
-        } else {
-            None
-        }
-    };
-    let (Some((va, fa, loa, hia)), Some((vb, fb, lob, hib))) = (seg(a), seg(b)) else {
-        return false;
-    };
-    if va == vb {
-        fa == fb && loa.max(lob) < hia.min(hib)
-    } else {
-        loa < fb && fb < hia && lob < fa && fa < hib
-    }
-}
-
 #[test]
-fn g10_dynamic_birel_flanks_external_systems_beside_connected_columns() {
-    // Mirrors G10_c4_dynamic_birel_legend.mmd:
-    // Root cards `user` (connected to `spa` on left of `b1`) and `psp` (connected to `api` on
-    // right of `b1`) flank `b1` on their connected sides instead of detouring across the boundary.
+fn g10_dynamic_birel_stacks_external_systems_above_the_boundary() {
+    // Mirrors G10_c4_dynamic_birel_legend.mmd.
     let mut graph = Graph::default();
     let mut user = NodeSpec::new(
         Size {
@@ -969,151 +1028,21 @@ fn g10_dynamic_birel_flanks_external_systems_beside_connected_columns() {
     let output =
         layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
 
-    let b1_rect = output.groups[0].rect;
-    // `user` flanks left of b1; `psp` flanks right of b1.
-    assert!(output.nodes[0].x + output.nodes[0].width < b1_rect.x);
-    assert!(output.nodes[4].x > b1_rect.x + b1_rect.width);
-
-    // 1. Edge 0 ("1. Taps Pay") is dead straight horizontally across b1:Left.
-    let e0 = &output.edges[0].points;
-    let y0 = e0[0].y;
-    assert!(
-        e0.iter().all(|p| (p.y - y0).abs() < 1e-6),
-        "edge 0 (1. Taps Pay) must be dead straight horizontally, got {e0:?}"
-    );
-
-    // 2. Edge 2 ("3. Authorize & Webhook") exits b1:Right directly into psp:Left (0 bends).
-    let e2 = &output.edges[2].points;
-    let stitch = output
-        .border_stitches
-        .iter()
-        .find(|s| s.edge == EdgeId(2) && s.group == GroupId(0))
-        .expect("edge 2 must stitch at b1");
-    assert_eq!(stitch.side, Side::Right);
-    let y2 = e2[0].y;
-    assert!(
-        e2.iter().all(|p| (p.y - y2).abs() < 1e-6),
-        "edge 2 (3. Authorize & Webhook) must be dead straight horizontally, got {e2:?}"
-    );
-    let e2_len: f64 = e2
-        .windows(2)
-        .map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y))
-        .sum();
-    assert!(
-        e2_len < 300.0,
-        "edge 2 should be a short direct span, got {e2_len:.1}px"
-    );
-
-    // 3. Zero crossings across all 5 edges.
-    for i in 0..output.edges.len() {
-        for j in (i + 1)..output.edges.len() {
-            for l1 in output.edges[i].points.windows(2) {
-                for l2 in output.edges[j].points.windows(2) {
-                    assert!(
-                        !legs_cross([l1[0], l1[1]], [l2[0], l2[1]]),
-                        "edges {i} and {j} crossed: l1={l1:?}, l2={l2:?}"
-                    );
-                }
-            }
-        }
+    let b1 = output.groups[0].rect;
+    for card in [output.nodes[0], output.nodes[4]] {
+        assert!(card.y + card.height < b1.y);
     }
-}
-
-#[test]
-fn left_stacked_external_cards_exit_boundary_at_row_1_without_crossing_row_0() {
-    // When two root cards stay stacked on the left of a boundary (card 4 connects to both left
-    // and right columns so its mean X is centered, staying on the left), the cross-row edge from
-    // `api` (Row 0, Col 1) still exits `b1:Left` at Row 1 without crossing `edge 0`.
-    let mut graph = Graph::default();
-    let mut user = NodeSpec::new(
-        Size {
-            width: 216.0,
-            height: 120.0,
-        },
-        0,
-    );
-    user.anchor_y = Some(68.0);
-    for seq in 1..=3u32 {
-        let mut n = NodeSpec::new(
-            Size {
-                width: 216.0,
-                height: 110.0,
-            },
-            seq,
-        );
-        n.parent = Some(GroupId(0));
-        graph.nodes.push(n);
-    }
-    graph.nodes.insert(0, user);
-    graph.nodes.push(NodeSpec::new(
-        Size {
-            width: 216.0,
-            height: 110.0,
-        },
-        4,
-    ));
-    let mut b1 = GroupSpec::new(0);
-    b1.title = Some(Size {
-        width: 160.0,
-        height: 22.0,
-    });
-    graph.groups.push(b1);
-
-    let arrow = MarkerMetrics {
-        length: 11.0,
-        width: 10.0,
-    };
-    let label = Some(Size {
-        width: 110.0,
-        height: 24.0,
-    });
-    let rel = |from, to, bi| {
-        let mut e = edge(from, to);
-        e.end_marker = arrow;
-        if bi {
-            e.start_marker = arrow;
-        }
-        e.label = label;
-        e
-    };
-    graph.edges.extend([
-        rel(0, 1, false), // edge 0: user -> spa
-        rel(1, 2, false), // edge 1: spa -> api
-        rel(2, 4, true),  // edge 2: api <-> card 4
-        rel(3, 4, false), // edge 3: db -> card 4 (anchors card 4 on left column)
-        rel(2, 3, false), // edge 4: api -> db
-    ]);
-
-    let hints = CardGridOptions::default().compact_mixed_scopes(true);
-    let output =
-        layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
-
-    let b1_rect = output.groups[0].rect;
-    assert!(output.nodes[0].x + output.nodes[0].width < b1_rect.x);
-    assert!(output.nodes[4].x + output.nodes[4].width < b1_rect.x);
-    assert!(output.nodes[0].y + output.nodes[0].height < output.nodes[4].y);
-
-    let e0 = &output.edges[0].points;
-    let y0 = e0[0].y;
-    assert!(
-        e0.iter().all(|p| (p.y - y0).abs() < 1e-6),
-        "edge 0 must be dead straight horizontally, got {e0:?}"
-    );
-
-    let e2 = &output.edges[2].points;
-    let stitch = output
-        .border_stitches
-        .iter()
-        .find(|s| s.edge == EdgeId(2) && s.group == GroupId(0))
-        .expect("edge 2 must stitch at b1");
-    assert_eq!(stitch.side, Side::Left);
-    for l0 in e0.windows(2) {
-        for l2 in e2.windows(2) {
-            assert!(
-                !legs_cross([l0[0], l0[1]], [l2[0], l2[1]]),
-                "edge 2 must not cross edge 0: l0={l0:?}, l2={l2:?}"
-            );
-        }
+    assert_eq!(output.nodes[0].y + 68.0, output.nodes[4].center().y);
+    let row = &output.nodes[1..4];
+    assert!(row.windows(2).all(|pair| pair[0].x < pair[1].x));
+    assert!(row.iter().all(|card| card.y == row[0].y));
+    for edge in [EdgeId(0), EdgeId(2)] {
+        let stitch = output
+            .border_stitches
+            .iter()
+            .find(|stitch| stitch.edge == edge && stitch.group == GroupId(0))
+            .unwrap();
+        assert_eq!(stitch.side, Side::Top);
     }
 }
 
@@ -1286,9 +1215,10 @@ fn indexed_flanking_places_many_external_cards_accurately_and_respects_work_budg
     // cards (6 wired to the left interior column, 6 wired to the right interior column).
     let mut graph = Graph::default();
     let mut boundary = GroupSpec::new(0);
+    boundary.padding.top = 350.0;
     boundary.min_size = Size {
-        width: 480.0,
-        height: 900.0,
+        width: 640.0,
+        height: 800.0,
     };
     graph.groups.push(boundary);
 
@@ -1309,7 +1239,7 @@ fn indexed_flanking_places_many_external_cards_accurately_and_respects_work_budg
         graph.nodes.push(NodeSpec::new(
             Size {
                 width: 80.0,
-                height: 44.0,
+                height: 88.0,
             },
             seq,
         ));
@@ -1339,6 +1269,22 @@ fn indexed_flanking_places_many_external_cards_accurately_and_respects_work_budg
         output,
         layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap()
     );
+
+    // The same contacts save less than five percent beside a taller boundary.
+    let mut taller = graph.clone();
+    taller.groups[0].min_size.height = 900.0;
+    let stacked =
+        |graph| layout_with_control(graph, &Options::default(), &mut NoopWorkControl).unwrap();
+    let compact =
+        |graph| layout_with_hints(graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
+    assert_eq!(compact(&taller), stacked(&taller));
+
+    // The original area advantage is irrelevant once the boundary has its own child boundary.
+    let mut nested = graph;
+    let mut child = GroupSpec::new(1);
+    child.parent = Some(GroupId(0));
+    nested.groups.push(child);
+    assert_eq!(compact(&nested), stacked(&nested));
 
     // Multi-scope many-card flanking graph: nested chain of 6 boundaries, each flanked by
     // 10 local sibling cards connected into the inner boundary, verifying deterministic

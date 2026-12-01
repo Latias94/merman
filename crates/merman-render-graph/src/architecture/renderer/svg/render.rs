@@ -348,9 +348,22 @@ pub fn render_architecture_diagram_svg_typed_with_config(
         })
     });
     let settings = ArchitectureRenderSettings::from_prepared(typography, native);
+    #[cfg(feature = "layout-shoal")]
+    let settings = if native.is_some() && shoal_geometry.is_some() {
+        // Canonical layout nodes are in model occurrence order. Every service uses the same icon
+        // size, chosen by the fitted layout, and junction-only diagrams retain the configured size.
+        let icon_size = model
+            .nodes
+            .iter()
+            .zip(&layout.nodes)
+            .find(|(model, _)| model.node_type == ArchitectureNodeKind::Service)
+            .map(|(_, node)| node.width);
+        settings.with_native_shoal_layout(binding, icon_size)
+    } else {
+        settings
+    };
     let icon_size_px = settings.icon_size_px;
     let half_icon = settings.half_icon;
-    let padding_px = settings.padding_px;
     let use_max_width = settings.use_max_width;
 
     let a11y = architecture_a11y_nodes(
@@ -605,7 +618,7 @@ pub fn render_architecture_diagram_svg_typed_with_config(
         root_document,
         viewport,
         work_meter: options.work_meter,
-        padding_px,
+        diagram_padding_px: settings.viewport_padding_px,
         half_icon,
         icon_size_px,
         use_max_width,
@@ -653,8 +666,8 @@ fn push_architecture_diagram_title(
     }
     let max_width = options
         .title_viewport_width
-        .map(|width| width - 2.0 * settings.padding_px)
-        .or_else(|| options.viewport.fit_ink_width(settings.padding_px));
+        .map(|width| width - 2.0 * settings.viewport_padding_px)
+        .or_else(|| options.viewport.fit_ink_width(settings.viewport_padding_px));
     let title = MeasuredTitle::prepare(
         title,
         &style,

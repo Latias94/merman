@@ -427,11 +427,6 @@ impl Plan {
         } else {
             None
         };
-        if let Some(dir) = card_skip.and_then(CardSkip::perimeter_direction) {
-            for end in contacts {
-                self.sites[end.site].perimeter_nudge = Some(dir);
-            }
-        }
         steps.push(self.leg(
             scope,
             Part {
@@ -444,6 +439,42 @@ impl Plan {
         )?);
         steps[incoming..].reverse();
         self.paths.push(steps);
+        Ok(())
+    }
+
+    fn order_card_skip_ports(&mut self, work: &mut Work<'_>) -> LayoutResult<()> {
+        for parts in &self.scopes {
+            work.visit(parts.len() + 1)?;
+            if !parts.iter().any(|part| part.card_skip.is_some()) {
+                continue;
+            }
+            let mut traffic = [0usize; 4];
+            for part in parts {
+                work.visit(1)?;
+                for end in [part.from, part.to].into_iter().filter(|end| end.inner) {
+                    traffic[self.sites[end.site].side as usize] += 1;
+                }
+            }
+            for part in parts {
+                work.visit(1)?;
+                if let Some(skip) = part.card_skip {
+                    let faces = if self.sites[part.from.site].side.axis() == Axis::Horizontal {
+                        [Side::Top, Side::Bottom]
+                    } else {
+                        [Side::Left, Side::Right]
+                    };
+                    // Seat the long edge outside the short branches on the side with fewer
+                    // border continuations. Both ends need to agree before choosing their lanes.
+                    if let Some(dir) =
+                        skip.perimeter_direction(faces.map(|side| traffic[side as usize]))
+                    {
+                        for end in [part.from, part.to] {
+                            self.sites[end.site].perimeter_nudge = Some(dir);
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -757,7 +788,16 @@ impl Routing<'_> {
             }
             let body = rect(self.drawing, first.owner);
             let [lo, center, hi] = self.seat(first.owner, first.side, inner);
-            let nest_card_face = on_card && first.scope != self.hierarchy.root();
+            let mut nest_card_face = on_card && first.scope != self.hierarchy.root();
+            if on_card && !nest_card_face && count > 1 && (first.preferred - center).abs() > 1.0 {
+                work.visit(next - cursor)?;
+                // Collinear branches approaching the same face from the same side need
+                // depth-ordered seats even on an ungrouped card.
+                nest_card_face = indices[cursor..next].iter().all(|&i| {
+                    sites[i].offset.is_some()
+                        || (sites[i].preferred - first.preferred).abs() <= SNAP_EPS
+                });
+            }
             if on_node && count >= 2 {
                 work.visit(next - cursor)?;
                 let nearest = indices[cursor..next]
@@ -938,7 +978,9 @@ impl Routing<'_> {
                 } else {
                     Point { x: cross, y: along }
                 };
-                site.reach = reach;
+                // Card marker runways are indexed per terminal. Extending a plain lead for
+                // somebody else's marker can make it overshoot a narrow header bypass.
+                site.reach = if on_card { site.marker.length } else { reach };
                 site.lane = FaceLane {
                     ordinal,
                     degree: next - cursor,
@@ -966,6 +1008,65 @@ impl Routing<'_> {
             (face - self.metrics.separation).min(at[axis] - d)
         };
         (knot(point(at), side.axis()), side)
+    }
+
+    fn align_card_side_exits(
+        &self,
+        plan: &mut Plan,
+        routers: &mut Vec<Option<OrthoRouter>>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let sep = self.metrics.separation;
+        for (scope, parts) in plan.scopes.iter().enumerate() {
+            work.visit(parts.len() + 1)?;
+            for part in parts {
+                let (card, exit) = match (part.from.inner, part.to.inner) {
+                    (false, true) => (part.from, part.to),
+                    (true, false) => (part.to, part.from),
+                    _ => continue,
+                };
+                let (mut terminal, border) = (plan.sites[card.site], plan.sites[exit.site]);
+                if terminal.owner >= self.hierarchy.node_count
+                    || terminal.lane.degree != 1
+                    || terminal.offset.is_some()
+                    || terminal.marker.length > 0.0
+                    || terminal.side != border.side
+                    || terminal.side.axis() != Axis::Horizontal
+                    || border
+                        .projected_contact
+                        .is_none_or(|(site, _)| site != card.site)
+                    || (border.at.x - terminal.at.x).abs() > self.metrics.margin()
+                    || (border.at.y - terminal.at.y).abs() <= SNAP_EPS
+                {
+                    continue;
+                }
+                let [lo, _, hi] = self.seat(terminal.owner, terminal.side, false);
+                let y = border.at.y;
+                if y < lo + sep || y > hi - sep {
+                    continue;
+                }
+                let body = rect(self.drawing, terminal.owner);
+                let node = &self.graph.nodes[terminal.owner];
+                let (_, sign) = normal(terminal.side);
+                let contour = node
+                    .contour
+                    .inset_at(node.size, terminal.side, y - body.center().y);
+                terminal.at.x = Bounds::of(body).x[usize::from(sign > 0)]
+                    - sign as f64 * contour.clamp(0.0, body.width);
+                terminal.at.y = y;
+                let (a, b) = (self.lead(terminal, false).0, self.lead(border, true).0);
+                if leaves(terminal.side, a, b)
+                    && let Some(segment) = OrthoSegment::between(a, b)
+                    && self
+                        .scope_router(routers, scope, work)?
+                        .channel(segment, Some(self.bounds(scope)), work)?
+                        .is_some()
+                {
+                    plan.sites[card.site] = terminal;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn walls(&self, scope: usize, work: &mut Work<'_>) -> LayoutResult<Vec<Rect>> {
@@ -1459,12 +1560,11 @@ fn adapt_auto_titles(
     graph: &Graph,
     sites: &[Site],
     indices: &[usize],
-    metrics: Metrics,
+    [inset, clear]: [f64; 2],
     options: &Options,
     drawing: &mut LayoutOutput,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    let (margin, clear) = (metrics.margin(), metrics.separation);
     work.visit(indices.len())?;
     let mut top_faces = indices
         .chunk_by(|&a, &b| (sites[a].owner, sites[a].side) == (sites[b].owner, sites[b].side))
@@ -1482,8 +1582,8 @@ fn adapt_auto_titles(
         if spec.title_position != TitlePosition::TopAuto {
             continue;
         }
-        let left = geom.rect.x + margin + title.width / 2.0;
-        let right = (geom.rect.x + geom.rect.width - margin - title.width / 2.0).max(left);
+        let left = geom.rect.x + inset + title.width / 2.0;
+        let right = (geom.rect.x + geom.rect.width - inset - title.width / 2.0).max(left);
         let candidates = [left, right, geom.rect.center().x.clamp(left, right)];
         let (x0, x1) = (geom.rect.x, geom.rect.x + geom.rect.width);
         let inset = options
@@ -1589,6 +1689,9 @@ pub(crate) fn draw(
             work.visit(1)?;
             plan.edge(&ctx, projection, sides, index, &gutters, work)?;
         }
+        if card_grid {
+            plan.order_card_skip_ports(work)?;
+        }
         plan
     };
     let mut indices = site_order(&plan.sites, work)?;
@@ -1637,11 +1740,16 @@ pub(crate) fn draw(
     }
     if adapt_titles {
         plan.mark_straight_entries(hierarchy.node_count, work)?;
+        let inset = if card_grid {
+            crate::card_grid::TITLE_INSET
+        } else {
+            metrics.title_inset()
+        };
         adapt_auto_titles(
             graph,
             &plan.sites,
             &indices[group_start..],
-            metrics,
+            [inset, metrics.separation],
             options,
             drawing,
             work,
@@ -1672,6 +1780,9 @@ pub(crate) fn draw(
         card_grid,
         work,
     )?;
+    if card_grid && boundary_channels {
+        ctx.align_card_side_exits(&mut plan, &mut scope_routers, work)?;
+    }
     snap_collinear_sites(&ctx, &mut plan.sites, work)?;
     let caption_corridors = if architecture_channels {
         caption_corridors(&plan, hierarchy.node_count, metrics, work)?
@@ -1704,14 +1815,30 @@ pub(crate) fn draw(
                 lanes: LaneUse::new(options.spacing.min_port_pitch.max(8.0)),
                 recorded: 0,
             };
-            for part in parts {
+            let mut order = if architecture_channels {
+                gutters::fan_order(parts, &plan.sites, work)?
+            } else {
+                Vec::new()
+            };
+            for index in 0..parts.len() {
                 work.visit(1)?;
+                let part = &parts[order.get(index).copied().unwrap_or(index)];
                 has_captions |= part.labels.iter().any(Option::is_some);
                 let points = sr.route_part(part, &plan.sites, &routes, work)?;
                 if card_grid || architecture_channels {
                     sr.lanes.record(&points, work)?;
                 }
                 routes.push(points);
+            }
+            // Slots in the stitch plan and junction wires stay in input order.
+            for index in 0..order.len() {
+                work.visit(1)?;
+                while order[index] != index {
+                    work.visit(1)?;
+                    let target = order[index];
+                    routes.swap(index, target);
+                    order.swap(index, target);
+                }
             }
         }
         routed.push(routes);
@@ -1862,10 +1989,24 @@ impl ScopeRouter<'_> {
                 s.reach = 0.0;
             }
         }
-        let (start, end) = (
+        let (mut start, mut end) = (
             self.ctx.lead(from, part.from.inner),
             self.ctx.lead(to, part.to.inner),
         );
+        if self.architecture_channels
+            && start.1 == opposite(end.1)
+            && cross(start.1, position(start.0)) == cross(end.1, position(end.0))
+            && (start.0.x - end.0.x).abs() <= SNAP_EPS
+            && (start.0.y - end.0.y).abs() <= SNAP_EPS
+        {
+            // Leads meeting in a measured aisle are one knot. Roundoff must not turn
+            // that meeting into an almost zero-width return path around a group title.
+            if part.from.inner {
+                end.0 = start.0;
+            } else {
+                start.0 = end.0;
+            }
+        }
         let (pitch, sep) = (
             self.ctx.options.spacing.port_pitch,
             self.ctx.metrics.separation,
@@ -1890,6 +2031,7 @@ impl ScopeRouter<'_> {
             bounds: channel_bounds,
             prefer_outward_gutter: from.cross_band || to.cross_band,
             runways: None,
+            min_return_width: if self.card_grid { sep / 2.0 } else { 0.0 },
         };
         let search_span = GutterSpan {
             bounds: search_bounds,
@@ -1926,7 +2068,8 @@ impl ScopeRouter<'_> {
         let mut lane_checked = ready.is_some();
         let mut candidate = if ready.is_some() {
             ready
-        } else if !labelled
+        } else if self.architecture_channels
+            && !labelled
             && let Some(fan) = fan_channel(
                 &self.router,
                 [start, end],
@@ -2187,6 +2330,7 @@ mod tests {
             bounds,
             prefer_outward_gutter: false,
             runways: None,
+            min_return_width: 0.0,
         };
         let expected = dogleg(from, to, Axis::Vertical, 0.0);
         assert_eq!(

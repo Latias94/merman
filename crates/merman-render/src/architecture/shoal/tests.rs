@@ -1,17 +1,31 @@
 use super::*;
 use crate::environment::RenderEnvironment;
 use crate::svg::SvgRenderOptions;
-use crate::{LayoutAdaptation, LayoutOptions, family};
+use crate::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+use crate::{LayoutOptions, family};
 use merman_core::{MermaidEngine, ParseOptions};
 
 fn render(source: &str, options: &LayoutOptions) -> (ArchitectureDiagramLayout, String) {
     let source = format!("---\nconfig:\n  layout: shoal\n---\n{source}");
+    render_with_theme(&source, options, None)
+}
+
+fn render_with_theme(
+    source: &str,
+    options: &LayoutOptions,
+    theme: Option<NativeTheme>,
+) -> (ArchitectureDiagramLayout, String) {
     let parsed = MermaidEngine::new()
-        .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .unwrap()
         .unwrap()
         .into_presentation();
-    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+    let environment = RenderEnvironment::deterministic();
+    let session = match theme {
+        Some(theme) => environment.begin_session_with_native_theme(theme),
+        None => environment.begin_session(),
+    }
+    .unwrap();
     let artifact = family::prepare(&parsed, options, session).unwrap();
     let json = artifact.layout_json().unwrap();
     let layout = serde_json::from_value(json["layout"]["ArchitectureDiagram"].clone()).unwrap();
@@ -19,6 +33,43 @@ fn render(source: &str, options: &LayoutOptions) -> (ArchitectureDiagramLayout, 
         .render_svg(&SvgRenderOptions::default(), &Default::default())
         .unwrap();
     (layout, svg.svg().to_owned())
+}
+
+fn view_box(svg: &str) -> svgtypes::ViewBox {
+    roxmltree::Document::parse(svg)
+        .unwrap()
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn asymmetric_titles_keep_service_centers_and_horizontal_ports_aligned() {
+    let (layout, _) = render(
+        "architecture-beta\n\
+         service left(server)[Title above]\n\
+         service right(server)[Title below]\n\
+         service lower(server)\n\
+         left:R --> L:right\n\
+         left:B -- T:lower\n",
+        &LayoutOptions::default(),
+    );
+    let left = &layout.nodes[0];
+    let right = &layout.nodes[1];
+    let center_y = left.y + left.height / 2.0;
+    assert!((right.y + right.height / 2.0 - center_y).abs() < 1e-7);
+    let route = &layout.edges[0].points;
+    let start = route.first().unwrap();
+    let end = route.last().unwrap();
+    assert!((start.x - left.x - left.width).abs() < 1e-7);
+    assert!((end.x - right.x).abs() < 1e-7);
+    assert!((start.y - center_y).abs() < 1e-7);
+    assert!((end.y - center_y).abs() < 1e-7);
+    let vertical = &layout.edges[1].points;
+    assert!((vertical.first().unwrap().y - left.y - left.height).abs() < 1e-7);
+    assert!((vertical.last().unwrap().y - layout.nodes[2].y).abs() < 1e-7);
 }
 
 #[test]
@@ -100,21 +151,75 @@ fn fit_width_reserves_both_sides_of_the_emitted_viewport() {
     );
     assert_eq!(layout.nodes[0].x, layout.nodes[1].x);
     assert_ne!(layout.nodes[0].y, layout.nodes[1].y);
-    let document = roxmltree::Document::parse(&svg).unwrap();
-    let view_box: svgtypes::ViewBox = document
-        .root_element()
-        .attribute("viewBox")
-        .unwrap()
-        .parse()
-        .unwrap();
+    let view_box = view_box(&svg);
     assert!(view_box.w <= options.container_width, "{view_box:?}");
 }
 
 #[test]
-fn fit_width_folds_nested_shelves_and_preserves_the_junction_spine() {
-    let theme = crate::theme::ThemeCompiler::new()
-        .compile_preset(crate::theme::BuiltinPreset::Blueprint, None)
-        .unwrap();
+fn native_fit_width_keeps_the_compact_row_and_preserves_authored_size_and_padding() {
+    let theme = NativeTheme::new(
+        ThemeCompiler::new()
+            .compile_json(
+                br#"{"schema_version":2,"extends":"blueprint","appearances":{"dark":{"canvas":{"padding_px":10}}}}"#,
+                None,
+            )
+            .unwrap(),
+    );
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(192.0, 600.0);
+    for (authored, diagram_padding) in [(false, 12.0), (true, 26.0)] {
+        let architecture = if authored {
+            "  architecture: {iconSize: 80, padding: 26}\n"
+        } else {
+            ""
+        };
+        let (layout, svg) = render_with_theme(
+            &format!(
+                "---\nconfig:\n  layout: shoal\n{architecture}---\n\
+                 architecture-beta\nservice a(server)\nservice b(server)\n"
+            ),
+            &options,
+            Some(theme.clone()),
+        );
+        let [a, b] = layout.nodes.as_slice() else {
+            panic!("expected two services");
+        };
+        if authored {
+            assert_eq!(a.width, 80.0);
+            assert_eq!(a.x, b.x);
+            assert_ne!(a.y, b.y);
+        } else {
+            assert!([56.0, 48.0].contains(&a.width));
+            assert_ne!(a.x, b.x);
+            assert_eq!(a.y, b.y);
+        }
+        assert_eq!(a.width, b.width);
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let card = document
+            .descendants()
+            .find(|node| node.attribute("class") == Some("architecture-native-service-card"))
+            .unwrap();
+        let width: f64 = card.attribute("width").unwrap().parse().unwrap();
+        let stroke: f64 = card.attribute("stroke-width").unwrap().parse().unwrap();
+        assert_eq!(width, a.width);
+        let min_x = a.x.min(b.x);
+        let max_x = a.x.max(b.x) + width;
+        let view_box = view_box(&svg);
+        let total_padding = diagram_padding + 10.0 + stroke / 2.0;
+        assert!((min_x - view_box.x - total_padding).abs() < 1e-7);
+        assert!((view_box.x + view_box.w - max_x - total_padding).abs() < 1e-7);
+        assert!(view_box.w <= options.container_width, "{view_box:?}");
+    }
+}
+
+#[test]
+fn fit_width_preserves_the_junction_spine_and_side_by_side_shelves() {
+    let theme = NativeTheme::new(
+        ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Blueprint, None)
+            .unwrap(),
+    );
     let options = LayoutOptions::headless_svg_defaults()
         .with_adaptation(LayoutAdaptation::FitWidth)
         .with_container_size(420.0, 600.0);
@@ -132,24 +237,9 @@ fn fit_width_folds_nested_shelves_and_preserves_the_junction_spine() {
             ),
         ),
     ] {
-        let parsed = MermaidEngine::new()
-            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
-            .unwrap()
-            .unwrap();
-        let session = RenderEnvironment::deterministic()
-            .begin_session_with_native_theme(crate::theme::NativeTheme::new(theme.clone()))
-            .unwrap();
-        let rendered = family::prepare(parsed.presentation(), &options, session)
-            .unwrap()
-            .render_svg(&SvgRenderOptions::default(), &Default::default())
-            .unwrap();
-        let doc = roxmltree::Document::parse(rendered.svg()).unwrap();
-        let view_box: svgtypes::ViewBox = doc
-            .root_element()
-            .attribute("viewBox")
-            .unwrap()
-            .parse()
-            .unwrap();
+        let (layout, rendered) = render_with_theme(source, &options, Some(theme.clone()));
+        let doc = roxmltree::Document::parse(&rendered).unwrap();
+        let view_box = view_box(&rendered);
         assert!(view_box.w <= options.container_width, "{id}: {view_box:?}");
         if id == "S92" {
             let at = |id| {
@@ -165,6 +255,11 @@ fn fit_width_folds_nested_shelves_and_preserves_the_junction_spine() {
             assert!(spine.windows(2).all(|p| p[0].f < p[1].f));
             assert!(spine.iter().all(|p| (p.e - spine[2].e).abs() < 1e-6));
             assert!(at("j1").e > spine[2].e);
+            let cluster = |id| layout.nodes.iter().find(|node| node.id == id).unwrap();
+            let (app, data) = (cluster("app"), cluster("data"));
+            assert!(app.x + app.width < data.x, "{id}: {view_box:?}");
+            assert!(data.y < app.y + app.height, "{id}: {view_box:?}");
+            assert!(view_box.h < 820.0, "{id}: {view_box:?}");
         }
     }
 }

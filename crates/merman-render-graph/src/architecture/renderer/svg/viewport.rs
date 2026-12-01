@@ -40,7 +40,7 @@ pub(super) struct ArchitectureRootViewportContext<'out, 'root, 'id, O: SvgOutput
     pub(super) root_document: root_svg::RootDocument,
     pub(super) viewport: ArchitectureViewport<'root>,
     pub(super) work_meter: &'root OperationWorkMeter,
-    pub(super) padding_px: f64,
+    pub(super) diagram_padding_px: f64,
     pub(super) half_icon: f64,
     pub(super) icon_size_px: f64,
     pub(super) use_max_width: bool,
@@ -89,7 +89,7 @@ pub(super) fn finalize_architecture_root_viewport<O: SvgOutput>(
         root_document,
         viewport,
         work_meter,
-        padding_px,
+        diagram_padding_px,
         half_icon,
         icon_size_px,
         use_max_width,
@@ -130,7 +130,7 @@ pub(super) fn finalize_architecture_root_viewport<O: SvgOutput>(
             bounds.min_y,
             bounds.max_x,
             bounds.max_y,
-            padding_px,
+            diagram_padding_px,
         )
     };
     let root_spec = root_svg::RootViewportSpec::mermaid_or_intrinsic(root_bounds, use_max_width);
@@ -237,7 +237,7 @@ mod tests {
             root_document,
             viewport: ArchitectureViewport::Painted(viewport),
             work_meter: &work,
-            padding_px: padding,
+            diagram_padding_px: padding,
             half_icon: 40.0,
             icon_size_px: 80.0,
             use_max_width: true,

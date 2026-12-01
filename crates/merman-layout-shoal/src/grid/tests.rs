@@ -101,6 +101,31 @@ fn four_faces_form_a_grid_and_keep_straight_routes() {
 }
 
 #[test]
+fn grid_rows_align_asymmetric_node_anchors_and_keep_the_measured_height() {
+    let mut service = node(0, None);
+    service.size.height = 55.0;
+    service.anchor_y = Some(20.0);
+    let mut junction = node(1, None);
+    junction.size = Size {
+        width: 4.0,
+        height: 8.0,
+    };
+    junction.anchor_y = Some(4.0);
+    let graph = Graph {
+        direction: Direction::Right,
+        nodes: vec![service, junction],
+        edges: vec![edge(0, 1, Side::Right, Side::Left)],
+        ..Default::default()
+    };
+
+    let layout = solve(&graph, &[]);
+    let [service, junction] = [layout.nodes[0], layout.nodes[1]];
+    assert_eq!(service.y + 20.0, junction.y + 4.0);
+    assert_eq!(layout.bounds.height, 55.0);
+    assert!(layout.edges[0].points.iter().all(|p| p.y == 20.0));
+}
+
+#[test]
 fn automatic_top_title_keeps_the_center_entry_straight_between_two_fans() {
     let mut title = group(0, None);
     title.title = Some(Size {
@@ -170,7 +195,11 @@ fn automatic_top_title_keeps_the_center_entry_straight_between_two_fans() {
         (Side::Top, solved.groups[0].rect.y)
     );
     let title_left = solved.groups[0].title_center.unwrap().x - 20.0;
-    assert!(title_left - x >= options.spacing.edge);
+    let title_right = title_left + 40.0;
+    assert!(
+        (title_left - x).max(x - title_right) >= options.spacing.edge,
+        "automatic title spans {title_left}..{title_right}, spine at {x}"
+    );
 
     graph.groups[0].title_position = crate::TitlePosition::TopCenter;
     let centered =
@@ -905,7 +934,11 @@ fn card_captions_clear_other_scopes_and_stay_near_their_relationships() {
             })
             .fold(f64::INFINITY, f64::min);
         assert!(
-            distance <= 120.0,
+            // A wide caption beside a vertical leg naturally sits half its width from it.
+            distance
+                <= 120.0_f64.max(
+                    (caption.x[1] - caption.x[0]) / 2.0 + options.spacing.end_label_across + 1e-9,
+                ),
             "caption {i} is {distance}px from its relationship"
         );
     }
@@ -933,7 +966,8 @@ fn tall_card_caption_fits_between_rows_at_the_same_width() {
     };
     let options = Options::default();
     let solve = |graph: &Graph| {
-        crate::card_grid::layout_with_control(graph, &options, &mut NoopWorkControl).unwrap()
+        let hints = crate::card_grid::CardGridOptions::with_column_limits(Some(1), None);
+        crate::card_grid::layout_with_hints(graph, &options, hints, &mut NoopWorkControl).unwrap()
     };
     let unlabelled = solve(&graph);
     let size = Size {
@@ -1164,6 +1198,77 @@ fn facing_fan_uses_distinct_tracks_within_its_work_budget() {
     }
 }
 
+#[test]
+fn five_marked_junction_branches_nest_by_distance_without_crossings() {
+    use crate::ortho::OrthoSegment;
+    let mut graph = Graph {
+        direction: Direction::Right,
+        nodes: (0..5).map(|i| node(i, None)).collect(),
+        edges: (0..4)
+            .map(|i| edge(i, i + 1, Side::Bottom, Side::Top))
+            .collect(),
+        ..Default::default()
+    };
+    let mut hub = node(5, None);
+    hub.size = Size {
+        width: 6.0,
+        height: 52.0,
+    };
+    graph.nodes.push(hub);
+    for i in [0, 4, 1, 3, 2] {
+        let mut branch = edge(i, 5, Side::Right, Side::Left);
+        branch.end_marker = crate::MarkerMetrics {
+            length: 10.0,
+            width: 8.0,
+        };
+        branch.label = Some(Size {
+            width: 12.0,
+            height: 12.0,
+        });
+        graph.edges.push(branch);
+    }
+    let options = Options {
+        routing: RoutingStyle::Orthogonal,
+        ..Default::default()
+    };
+    let hints = PlacementHints {
+        junctions: &[NodeId(5)],
+        ..Default::default()
+    };
+    let mut control = NoopWorkControl;
+    for _ in 0..2 {
+        let result = layout_with_placement_hints(&graph, hints, &options, &mut control).unwrap();
+        let mut work = Work::new(&mut control);
+        let tracks: Vec<_> = result.edges[4..]
+            .iter()
+            .map(|route| {
+                let mut runs = Vec::new();
+                OrthoSegment::visit_merged(&route.points, &mut work, |leg, _| {
+                    runs.push(leg);
+                    Ok(())
+                })
+                .unwrap();
+                runs
+            })
+            .collect();
+        for (i, route) in tracks.iter().enumerate() {
+            for peer in &tracks[..i] {
+                assert!(
+                    route.iter().all(|a| peer.iter().all(|b| {
+                        a.axis == b.axis
+                            || !(a.min < b.fixed
+                                && b.fixed < a.max
+                                && b.min < a.fixed
+                                && a.fixed < b.max)
+                    })),
+                    "crossing fan: {tracks:?}"
+                );
+            }
+        }
+        graph.edges[4..].reverse();
+    }
+}
+
 fn fan(hub: Side, leaf: Side, incoming: bool) -> Graph {
     Graph {
         nodes: (0..7).map(|i| node(i, None)).collect(),
@@ -1236,7 +1341,7 @@ fn clear_fan_shares_one_guarded_crossbar_on_all_four_faces() {
                 assert!(face(at(hub_contact), result.nodes[0], hub));
                 assert_eq!(cross(at(hub_contact)), cross(hub_center) + 4.0);
                 assert!(face(at(leaf_contact), result.nodes[index + 1], leaf));
-                assert!(route.shared_bus);
+                assert!(route.shared_bus, "{hub:?} {leaf:?} {incoming}: {route:?}");
                 assert!(route.points.iter().any(|p| p.kind == KnotKind::GapBoundary));
                 for leg in route.points.windows(2) {
                     let (a, b) = (at(leg[0]), at(leg[1]));

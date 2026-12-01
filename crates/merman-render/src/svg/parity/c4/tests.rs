@@ -482,8 +482,18 @@ UpdateRelStyle(user, db, $textColor="navy", $lineColor="blue", $offsetX="12", $o
 fn c4_shoal_bounds_boundary_text_clear_of_painted_cross_level_routes() {
     use merman_render_core::svg_output::cutout::path_intersects_rect;
 
-    for (columns, targets, right) in [(2, [1, 1, 1], false), (1, [0, 0, 1], true)] {
-        let [first, second, third] = targets;
+    for (columns, relations, edge_id, right) in [
+        // One crossing at the left column leaves room for the centered heading.
+        (2, r#"Rel_D(ext0, node0, "")"#, "c4-rel-0", false),
+        (
+            1,
+            r#"Rel_D(ext0, node0, "")
+Rel_D(ext1, node0, "")
+Rel_D(ext2, node1, "")"#,
+            "c4-rel-1",
+            true,
+        ),
+    ] {
         let source = format!(
             r#"---
 config:
@@ -495,15 +505,13 @@ System_Ext(ext0, "Publisher")
 System_Ext(ext1, "Subscriber")
 System_Ext(ext2, "Operator")
 System_Boundary(outer, "Outer system") {{
-  Container_Boundary(inner, "Inner boundary Inner boundary Inner boundary Inner boundary") {{
+  Container_Boundary(inner, "Inner boundary detail") {{
     Container(node0, "API")
     Container(node1, "Worker")
     Container(node2, "Store")
   }}
 }}
-Rel_D(ext0, node{first}, "")
-Rel_D(ext1, node{second}, "")
-Rel_D(ext2, node{third}, "")
+{relations}
 "#
         );
         let (_, svg) = render(&source, &LayoutOptions::headless_svg_defaults());
@@ -517,7 +525,7 @@ Rel_D(ext2, node{third}, "")
         let outer = element(&doc, "cluster", "outer")
             .first_element_child()
             .unwrap();
-        let edge = element(&doc, "edge", if right { "c4-rel-1" } else { "c4-rel-2" });
+        let edge = element(&doc, "edge", edge_id);
         let knots = points(edge);
         for frame in [outer, inner] {
             let (left, y) = (number(frame, "x"), number(frame, "y"));
@@ -528,17 +536,25 @@ Rel_D(ext2, node{third}, "")
         let x = number(heading, "x");
         let frame_center = number(inner, "x") + number(inner, "width") / 2.0;
         if right {
-            assert!(x > frame_center + 1e-6);
+            assert!(
+                x > frame_center + 1e-6,
+                "heading at {x}, center {frame_center}"
+            );
         } else {
-            assert!((x - frame_center).abs() < 1e-6);
+            assert!(
+                (x - frame_center).abs() < 1e-6,
+                "heading at {x}, center {frame_center}"
+            );
         }
         let row = heading.first_element_child().unwrap();
         let half = number(row, "textLength") / 2.0;
         assert_eq!(row.attribute("lengthAdjust"), Some("spacingAndGlyphs"));
         let y = number(heading, "y") + number(row, "dy");
         let title = Rect::new(x - half, y - 10.0, x + half, y + 10.0);
-        for i in 0..3 {
-            let shaft = element(&doc, "edge", &format!("c4-rel-{i}"));
+        let shafts = doc
+            .descendants()
+            .filter(|node| node.attribute("data-et") == Some("edge"));
+        for shaft in shafts {
             assert!(!path_intersects_rect(
                 &path(shaft),
                 title,

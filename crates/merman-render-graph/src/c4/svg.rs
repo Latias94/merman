@@ -1144,6 +1144,7 @@ fn c4_write_unified_shape<'work>(
 struct C4ShoalSvgContext<'a> {
     routes: &'a C4RoutedGeometry,
     shafts: Option<&'a [C4PaintedShaft]>,
+    viewport_padding: Option<[f64; 2]>,
     text_measurer: &'a dyn TextMeasurer,
     rough_centerlines: &'a [Option<String>],
 }
@@ -1192,10 +1193,15 @@ impl<'a> C4SvgContext<'a> {
         routes: impl Into<C4ShoalSvgRoutes<'a>>,
         text_measurer: &'a dyn TextMeasurer,
     ) -> Self {
-        let C4ShoalSvgRoutes { routes, shafts } = routes.into();
+        let C4ShoalSvgRoutes {
+            routes,
+            shafts,
+            viewport_padding,
+        } = routes.into();
         self.shoal = Some(C4ShoalSvgContext {
             routes,
             shafts,
+            viewport_padding,
             text_measurer,
             rough_centerlines: &[],
         });
@@ -1242,8 +1248,12 @@ pub fn render_c4_diagram_svg_typed(
         && context
             .canvas_background
             .is_some_and(|color| color.channels()[3] == 0);
-    let diagram_margin_x = c4_cfg.diagram_margin_x();
-    let diagram_margin_y = c4_cfg.diagram_margin_y();
+    let [diagram_margin_x, diagram_margin_y] = {
+        let padding = [c4_cfg.diagram_margin_x(), c4_cfg.diagram_margin_y()];
+        #[cfg(feature = "layout-shoal")]
+        let padding = shoal.and_then(|s| s.viewport_padding).unwrap_or(padding);
+        padding
+    };
     let use_max_width = layout.use_max_width;
     let look_defs = PreparedLookDefs::new(effective_config);
     let has_gradient = look_defs.uses_gradient();

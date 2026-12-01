@@ -12,6 +12,8 @@ use crate::{
     WorkControl,
 };
 
+pub(crate) const TITLE_INSET: f64 = 10.0;
+
 /// Optional column limits and packing preferences for cards and child boundaries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -43,7 +45,7 @@ impl CardGridOptions {
         self
     }
 
-    /// Allows automatic natural rows to pack multiple cards beside a single child boundary.
+    /// Allows automatic natural rows to flank a single leaf boundary when it saves space.
     pub fn compact_mixed_scopes(mut self, compact: bool) -> Self {
         self.compact_mixed_scopes = compact;
         self
@@ -78,7 +80,8 @@ pub fn layout_with_hints(
     place::group_items(&mut hierarchy, &mut work)?;
     let mut metrics = Metrics::new(options);
     let projections = hierarchy.edges(graph, &mut metrics, &mut work)?;
-    let demands = place::caption_demands(graph, &hierarchy, &projections, metrics, &mut work)?;
+    let demands =
+        place::caption_demands(graph, &hierarchy, &projections, metrics, options, &mut work)?;
     let (mut drawing, gutters) = place::place(
         graph,
         &hierarchy,
@@ -94,7 +97,7 @@ pub fn layout_with_hints(
     let mut edges = reserved(projections.len())?;
     for (edge, projection) in graph.edges.iter().zip(projections) {
         work.visit(1)?;
-        let mut sides = facing(projection, &drawing);
+        let mut sides = facing(projection, &hierarchy, &drawing);
         for (side, hint) in sides.iter_mut().zip([edge.source_port, edge.target_port]) {
             if let PortSideHint::Side(fixed) | PortSideHint::FixedOffset { side: fixed, .. } = hint
             {
@@ -117,9 +120,11 @@ pub fn layout_with_hints(
     Ok(drawing.into())
 }
 
-fn facing(projection: Projection, drawing: &LayoutOutput) -> [Side; 2] {
+fn facing(projection: Projection, hierarchy: &Hierarchy, drawing: &LayoutOutput) -> [Side; 2] {
     match projection.items {
         [Some(a), Some(b)] if a != b => {
+            let a_is_group = a >= hierarchy.node_count;
+            let b_is_group = b >= hierarchy.node_count;
             let (a, b) = (rect(drawing, a), rect(drawing, b));
             let (s, t) = (a.center(), b.center());
             let horiz = if s.x <= t.x {
@@ -138,6 +143,8 @@ fn facing(projection: Projection, drawing: &LayoutOutput) -> [Side; 2] {
             ) {
                 (true, false) => vert,
                 (false, true) => horiz,
+                (false, false) if a_is_group && !b_is_group => [horiz[0], vert[1]],
+                (false, false) if !a_is_group && b_is_group => [vert[0], horiz[1]],
                 _ if s.y < t.y => [vert[0], horiz[1]],
                 _ => [horiz[0], vert[1]],
             }

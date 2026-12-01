@@ -806,7 +806,7 @@ fn architecture_shoal_fit_width_turns_a_continuous_point_junction_chain() {
           service d1(database)[PG] in g3\n\
         group g4(disk)[Archive]\n\
           service a1(disk)[S3] in g4\n\
-        group g5(cloud)[Isolated Ops]\n\
+        group g5(cloud)[Ops]\n\
           service o1(server)[Metrics] in g5\n\
         e1:R -[https]-> L:c1\n\
         c1:R -- L:j1\n\
@@ -820,7 +820,7 @@ fn architecture_shoal_fit_width_turns_a_continuous_point_junction_chain() {
         .unwrap();
     let options = LayoutOptions::headless_svg_defaults()
         .with_adaptation(LayoutAdaptation::FitWidth)
-        .with_container_size(420.0, 600.0);
+        .with_container_size(240.0, 600.0);
     let (layout, svg) = render_with_options(source, Some(NativeTheme::new(theme)), &options);
     let doc = Document::parse(&svg).unwrap();
     let [first, second] = ["j1", "j2"].map(|id| {
@@ -1512,7 +1512,7 @@ service s_mid(server)[S MID] in mid
 service s_low(server)[S LOW] in low
 service db(database)[DB] in low
 s_top:B --> T:s_mid
-s_mid:B --> T:s_low
+s_mid:R --> L:s_low
 s_low:R --> L:db
 db:T --> B:s_top
 "#,

@@ -233,7 +233,8 @@ fn fixed_grid_themes_allow_clear_diagonals_between_port_leads() {
         ),
         #[cfg(feature = "diagram-c4")]
         (
-            "C4Context\nSystem(a, \"A\")\nSystem(b, \"B\")\nSystem(c, \"C\")\nRel(b, c, \"\")\n",
+            "C4Context\nUpdateLayoutConfig($c4ShapeInRow=\"2\")\n\
+             System(a, \"A\")\nSystem(b, \"B\")\nSystem(c, \"C\")\nRel(b, c, \"\")\n",
             1,
         ),
     ];

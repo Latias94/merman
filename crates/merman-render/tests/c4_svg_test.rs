@@ -912,7 +912,9 @@ config:
     diagramMarginX: 30
 ---
 C4Context
-System({alias}, "A")
+System_Boundary(scope, "Boundary") {{
+  System({alias}, "A")
+}}
 Rel({alias}, {alias}, "{caption}", "HTTPS")
 "#,
     );
@@ -1337,9 +1339,19 @@ fn c4_shoal_singleton_border_entry_follows_the_exterior_contact() {
     use merman_render::theme::Appearance;
     use merman_theme_contract::v2::BuiltinPreset;
 
-    let source = include_str!(
-        "../../../fixtures/_verification/shoal-stress/mmd/G10_c4_dynamic_birel_legend.mmd"
-    );
+    let source = r#"---
+config: {layout: shoal}
+---
+C4Container
+UpdateLayoutConfig($c4BoundaryInRow="2")
+System_Boundary(outside, "Source") {
+  Container(left, "Source API")
+}
+System_Boundary(b1, "Target") {
+  Container(right, "Target API")
+}
+Rel_R(left, right, "Calls")
+"#;
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .unwrap()

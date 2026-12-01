@@ -136,6 +136,27 @@ impl<'a> C4ConfigView<'a> {
         }
     }
 
+    #[cfg(feature = "layout-shoal")]
+    #[doc(hidden)]
+    pub fn routed_layout_settings(
+        &self,
+        native: bool,
+        config: Option<&merman_model::presentation::PresentationConfig>,
+    ) -> C4LayoutSettings {
+        const CANVAS_PADDING: f64 = 16.0;
+        let mut settings = self.layout_settings();
+        if native {
+            let authored = |path| config.is_some_and(|c| c.explicit_config_owns_path(path));
+            if !authored("c4.diagramMarginX") {
+                settings.diagram_margin_x = CANVAS_PADDING;
+            }
+            if !authored("c4.diagramMarginY") {
+                settings.diagram_margin_y = CANVAS_PADDING;
+            }
+        }
+        settings
+    }
+
     pub(crate) fn color(&self, key: &str, fallback: &str) -> String {
         self.c4_string(key)
             .filter(|value| is_safe_css_interpolation_value(value))
@@ -256,6 +277,12 @@ pub struct C4LayoutSettings {
 }
 
 impl C4LayoutSettings {
+    #[cfg(feature = "layout-shoal")]
+    #[doc(hidden)]
+    pub const fn viewport_padding(&self) -> [f64; 2] {
+        [self.diagram_margin_x, self.diagram_margin_y]
+    }
+
     #[cfg(feature = "layout-shoal")]
     #[doc(hidden)]
     pub fn ink_width_for_viewport(&self, width: f64) -> f64 {
