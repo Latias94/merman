@@ -1468,6 +1468,8 @@ fn replacement_rejects_changed_owner_before_missing_source() {
         &target,
         TargetChange::Publish(&generation),
         "publish replacement",
+        true,
+        None,
     )
     .unwrap_err();
     assert!(matches!(actual, TransactionError::InvalidState { .. }));
@@ -2827,7 +2829,8 @@ fn prepared_publishing_cursors_and_committed_marker_recover_mixed_operations() {
 
     for with_document in [false, true] {
         let entry_count = if with_document { 4 } else { 3 };
-        for pending_ordinal in 1..=entry_count + 1 {
+        // Journal persistence happens at the commit frontier (1) and the Committed marker (2).
+        for pending_ordinal in [1usize, 2usize] {
             let temp = tempfile::tempdir().unwrap();
             seed_standard_old_generation(temp.path());
             let targets = Targets::under(temp.path());
@@ -2889,8 +2892,12 @@ fn prepared_publishing_cursors_and_committed_marker_recover_mixed_operations() {
                 JournalRead::Valid(state) => state,
                 _ => panic!("expected a complete pending publication journal"),
             };
-            let marker_pending = pending_ordinal == entry_count + 1;
-            let published_count = pending_ordinal.min(entry_count);
+            let marker_pending = pending_ordinal == 2;
+            let published_count = if marker_pending {
+                entry_count
+            } else {
+                entry_count - 1
+            };
             assert_eq!(
                 pending.phase,
                 if marker_pending {
@@ -2903,15 +2910,14 @@ fn prepared_publishing_cursors_and_committed_marker_recover_mixed_operations() {
             assert_eq!(pending.entries.len(), entry_count);
             let (current, active_slot) = load_journal_slots(&transaction).unwrap();
             assert_eq!(current.phase, JournalPhase::Publishing);
-            assert_eq!(current.next_index, pending_ordinal - 1);
+            assert_eq!(
+                current.next_index,
+                if marker_pending { entry_count - 1 } else { 0 }
+            );
             current.validate_successor(&pending, &transaction).unwrap();
 
             assert_eq!(read(temp.path().join("a.svg")), b"new-a");
-            if published_count >= 2 {
-                assert!(!temp.path().join("z.svg").exists());
-            } else {
-                assert_eq!(read(temp.path().join("z.svg")), b"old-z");
-            }
+            assert!(!temp.path().join("z.svg").exists());
             assert_eq!(
                 read(temp.path().join(".merman-manifest.json")),
                 if published_count >= 3 {
@@ -3004,7 +3010,10 @@ fn prepared_publishing_cursor_with_a_both_commit_point_uses_actual_generations()
     // generations first, and rolls back an incomplete generation with a Both commit point.
     for with_document in [false, true] {
         let entry_count = if with_document { 4 } else { 3 };
-        for pending_ordinal in [1, entry_count - 1, entry_count] {
+        // Mode 0: abrupt interruption mid-prefix (incomplete generation -> rolls back to old).
+        // Mode 1: pending commit-frontier journal (complete prefix + Both commit point -> keeps new).
+        // Mode 2: pending Committed marker (complete generation -> keeps new).
+        for mode in [0usize, 1usize, 2usize] {
             let temp = tempfile::tempdir().unwrap();
             seed_standard_old_generation(temp.path());
             let targets = Targets::under(temp.path());
@@ -3034,10 +3043,15 @@ fn prepared_publishing_cursor_with_a_both_commit_point_uses_actual_generations()
             let hook_armed = Arc::clone(&armed);
             let hook_count = Arc::clone(&prepared_count);
             let hook = CheckpointHook::new(move |checkpoint| {
-                if matches!(checkpoint, Checkpoint::PersistPrepared { .. })
-                    && hook_armed.load(AtomicOrdering::SeqCst)
-                    && usize::from(hook_count.fetch_add(1, AtomicOrdering::SeqCst)) + 1
-                        == pending_ordinal
+                if !hook_armed.load(AtomicOrdering::SeqCst) {
+                    return Ok(());
+                }
+                if mode == 0 && checkpoint == (Checkpoint::CommitAfter { index: 0 }) {
+                    panic!("abrupt Both commit-point pending interruption");
+                }
+                if mode > 0
+                    && matches!(checkpoint, Checkpoint::PersistPrepared { .. })
+                    && usize::from(hook_count.fetch_add(1, AtomicOrdering::SeqCst)) + 1 == mode
                 {
                     panic!("abrupt Both commit-point pending interruption");
                 }
@@ -3075,26 +3089,45 @@ fn prepared_publishing_cursor_with_a_both_commit_point_uses_actual_generations()
                 abrupt.downcast_ref::<&str>().copied(),
                 Some("abrupt Both commit-point pending interruption")
             );
-            assert_eq!(
-                usize::from(prepared_count.load(AtomicOrdering::SeqCst)),
-                pending_ordinal
-            );
 
             let transaction = temp.path().join(TRANSACTION_DIR_NAME);
-            let pending_path = transaction.join(STATE_PENDING_NAME);
-            let pending = match load_journal_file(&pending_path, &transaction, false).unwrap() {
-                JournalRead::Valid(state) => state,
-                _ => panic!("expected a complete pending publication cursor"),
-            };
-            assert_eq!(pending.phase, JournalPhase::Publishing);
-            assert_eq!(pending.next_index, pending_ordinal);
-            assert_eq!(pending.entries.len(), entry_count);
-            let (current, _) = load_journal_slots(&transaction).unwrap();
-            assert_eq!(current.phase, JournalPhase::Publishing);
-            assert_eq!(current.next_index, pending_ordinal - 1);
-            current.validate_successor(&pending, &transaction).unwrap();
+            if mode > 0 {
+                assert_eq!(
+                    usize::from(prepared_count.load(AtomicOrdering::SeqCst)),
+                    mode
+                );
+                let pending_path = transaction.join(STATE_PENDING_NAME);
+                let pending = match load_journal_file(&pending_path, &transaction, false).unwrap() {
+                    JournalRead::Valid(state) => state,
+                    _ => panic!("expected a complete pending publication cursor"),
+                };
+                assert_eq!(
+                    pending.phase,
+                    if mode == 2 {
+                        JournalPhase::Committed
+                    } else {
+                        JournalPhase::Publishing
+                    }
+                );
+                assert_eq!(
+                    pending.next_index,
+                    if mode == 2 {
+                        entry_count
+                    } else {
+                        entry_count - 1
+                    }
+                );
+                assert_eq!(pending.entries.len(), entry_count);
+                let (current, _) = load_journal_slots(&transaction).unwrap();
+                assert_eq!(current.phase, JournalPhase::Publishing);
+                assert_eq!(
+                    current.next_index,
+                    if mode == 2 { entry_count - 1 } else { 0 }
+                );
+                current.validate_successor(&pending, &transaction).unwrap();
+            }
 
-            let expect_new = pending_ordinal >= entry_count - 1;
+            let expect_new = mode >= 1;
             assert_eq!(read(temp.path().join("a.svg")), b"new-a");
             if expect_new {
                 assert!(!temp.path().join("z.svg").exists());
