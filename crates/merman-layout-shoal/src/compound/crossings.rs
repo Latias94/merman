@@ -1,5 +1,6 @@
 //! Band-binned routed crossing counter.
 
+use crate::geom::PairSet;
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, Endpoint, Graph, KnotKind, LayoutError, LayoutOutput, Point, RoutePoint, RoutingStyle,
@@ -377,75 +378,6 @@ fn crossing_point(segs: &[Seg], pi: usize, qi: usize) -> Option<Point> {
     None
 }
 
-struct SeenPairs {
-    slots: Vec<u64>,
-    len: usize,
-}
-
-impl SeenPairs {
-    fn find(slots: &[u64], key: u64, work: &mut Work<'_>) -> LayoutResult<usize> {
-        let mut h = key ^ (key >> 30);
-        h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        let mask = slots.len() - 1;
-        let (mut idx, mut probes) = (((h ^ (h >> 31)) as usize) & mask, 0);
-        loop {
-            probes += 1;
-            if slots[idx] == 0 || slots[idx] == key {
-                work.visit(probes)?;
-                return Ok(idx);
-            }
-            if probes == 8 {
-                work.visit(probes)?;
-                probes = 0;
-            }
-            idx = (idx + 1) & mask;
-        }
-    }
-
-    fn insert(&mut self, a: u32, b: u32, work: &mut Work<'_>) -> LayoutResult<bool> {
-        let key = if a < b {
-            (u64::from(a) << 32) | u64::from(b)
-        } else {
-            (u64::from(b) << 32) | u64::from(a)
-        };
-        if !self.slots.is_empty() {
-            let idx = Self::find(&self.slots, key, work)?;
-            if self.slots[idx] == key {
-                return Ok(false);
-            }
-            let cap = self.slots.len();
-            if self.len < (cap >> 1) + (cap >> 3) + (cap >> 4) {
-                self.slots[idx] = key;
-                self.len += 1;
-                return Ok(true);
-            }
-        }
-        let next_cap = if self.slots.is_empty() {
-            64
-        } else {
-            self.slots
-                .len()
-                .checked_mul(2)
-                .ok_or(WorkError::ArithmeticOverflow)?
-        };
-        work.charge(next_cap)?;
-        let mut next = filled(next_cap, 0_u64)?;
-        for &old in &self.slots {
-            work.visit(1)?;
-            if old != 0 {
-                let idx = Self::find(&next, old, work)?;
-                next[idx] = old;
-            }
-        }
-        let idx = Self::find(&next, key, work)?;
-        next[idx] = key;
-        self.slots = next;
-        self.len += 1;
-        Ok(true)
-    }
-}
-
 pub(crate) fn crossings(
     graph: &Graph,
     out: &LayoutOutput,
@@ -573,10 +505,7 @@ pub(super) fn count_crossings(
             fill[b] += 1;
         }
     }
-    let mut seen = SeenPairs {
-        slots: Vec::new(),
-        len: 0,
-    };
+    let mut seen = PairSet::new();
     for band in 0..bands {
         let slice = &mut in_band[band_start[band]..band_start[band + 1]];
         work.sort(slice, |&p, &q| {
@@ -604,13 +533,18 @@ pub(super) fn count_crossings(
                 if shared_fan(at, sp.owner as usize, sq.owner as usize, &ends, &runs, out) {
                     continue;
                 }
-                if seen.insert(sp.owner, sq.owner, work)? && seen.len as u64 >= limit {
-                    return Ok(seen.len as u64);
+                let pair = if sp.owner < sq.owner {
+                    (sp.owner, sq.owner)
+                } else {
+                    (sq.owner, sp.owner)
+                };
+                if seen.insert(pair, work)? && seen.len() as u64 >= limit {
+                    return Ok(seen.len() as u64);
                 }
             }
         }
     }
-    Ok(seen.len as u64)
+    Ok(seen.len() as u64)
 }
 
 #[cfg(test)]

@@ -289,8 +289,7 @@ fn candidates(
                 match result {
                     Ok((drawing, choice))
                         if drawing.width() <= max_width
-                            || (!options.inline_labels
-                                && drawing.width() < proof.bound.next_down()) =>
+                            || drawing.width() < proof.bound.next_down() =>
                     {
                         return Ok(WidthSolution {
                             drawing,
@@ -372,10 +371,13 @@ fn candidates(
         return Ok(best);
     }
     // FitWidth overrides `packing` to `PackingPolicy::FitWidth { max_width }`. For compound
-    // graphs whose subgraphs hold disconnected components, that packing can widen an inner
-    // group compared to the caller's natural packing. Ensure we never return a candidate
+    // graphs whose subgraphs hold multiple disconnected components, that packing can widen an
+    // inner group compared to the caller's natural packing. Ensure we never return a candidate
     // strictly wider than Natural when both exceed `max_width`.
-    if !graph.groups.is_empty() && options.packing != wrapped.packing {
+    if !graph.groups.is_empty()
+        && options.packing != wrapped.packing
+        && has_multi_component_group(graph, work)?
+    {
         let natural_packing = WidthTrial {
             options: *options,
             ..original
@@ -550,6 +552,80 @@ fn try_fold(
         Err(error) => return Err(error),
     }
     Ok(())
+}
+
+fn has_multi_component_group(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<bool> {
+    let nodes = graph.nodes.len();
+    let groups = graph.groups.len();
+    let total = nodes
+        .checked_add(groups)
+        .ok_or(crate::WorkError::ArithmeticOverflow)?;
+    let charge = total
+        .checked_add(groups)
+        .and_then(|n| n.checked_add(groups))
+        .ok_or(crate::WorkError::ArithmeticOverflow)?;
+    work.charge(charge)?;
+    let mut uf: Vec<usize> = reserved(total)?;
+    uf.extend(0..total);
+    let mut member_count = crate::work::filled(groups, 0usize)?;
+    for n in &graph.nodes {
+        work.visit(1)?;
+        if let Some(g) = n.parent {
+            member_count[g.0 as usize] += 1;
+        }
+    }
+    for g in &graph.groups {
+        work.visit(1)?;
+        if let Some(p) = g.parent {
+            member_count[p.0 as usize] += 1;
+        }
+    }
+    let find = |uf: &mut [usize], mut x: usize| {
+        while uf[x] != x {
+            uf[x] = uf[uf[x]];
+            x = uf[x];
+        }
+        x
+    };
+    let parent_of = |ep: crate::Endpoint| match ep {
+        crate::Endpoint::Node(id) => (id.0 as usize, graph.nodes[id.0 as usize].parent),
+        crate::Endpoint::Group(id) => (nodes + id.0 as usize, graph.groups[id.0 as usize].parent),
+    };
+    for e in &graph.edges {
+        work.visit(1)?;
+        let (a, pa) = parent_of(e.source);
+        let (b, pb) = parent_of(e.target);
+        if pa.is_some() && pa == pb {
+            let (ra, rb) = (find(&mut uf, a), find(&mut uf, b));
+            if ra != rb {
+                uf[ra] = rb;
+            }
+        }
+    }
+    let mut first_root = crate::work::filled(groups, None)?;
+    for (idx, n) in graph.nodes.iter().enumerate() {
+        work.visit(1)?;
+        if let Some(g) = n.parent
+            && member_count[g.0 as usize] >= 2
+        {
+            let r = find(&mut uf, idx);
+            if *first_root[g.0 as usize].get_or_insert(r) != r {
+                return Ok(true);
+            }
+        }
+    }
+    for (idx, g) in graph.groups.iter().enumerate() {
+        work.visit(1)?;
+        if let Some(p) = g.parent
+            && member_count[p.0 as usize] >= 2
+        {
+            let r = find(&mut uf, nodes + idx);
+            if *first_root[p.0 as usize].get_or_insert(r) != r {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn try_narrower(
