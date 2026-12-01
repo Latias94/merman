@@ -112,7 +112,10 @@ def cargo_prebuild_command(recipe: RunnerRecipe) -> list[str]:
 
 
 def cargo_clean_bench_profile_command(recipe: RunnerRecipe) -> list[str]:
-    """Reset one shared target's bench profile before compiling a frozen side."""
+    """Reset the bench profile before compiling a frozen executable.
+
+    Leave a fresh target root absent so Cargo can create it with its cache tag.
+    """
     if not recipe.locked:
         raise ValueError("decision-grade recipes must be locked")
     lockfile = recipe.checkout / "Cargo.lock"
@@ -1047,7 +1050,6 @@ def _prepare_runner(
             allow_dirty=allow_dirty,
             timeout_seconds=timeout_seconds,
         )
-        recipe.target_dir.mkdir(parents=True, exist_ok=True)
         manifest, bench_target, bench_source = _describe_cargo_bench_target(
             recipe.checkout,
             recipe.package,

@@ -20,11 +20,11 @@ pub(crate) struct EventModelingNativeStyle {
 impl EventModelingNativeStyle {
     pub(crate) fn resolve(theme: &FamilyTheme, binding: &mut EventModelingCssBinding) -> Self {
         let roles = &theme.roles;
-        let border = roles.stroke_border.first_color();
+        let border = roles.stroke_border;
         binding.text_color = roles.text_primary.to_string();
-        binding.swimlane_background_fill = roles.surface_container.first_color().to_string();
+        binding.swimlane_background_fill = roles.surface_container.to_string();
         binding.swimlane_background_stroke = border.to_string();
-        binding.relation_stroke = roles.stroke_connector.first_color().to_string();
+        binding.relation_stroke = roles.stroke_connector.to_string();
         binding.arrowhead_fill.clone_from(&binding.relation_stroke);
 
         let typography = &theme.typography;
@@ -41,7 +41,7 @@ impl EventModelingNativeStyle {
             form: theme.form,
             data: theme.data.clone(),
             primary: roles.text_primary,
-            node: roles.surface_node.first_color(),
+            node: roles.surface_node,
             border,
             status_info: roles.status_info,
             status_danger: roles.status_danger,

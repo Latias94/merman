@@ -25,6 +25,7 @@ const TARGET_PACKAGES = Object.freeze({
 const requireFromPackage = createRequire(import.meta.url);
 // Only installed native addons can use the direct SVG input and result contract.
 const directSvgTransports = new WeakSet();
+const installedWasmSvgResponses = new WeakMap();
 const versionCheckedRuntimeCatalogs = new WeakMap();
 const loaderPackageManifest = requireFromPackage("../package.json");
 const loaderPackageVersion = loaderPackageManifest?.version;
@@ -141,6 +142,18 @@ export async function loadInstalledNativeTransport(optionsJson, iconPacksJson) {
 
 export function supportsDirectNativeSvg(transport) {
   return directSvgTransports.has(transport);
+}
+
+export function rememberInstalledWasmSvgResponse(transport) {
+  // The packaged WASM entry calls this after validating its local artifact.
+  if (Object.hasOwn(transport, "executeSvgResponseSync") && typeof transport.executeSvgResponseSync === "function") {
+    installedWasmSvgResponses.set(transport, transport.executeSvgResponseSync);
+  }
+  return Object.freeze(transport);
+}
+
+export function getInstalledWasmSvgResponseSync(transport) {
+  return installedWasmSvgResponses.get(transport);
 }
 
 export async function wrapNativeBinding(

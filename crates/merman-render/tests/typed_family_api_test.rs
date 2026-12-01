@@ -13,7 +13,9 @@ use merman_render::family;
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 
 #[cfg(not(feature = "layout-cytoscape"))]
-use merman_render::theme::{NativeTheme, ThemeCompiler, ThemePortabilityRequirement};
+use merman_render::theme::{NativeTheme, ThemePortabilityRequirement};
+#[cfg(not(feature = "layout-cytoscape"))]
+use merman_theme_contract::v2::ThemeCompiler;
 
 fn parse_for_render(source: &str) -> PresentationDiagram {
     MermaidEngine::new()

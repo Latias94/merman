@@ -2,8 +2,11 @@ use super::normalization::{needs_control_escape, visible_escape};
 use super::{BudgetedTextDocument, BudgetedTextLine, BudgetedWrappedText};
 use crate::Result;
 use crate::resource::ResourceContext;
+use merman_model::text::terminal::{
+    grapheme_exceeds_combining_mark_cap, is_allowed_flag_emoji_tag_sequence,
+};
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Visits one injective, terminal-safe quoted field value without allocating an escaped copy.
 pub(crate) fn visit_quoted_terminal_text(
@@ -37,8 +40,14 @@ pub(super) fn visit_quoted_terminal_text_with(
 
     visit(QuotedTerminalTextEvent::OutputFragment("\""))?;
     for grapheme in value.graphemes(true) {
+        if is_allowed_flag_emoji_tag_sequence(grapheme) {
+            visit(QuotedTerminalTextEvent::OutputFragment(grapheme))?;
+            continue;
+        }
         let escape_zero_width = UnicodeWidthStr::width(grapheme) == 0;
+        let exceeds_combining_cap = grapheme_exceeds_combining_mark_cap(grapheme);
         if !escape_zero_width
+            && !exceeds_combining_cap
             && !grapheme.chars().any(|ch| {
                 ch == '\\'
                     || ch == '"'
@@ -58,7 +67,11 @@ pub(super) fn visit_quoted_terminal_text_with(
                 '\t' => visit(QuotedTerminalTextEvent::OutputFragment("\\t"))?,
                 '\n' => visit(QuotedTerminalTextEvent::OutputFragment("\\n"))?,
                 '\r' => visit(QuotedTerminalTextEvent::OutputFragment("\\r"))?,
-                ch if ch.is_whitespace() || needs_control_escape(ch) || escape_zero_width => {
+                ch if ch.is_whitespace()
+                    || needs_control_escape(ch)
+                    || escape_zero_width
+                    || (exceeds_combining_cap && UnicodeWidthChar::width(ch).unwrap_or(0) == 0) =>
+                {
                     let mut buffer = [0u8; 10];
                     visit(QuotedTerminalTextEvent::OutputFragment(visible_escape(
                         ch,

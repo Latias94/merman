@@ -16,18 +16,32 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Optio
 
 #[cfg(feature = "compile")]
 macro_rules! patch {
+    (merge $name:ident { $($(#[$attr:meta])* $field:ident : $kind:ty),+ $(,)? }
+        $(objects { $($object:ident : $object_kind:ty),+ $(,)? })?) => {
+        patch!($name { $($(#[$attr])* $field : $kind),+ }
+            $(objects { $($object : $object_kind),+ })?);
+
+        impl $name {
+            pub(super) fn merge(&mut self, patch: &Self) {
+                merge!(self, patch, $($field),+);
+                $($(
+                    merge_patch(&mut self.$object, patch.$object.as_ref(), <$object_kind>::merge);
+                )+)?
+            }
+        }
+    };
     ($name:ident { $($(#[$attr:meta])* $field:ident : $kind:ty),* $(,)? }
         $(objects { $($object:ident : $object_kind:ty),+ $(,)? })?) => {
-        #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+        #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
         #[serde(default, deny_unknown_fields)]
         pub(super) struct $name {
             $(
                 $(#[$attr])*
-                #[serde(deserialize_with = "present")]
+                #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
                 pub(super) $field: Option<$kind>,
             )*
             $($(
-                #[serde(deserialize_with = "present_object")]
+                #[serde(deserialize_with = "present_object", skip_serializing_if = "Option::is_none")]
                 pub(super) $object: Option<$object_kind>,
             )+)?
         }
@@ -84,6 +98,17 @@ macro_rules! merge {
             $target.$field.clone_from(&$patch.$field);
         })+
     };
+}
+
+#[cfg(feature = "compile")]
+pub(super) fn merge_patch<T: Default>(
+    target: &mut Option<T>,
+    patch: Option<&T>,
+    merge: impl FnOnce(&mut T, &T),
+) {
+    if let Some(patch) = patch {
+        merge(target.get_or_insert_with(T::default), patch);
+    }
 }
 
 // Serde's externally tagged enum format also accepts an object with a null payload.
@@ -162,7 +187,7 @@ deserialize_string_enum!(Category {
 
 /// A version 2 theme document. Use [`super::ThemeCompiler`] to admit and resolve it.
 #[cfg(feature = "compile")]
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct ThemeDocumentV2 {
     #[serde(deserialize_with = "object")]
@@ -170,35 +195,88 @@ pub struct ThemeDocumentV2 {
 }
 
 #[cfg(feature = "compile")]
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ThemeDocumentFields {
-    #[serde(rename = "$schema", default, deserialize_with = "present")]
-    schema: Option<String>,
+    #[serde(
+        rename = "$schema",
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) schema: Option<String>,
     pub(super) schema_version: u32,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) id: Option<String>,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) name: Option<String>,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) description: Option<String>,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) category: Option<Category>,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) extends: Option<String>,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) default_appearance: Option<Appearance>,
-    #[serde(default, deserialize_with = "present_object")]
+    #[serde(
+        default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) seed: Option<SeedPatch>,
-    #[serde(default, deserialize_with = "present_object")]
+    #[serde(
+        default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) roles: Option<RoleOverrides>,
-    #[serde(default, deserialize_with = "present_object")]
+    #[serde(
+        default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) typography: Option<TypographyPatch>,
-    #[serde(default, deserialize_with = "present_object")]
+    #[serde(
+        default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) form: Option<FormPatch>,
-    #[serde(default, deserialize_with = "present_object")]
+    #[serde(
+        default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) appearances: Option<Appearances>,
-    #[serde(default, deserialize_with = "objects")]
+    #[serde(
+        default,
+        deserialize_with = "objects",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub(super) overrides: Vec<FamilyOverride>,
 }
 
@@ -258,7 +336,7 @@ patch!(Appearances {} objects {
     dark: AppearanceLayer
 });
 #[cfg(feature = "compile")]
-patch!(AppearanceLayer {
+patch!(merge AppearanceLayer {
     elevation: ElevationSpec,
 } objects {
     seed: SeedPatch,
@@ -267,7 +345,7 @@ patch!(AppearanceLayer {
     canvas: CanvasPatch,
 });
 #[cfg(feature = "compile")]
-patch!(SeedPatch {
+patch!(merge SeedPatch {
     canvas: Color,
     ink: Color,
     accent: Color,
@@ -279,17 +357,8 @@ patch!(SeedPatch {
     danger: Color,
 });
 
-#[cfg(feature = "compile")]
-impl SeedPatch {
-    pub(super) fn merge(&mut self, patch: &Self) {
-        merge!(
-            self, patch, canvas, ink, accent, surface, callout, info, success, warn, danger
-        );
-    }
-}
-
 macro_rules! role_fields {
-    ($($(#[$doc:meta])* $field:ident : $kind:ty = $key:literal),+ $(,)?) => {
+    ($($(#[$doc:meta])* $field:ident : $kind:ty = $key:literal => $decode:literal),+ $(,)?) => {
         /// Concrete semantic paints and colors shared by diagram families.
         #[derive(Clone, Debug, PartialEq, Serialize)]
         #[non_exhaustive]
@@ -298,7 +367,21 @@ macro_rules! role_fields {
         }
 
         #[cfg(feature = "compile")]
-        patch!(RoleOverrides { $(#[serde(rename = $key)] $field: $kind,)+ });
+        #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+        #[serde(default, deny_unknown_fields)]
+        pub(super) struct RoleOverrides {
+            $(
+                #[serde(rename = $key, deserialize_with = $decode, skip_serializing_if = "Option::is_none")]
+                pub(super) $field: Option<$kind>,
+            )+
+        }
+
+        #[cfg(feature = "compile")]
+        impl RoleOverrides {
+            pub(super) fn merge(&mut self, patch: &Self) {
+                merge!(self, patch, $($field),+);
+            }
+        }
 
         #[cfg(feature = "compile")]
         impl Roles {
@@ -311,43 +394,64 @@ macro_rules! role_fields {
 
 role_fields! {
     /// Diagram canvas paint.
-    canvas: Paint = "canvas",
+    canvas: Paint = "canvas" => "present",
     /// Ordinary node surface.
-    surface_node: Paint = "surface.node",
+    surface_node: Color = "surface.node" => "present_solid_role",
     /// Group or enclosure surface.
-    surface_container: Paint = "surface.container",
+    surface_container: Color = "surface.container" => "present_solid_role",
     /// Note or callout surface.
-    surface_callout: Paint = "surface.callout",
+    surface_callout: Color = "surface.callout" => "present_solid_role",
     /// Emphasis surface.
-    surface_emphasis: Paint = "surface.emphasis",
+    surface_emphasis: Color = "surface.emphasis" => "present_solid_role",
     /// Structure outline.
-    stroke_border: Paint = "stroke.border",
+    stroke_border: Color = "stroke.border" => "present_solid_role",
     /// Connection line.
-    stroke_connector: Paint = "stroke.connector",
+    stroke_connector: Color = "stroke.connector" => "present_solid_role",
     /// Secondary guide line.
-    stroke_guide: Paint = "stroke.guide",
+    stroke_guide: Color = "stroke.guide" => "present_solid_role",
     /// Primary text.
-    text_primary: Color = "text.primary",
+    text_primary: Color = "text.primary" => "present",
     /// Secondary text.
-    text_muted: Color = "text.muted",
+    text_muted: Color = "text.muted" => "present",
     /// Title or accent text.
-    text_title: Color = "text.title",
+    text_title: Color = "text.title" => "present",
     /// Text over the callout surface.
-    text_callout: Color = "text.callout",
+    text_callout: Color = "text.callout" => "present",
     /// Text over the emphasis surface.
-    text_on_emphasis: Color = "text.on_emphasis",
+    text_on_emphasis: Color = "text.on_emphasis" => "present",
     /// Informational state.
-    status_info: Color = "status.info",
+    status_info: Color = "status.info" => "present",
     /// Successful state.
-    status_success: Color = "status.success",
+    status_success: Color = "status.success" => "present",
     /// Warning state.
-    status_warn: Color = "status.warn",
+    status_warn: Color = "status.warn" => "present",
     /// Error or critical state.
-    status_danger: Color = "status.danger",
+    status_danger: Color = "status.danger" => "present",
 }
 
 #[cfg(feature = "compile")]
-patch!(DataPatch {
+fn present_solid_role<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Color>, D::Error> {
+    struct SolidRoleVisitor;
+
+    impl de::Visitor<'_> for SolidRoleVisitor {
+        type Value = Color;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a solid color string (only canvas supports gradients)")
+        }
+
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<Color, E> {
+            parse_paint_color(value)
+        }
+    }
+
+    deserializer.deserialize_str(SolidRoleVisitor).map(Some)
+}
+
+#[cfg(feature = "compile")]
+patch!(merge DataPatch {
     ink: Vec<Color>,
     fill: Vec<Color>,
     fill_ink: FillInk,
@@ -355,14 +459,8 @@ patch!(DataPatch {
 });
 
 #[cfg(feature = "compile")]
-impl DataPatch {
-    pub(super) fn merge(&mut self, patch: &Self) {
-        merge!(self, patch, ink, fill, fill_ink, pattern_encoding);
-    }
-}
-
-#[cfg(feature = "compile")]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
 pub(super) enum FillInk {
     Auto(Auto),
     Color(Color),
@@ -393,7 +491,8 @@ impl<'de> Deserialize<'de> for FillInk {
 }
 
 #[cfg(feature = "compile")]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Auto {
     Auto,
 }
@@ -415,7 +514,7 @@ impl From<Color> for Paint {
 }
 
 impl Paint {
-    /// Returns the starting color, including stop opacity, for single-color surfaces.
+    /// Returns the starting color, including the first gradient stop's opacity.
     pub fn first_color(&self) -> Color {
         match self {
             Self::Solid(color) => *color,
@@ -441,10 +540,7 @@ impl<'de> Deserialize<'de> for Paint {
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<Paint, E> {
-                if value == "transparent" {
-                    return Ok(Paint::Solid(Color::TRANSPARENT));
-                }
-                Color::parse(value).map(Paint::Solid).map_err(E::custom)
+                parse_paint_color(value).map(Paint::Solid)
             }
 
             fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<Paint, A::Error> {
@@ -454,6 +550,15 @@ impl<'de> Deserialize<'de> for Paint {
         }
 
         deserializer.deserialize_any(PaintVisitor)
+    }
+}
+
+#[cfg(feature = "compile")]
+fn parse_paint_color<E: de::Error>(value: &str) -> Result<Color, E> {
+    if value == "transparent" {
+        Ok(Color::TRANSPARENT)
+    } else {
+        Color::parse(value).map_err(E::custom)
     }
 }
 
@@ -503,7 +608,7 @@ enum GradientKind {
 deserialize_string_enum!(GradientKind { LinearGradient => "linear_gradient" });
 
 #[cfg(feature = "compile")]
-patch!(CanvasPatch { textures: Vec<Texture>, padding_px: f64 });
+patch!(merge CanvasPatch { textures: Vec<Texture>, padding_px: f64 });
 
 /// A bounded canvas texture. An omitted texture color uses the theme's guide color.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -697,14 +802,15 @@ impl ShadowLayer {
 }
 
 #[cfg(feature = "compile")]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
 pub(super) enum ElevationSpec {
     Preset(ElevationPreset),
     Effect(ElevationEffect),
 }
 
 #[cfg(feature = "compile")]
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum ElevationPreset {
     Flat,
@@ -713,7 +819,8 @@ pub(super) enum ElevationPreset {
 }
 
 #[cfg(feature = "compile")]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum ElevationEffect {
     LayeredStack {
         layers: Vec<ShadowLayer>,
@@ -865,7 +972,7 @@ impl Typography {
 }
 
 #[cfg(feature = "compile")]
-patch!(TypographyPatch {
+patch!(merge TypographyPatch {
     sans: Vec<String>, mono: Vec<String>, serif: Vec<String>,
     body_family: FontRole, title_family: FontRole, code_family: FontRole,
     base_size_px: f64, title_weight: u16, label_weight: u16,
@@ -971,7 +1078,7 @@ impl Default for ChartPolish {
 }
 
 #[cfg(feature = "compile")]
-patch!(ChartPatch {
+patch!(merge ChartPatch {
     gridlines: bool,
     bar_radius: f64,
     bar_wireframe: bool,
@@ -1051,7 +1158,7 @@ impl Form {
 }
 
 #[cfg(feature = "compile")]
-patch!(FormPatch {
+patch!(merge FormPatch {
     density: Density,
     radius: f64,
     container_radius: f64,
@@ -1066,20 +1173,44 @@ patch!(FormPatch {
 });
 
 #[cfg(feature = "compile")]
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FamilyOverride {
     pub(super) families: Vec<String>,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) appearance: Option<Appearance>,
-    #[serde(default, deserialize_with = "present_object")]
+    #[serde(
+        default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) roles: Option<RoleOverrides>,
-    #[serde(default, deserialize_with = "present_object")]
+    #[serde(
+        default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) form: Option<FormPatch>,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) elevation: Option<ElevationSpec>,
-    #[serde(default, deserialize_with = "present_object")]
+    #[serde(
+        default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) typography: Option<TypographyPatch>,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) node_ordinal_palette: Option<bool>,
 }

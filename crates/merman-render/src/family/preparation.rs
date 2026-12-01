@@ -482,9 +482,6 @@ fn prepare_architecture_family<'parsed>(
     if backend == GraphLayoutBackend::Shoal {
         let (prepared, geometry) =
             ArchitecturePreparedArtifact::prepare_canonical(config, native, |theme| {
-                // Keep config materialization before Shoal admission in the combined build.
-                #[cfg(feature = "layout-cytoscape")]
-                let _ = config.as_value();
                 crate::architecture::layout_architecture_shoal(model, config, theme, execution)
             })?;
         return Ok(BuiltinFamilyArtifact::Architecture(Box::new(
@@ -582,7 +579,9 @@ fn prepare_gantt_family<'parsed>(
     Ok(BuiltinFamilyArtifact::Gantt(Box::new(
         GanttFamilyArtifact {
             pair: FamilyPair::new(model, layout),
-            style: style.with_canvas_background(execution.family.session().canvas_background()),
+            style: style
+                .with_canvas_background(execution.family.session().canvas_background())
+                .with_export_backdrop(execution.family.session().export_backdrop()),
             task_source_indices,
         },
     )))
@@ -647,7 +646,10 @@ fn prepare_journey_family<'parsed>(
     Ok(BuiltinFamilyArtifact::Journey(Box::new(
         JourneyFamilyArtifact {
             pair: FamilyPair::new(model, layout),
-            style,
+            style: style.with_export_backdrop(
+                execution.family.session().canvas_background(),
+                execution.family.session().export_backdrop(),
+            ),
         },
     )))
 }
@@ -909,6 +911,7 @@ fn prepare_venn_family<'parsed>(
         &meta.effective_config,
         execution.native_family_theme(),
         execution.family.session().canvas_background(),
+        execution.family.session().export_backdrop(),
         execution.work_meter_ref(),
     )?;
     Ok(BuiltinFamilyArtifact::Venn(Box::new(VennFamilyArtifact {

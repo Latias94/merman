@@ -19,7 +19,8 @@ use merman_render::svg::{FlowchartEdgeTraceCollector, SvgDebugOptions, SvgRender
 use merman_render::text::{
     DeterministicTextMeasurer, TextMeasurer, TextMetrics, TextStyle, WrapMode,
 };
-use merman_render::theme::{NativeTheme, ThemeCompiler};
+use merman_render::theme::NativeTheme;
+use merman_theme_contract::v2::ThemeCompiler;
 use std::path::PathBuf;
 
 fn environment_with_measurer<M>(name: &str, measurer: M) -> RenderEnvironment
@@ -2414,7 +2415,7 @@ fn shoal_zero_padding_contains_neo_polygon_and_outer_path_shadows() {
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_zero_padding_contains_rough_outlines_and_cyberpunk_depth() {
-    use merman_render::theme::BuiltinPreset;
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let diamond = "A{Decision}";
     for (source, cyberpunk, expected_paths) in [
@@ -7653,7 +7654,8 @@ fn flowchart_svg_preserves_db_accessibility_text() {
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_flowchart_classic_marker_scales_with_thick_native_connector_width() {
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let source = "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n---\nflowchart LR\nA --> B\n";
     let parsed = MermaidEngine::new()

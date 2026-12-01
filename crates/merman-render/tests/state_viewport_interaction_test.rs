@@ -5,7 +5,8 @@ use merman_render::LayoutOptions;
 use merman_render::environment::RenderEnvironment;
 use merman_render::family;
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
-use merman_render::theme::{NativeTheme, ThemeCompiler};
+use merman_render::theme::NativeTheme;
+use merman_theme_contract::v2::ThemeCompiler;
 use roxmltree::{Document, Node};
 use serde_json::{Value, json};
 

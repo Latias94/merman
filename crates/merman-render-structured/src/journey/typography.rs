@@ -45,6 +45,18 @@ pub struct JourneyStyle {
 }
 
 impl JourneyStyle {
+    #[doc(hidden)]
+    pub fn with_export_backdrop(
+        mut self,
+        canvas: Option<merman_theme_contract::v2::Color>,
+        export_backdrop: Option<merman_theme_contract::v2::Color>,
+    ) -> Self {
+        if let JourneyAppearance::Native(native) = &mut self.appearance {
+            native.apply_export_backdrop(canvas, export_backdrop);
+        }
+        self
+    }
+
     pub(crate) fn resolve(config: &PresentationConfig, native: Option<&FamilyTheme>) -> Self {
         match native {
             Some(theme) => Self::resolve_native(config, theme),

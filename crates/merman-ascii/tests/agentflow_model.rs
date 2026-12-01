@@ -1,6 +1,4 @@
-#![cfg(feature = "diagram-agentflow")]
-
-mod support;
+use crate::support;
 
 use merman_ascii::{
     AsciiColorMode, AsciiDiagram, AsciiError, AsciiFallbackReason, AsciiGraphPresentation,
@@ -551,15 +549,8 @@ fn collapsed_children_and_internal_edges_are_records_with_original_endpoints() {
 }
 
 #[test]
-fn parser_diagnostics_and_authored_styles_use_honest_structured_primaries() {
+fn parser_diagnostics_and_markdown_labels_use_honest_structured_primaries() {
     for (source, expected) in [
-        (
-            "---\ntitle: Standalone title\n---\nagentflow-beta\nA[Alpha]\n",
-            &[
-                r#"sourceTitle:"Standalone title""#,
-                r#"title:"Standalone title""#,
-            ][..],
-        ),
         (
             "agentflow-beta\nA[\"`**Alpha**`\"]\n",
             &[r#"label="**Alpha**""#, r#""label_type":"markdown""#][..],
@@ -572,16 +563,6 @@ fn parser_diagnostics_and_authored_styles_use_honest_structured_primaries() {
                 "position:",
                 "Circle",
                 "warningFacts:",
-            ][..],
-        ),
-        (
-            "agentflow-beta\nA[Alpha]:::hot --> B[Beta]\nclassDef hot fill:red\nstyle A stroke:blue\nclick A href \"https://example.com\" \"Open\" _blank\n",
-            &[
-                "fill:red",
-                r#""classes":["hot","clickable"]"#,
-                r#""styles":["stroke:blue"]"#,
-                r#""link":"https://example.com/""#,
-                r#""link_target":"_blank""#,
             ][..],
         ),
         (
@@ -601,6 +582,42 @@ fn parser_diagnostics_and_authored_styles_use_honest_structured_primaries() {
         .unwrap();
         assert_primary(&output, AsciiProjection::StructuredText);
         assert_records(&output.text, expected);
+    }
+}
+
+#[test]
+fn titles_and_authored_styles_render_spatially_with_appended_records() {
+    for (source, expected_spatial, expected_records) in [
+        (
+            "---\ntitle: Standalone title\n---\nagentflow-beta\nA[Alpha]\n",
+            &["| Alpha  |", "| [task] |"][..],
+            &[
+                r#"sourceTitle:"Standalone title""#,
+                r#"title:"Standalone title""#,
+            ][..],
+        ),
+        (
+            "agentflow-beta\nA[Alpha]:::hot --> B[Beta]\nclassDef hot fill:red\nstyle A stroke:blue\nclick A href \"https://example.com\" \"Open\" _blank\n",
+            &["Alpha", "Beta", "[task]"][..],
+            &[
+                "fill:red",
+                r#""classes":["hot","clickable"]"#,
+                r#""styles":["stroke:blue"]"#,
+                r#""link":"https://example.com/""#,
+                r#""link_target":"_blank""#,
+            ][..],
+        ),
+    ] {
+        let output = report(
+            source,
+            AsciiRenderOptions::ascii(),
+            AsciiViewportPolicy::unrestricted(),
+        )
+        .unwrap();
+        assert_primary(&output, AsciiProjection::Diagrammatic);
+        assert_contains(&output.text, expected_spatial);
+        assert_contains(&output.text, &["Agent workflow records"]);
+        assert_records(&output.text, expected_records);
     }
 }
 
@@ -983,7 +1000,7 @@ fn output_byte_work_limits_and_cancellation_remain_terminal_for_both_primaries()
                 &OperationControl::new(),
                 resources,
             );
-            if limit == length && baseline.projection == AsciiProjection::Diagrammatic {
+            if limit == length {
                 assert_eq!(result.unwrap().text, baseline.text);
             } else {
                 assert!(

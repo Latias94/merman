@@ -9,7 +9,7 @@ use merman_core_preprocess::text::mermaid_comment_edits_controlled;
 use std::ops::Range;
 
 pub(super) fn remove_mermaid_comments_controlled(
-    source: &mut PreprocessedSource,
+    source: &mut PreprocessedSource<'_>,
     #[cfg(feature = "editor-facts")] capture_editor_evidence: bool,
     control: &OperationControl,
 ) -> OperationControlResult<()> {

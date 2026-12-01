@@ -3,6 +3,7 @@ use merman_model::OperationPhase;
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::svg_output::cutout::{self, CaptionCutouts};
 use merman_render_core::{
+    config::{ConfigLookup, config_bool},
     number_format::canonicalize_number,
     svg_edge_parity::line_hops::{LineHopEdge, elk_line_hop_paths},
     svg_output::XmlTextOutput,
@@ -258,7 +259,7 @@ pub fn render_state_diagram_svg_model(
     model: &StateSvgModel,
     label_sidecar: &crate::state::StateLabelSidecar,
     style_plan: &crate::state::StateStylePlan,
-    effective_config: &serde_json::Value,
+    effective_config: &dyn ConfigLookup,
     diagram_title: Option<&str>,
     measurer: &dyn TextMeasurer,
     options: &StateSvgContext<'_>,
@@ -284,7 +285,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     model: &StateSvgModel,
     label_sidecar: &crate::state::StateLabelSidecar,
     style_plan: &crate::state::StateStylePlan,
-    effective_config: &serde_json::Value,
+    effective_config: &dyn ConfigLookup,
     diagram_title: Option<&str>,
     measurer: &dyn TextMeasurer,
     options: &StateSvgContext<'_>,
@@ -883,14 +884,11 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
 
 fn prepare_state_line_hop_paths(
     ctx: &StateRenderCtx<'_>,
-    effective_config: &serde_json::Value,
+    effective_config: &dyn ConfigLookup,
 ) -> Result<FxHashMap<String, String>> {
     if ctx.style_plan.compatibility().native_edge_style()
         == Some(merman_theme_contract::v2::EdgeStyle::Sketch)
-        || effective_config
-            .pointer("/elk/lineHops")
-            .and_then(serde_json::Value::as_bool)
-            == Some(false)
+        || config_bool(effective_config, &["elk", "lineHops"]) == Some(false)
     {
         return Ok(FxHashMap::default());
     }

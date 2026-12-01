@@ -942,47 +942,34 @@ fn compact_flowchart_dagre_refuses_empty_subgraphs() {
 
 #[cfg(feature = "layout-dagre")]
 #[test]
-fn compact_flowchart_refuses_reachable_native_gradients() {
-    let examples: [(&str, &[&str]); 2] = [
-        (
-            "surface.container",
-            &["flowchart LR\nsubgraph Group[Review section]\nA[Plan] --> B[Ship]\nend"],
-        ),
-        (
-            "surface.emphasis",
-            &[
-                "flowchart LR\nA([Plan])",
-                "flowchart LR\nA((Plan))",
-                "flowchart LR\nA{Plan}",
-            ],
-        ),
-    ];
-    for (role, examples) in examples {
-        let themed = |paint: serde_json::Value| {
-            let document = serde_json::json!({
-                "schema_version": 2,
-                "extends": "monograph",
-                "roles": { (role): paint },
-            });
-            let theme = ThemeCompiler::new()
-                .compile_json(&serde_json::to_vec(&document).unwrap(), None)
-                .unwrap();
-            compact_request().with_native_theme(ThemeSelection::compiled(theme))
-        };
-        let gradient = themed(serde_json::json!({
+fn compact_flowchart_refuses_native_canvas_gradients() {
+    let document = serde_json::json!({
+        "schema_version": 2,
+        "extends": "monograph",
+        "roles": { "canvas": {
             "kind": "linear_gradient",
             "stops": [
                 { "offset": 0.0, "color": "#E7EFF7" },
                 { "offset": 1.0, "color": "#C3D5E7" },
             ],
-        }));
-        render("flowchart LR\nA[Plan] --> B[Ship]", gradient.clone()).unwrap();
-        let solid = themed(serde_json::json!("#E7EFF7"));
-        for &body in examples {
-            render(body, solid.clone()).unwrap();
-            assert_compact_unsupported(render(body, gradient.clone()), "flowchart-native-material");
-        }
-    }
+        } },
+    });
+    let theme = ThemeSelection::compiled(
+        ThemeCompiler::new()
+            .compile_json(&serde_json::to_vec(&document).unwrap(), None)
+            .unwrap(),
+    );
+    let source = "flowchart LR\nA[Plan] --> B[Ship]";
+    let parity = render(
+        source,
+        SvgRequest::default().with_native_theme(theme.clone()),
+    )
+    .unwrap();
+    assert!(parity.contains("-merman-canvas-base"));
+    assert_compact_unsupported(
+        render(source, compact_request().with_native_theme(theme)),
+        "flowchart-canvas-paint",
+    );
 }
 
 #[cfg(feature = "layout-dagre")]

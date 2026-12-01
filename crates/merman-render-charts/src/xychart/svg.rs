@@ -18,7 +18,7 @@ use merman_render_core::{
     theme_svg::{data_pattern, elevation as elevation_svg},
     xml::{escape_attr_display, escape_xml},
 };
-use merman_theme_contract::v2::{Elevation, FamilyTheme};
+use merman_theme_contract::v2::{Color, Elevation, FamilyTheme, Paint};
 use rustc_hash::FxHashMap;
 
 use super::{
@@ -35,6 +35,8 @@ pub struct XyChartSvgContext<'a> {
     pub viewport: root_svg::RootViewportContext<'a>,
     pub work_meter: &'a OperationWorkMeter,
     pub native_theme: Option<&'a FamilyTheme>,
+    pub canvas_background: Option<Color>,
+    pub export_backdrop: Option<Color>,
 }
 
 fn write_xychart_temporary_group(out: &mut impl SvgOutput) -> Result<()> {
@@ -223,12 +225,13 @@ fn write_native_chart_defs(
 
     if theme.elevation != Elevation::Flat {
         let radius = theme.form.chart.bar_radius;
+        let mut depth_filters = elevation_svg::DepthFilters::default();
         for (ordinal, (plot, index, bar)) in bar_surfaces(layout).enumerate() {
             let bounds = Rect::new(0.0, 0.0, bar.width, bar.height);
             let silhouette = bar_outline(bounds, model, plot, index, radius);
             let id = format!("{diagram_id}-xy-bar-{ordinal}");
             let _ =
-                elevation_svg::write_depth(out, &theme.elevation, &id, &silhouette, (bar.x, bar.y));
+                depth_filters.write_depth(out, &theme.elevation, &id, &silhouette, (bar.x, bar.y));
             out.checkpoint()?;
         }
     }
@@ -499,9 +502,50 @@ pub fn render_xychart_svg_with_measurer(
                 // Mermaid emits data labels for every rectangle group, including legend markers.
                 if let Some((outside_bar, data_label_color)) = data_label_config {
                     let native_fill_ink = native
-                        .filter(|theme| !outside_bar && !theme.form.chart.bar_wireframe)
+                        .filter(|_| !outside_bar)
                         .zip(bar_plot_index)
-                        .map(|(theme, plot)| theme.data.fill_ink(plot).to_string());
+                        .and_then(|(theme, plot)| {
+                            let opacity = if theme.form.chart.bar_wireframe {
+                                0.12
+                            } else {
+                                1.0
+                            };
+                            if let Some(backdrop) = context.export_backdrop {
+                                let host_canvas = context.canvas_background.map(Paint::Solid);
+                                let canvas = host_canvas.as_ref().unwrap_or(&theme.roles.canvas);
+                                if let Some(inks) =
+                                    theme.data.fill_inks_for_export(canvas, opacity, backdrop)
+                                {
+                                    return Some(inks[plot % inks.len()].to_string());
+                                }
+                                if theme.form.chart.bar_wireframe {
+                                    let base = context
+                                        .canvas_background
+                                        .unwrap_or_else(|| theme.roles.canvas.first_color());
+                                    if base.channels()[3] < u8::MAX {
+                                        let bg = theme
+                                            .data
+                                            .fill(plot)
+                                            .composite(base.composite(backdrop, 1.0), opacity);
+                                        let preferred = theme.roles.text_primary;
+                                        let ink = if preferred.contrast(bg) >= 4.5 {
+                                            preferred
+                                        } else {
+                                            let black = Color::rgb(0, 0, 0);
+                                            let white = Color::rgb(255, 255, 255);
+                                            if white.contrast(bg) > black.contrast(bg) {
+                                                white
+                                            } else {
+                                                black
+                                            }
+                                        };
+                                        return Some(ink.to_string());
+                                    }
+                                }
+                            }
+                            (!theme.form.chart.bar_wireframe)
+                                .then(|| theme.data.fill_ink(plot).to_string())
+                        });
                     let native_series = native.and(bar_series);
                     let labels = if let Some(series) = native_series {
                         context.work_meter.charge_emit_work(series.data.len())?;
@@ -623,7 +667,7 @@ pub fn render_xychart_svg_with_measurer(
                 let gridlines = native.is_some() && group_texts.as_slice() == ["gridlines"];
                 let marker_fill = native
                     .filter(|_| plot_group_index(group_texts, "line-markers-").is_some())
-                    .map(|theme| theme.roles.surface_node.first_color().to_string());
+                    .map(|theme| theme.roles.surface_node.to_string());
                 for p in data {
                     if let Some(fill) = marker_fill.as_deref()
                         && let Some((cx, cy)) = line_marker_center(&p.path)

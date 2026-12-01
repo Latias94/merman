@@ -49,9 +49,9 @@ use occupancy::{
     allocate_committed_route_marker_berths,
 };
 use path::StepDirection;
-use plan::{EdgeRouteRequest, MarkerEndpoint, PlannedRouteCellKind, RoutePlan};
 #[cfg(test)]
-use plan::{LabelAnchor, PlannedRouteSegment};
+use plan::LabelAnchor;
+use plan::{EdgeRouteRequest, MarkerEndpoint, PlannedRouteCellKind, RoutePlan};
 
 type Canvas<'surface> = dyn GraphSurface + 'surface;
 
@@ -113,9 +113,79 @@ impl<'graph> SceneRoutingInput<'graph> {
     }
 }
 
+/// Pre-indexed endpoint lookup table avoiding per-edge linear scans and `NodeLayout` clones.
+pub(super) struct EndpointIndexTable<'layout> {
+    graph_layout: &'layout GraphLayout,
+    group_layouts: Vec<NodeLayout>,
+    by_id: HashMap<&'layout str, GraphEndpointIndex>,
+    all_extents_valid: bool,
+}
+
+impl<'layout> EndpointIndexTable<'layout> {
+    pub(super) fn try_new(
+        graph_layout: &'layout GraphLayout,
+        charset: &GraphCharset,
+        resources: &ResourceContext,
+    ) -> Result<Self> {
+        let mut group_layouts = Vec::new();
+        resources.charge_layout_work(graph_layout.groups.len())?;
+        group_layouts
+            .try_reserve_exact(graph_layout.groups.len())
+            .map_err(|_| layout_allocation_failed())?;
+        let endpoint_count =
+            resources.checked_work_add(graph_layout.nodes.len(), graph_layout.groups.len())?;
+        resources.charge_layout_work(endpoint_count)?;
+        let mut by_id = HashMap::default();
+        by_id
+            .try_reserve(endpoint_count)
+            .map_err(|_| layout_allocation_failed())?;
+        let mut all_extents_valid = true;
+        for (index, node) in graph_layout.nodes.iter().enumerate() {
+            resources.checkpoint()?;
+            all_extents_valid &= node.width != 0
+                && node.height != 0
+                && resources.checked_grid_add(node.x, node.width).is_ok()
+                && resources.checked_grid_add(node.y, node.height).is_ok();
+            by_id
+                .entry(node.id.as_str())
+                .or_insert(GraphEndpointIndex::Node(index));
+        }
+        // Group lookup takes precedence over node lookup, matching `endpoint_layout`.
+        for (index, group) in graph_layout.groups.iter().enumerate() {
+            resources.checkpoint()?;
+            all_extents_valid &= group.width != 0
+                && group.height != 0
+                && resources.checked_grid_add(group.x, group.width).is_ok()
+                && resources.checked_grid_add(group.y, group.height).is_ok();
+            group_layouts.push(group_endpoint_layout(group, charset));
+            by_id.insert(group.id.as_str(), GraphEndpointIndex::Group(index));
+        }
+        Ok(Self {
+            graph_layout,
+            group_layouts,
+            by_id,
+            all_extents_valid,
+        })
+    }
+
+    #[inline]
+    pub(super) fn get(&self, id: &str) -> Option<&NodeLayout> {
+        match *self.by_id.get(id)? {
+            GraphEndpointIndex::Node(index) => self.graph_layout.nodes.get(index),
+            GraphEndpointIndex::Group(index) => self.group_layouts.get(index),
+        }
+    }
+
+    #[inline]
+    pub(super) fn all_extents_valid(&self) -> bool {
+        self.all_extents_valid
+    }
+}
+
 // Immutable geometry is shared by both passes and rebuilt after every reflow.
 struct PreparedSceneRouting<'layout> {
     graph_layout: &'layout GraphLayout,
+    endpoints: EndpointIndexTable<'layout>,
     branch_allocation: allocation::BranchAllocation,
     protected: Rc<occupancy::ProtectedScene<'layout>>,
     label_regions: Rc<occupancy::LabelRegionCache<'layout>>,
@@ -133,6 +203,7 @@ impl<'layout> PreparedSceneRouting<'layout> {
         execution: AsciiExecution<'_>,
     ) -> Result<Self> {
         let canonical_edges = &input.canonical.values;
+        let endpoints = EndpointIndexTable::try_new(graph_layout, charset, resources)?;
         let branch_allocation = allocation::BranchAllocation::try_new(
             graph,
             graph_layout,
@@ -166,6 +237,7 @@ impl<'layout> PreparedSceneRouting<'layout> {
         let route_order = plan_route_order(graph, graph_layout, canonical_edges, resources)?;
         Ok(Self {
             graph_layout,
+            endpoints,
             branch_allocation,
             protected,
             label_regions,
@@ -658,13 +730,13 @@ fn route_scene_kernel<'a>(
                 continue;
             }
             resources.charge_layout_work(prepared.route_scan_width)?;
-            let Some(from) = endpoint_layout(graph_layout, &edge.from, charset) else {
+            let Some(from) = prepared.endpoints.get(&edge.from) else {
                 return Err(AsciiError::UnsupportedFeature {
                     diagram_type: graph.diagram_type(),
                     feature: "edges with missing endpoint layouts",
                 });
             };
-            let Some(to) = endpoint_layout(graph_layout, &edge.to, charset) else {
+            let Some(to) = prepared.endpoints.get(&edge.to) else {
                 return Err(AsciiError::UnsupportedFeature {
                     diagram_type: graph.diagram_type(),
                     feature: "edges with missing endpoint layouts",
@@ -674,8 +746,8 @@ fn route_scene_kernel<'a>(
                 graph,
                 graph_layout,
                 edges: canonical_edges,
-                from: &from,
-                to: &to,
+                from,
+                to,
                 edge_index,
                 edge,
                 charset,
@@ -865,6 +937,7 @@ fn route_scene_kernel<'a>(
                     && repair_blocked_scene_for_input(
                         request,
                         input,
+                        &prepared.endpoints,
                         &owner,
                         &witnesses,
                         &mut routes,
@@ -930,6 +1003,7 @@ fn route_scene_kernel<'a>(
                     && repair_blocked_scene_for_input(
                         request,
                         input,
+                        &prepared.endpoints,
                         &owner,
                         &witnesses,
                         &mut routes,
@@ -1002,13 +1076,20 @@ fn route_scene_kernel<'a>(
                 graph.diagram_type(),
             )?;
         }
-        if let Some(index) = validate::first_invalid_routes(
+        #[cfg(debug_assertions)]
+        if let Some(index) = validate::first_invalid_routes_with_context(
             graph,
             graph_layout,
             canonical_edges,
             &routes,
             label_plans,
             charset,
+            validate::ValidationContext {
+                endpoints: Some(&prepared.endpoints),
+                topology: input.topology.as_ref(),
+                protected: &prepared.protected,
+                label_regions: &prepared.label_regions,
+            },
             resources,
             execution,
         )? {
@@ -1084,19 +1165,21 @@ fn try_undisplaced_route(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn repair_blocked_scene_for_input(
+fn repair_blocked_scene_for_input<'layout>(
     request: EdgeRouteRequest<'_>,
     input: &SceneRoutingInput<'_>,
+    endpoints: &EndpointIndexTable<'layout>,
     owner: &RouteOwner,
     witnesses: &conflict::BlockerWitnesses,
     routes: &mut Vec<PreparedRoute>,
-    occupancy: &mut SceneOccupancy<'_>,
+    occupancy: &mut SceneOccupancy<'layout>,
     budget: &mut repair::SceneRepairBudget<'_>,
     resources: &mut ResourceContext,
     execution: AsciiExecution<'_>,
 ) -> Result<bool> {
     repair::repair_blocked_scene(
         request,
+        Some(endpoints),
         input.topology.as_ref(),
         &input.labels,
         owner,
@@ -1148,11 +1231,7 @@ fn plan_allocated_channel(
             return Ok(None);
         };
         let mut label = plan::PlannedRouteLabel::new(descriptor, placement);
-        label.anchor = plan::LabelAnchor::Segment {
-            start,
-            end,
-            route_segment: None,
-        };
+        label.anchor = plan::LabelAnchor::Segment { start, end };
         Some(label)
     } else {
         None
@@ -1453,12 +1532,12 @@ fn admit_route_candidate(
     else {
         return Ok(None);
     };
-    if !(geometry::CompoundRouteGeometry {
-        layout: request.graph_layout,
-        from: request.from,
-        to: request.to,
-        attachments: plan.attachments,
-    })
+    if !geometry::CompoundRouteGeometry::new(
+        request.graph_layout,
+        request.from,
+        request.to,
+        plan.attachments,
+    )
     .endpoints_allow_plan(&plan, resources)?
     {
         return Ok(None);

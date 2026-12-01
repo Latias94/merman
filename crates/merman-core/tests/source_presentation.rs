@@ -87,6 +87,85 @@ fn source_presentation_values_are_allowed_by_default_in_both_syntaxes() {
 }
 
 #[test]
+fn source_family_array_updates_keep_literal_dictionary_keys_and_host_fallbacks() {
+    let engine =
+        MermaidEngine::new().with_site_config(SourcePresentationConfig::from_value(json!({
+            "sankey": {"linkColor": "target", "nodeColors": {
+                "Intake.Node": "#112233", "Review": "#223344"
+            }},
+            "treeView": {"filenameIcons": {"README.md": "fa:book"}},
+            "radar": {"axisColor": "#334455"}
+        })));
+    let config = json!({
+        "sankey": [[{"linkColor": "rgb(1 2", "nodeColors": {
+            "Intake.Node": false, "Review": null, "Output.Node": "#abc"
+        }}]],
+        "treeView": [[{
+            "filenameIcons": {"README.md": 4, "WidgetFontFamily": "fa:bell"},
+            "extensionIcons": {".txt": "none"}
+        }]],
+        "radar": [[{"axisColor": "rgb(1 2"}]]
+    });
+
+    for source in sources(&config) {
+        let metadata = engine.parse_metadata_sync(&source).unwrap();
+        let authored = metadata.config.as_value();
+        assert_eq!(authored["sankey"][0][0]["linkColor"], "rgb(1 2");
+        assert_eq!(
+            authored["sankey"][0][0]["nodeColors"],
+            json!({"Output.Node": "#abc"})
+        );
+
+        let effective = metadata.effective_config.as_value();
+        assert_eq!(effective["sankey"]["linkColor"], "target");
+        assert_eq!(
+            effective["sankey"]["nodeColors"],
+            json!({"Intake.Node": "#112233", "Review": "#223344", "Output.Node": "#abc"})
+        );
+        assert_eq!(effective["radar"]["axisColor"], "#334455");
+        assert_eq!(
+            effective["treeView"]["filenameIcons"],
+            json!({"README.md": "fa:book", "WidgetFontFamily": "fa:bell"})
+        );
+        assert_eq!(effective["treeView"]["extensionIcons"][".txt"], "none");
+    }
+}
+
+#[test]
+fn ignored_sankey_and_treeview_values_leave_host_values_in_both_syntaxes() {
+    let engine =
+        MermaidEngine::new().with_site_config(SourcePresentationConfig::from_value(json!({
+            "sankey": {"linkColor": "var(--host-link)", "nodeColors": {"Intake": "#112233"}},
+            "treeView": {"extensionIcons": {".txt": "fa:book"}}
+        })));
+    let config = json!({
+        "sankey": {"linkColor": 3, "nodeColors": ["blue", false]},
+        "treeView": {"extensionIcons": ["none", 4]}
+    });
+    for source in sources(&config) {
+        let metadata = engine.parse_metadata_sync(&source).unwrap();
+        let authored = metadata.config.as_value();
+        assert_eq!(authored["sankey"]["linkColor"], 3);
+        assert_eq!(authored["sankey"]["nodeColors"], json!(["blue", null]));
+        assert_eq!(
+            authored["treeView"]["extensionIcons"],
+            json!(["none", null])
+        );
+
+        let effective = metadata.effective_config.as_value();
+        assert_eq!(effective["sankey"]["linkColor"], "var(--host-link)");
+        assert_eq!(
+            effective["sankey"]["nodeColors"],
+            json!({"Intake": "#112233"})
+        );
+        assert_eq!(
+            effective["treeView"]["extensionIcons"],
+            json!({".txt": "fa:book"})
+        );
+    }
+}
+
+#[test]
 fn unsafe_source_values_preserve_trusted_site_values_in_both_syntaxes() {
     let engine =
         MermaidEngine::new().with_site_config(SourcePresentationConfig::from_value(json!({

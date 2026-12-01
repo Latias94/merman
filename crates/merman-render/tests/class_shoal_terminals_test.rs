@@ -5,11 +5,12 @@ use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
 use merman_render::model::{ClassDiagramLayout, LayoutEdge, LayoutLabel, LayoutPoint};
 use merman_render::resources::{RenderResourcePolicy, ResourceLimitId};
-use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Appearance, NativeTheme};
 use merman_render::{LayoutOptions, family};
 use merman_render_core::graph_layout::{Axis, RoutePoint, Side};
 use merman_render_core::route_paint::marker_bounds;
 use merman_render_graph::class::class_canonical_marker;
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
 fn render_class(source: &str, work_limit: usize) -> (ClassDiagramLayout, String) {
     render_class_with_theme(source, work_limit, None)

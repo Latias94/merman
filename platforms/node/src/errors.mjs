@@ -1011,7 +1011,7 @@ export function decodeWireResponse(
     throw new MermanOperationError(error);
   }
   if (requireError) {
-    throw new MermanInvalidTransportError("The native SVG failure must contain an error envelope.");
+    throw new MermanInvalidTransportError("The direct SVG failure must contain an error envelope.");
   }
   if (envelope.ok !== true || Object.hasOwn(envelope, "error")) {
     throw new MermanInvalidTransportError(

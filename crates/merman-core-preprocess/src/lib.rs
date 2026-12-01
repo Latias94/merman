@@ -1,6 +1,7 @@
 //! Controlled UTF-8 text edits and source-offset mapping for Mermaid preprocessing.
 
 use merman_model::{OperationControl, OperationControlResult, SourceSpan};
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::OnceLock;
 
@@ -80,33 +81,20 @@ impl SourceEdit {
 
 /// Rewritten text with a composable map back to the original byte offsets.
 #[derive(Debug, Clone)]
-pub struct MappedSource {
-    text: String,
+pub struct MappedSource<'source> {
+    text: Cow<'source, str>,
     mapping: SourceMapping,
 }
 
-impl MappedSource {
+impl<'source> MappedSource<'source> {
     pub fn new_controlled(
-        source: &str,
+        source: &'source str,
         capture_spans: bool,
         control: &OperationControl,
     ) -> OperationControlResult<Self> {
         control.checkpoint()?;
-        let mut text = String::with_capacity(source.len());
-        let mut chunk_start = 0usize;
-        while source.len().saturating_sub(chunk_start) >= CONTROLLED_EDIT_REBUILD_CHECKPOINT_BYTES {
-            let mut chunk_end = chunk_start + CONTROLLED_EDIT_REBUILD_CHECKPOINT_BYTES;
-            while !source.is_char_boundary(chunk_end) {
-                chunk_end += 1;
-            }
-            text.push_str(&source[chunk_start..chunk_end]);
-            control.checkpoint()?;
-            chunk_start = chunk_end;
-        }
-        text.push_str(&source[chunk_start..]);
-        control.checkpoint()?;
         Ok(Self {
-            text,
+            text: Cow::Borrowed(source),
             mapping: if capture_spans {
                 SourceMapping::Eager(None)
             } else {
@@ -198,7 +186,14 @@ impl MappedSource {
     }
 
     pub fn into_text(self) -> String {
-        self.text
+        self.text.into_owned()
+    }
+
+    pub fn into_owned(self) -> MappedSource<'static> {
+        MappedSource {
+            text: Cow::Owned(self.text.into_owned()),
+            mapping: self.mapping,
+        }
     }
 
     /// Applies edits atomically with respect to cancellation.
@@ -227,22 +222,28 @@ impl MappedSource {
         // Borrow the published state until every checkpoint and invariant check succeeds. A
         // cancellation drops only these local builders and cannot expose a partial rewrite.
         let old_text = &self.text;
-        let mut text = String::with_capacity(
-            old_text
-                .len()
-                .saturating_sub(removed_bytes)
-                .saturating_add(replacement_bytes),
-        );
-        let mut cursor = 0usize;
-
-        for edit in &edits {
-            checkpoints.processed_item()?;
-            checkpoints.push_str(&mut text, &old_text[cursor..edit.range.start])?;
-            checkpoints.push_str(&mut text, edit.replacement)?;
-            cursor = edit.range.end;
-        }
-
-        checkpoints.push_str(&mut text, &old_text[cursor..])?;
+        let text = match (old_text, edits.as_slice()) {
+            (Cow::Borrowed(source), [edit]) if edit.removes_prefix() => {
+                Cow::Borrowed(&source[edit.range.end..])
+            }
+            _ => {
+                let mut text = String::with_capacity(
+                    old_text
+                        .len()
+                        .saturating_sub(removed_bytes)
+                        .saturating_add(replacement_bytes),
+                );
+                let mut cursor = 0usize;
+                for edit in &edits {
+                    checkpoints.processed_item()?;
+                    checkpoints.push_str(&mut text, &old_text[cursor..edit.range.start])?;
+                    checkpoints.push_str(&mut text, edit.replacement)?;
+                    cursor = edit.range.end;
+                }
+                checkpoints.push_str(&mut text, &old_text[cursor..])?;
+                Cow::Owned(text)
+            }
+        };
         match &mut self.mapping {
             SourceMapping::Eager(map) => {
                 let identity;

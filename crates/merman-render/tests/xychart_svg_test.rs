@@ -11,7 +11,8 @@ use merman_render::resources::{
     RenderResourcePolicy, ResourceLimitCause, ResourceLimitId, ResourceLimitPhase,
 };
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
-use merman_render::theme::{BuiltinPreset, NativeTheme, ResolvedThemeV2, ThemeCompiler};
+use merman_render::theme::{NativeTheme, ResolvedThemeV2};
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 use std::sync::Arc;
 
 fn xychart_plot_group<'document, 'input>(

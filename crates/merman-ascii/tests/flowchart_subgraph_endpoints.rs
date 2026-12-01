@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 use merman_ascii::{AsciiColorMode, AsciiRenderOptions};
 use merman_core::{ParseOptions, SemanticParser, presentation::MermaidEngine};
@@ -176,21 +176,21 @@ fn same_id_group_style_preserves_flowdb_class_and_style_statement_order() {
 
     let class_before_style_rendered = render("class G base\nstyle G fill:#ff0000");
     assert!(
-        class_before_style_rendered.contains("\u{1b}[48;2;255;0;0m"),
+        class_before_style_rendered.contains("48;2;255;0;0"),
         "vertex fill must replace the group CSS source:\n{class_before_style_rendered}"
     );
     assert!(
-        !class_before_style_rendered.contains("\u{1b}[38;2;0;0;255m"),
+        !class_before_style_rendered.contains("38;2;0;0;255"),
         "a class assigned before vertex creation must not survive:\n{class_before_style_rendered}"
     );
 
     let style_before_class_rendered = render("style G fill:#ff0000\nclass G base");
     assert!(
-        style_before_class_rendered.contains("\u{1b}[48;2;255;0;0m"),
+        style_before_class_rendered.contains("48;2;255;0;0"),
         "vertex fill must remain visible:\n{style_before_class_rendered}"
     );
     assert!(
-        style_before_class_rendered.contains("\u{1b}[38;2;0;0;255m"),
+        style_before_class_rendered.contains("38;2;0;0;255"),
         "a class assigned after vertex creation must remain visible:\n{style_before_class_rendered}"
     );
 }

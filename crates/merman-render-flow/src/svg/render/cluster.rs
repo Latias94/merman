@@ -2,8 +2,10 @@
 
 use std::borrow::Cow;
 
-use merman_model::presentation::PresentationConfig;
-use merman_render_core::theme_svg::edge_label_background::{adaptive_text_ink, literal_fill};
+use merman_render_core::{
+    config::ResolvedRootConfig,
+    theme_svg::edge_label_background::{adaptive_text_ink, literal_fill},
+};
 use merman_theme_contract::v2::Paint;
 
 use super::super::*;
@@ -17,7 +19,7 @@ use crate::style::compiled::FlowchartCompiledStyles;
 use crate::svg::cluster_geometry::painted_cluster_frame;
 
 pub(in crate::svg) fn resolve_canvas_color(
-    config: &PresentationConfig,
+    root: &ResolvedRootConfig,
     services: &FlowchartSvgServices<'_>,
 ) -> Option<Color> {
     if let Some(color) = services.canvas_background {
@@ -29,8 +31,12 @@ pub(in crate::svg) fn resolve_canvas_color(
             Paint::LinearGradient(_) => None,
         };
     }
-    config.get_str("themeVariables.background").map_or_else(
-        || Some(FlowchartClusterSvg::compat_theme_canvas_fallback(config)),
+    root.theme_background().map_or_else(
+        || {
+            Some(FlowchartClusterSvg::compat_theme_canvas_fallback_for_theme(
+                root.theme(),
+            ))
+        },
         literal_fill,
     )
 }
@@ -261,6 +267,7 @@ pub(in crate::svg) fn render_flowchart_cluster_pass(
         classes,
         model: ctx.model,
         diagram_type: ctx.diagram_type,
+        root: &ctx.root,
         compatibility: ctx.compatibility,
         native: ctx.native,
         palette: &ctx.palette,

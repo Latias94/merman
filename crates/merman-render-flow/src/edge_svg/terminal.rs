@@ -43,6 +43,7 @@ pub struct FlowchartEdgeSvgScratch {
     data_points: FlowchartEdgeDataPoints,
     class_attr: String,
     marker_attrs: String,
+    hand_drawn_attrs: String,
 }
 
 /// Document-local paint inputs from the same render and work meter.
@@ -178,6 +179,23 @@ impl FlowchartEdgeTerminal<'_> {
         let source_style_svg_bytes = ctx
             .style_plan
             .edge_source_style_svg_bytes_for(key, repeat_inline)?;
+        let hand_drawn_attrs = if !hand_drawn {
+            ""
+        } else if ctx.compatibility.is_native() {
+            use std::fmt::Write as _;
+            scratch.hand_drawn_attrs.clear();
+            let _ = write!(
+                &mut scratch.hand_drawn_attrs,
+                r#"" stroke="{}" stroke-width="{}" fill="none"#,
+                merman_render_core::xml::escape_attr_display(&ctx.compatibility.line_color),
+                merman_render_core::xml::escape_attr_display(
+                    ctx.compatibility.normal_edge_css_width().as_ref()
+                ),
+            );
+            scratch.hand_drawn_attrs.as_str()
+        } else {
+            super::HAND_DRAWN_ATTRIBUTES
+        };
         let path = FlowchartEdgeSvgEmission {
             edge_dom_id: self.edge_dom_id,
             edge,
@@ -186,6 +204,7 @@ impl FlowchartEdgeTerminal<'_> {
             data_points_b64,
             data_look,
             hand_drawn,
+            hand_drawn_attrs,
             class_declarations: self.emitted_styles.emitted_edge_class_declarations(),
             class_attr: &scratch.class_attr,
             marker_attrs: &scratch.marker_attrs,

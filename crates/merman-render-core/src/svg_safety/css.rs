@@ -7,8 +7,12 @@ use std::fmt;
 
 use super::attr::is_unsafe_render_resource_url_value;
 use crate::mermaid_style::{css_token_has_explicit_end, parse_closed_css_block};
+use crate::resources::OperationWorkMeter;
+use crate::svg_css::id_suffix::{collect_tag_ids, lower_id_suffix_selectors, lower_selector_list};
+use crate::svg_css::postprocess::PostprocessWork;
 use crate::svg_scan::{
-    SvgTagScanner, checkpoint_loop, decode_xml_style_text_with_checkpoints, start_tag_name,
+    SvgTagScanner, checkpoint_loop, decode_xml_style_text_with_checkpoints, find_with_checkpoints,
+    start_tag_name,
 };
 
 const CSS_NESTING_HARD_LIMIT: u8 = 64;
@@ -125,16 +129,302 @@ pub(super) fn join_with_native_font_size_winner(
         .join(separator)
 }
 
+/// Single-pass `<style>` element rewriter combining resvg CSS sanitization and ID suffix
+/// selector lowering in one XML scan (plus a lazy ID scan only when `$=` emerges after decoding
+/// XML entities, comments, or CDATA), one CSS parse per stylesheet, and one output buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StyleElementRewriter {
+    sanitize_resvg_css: bool,
+    lower_id_suffix_selectors: bool,
+}
+
+impl StyleElementRewriter {
+    pub const fn resvg_safe() -> Self {
+        Self {
+            sanitize_resvg_css: true,
+            lower_id_suffix_selectors: true,
+        }
+    }
+
+    pub const fn sanitize_only() -> Self {
+        Self {
+            sanitize_resvg_css: true,
+            lower_id_suffix_selectors: false,
+        }
+    }
+
+    pub const fn lower_id_suffixes_only() -> Self {
+        Self {
+            sanitize_resvg_css: false,
+            lower_id_suffix_selectors: true,
+        }
+    }
+
+    pub fn rewrite<'a>(
+        self,
+        svg: Cow<'a, str>,
+        work_meter: &OperationWorkMeter,
+    ) -> crate::Result<Cow<'a, str>> {
+        let execution = PostprocessWork(work_meter);
+        execution.preflight_svg_byte_count(svg.len())?;
+        execution.checkpoint()?;
+        if !self.sanitize_resvg_css {
+            if !self.lower_id_suffix_selectors {
+                return Ok(svg);
+            }
+            return lower_id_suffix_selectors(svg, work_meter);
+        }
+
+        let mut checkpoint = || execution.checkpoint();
+        let need_id_suffix = self.lower_id_suffix_selectors
+            && find_with_checkpoints(&svg, "$=", &mut checkpoint)?.is_some();
+
+        let mut scanner = SvgTagScanner::new(&svg);
+        let mut ids = Vec::new();
+        let mut styles = Vec::new();
+        while let Some(tag) = scanner.next_with_checkpoints(&mut checkpoint)? {
+            if need_id_suffix && start_tag_name(tag.raw()).is_some() {
+                collect_tag_ids(tag.raw(), &mut ids, &mut checkpoint)?;
+            }
+            if tag.is_self_closing()
+                || !start_tag_name(tag.raw())
+                    .and_then(|name| name.rsplit(':').next())
+                    .is_some_and(|name| name.eq_ignore_ascii_case("style"))
+            {
+                continue;
+            }
+            let Some(close) = scanner.matching_end_with_checkpoints(tag, &mut checkpoint)? else {
+                break;
+            };
+            styles.push((tag.end(), close.start(), close.end()));
+        }
+        if styles.is_empty() {
+            execution.checkpoint()?;
+            return Ok(svg);
+        }
+        let mut ids_collected = need_id_suffix;
+        if ids_collected {
+            ids.sort_unstable();
+            ids.dedup();
+        }
+
+        let mut out = String::with_capacity(svg.len());
+        let mut cursor = 0usize;
+        for (content_start, close_start, close_end) in styles {
+            execution.preflight_svg_byte_count(out.len().saturating_add(content_start - cursor))?;
+            out.push_str(&svg[cursor..content_start]);
+            if let Some(logical_css) = decode_xml_style_text_with_checkpoints(
+                &svg[content_start..close_start],
+                &mut checkpoint,
+            )? {
+                let logical_css = normalize_stylesheet_line_endings(&logical_css, &mut checkpoint)?;
+                if self.lower_id_suffix_selectors
+                    && !ids_collected
+                    && find_with_checkpoints(&logical_css, "$=", &mut checkpoint)?.is_some()
+                {
+                    let mut id_scanner = SvgTagScanner::new(&svg);
+                    while let Some(tag) = id_scanner.next_with_checkpoints(&mut checkpoint)? {
+                        if start_tag_name(tag.raw()).is_some() {
+                            collect_tag_ids(tag.raw(), &mut ids, &mut checkpoint)?;
+                        }
+                    }
+                    ids.sort_unstable();
+                    ids.dedup();
+                    ids_collected = true;
+                }
+                let lowerer = ids_collected.then_some(IdSuffixLowerer {
+                    ids: &ids,
+                    execution,
+                });
+                let sanitized =
+                    sanitize_css_with_lowerer(&logical_css, lowerer, out.len(), execution)?;
+                append_xml_escaped_style_text(
+                    &mut out,
+                    &sanitized,
+                    close_end - close_start,
+                    &mut checkpoint,
+                    &mut |bytes| execution.preflight_svg_byte_count(bytes),
+                )?;
+            }
+            execution
+                .preflight_svg_byte_count(out.len().saturating_add(close_end - close_start))?;
+            out.push_str(&svg[close_start..close_end]);
+            cursor = close_end;
+        }
+        execution.preflight_svg_byte_count(out.len().saturating_add(svg.len() - cursor))?;
+        out.push_str(&svg[cursor..]);
+        execution.checkpoint()?;
+        Ok(Cow::Owned(out))
+    }
+}
+
+fn sanitize_css_with_lowerer(
+    css: &str,
+    lowerer: Option<IdSuffixLowerer<'_, '_>>,
+    emitted_svg_bytes: usize,
+    execution: PostprocessWork<'_>,
+) -> crate::Result<String> {
+    execution.checkpoint()?;
+    let mut checkpoint_error = None;
+    let (result, terminal_error) = {
+        let mut probe = || match execution.checkpoint() {
+            Ok(()) => true,
+            Err(error) => {
+                checkpoint_error = Some(error);
+                false
+            }
+        };
+        let mut control = CssParseControl::new(&mut probe);
+        let rewritten = process_stylesheet_with_control_and_lowerer(
+            css,
+            CssProcessingMode::Sanitize,
+            lowerer,
+            Some((execution, emitted_svg_bytes)),
+            &mut control,
+        );
+        (rewritten, control.terminal_error.take())
+    };
+    if let Some(error) = terminal_error {
+        return Err(error);
+    }
+    if let Some(error) = checkpoint_error {
+        return Err(error);
+    }
+    execution.checkpoint()?;
+    Ok(result.unwrap_or_default())
+}
+
+fn append_xml_escaped_style_text<E>(
+    out: &mut String,
+    sanitized: &str,
+    close_len: usize,
+    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+    admit: &mut impl FnMut(usize) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    let mut error = None;
+    let mut check_dyn = || match checkpoint() {
+        Ok(()) => true,
+        Err(err) => {
+            error = Some(err);
+            false
+        }
+    };
+    let mut admit_error = None;
+    let mut admit_dyn = |bytes| match admit(bytes) {
+        Ok(()) => true,
+        Err(err) => {
+            admit_error = Some(err);
+            false
+        }
+    };
+    if append_xml_escaped_style_text_dyn(out, sanitized, close_len, &mut check_dyn, &mut admit_dyn)
+    {
+        Ok(())
+    } else if let Some(err) = error.or(admit_error) {
+        Err(err)
+    } else {
+        Ok(())
+    }
+}
+
+fn append_xml_escaped_style_text_dyn(
+    out: &mut String,
+    sanitized: &str,
+    close_len: usize,
+    checkpoint: &mut dyn FnMut() -> bool,
+    admit: &mut dyn FnMut(usize) -> bool,
+) -> bool {
+    let mut encoded_len = 0usize;
+    for (index, character) in sanitized.chars().enumerate() {
+        if index.is_multiple_of(64) && !checkpoint() {
+            return false;
+        }
+        if !crate::xml::is_xml_1_0_char(character) {
+            continue;
+        }
+        encoded_len = encoded_len.saturating_add(match character {
+            '&' => 5,
+            '<' | '>' => 4,
+            _ => character.len_utf8(),
+        });
+    }
+    if !admit(
+        out.len()
+            .saturating_add(encoded_len)
+            .saturating_add(close_len),
+    ) {
+        return false;
+    }
+    for (index, character) in sanitized.chars().enumerate() {
+        if index.is_multiple_of(64) && !checkpoint() {
+            return false;
+        }
+        if !crate::xml::is_xml_1_0_char(character) {
+            continue;
+        }
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(character),
+        }
+    }
+    true
+}
+
 pub fn sanitize_style_elements<'a, E>(
     svg: Cow<'a, str>,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
     admit: &mut impl FnMut(usize) -> std::result::Result<(), E>,
 ) -> std::result::Result<Cow<'a, str>, E> {
-    checkpoint()?;
+    let mut check_error = None;
+    let mut admit_error = None;
+    let mut check_dyn = || match checkpoint() {
+        Ok(()) => true,
+        Err(err) => {
+            check_error = Some(err);
+            false
+        }
+    };
+    let mut admit_dyn = |bytes| match admit(bytes) {
+        Ok(()) => true,
+        Err(err) => {
+            admit_error = Some(err);
+            false
+        }
+    };
+    match sanitize_style_elements_dyn(svg, &mut check_dyn, &mut admit_dyn) {
+        Some(rewritten) => Ok(rewritten),
+        None => Err(check_error
+            .or(admit_error)
+            .expect("aborted style sanitization records an error")),
+    }
+}
+
+fn bool_checkpoint<'a>(
+    checkpoint: &'a mut dyn FnMut() -> bool,
+) -> impl FnMut() -> std::result::Result<(), ()> + 'a {
+    move || if checkpoint() { Ok(()) } else { Err(()) }
+}
+
+fn sanitize_style_elements_dyn<'a>(
+    svg: Cow<'a, str>,
+    checkpoint: &mut dyn FnMut() -> bool,
+    admit: &mut dyn FnMut(usize) -> bool,
+) -> Option<Cow<'a, str>> {
+    if !checkpoint() {
+        return None;
+    }
     let mut output = None;
     let mut scanner = SvgTagScanner::new(&svg);
     let mut cursor = 0;
-    while let Some(open) = scanner.next_with_checkpoints(checkpoint)? {
+    loop {
+        let Some(open) = scanner
+            .next_with_checkpoints(&mut bool_checkpoint(checkpoint))
+            .ok()?
+        else {
+            break;
+        };
         if open.is_self_closing()
             || !start_tag_name(open.raw())
                 .and_then(|name| name.rsplit(':').next())
@@ -142,61 +432,61 @@ pub fn sanitize_style_elements<'a, E>(
         {
             continue;
         }
-        let Some(close) = scanner.matching_end_with_checkpoints(open, checkpoint)? else {
+        let Some(close) = scanner
+            .matching_end_with_checkpoints(open, &mut bool_checkpoint(checkpoint))
+            .ok()?
+        else {
             break;
         };
         let content_start = open.end();
         let close_end = close.end();
         let out = output.get_or_insert_with(|| String::with_capacity(svg.len()));
-        admit(out.len().saturating_add(content_start - cursor))?;
+        if !admit(out.len().saturating_add(content_start - cursor)) {
+            return None;
+        }
         out.push_str(&svg[cursor..content_start]);
-        if let Some(logical_css) =
-            decode_xml_style_text_with_checkpoints(&svg[content_start..close.start()], checkpoint)?
-        {
-            let logical_css = normalize_stylesheet_line_endings(&logical_css, checkpoint)?;
-            let sanitized = sanitize_css_with_checkpoints(&logical_css, checkpoint)?;
-            let mut encoded_len = 0usize;
-            for (index, character) in sanitized.chars().enumerate() {
-                checkpoint_loop(index, checkpoint)?;
-                if !crate::xml::is_xml_1_0_char(character) {
-                    continue;
-                }
-                encoded_len = encoded_len.saturating_add(match character {
-                    '&' => 5,
-                    '<' | '>' => 4,
-                    _ => character.len_utf8(),
-                });
-            }
-            admit(
-                out.len()
-                    .saturating_add(encoded_len)
-                    .saturating_add(close_end - close.start()),
-            )?;
-            for (index, character) in sanitized.chars().enumerate() {
-                checkpoint_loop(index, checkpoint)?;
-                if !crate::xml::is_xml_1_0_char(character) {
-                    continue;
-                }
-                match character {
-                    '&' => out.push_str("&amp;"),
-                    '<' => out.push_str("&lt;"),
-                    '>' => out.push_str("&gt;"),
-                    _ => out.push(character),
-                }
+        let decoded = decode_xml_style_text_with_checkpoints(
+            &svg[content_start..close.start()],
+            &mut bool_checkpoint(checkpoint),
+        )
+        .ok()?;
+        if let Some(logical_css) = decoded {
+            let logical_css =
+                normalize_stylesheet_line_endings(&logical_css, &mut bool_checkpoint(checkpoint))
+                    .ok()?;
+            let sanitized =
+                sanitize_css_with_checkpoints(&logical_css, &mut bool_checkpoint(checkpoint))
+                    .ok()?;
+            if !append_xml_escaped_style_text_dyn(
+                out,
+                &sanitized,
+                close_end - close.start(),
+                checkpoint,
+                admit,
+            ) {
+                return None;
             }
         }
-        admit(out.len().saturating_add(close_end - close.start()))?;
+        if !admit(out.len().saturating_add(close_end - close.start())) {
+            return None;
+        }
         out.push_str(&svg[close.start()..close_end]);
         cursor = close_end;
     }
     let Some(mut out) = output else {
-        checkpoint()?;
-        return Ok(svg);
+        if !checkpoint() {
+            return None;
+        }
+        return Some(svg);
     };
-    admit(out.len().saturating_add(svg.len() - cursor))?;
+    if !admit(out.len().saturating_add(svg.len() - cursor)) {
+        return None;
+    }
     out.push_str(&svg[cursor..]);
-    checkpoint()?;
-    Ok(Cow::Owned(out))
+    if !checkpoint() {
+        return None;
+    }
+    Some(Cow::Owned(out))
 }
 
 #[cfg(test)]
@@ -211,10 +501,30 @@ fn normalize_stylesheet_line_endings<'a, E>(
     css: &'a str,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
 ) -> std::result::Result<Cow<'a, str>, E> {
+    let mut error = None;
+    let mut check_dyn = || match checkpoint() {
+        Ok(()) => true,
+        Err(err) => {
+            error = Some(err);
+            false
+        }
+    };
+    match normalize_stylesheet_line_endings_dyn(css, &mut check_dyn) {
+        Some(normalized) => Ok(normalized),
+        None => Err(error.expect("aborted line-ending normalization records an error")),
+    }
+}
+
+fn normalize_stylesheet_line_endings_dyn<'a>(
+    css: &'a str,
+    checkpoint: &mut dyn FnMut() -> bool,
+) -> Option<Cow<'a, str>> {
     let mut normalized = None;
     let mut retained_start = 0;
     for (index, byte) in css.bytes().enumerate() {
-        checkpoint_loop(index, checkpoint)?;
+        if index.is_multiple_of(64) && !checkpoint() {
+            return None;
+        }
         if byte != b'\r' {
             continue;
         }
@@ -227,13 +537,15 @@ fn normalize_stylesheet_line_endings<'a, E>(
             retained_start += 1;
         }
     }
-    checkpoint()?;
+    if !checkpoint() {
+        return None;
+    }
 
     let Some(mut normalized) = normalized else {
-        return Ok(Cow::Borrowed(css));
+        return Some(Cow::Borrowed(css));
     };
     normalized.push_str(&css[retained_start..]);
-    Ok(Cow::Owned(normalized))
+    Some(Cow::Owned(normalized))
 }
 
 #[cfg(test)]
@@ -372,6 +684,7 @@ struct CssParseControl<'a> {
     checkpoint: &'a mut dyn FnMut() -> bool,
     iterations: usize,
     cancelled: bool,
+    terminal_error: Option<crate::Error>,
 }
 
 impl<'a> CssParseControl<'a> {
@@ -380,7 +693,13 @@ impl<'a> CssParseControl<'a> {
             checkpoint,
             iterations: 0,
             cancelled: false,
+            terminal_error: None,
         }
+    }
+
+    fn abort_with_error(&mut self, error: crate::Error) {
+        self.cancelled = true;
+        self.terminal_error = Some(error);
     }
 
     fn step(&mut self) -> std::result::Result<(), ParseError<CssViolation>> {
@@ -421,6 +740,7 @@ enum CssViolation {
     Animation,
     BadToken,
     Cancelled,
+    CssVariable,
     Degrees,
     EmptyDeclaration,
     ExternalBinding,
@@ -441,6 +761,7 @@ impl fmt::Display for CssViolation {
             Self::Animation => f.write_str("CSS animation is not part of the resvg-safe contract"),
             Self::BadToken => f.write_str("malformed CSS token"),
             Self::Cancelled => f.write_str("CSS processing was cancelled"),
+            Self::CssVariable => f.write_str("CSS var() is not part of the resvg-safe contract"),
             Self::Degrees => {
                 f.write_str("CSS angle units are not accepted by the resvg-safe contract")
             }
@@ -490,14 +811,53 @@ enum AtRulePrelude {
     },
 }
 
-struct ResvgCssRuleParser<'source, 'control, 'checkpoint> {
+#[derive(Clone, Copy)]
+struct IdSuffixLowerer<'ids, 'work> {
+    ids: &'ids [String],
+    execution: PostprocessWork<'work>,
+}
+
+struct ResvgCssRuleParser<'source, 'control, 'checkpoint, 'ids, 'work> {
     source: &'source str,
     mode: CssProcessingMode,
     depth: CssNestingDepth,
+    id_suffix_lowerer: Option<IdSuffixLowerer<'ids, 'work>>,
+    output_budget: Option<(PostprocessWork<'work>, usize)>,
     control: &'control mut CssParseControl<'checkpoint>,
 }
 
-impl<'i> AtRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_> {
+impl ResvgCssRuleParser<'_, '_, '_, '_, '_> {
+    fn preflight_additional_bytes(
+        &mut self,
+        additional: usize,
+    ) -> std::result::Result<(), ParseError<CssViolation>> {
+        if let Some((execution, emitted)) = self.output_budget
+            && let Err(error) =
+                execution.preflight_svg_byte_count(emitted.saturating_add(additional))
+        {
+            self.control.abort_with_error(error);
+            return Err(ParseError::custom(CssViolation::Cancelled));
+        }
+        Ok(())
+    }
+
+    fn charge_emitted_bytes(
+        &mut self,
+        additional: usize,
+    ) -> std::result::Result<(), ParseError<CssViolation>> {
+        if let Some((execution, emitted)) = &mut self.output_budget {
+            let next = emitted.saturating_add(additional);
+            if let Err(error) = execution.preflight_svg_byte_count(next) {
+                self.control.abort_with_error(error);
+                return Err(ParseError::custom(CssViolation::Cancelled));
+            }
+            *emitted = next;
+        }
+        Ok(())
+    }
+}
+
+impl<'i> AtRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_, '_, '_> {
     type Prelude = AtRulePrelude;
     type AtRule = String;
     type Error = CssViolation;
@@ -567,19 +927,31 @@ impl<'i> AtRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_> {
             AtRuleBody::Declarations => {
                 rewrite_declaration_list(input, self.mode, depth, self.control, false)?
             }
-            AtRuleBody::RuleList => {
-                rewrite_rule_list(input, self.source, self.mode, depth, self.control)?
-            }
+            AtRuleBody::RuleList => rewrite_rule_list(
+                input,
+                self.source,
+                self.mode,
+                depth,
+                None,
+                self.output_budget,
+                self.control,
+            )?,
         };
         if self.mode == CssProcessingMode::Validate {
             require_rule_close(input, self.source)?;
             return Ok(String::new());
         }
+        let rule_len = 1usize
+            .saturating_add(name.len())
+            .saturating_add(prelude.len())
+            .saturating_add(body.len())
+            .saturating_add(2);
+        self.preflight_additional_bytes(rule_len)?;
         Ok(format!("@{name}{prelude}{{{body}}}"))
     }
 }
 
-impl<'i> QualifiedRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_> {
+impl<'i> QualifiedRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_, '_, '_> {
     type Prelude = Option<String>;
     type QualifiedRule = String;
     type Error = CssViolation;
@@ -594,6 +966,25 @@ impl<'i> QualifiedRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_> {
                 return Err(ParseError::custom(CssViolation::RootSelector));
             }
             return Ok(None);
+        }
+        if self.mode == CssProcessingMode::Sanitize
+            && self.depth.0 == 0
+            && prelude.contains("$=")
+            && let Some(lowerer) = self.id_suffix_lowerer
+        {
+            match lower_selector_list(&prelude, lowerer.ids, lowerer.execution) {
+                Ok(lowered) => {
+                    if lowered.trim().is_empty() {
+                        return Ok(None);
+                    }
+                    self.preflight_additional_bytes(lowered.len())?;
+                    return Ok(Some(lowered));
+                }
+                Err(error) => {
+                    self.control.abort_with_error(error);
+                    return Err(ParseError::custom(CssViolation::Cancelled));
+                }
+            }
         }
         Ok(Some(prelude))
     }
@@ -621,6 +1012,11 @@ impl<'i> QualifiedRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_> {
             require_rule_close(input, self.source)?;
             return Ok(String::new());
         }
+        let rule_len = prelude
+            .len()
+            .saturating_add(declarations.len())
+            .saturating_add(2);
+        self.preflight_additional_bytes(rule_len)?;
         Ok(format!("{prelude}{{{declarations}}}"))
     }
 }
@@ -637,9 +1033,27 @@ fn process_stylesheet_with_control(
     mode: CssProcessingMode,
     control: &mut CssParseControl<'_>,
 ) -> std::result::Result<String, String> {
+    process_stylesheet_with_control_and_lowerer(css, mode, None, None, control)
+}
+
+fn process_stylesheet_with_control_and_lowerer(
+    css: &str,
+    mode: CssProcessingMode,
+    id_suffix_lowerer: Option<IdSuffixLowerer<'_, '_>>,
+    output_budget: Option<(PostprocessWork<'_>, usize)>,
+    control: &mut CssParseControl<'_>,
+) -> std::result::Result<String, String> {
     let mut input = Parser::new(css);
-    rewrite_rule_list(&mut input, css, mode, CssNestingDepth::default(), control)
-        .map_err(format_parse_error)
+    rewrite_rule_list(
+        &mut input,
+        css,
+        mode,
+        CssNestingDepth::default(),
+        id_suffix_lowerer,
+        output_budget,
+        control,
+    )
+    .map_err(format_parse_error)
 }
 
 fn rewrite_rule_list<'i>(
@@ -647,12 +1061,16 @@ fn rewrite_rule_list<'i>(
     source: &'i str,
     mode: CssProcessingMode,
     depth: CssNestingDepth,
+    id_suffix_lowerer: Option<IdSuffixLowerer<'_, '_>>,
+    output_budget: Option<(PostprocessWork<'_>, usize)>,
     control: &mut CssParseControl<'_>,
 ) -> std::result::Result<String, ParseError<CssViolation>> {
     let mut parser = ResvgCssRuleParser {
         source,
         mode,
         depth,
+        id_suffix_lowerer,
+        output_budget,
         control,
     };
     let mut output = String::new();
@@ -665,7 +1083,10 @@ fn rewrite_rule_list<'i>(
         }
         let Some(rule) = rules.next() else { break };
         match rule {
-            Ok(rule) => output.push_str(&rule),
+            Ok(rule) => {
+                rules.parser.charge_emitted_bytes(rule.len())?;
+                output.push_str(&rule);
+            }
             Err((error, _, _)) if is_cancelled_parse_error(&error) => return Err(error),
             Err((error, _, _)) if mode == CssProcessingMode::Validate => return Err(error),
             Err(_) => {}
@@ -917,6 +1338,9 @@ fn process_component_values(
                     return Err(ParseError::custom(CssViolation::ExternalResourceFunction(
                         name.to_string(),
                     )));
+                }
+                if mode == CssProcessingMode::Validate && name.eq_ignore_ascii_case("var") {
+                    return Err(ParseError::custom(CssViolation::CssVariable));
                 }
                 let nested_depth = depth.descend()?;
                 if emit {
@@ -1614,6 +2038,23 @@ mod tests {
     }
 
     #[test]
+    fn css_validation_rejects_unresolved_css_variables() {
+        for css in [
+            ".a{fill:var(--ink)}",
+            ".a{color:VAR(--ink, #ffffff)}",
+            r".a{stroke:\76 ar(--edge)}",
+        ] {
+            let error = validate_resvg_css_stylesheet(css)
+                .expect_err("unresolved var() must fail resvg-safe CSS validation");
+            assert!(error.contains("CSS var()"), "{css}: {error}");
+        }
+        let decl_error = validate_resvg_css_declaration_list("fill:var(--ink)")
+            .expect_err("inline var() must fail resvg-safe CSS validation");
+        assert!(decl_error.contains("CSS var()"), "{decl_error}");
+        assert!(validate_resvg_css_stylesheet(r#".a{content:"var(--ink)"}"#).is_ok());
+    }
+
+    #[test]
     fn css_validation_rejects_scope_and_unknown_statements() {
         for rule in [
             "@scope (.note){.label{fill:red}}",
@@ -1912,6 +2353,125 @@ mod tests {
         assert_eq!(
             sanitize_css(&dropped),
             ".animation{stroke:blue}.safe{fill:red}"
+        );
+    }
+
+    #[test]
+    fn style_element_rewriter_sanitizes_and_lowers_id_suffixes_in_single_pass() {
+        use crate::resources::{RenderResourcePolicy, ResourceLimitId};
+
+        let work_meter = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        let plain = r#"<svg><path id="a-end" d="M0 0L1 1"/></svg>"#;
+        let unchanged = StyleElementRewriter::resvg_safe()
+            .rewrite(Cow::Borrowed(plain), &work_meter)
+            .unwrap();
+        assert!(matches!(unchanged, Cow::Borrowed(value) if value == plain));
+
+        let svg = concat!(
+            r#"<svg><style>"#,
+            r#"@keyframes spin{to{opacity:1}}"#,
+            r#":root{--c:red}"#,
+            r#"[id$='-missing']{fill:purple}"#,
+            r#"defs [id$='-end'] path,[id$='-none'],.keep{animation:spin 1s;fill:transparent!important;stroke:red}"#,
+            r#"</style><path id="b-end"/><path id="a-end"/></svg>"#,
+        );
+        let rewritten = StyleElementRewriter::resvg_safe()
+            .rewrite(Cow::Borrowed(svg), &work_meter)
+            .unwrap();
+        assert!(!rewritten.contains("@keyframes"), "{rewritten}");
+        assert!(!rewritten.contains("animation:"), "{rewritten}");
+        assert!(!rewritten.contains("-missing"), "{rewritten}");
+        assert!(!rewritten.contains("$="), "{rewritten}");
+        assert!(
+            rewritten.contains(
+                r#"defs [id="a-end"] path,defs [id="b-end"] path,.keep{fill:transparent!important;stroke:red}"#
+            ),
+            "{rewritten}"
+        );
+        let css_start = rewritten.find("<style>").unwrap() + "<style>".len();
+        let css_end = rewritten.find("</style>").unwrap();
+        validate_resvg_css_stylesheet(&rewritten[css_start..css_end]).unwrap();
+
+        // CSS var() must remain intact through rewriting so terminal validation rejects it loudly.
+        let with_var =
+            r#"<svg><style>[id$='-end']{color:var(--c)}</style><path id="a-end"/></svg>"#;
+        let rewritten_var = StyleElementRewriter::resvg_safe()
+            .rewrite(Cow::Borrowed(with_var), &work_meter)
+            .unwrap();
+        let var_start = rewritten_var.find("<style>").unwrap() + "<style>".len();
+        let var_end = rewritten_var.find("</style>").unwrap();
+        let var_err = validate_resvg_css_stylesheet(&rewritten_var[var_start..var_end])
+            .expect_err("CSS var() must still fail terminal validation");
+        assert!(var_err.contains("var()"), "{var_err}");
+
+        let tight = RenderResourcePolicy::unbounded_for_trusted_input()
+            .with_limit(ResourceLimitId::MaxSvgBytes, rewritten.len() - 1)
+            .unwrap();
+        let error = StyleElementRewriter::resvg_safe()
+            .rewrite(Cow::Borrowed(svg), &OperationWorkMeter::new(tight))
+            .unwrap_err();
+        assert!(
+            matches!(error, crate::Error::ResourceLimitExceeded(_)),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn style_element_rewriter_lowers_xml_encoded_and_split_id_suffix_selectors() {
+        use crate::resources::RenderResourcePolicy;
+
+        let work_meter =
+            OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        for encoded in [
+            r#"<svg><style>[id&#36;='-end']{fill:red}</style><path id="a-end"/></svg>"#,
+            r#"<svg><style>[id$<!-- -->='-end']{fill:red}</style><path id="a-end"/></svg>"#,
+            r#"<svg><style><![CDATA[[id$]]>='-end']{fill:red}</style><path id="a-end"/></svg>"#,
+        ] {
+            for rewriter in [
+                StyleElementRewriter::resvg_safe(),
+                StyleElementRewriter::lower_id_suffixes_only(),
+            ] {
+                let rewritten = rewriter
+                    .rewrite(Cow::Borrowed(encoded), &work_meter)
+                    .unwrap();
+                assert!(
+                    !rewritten.contains("$="),
+                    "{rewriter:?} {encoded} -> {rewritten}"
+                );
+                assert!(
+                    rewritten.contains(r#"[id="a-end"]{fill:red}"#),
+                    "{rewriter:?} {encoded} -> {rewritten}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn style_element_rewriter_enforces_cumulative_svg_byte_budget_across_lowered_rules() {
+        use crate::resources::{RenderResourcePolicy, ResourceLimitId};
+
+        let mut svg = String::from("<svg><style>");
+        for _ in 0..40 {
+            svg.push_str("[id$='-x']{fill:red}");
+        }
+        svg.push_str("</style>");
+        for index in 0..40 {
+            svg.push_str(&format!(
+                r#"<path id="long-node-identifier-{index:04}-x"/>"#
+            ));
+        }
+        svg.push_str("</svg>");
+        // Input itself fits comfortably under the limit, while cumulative lowered rules exceed it.
+        let limit = svg.len() + 2048;
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+            .with_limit(ResourceLimitId::MaxSvgBytes, limit)
+            .unwrap();
+        let error = StyleElementRewriter::resvg_safe()
+            .rewrite(Cow::Borrowed(&svg), &OperationWorkMeter::new(policy))
+            .unwrap_err();
+        assert!(
+            matches!(error, crate::Error::ResourceLimitExceeded(_)),
+            "{error}"
         );
     }
 }

@@ -1,4 +1,5 @@
 use super::normalization::{NormalizedSegment, NormalizedSegmentKind, visit_normalized_segments};
+use super::wrap::{SafeLineWrapper, WrapRowSink};
 use crate::Result;
 use crate::error::AsciiError;
 use crate::options::TerminalWidthProfile;
@@ -6,6 +7,8 @@ use crate::resource::{
     AsciiResourceLimitId, AsciiResourceLimitPhase, AsciiResourcePolicy, ResourceContext,
 };
 use crate::text::html_break_end;
+
+const LABEL_TOKEN_CHECKPOINT_INTERVAL: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NormalizedLabelLines {
@@ -19,12 +22,6 @@ impl NormalizedLabelLines {
     }
 }
 
-/// Builds terminal-safe label rows without retaining the normalized expansion before admission.
-///
-/// The source is scanned without allocation to establish terminal normalization, label-break,
-/// grapheme, work, document-cell, and retained row-byte bounds. Only an admitted label is
-/// materialized. `trim` matches relation labels, whose terminal-normalized authored text is
-/// trimmed before Mermaid `<br>`/`\\n` label breaks are interpreted.
 #[cfg(test)]
 pub(crate) fn try_build_normalized_label_lines(
     raw: &str,
@@ -108,76 +105,6 @@ pub(crate) struct NormalizedLabelRowMetrics {
     pub(crate) width: usize,
     pub(crate) retained_width: usize,
     materialized_bytes: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct DeferredLabelPiece<'a> {
-    fragment: DeferredLabelFragment<'a>,
-    display_width: u8,
-    plain_bytes: usize,
-    html_bytes: usize,
-    replay_work_units: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DeferredLabelFragment<'a> {
-    Borrowed(&'a str),
-    Scalar(char),
-    VisibleEscape(char),
-}
-
-impl DeferredLabelFragment<'_> {
-    fn try_visit(self, visit: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
-        match self {
-            Self::Borrowed(value) => visit(value),
-            Self::Scalar(value) => {
-                let mut buffer = [0u8; 4];
-                visit(value.encode_utf8(&mut buffer))
-            }
-            Self::VisibleEscape(value) => {
-                let mut buffer = [0u8; 10];
-                visit(super::normalization::visible_escape(value, &mut buffer))
-            }
-        }
-    }
-}
-
-impl DeferredLabelPiece<'_> {
-    pub(super) const fn display_width(self) -> usize {
-        self.display_width as usize
-    }
-
-    pub(super) const fn replay_work_units(self) -> usize {
-        self.replay_work_units
-    }
-
-    pub(super) const fn encoded_bytes(self, html: bool) -> usize {
-        if html {
-            self.html_bytes
-        } else {
-            self.plain_bytes
-        }
-    }
-
-    pub(super) fn try_visit(self, visit: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
-        self.fragment.try_visit(visit)
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct DeferredLabelRow<'a> {
-    pieces: Vec<DeferredLabelPiece<'a>>,
-    width: usize,
-}
-
-impl<'a> DeferredLabelRow<'a> {
-    pub(super) fn pieces(&self) -> &[DeferredLabelPiece<'a>] {
-        &self.pieces
-    }
-
-    pub(super) const fn width(&self) -> usize {
-        self.width
-    }
 }
 
 impl NormalizedLabelMetrics {
@@ -315,59 +242,6 @@ impl NormalizedLabelPlan {
         )
     }
 
-    /// Counts the retained label bytes for one terminal encoding without allocating rows.
-    ///
-    /// Relation renderers use this alongside [`Self::metrics`] to admit a complete batch of
-    /// authored labels before any deferred registry entries are created.
-    pub(crate) fn try_encoded_bytes(
-        self,
-        raw: &str,
-        html: bool,
-        resources: &ResourceContext,
-    ) -> Result<usize> {
-        resources.transaction(|resources| {
-            if self.wrap_width.is_some() {
-                return Err(invalid_label_extent_plan());
-            }
-            resources.charge_layout_work(self.replay_work_units)?;
-            let mut encoded_bytes = 0usize;
-            visit_selected_label_output_with_checkpoint(
-                raw,
-                self.selection,
-                self.break_policy,
-                self.policy,
-                &mut || checkpoint_resources(resources),
-                |_source, output| {
-                    let LabelOutputSegment::Segment(segment) = output else {
-                        return Ok(());
-                    };
-                    let mut buffer = [0u8; 10];
-                    let text = segment.text(&mut buffer);
-                    if html {
-                        super::encode::visit_html_escaped_text(text, |fragment| {
-                            encoded_bytes = checked_add_with_policy(
-                                self.policy,
-                                AsciiResourceLimitId::MaxOutputBytes,
-                                encoded_bytes,
-                                fragment.len(),
-                            )?;
-                            Ok(())
-                        })?;
-                    } else {
-                        encoded_bytes = checked_add_with_policy(
-                            self.policy,
-                            AsciiResourceLimitId::MaxOutputBytes,
-                            encoded_bytes,
-                            text.len(),
-                        )?;
-                    }
-                    Ok(())
-                },
-            )?;
-            Ok(encoded_bytes)
-        })
-    }
-
     #[cfg(test)]
     pub(crate) fn try_visit_line_widths(
         self,
@@ -375,21 +249,11 @@ impl NormalizedLabelPlan {
         resources: &ResourceContext,
         mut visit: impl FnMut(usize) -> Result<()>,
     ) -> Result<()> {
-        self.try_visit_row_metrics(raw, resources, |row| visit(row.width))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn try_visit_row_metrics(
-        self,
-        raw: &str,
-        resources: &ResourceContext,
-        visit: impl FnMut(NormalizedLabelRowMetrics) -> Result<()>,
-    ) -> Result<()> {
         self.try_visit_row_metrics_with_checkpoint(
             raw,
             resources,
             || checkpoint_resources(resources),
-            visit,
+            |row| visit(row.width),
         )
     }
 
@@ -401,30 +265,20 @@ impl NormalizedLabelPlan {
         visit: impl FnMut(NormalizedLabelRowMetrics) -> Result<()>,
     ) -> Result<()> {
         resources.transaction(|resources| {
-            self.try_visit_row_metrics_transactional(raw, resources, &mut checkpoint, visit)
+            resources.charge_layout_work(self.replay_work_units)?;
+            visit_label_row_metrics(
+                LabelReplay {
+                    raw,
+                    selection: self.selection,
+                    width_profile: self.width_profile,
+                    break_policy: self.break_policy,
+                    policy: self.policy,
+                },
+                self.wrap_width,
+                &mut checkpoint,
+                visit,
+            )
         })
-    }
-
-    fn try_visit_row_metrics_transactional(
-        self,
-        raw: &str,
-        resources: &ResourceContext,
-        checkpoint: &mut impl FnMut() -> Result<()>,
-        visit: impl FnMut(NormalizedLabelRowMetrics) -> Result<()>,
-    ) -> Result<()> {
-        resources.charge_layout_work(self.replay_work_units)?;
-        visit_label_row_metrics(
-            LabelReplay {
-                raw,
-                selection: self.selection,
-                width_profile: self.width_profile,
-                break_policy: self.break_policy,
-                policy: self.policy,
-            },
-            self.wrap_width,
-            checkpoint,
-            visit,
-        )
     }
 
     pub(crate) fn materialize(
@@ -459,94 +313,13 @@ impl NormalizedLabelPlan {
         self.materialize_impl(raw, checkpoint)
     }
 
-    pub(super) fn try_deferred_rows<'a>(
-        self,
-        raw: &'a str,
-        resources: &ResourceContext,
-    ) -> Result<Vec<DeferredLabelRow<'a>>> {
-        resources.transaction(|resources| {
-            if self.wrap_width.is_some() {
-                return Err(invalid_label_extent_plan());
-            }
-            resources.charge_layout_work(self.replay_work_units)?;
-
-            let mut rows = Vec::new();
-            rows.try_reserve_exact(self.output_metrics.line_count)
-                .map_err(|_| document_allocation_error())?;
-            let mut pieces = Vec::new();
-            let mut row_width = 0usize;
-            visit_selected_label_output_with_checkpoint(
-                raw,
-                self.selection,
-                self.break_policy,
-                self.policy,
-                &mut || checkpoint_resources(resources),
-                |_source, output| {
-                    match output {
-                        LabelOutputSegment::LineBreak => {
-                            rows.push(DeferredLabelRow {
-                                pieces: std::mem::take(&mut pieces),
-                                width: row_width,
-                            });
-                            row_width = 0;
-                        }
-                        LabelOutputSegment::Segment(segment) => {
-                            let width = segment.display_width(self.width_profile);
-                            let mut buffer = [0u8; 10];
-                            let text = segment.text(&mut buffer);
-                            let mut html_bytes = 0usize;
-                            super::encode::visit_html_escaped_text(text, |fragment| {
-                                html_bytes = checked_add_with_policy(
-                                    self.policy,
-                                    AsciiResourceLimitId::MaxOutputBytes,
-                                    html_bytes,
-                                    fragment.len(),
-                                )?;
-                                Ok(())
-                            })?;
-                            row_width = checked_add_with_policy(
-                                self.policy,
-                                AsciiResourceLimitId::MaxDocumentCells,
-                                row_width,
-                                width,
-                            )?;
-                            pieces
-                                .try_reserve(1)
-                                .map_err(|_| document_allocation_error())?;
-                            pieces.push(DeferredLabelPiece {
-                                fragment: deferred_label_fragment(raw, segment)?,
-                                display_width: u8::try_from(width)
-                                    .map_err(|_| invalid_label_extent_plan())?,
-                                plain_bytes: text.len(),
-                                html_bytes,
-                                replay_work_units: text.len().max(1),
-                            });
-                        }
-                    }
-                    Ok(())
-                },
-            )?;
-            rows.push(DeferredLabelRow {
-                pieces,
-                width: row_width,
-            });
-            if rows.len() != self.output_metrics.line_count
-                || rows.iter().map(DeferredLabelRow::width).max().unwrap_or(0)
-                    != self.output_metrics.max_width
-            {
-                return Err(invalid_label_extent_plan());
-            }
-            Ok(rows)
-        })
-    }
-
     fn materialize_impl(
         self,
         raw: &str,
         mut checkpoint: impl FnMut() -> Result<()>,
     ) -> Result<NormalizedLabelLines> {
         let mut materialized = match self.wrap_width {
-            Some(max_width) => materialize_wrapped_label(
+            Some(max_width) => process_wrapped_label(
                 LabelReplay {
                     raw,
                     selection: self.selection,
@@ -555,8 +328,8 @@ impl NormalizedLabelPlan {
                     policy: self.policy,
                 },
                 max_width,
-                self.output_metrics.line_count,
                 &mut checkpoint,
+                MaterializedWrappedLabelSink::try_new(self.output_metrics.line_count, self.policy)?,
             )?,
             None => materialize_label(
                 raw,
@@ -581,42 +354,6 @@ impl NormalizedLabelPlan {
             lines: materialized.lines,
             width: self.output_metrics.max_width,
         })
-    }
-}
-
-fn deferred_label_fragment<'a>(
-    raw: &'a str,
-    segment: NormalizedSegment<'_>,
-) -> Result<DeferredLabelFragment<'a>> {
-    match segment.kind {
-        NormalizedSegmentKind::Grapheme(value) => {
-            let raw_start = raw.as_ptr() as usize;
-            let raw_end = raw_start
-                .checked_add(raw.len())
-                .ok_or_else(invalid_label_extent_plan)?;
-            let value_start = value.as_ptr() as usize;
-            let value_end = value_start
-                .checked_add(value.len())
-                .ok_or_else(invalid_label_extent_plan)?;
-            if raw_start <= value_start && value_end <= raw_end {
-                let start = value_start - raw_start;
-                let end = value_end - raw_start;
-                return raw
-                    .get(start..end)
-                    .map(DeferredLabelFragment::Borrowed)
-                    .ok_or_else(invalid_label_extent_plan);
-            }
-            let mut chars = value.chars();
-            let scalar = chars.next().ok_or_else(invalid_label_extent_plan)?;
-            if chars.next().is_some() {
-                return Err(invalid_label_extent_plan());
-            }
-            Ok(DeferredLabelFragment::Scalar(scalar))
-        }
-        NormalizedSegmentKind::VisibleEscape(value) => {
-            Ok(DeferredLabelFragment::VisibleEscape(value))
-        }
-        NormalizedSegmentKind::LineBreak => Err(invalid_label_extent_plan()),
     }
 }
 
@@ -666,83 +403,62 @@ pub(crate) fn try_plan_normalized_label_lines_with_policy_and_checkpoint(
     mut checkpoint: impl FnMut() -> Result<()>,
 ) -> Result<Option<NormalizedLabelPlan>> {
     resources.transaction(|resources| {
-        try_plan_normalized_label_lines_with_policy_transactional(
+        checkpoint()?;
+        let Some(selection) =
+            normalized_label_selection(raw, trim, break_policy, resources, &mut checkpoint)?
+        else {
+            return Ok(None);
+        };
+        let preflight = preflight_label(
             raw,
+            selection,
             width_profile,
-            trim,
-            wrap_width,
             break_policy,
             resources,
             &mut checkpoint,
-        )
+        )?;
+        let source_metrics = preflight.metrics;
+        checkpoint()?;
+        let replay_work_units = resources.checked_work_add(
+            raw.len().max(1),
+            resources.checked_work_add(source_metrics.document_cells, source_metrics.line_count)?,
+        )?;
+
+        let output_metrics = if let Some(max_width) = wrap_width {
+            resources.charge_layout_work(replay_work_units)?;
+            let mut metrics = NormalizedLabelMetrics::EMPTY;
+            visit_label_row_metrics(
+                LabelReplay {
+                    raw,
+                    selection,
+                    width_profile,
+                    break_policy,
+                    policy: resources.policy(),
+                },
+                Some(max_width),
+                &mut checkpoint,
+                |row| metrics.try_include_row(row, resources.policy()),
+            )?;
+            metrics
+        } else {
+            source_metrics
+        };
+
+        Ok(Some(NormalizedLabelPlan {
+            selection,
+            source_metrics,
+            output_metrics,
+            terminal_projection_lossy: preflight.terminal_projection_lossy,
+            structural_projection_lossy: preflight.structural_projection_lossy,
+            width_profile,
+            wrap_width,
+            break_policy,
+            replay_work_units,
+            policy: resources.policy(),
+        }))
     })
 }
 
-fn try_plan_normalized_label_lines_with_policy_transactional(
-    raw: &str,
-    width_profile: TerminalWidthProfile,
-    trim: bool,
-    wrap_width: Option<usize>,
-    break_policy: LabelBreakPolicy,
-    resources: &ResourceContext,
-    checkpoint: &mut impl FnMut() -> Result<()>,
-) -> Result<Option<NormalizedLabelPlan>> {
-    checkpoint()?;
-    let selection =
-        match normalized_label_selection(raw, trim, break_policy, resources, checkpoint)? {
-            Some(selection) => selection,
-            None => return Ok(None),
-        };
-    let source_preflight = preflight_label(
-        raw,
-        selection,
-        width_profile,
-        break_policy,
-        resources,
-        checkpoint,
-    )?;
-    let source_metrics = source_preflight.metrics;
-    checkpoint()?;
-    let replay_work_units = resources.checked_work_add(
-        raw.len().max(1),
-        resources.checked_work_add(source_metrics.document_cells, source_metrics.line_count)?,
-    )?;
-
-    let output_metrics = if let Some(max_width) = wrap_width {
-        resources.charge_layout_work(replay_work_units)?;
-        measure_label_output_metrics(
-            LabelReplay {
-                raw,
-                selection,
-                width_profile,
-                break_policy,
-                policy: resources.policy(),
-            },
-            Some(max_width),
-            checkpoint,
-        )?
-    } else {
-        source_metrics
-    };
-
-    Ok(Some(NormalizedLabelPlan {
-        selection,
-        source_metrics,
-        output_metrics,
-        terminal_projection_lossy: source_preflight.terminal_projection_lossy,
-        structural_projection_lossy: source_preflight.structural_projection_lossy,
-        width_profile,
-        wrap_width,
-        break_policy,
-        replay_work_units,
-        policy: resources.policy(),
-    }))
-}
-
-/// Measures a terminal label without materializing its normalized rows.
-///
-/// Callers that own a grid extent can use this descriptor to size the grid first, then call
-/// `try_build_normalized_label_lines` only after that extent has been admitted.
 pub(crate) fn try_measure_normalized_label_lines(
     raw: &str,
     width_profile: TerminalWidthProfile,
@@ -750,38 +466,29 @@ pub(crate) fn try_measure_normalized_label_lines(
     resources: &ResourceContext,
 ) -> Result<Option<NormalizedLabelMetrics>> {
     resources.transaction(|resources| {
-        try_measure_normalized_label_lines_transactional(raw, width_profile, trim, resources)
-    })
-}
-
-fn try_measure_normalized_label_lines_transactional(
-    raw: &str,
-    width_profile: TerminalWidthProfile,
-    trim: bool,
-    resources: &ResourceContext,
-) -> Result<Option<NormalizedLabelMetrics>> {
-    let mut checkpoint = || checkpoint_resources(resources);
-    let selection = match normalized_label_selection(
-        raw,
-        trim,
-        LabelBreakPolicy::MermaidLabelBreaks,
-        resources,
-        &mut checkpoint,
-    )? {
-        Some(selection) => selection,
-        None => return Ok(None),
-    };
-    Ok(Some(
-        preflight_label(
+        let mut checkpoint = || checkpoint_resources(resources);
+        let Some(selection) = normalized_label_selection(
             raw,
-            selection,
-            width_profile,
+            trim,
             LabelBreakPolicy::MermaidLabelBreaks,
             resources,
             &mut checkpoint,
         )?
-        .metrics,
-    ))
+        else {
+            return Ok(None);
+        };
+        Ok(Some(
+            preflight_label(
+                raw,
+                selection,
+                width_profile,
+                LabelBreakPolicy::MermaidLabelBreaks,
+                resources,
+                &mut checkpoint,
+            )?
+            .metrics,
+        ))
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -868,7 +575,6 @@ fn preflight_label(
                 source_segment.check_grapheme_budget(resources)?;
                 resources.charge_layout_work(source_segment.layout_work())?;
             }
-
             match output {
                 LabelOutputSegment::LineBreak => {
                     structural_projection_lossy = true;
@@ -977,18 +683,6 @@ fn materialize_label(
     Ok(materialized)
 }
 
-fn measure_label_output_metrics(
-    replay: LabelReplay<'_>,
-    wrap_width: Option<usize>,
-    checkpoint: &mut impl FnMut() -> Result<()>,
-) -> Result<NormalizedLabelMetrics> {
-    let mut metrics = NormalizedLabelMetrics::EMPTY;
-    visit_label_row_metrics(replay, wrap_width, checkpoint, |row| {
-        metrics.try_include_row(row, replay.policy)
-    })?;
-    Ok(metrics)
-}
-
 fn visit_label_row_metrics(
     replay: LabelReplay<'_>,
     wrap_width: Option<usize>,
@@ -1060,207 +754,6 @@ fn visit_label_row_metrics(
     )
 }
 
-trait WrappedLabelSink {
-    type Output;
-
-    fn push_word_unit(&mut self, text: &str) -> Result<()>;
-    fn emit_word_chunk(&mut self, width: usize) -> Result<()>;
-    fn append_word_to_line(&mut self, separator: bool) -> Result<()>;
-    fn emit_line(&mut self, width: usize) -> Result<()>;
-    fn emit_empty_line(&mut self) -> Result<()>;
-    fn finish(self) -> Result<Self::Output>;
-}
-
-struct WrappedLabelProcessor<S> {
-    max_width: usize,
-    width_profile: TerminalWidthProfile,
-    policy: AsciiResourcePolicy,
-    sink: S,
-    preserve_empty_paragraphs: bool,
-    ensure_nonempty_output: bool,
-    paragraph_has_text: bool,
-    in_word: bool,
-    word_is_long: bool,
-    word_width: usize,
-    chunk_width: usize,
-    line_width: usize,
-    emitted_lines: usize,
-    paragraph_start_line: usize,
-}
-
-impl<S> WrappedLabelProcessor<S>
-where
-    S: WrappedLabelSink,
-{
-    fn new(
-        max_width: usize,
-        width_profile: TerminalWidthProfile,
-        policy: AsciiResourcePolicy,
-        break_policy: LabelBreakPolicy,
-        sink: S,
-    ) -> Self {
-        Self {
-            max_width: max_width.max(1),
-            width_profile,
-            policy,
-            sink,
-            preserve_empty_paragraphs: break_policy.preserve_empty_paragraphs(),
-            ensure_nonempty_output: break_policy.ensure_nonempty_wrapped_output(),
-            paragraph_has_text: false,
-            in_word: false,
-            word_is_long: false,
-            word_width: 0,
-            chunk_width: 0,
-            line_width: 0,
-            emitted_lines: 0,
-            paragraph_start_line: 0,
-        }
-    }
-
-    fn push_segment(&mut self, segment: NormalizedSegment<'_>) -> Result<()> {
-        let mut buffer = [0u8; 10];
-        let text = segment.text(&mut buffer);
-        self.paragraph_has_text |= !text.is_empty();
-        if matches!(segment.kind, NormalizedSegmentKind::Grapheme(grapheme) if grapheme.chars().all(char::is_whitespace))
-        {
-            return self.finish_word();
-        }
-        self.in_word = true;
-        self.push_word_unit(text, segment.display_width(self.width_profile))
-    }
-
-    fn push_word_unit(&mut self, text: &str, width: usize) -> Result<()> {
-        let next_chunk_width = checked_add_with_policy(
-            self.policy,
-            AsciiResourceLimitId::MaxDocumentCells,
-            self.chunk_width,
-            width,
-        )?;
-        if next_chunk_width > self.max_width && self.chunk_width > 0 {
-            if !self.word_is_long {
-                self.flush_line()?;
-                self.word_is_long = true;
-            }
-            self.emit_word_chunk()?;
-        }
-        self.sink.push_word_unit(text)?;
-        self.chunk_width = checked_add_with_policy(
-            self.policy,
-            AsciiResourceLimitId::MaxDocumentCells,
-            self.chunk_width,
-            width,
-        )?;
-        self.word_width = checked_add_with_policy(
-            self.policy,
-            AsciiResourceLimitId::MaxDocumentCells,
-            self.word_width,
-            width,
-        )?;
-        Ok(())
-    }
-
-    fn finish_word(&mut self) -> Result<()> {
-        if !self.in_word {
-            return Ok(());
-        }
-        if self.word_is_long || self.word_width > self.max_width {
-            if !self.word_is_long {
-                self.flush_line()?;
-            }
-            if self.chunk_width > 0 {
-                self.emit_word_chunk()?;
-            }
-            self.line_width = 0;
-        } else {
-            let separator = self.line_width > 0;
-            let needed = checked_add_with_policy(
-                self.policy,
-                AsciiResourceLimitId::MaxDocumentCells,
-                checked_add_with_policy(
-                    self.policy,
-                    AsciiResourceLimitId::MaxDocumentCells,
-                    self.line_width,
-                    usize::from(separator),
-                )?,
-                self.word_width,
-            )?;
-            if needed > self.max_width && self.line_width > 0 {
-                self.flush_line()?;
-            }
-            let separator = self.line_width > 0;
-            self.sink.append_word_to_line(separator)?;
-            self.line_width = checked_add_with_policy(
-                self.policy,
-                AsciiResourceLimitId::MaxDocumentCells,
-                checked_add_with_policy(
-                    self.policy,
-                    AsciiResourceLimitId::MaxDocumentCells,
-                    self.line_width,
-                    usize::from(separator),
-                )?,
-                self.word_width,
-            )?;
-        }
-
-        self.in_word = false;
-        self.word_is_long = false;
-        self.word_width = 0;
-        self.chunk_width = 0;
-        Ok(())
-    }
-
-    fn finish_paragraph(&mut self, authored_break: bool) -> Result<()> {
-        self.finish_word()?;
-        self.flush_line()?;
-        if self.emitted_lines == self.paragraph_start_line
-            && (authored_break || self.preserve_empty_paragraphs && !self.paragraph_has_text)
-        {
-            self.emit_empty_line()?;
-        }
-        self.paragraph_has_text = false;
-        self.paragraph_start_line = self.emitted_lines;
-        Ok(())
-    }
-
-    fn finish(mut self, trailing_authored_break: bool) -> Result<S::Output> {
-        self.finish_paragraph(trailing_authored_break)?;
-        if self.emitted_lines == 0 && self.ensure_nonempty_output {
-            self.emit_empty_line()?;
-        }
-        self.sink.finish()
-    }
-
-    fn flush_line(&mut self) -> Result<()> {
-        if self.line_width > 0 {
-            let width = self.line_width;
-            self.line_width = 0;
-            self.record_emitted_line()?;
-            self.sink.emit_line(width)?;
-        }
-        Ok(())
-    }
-
-    fn emit_word_chunk(&mut self) -> Result<()> {
-        let width = self.chunk_width;
-        self.chunk_width = 0;
-        self.record_emitted_line()?;
-        self.sink.emit_word_chunk(width)
-    }
-
-    fn emit_empty_line(&mut self) -> Result<()> {
-        self.record_emitted_line()?;
-        self.sink.emit_empty_line()
-    }
-
-    fn record_emitted_line(&mut self) -> Result<()> {
-        self.emitted_lines = self
-            .emitted_lines
-            .checked_add(1)
-            .ok_or_else(|| self.policy.overflow(AsciiResourceLimitId::MaxDocumentCells))?;
-        Ok(())
-    }
-}
-
 struct WrappedWidthSink<F> {
     visit: F,
     policy: AsciiResourcePolicy,
@@ -1268,13 +761,10 @@ struct WrappedWidthSink<F> {
     line_bytes: usize,
 }
 
-impl<F> WrappedLabelSink for WrappedWidthSink<F>
-where
-    F: FnMut(NormalizedLabelRowMetrics) -> Result<()>,
-{
+impl<F: FnMut(NormalizedLabelRowMetrics) -> Result<()>> WrapRowSink for WrappedWidthSink<F> {
     type Output = ();
 
-    fn push_word_unit(&mut self, text: &str) -> Result<()> {
+    fn push_word_unit(&mut self, text: &str, _width: usize) -> Result<()> {
         self.word_bytes = checked_add_with_policy(
             self.policy,
             AsciiResourceLimitId::MaxOutputBytes,
@@ -1327,7 +817,7 @@ where
         })
     }
 
-    fn finish(self) -> Result<Self::Output> {
+    fn finish(self) -> Result<()> {
         Ok(())
     }
 }
@@ -1348,16 +838,12 @@ impl MaterializedWrappedLabelSink {
             policy,
         })
     }
-
-    fn push_row(&mut self, row: String, width: usize) -> Result<()> {
-        self.materialized.try_push_row(row, width, self.policy)
-    }
 }
 
-impl WrappedLabelSink for MaterializedWrappedLabelSink {
+impl WrapRowSink for MaterializedWrappedLabelSink {
     type Output = MaterializedLabelRows;
 
-    fn push_word_unit(&mut self, text: &str) -> Result<()> {
+    fn push_word_unit(&mut self, text: &str, _width: usize) -> Result<()> {
         self.word
             .try_reserve(text.len())
             .map_err(|_| document_allocation_error())?;
@@ -1367,7 +853,7 @@ impl WrappedLabelSink for MaterializedWrappedLabelSink {
 
     fn emit_word_chunk(&mut self, width: usize) -> Result<()> {
         let row = std::mem::take(&mut self.word);
-        self.push_row(row, width)
+        self.materialized.try_push_row(row, width, self.policy)
     }
 
     fn append_word_to_line(&mut self, separator: bool) -> Result<()> {
@@ -1389,11 +875,12 @@ impl WrappedLabelSink for MaterializedWrappedLabelSink {
 
     fn emit_line(&mut self, width: usize) -> Result<()> {
         let row = std::mem::take(&mut self.current);
-        self.push_row(row, width)
+        self.materialized.try_push_row(row, width, self.policy)
     }
 
     fn emit_empty_line(&mut self) -> Result<()> {
-        self.push_row(String::new(), 0)
+        self.materialized
+            .try_push_row(String::new(), 0, self.policy)
     }
 
     fn finish(self) -> Result<Self::Output> {
@@ -1403,23 +890,19 @@ impl WrappedLabelSink for MaterializedWrappedLabelSink {
     }
 }
 
-fn process_wrapped_label<S>(
+fn process_wrapped_label<S: WrapRowSink>(
     replay: LabelReplay<'_>,
     max_width: usize,
     checkpoint: &mut impl FnMut() -> Result<()>,
     sink: S,
-) -> Result<S::Output>
-where
-    S: WrappedLabelSink,
-{
-    let mut wrapped = WrappedLabelProcessor::new(
+) -> Result<S::Output> {
+    let mut wrapped = SafeLineWrapper::new(
         max_width,
-        replay.width_profile,
         replay.policy,
-        replay.break_policy,
+        replay.break_policy.preserve_empty_paragraphs(),
+        replay.break_policy.ensure_nonempty_wrapped_output(),
         sink,
     );
-    // Only Sequence adds empty rows for HTML breaks; other policies keep their own defaults.
     let mut ends_with_authored_break = false;
     visit_selected_label_output_with_checkpoint(
         replay.raw,
@@ -1439,27 +922,13 @@ where
                 }
                 LabelOutputSegment::Segment(segment) => {
                     ends_with_authored_break = false;
-                    wrapped.push_segment(segment)?;
+                    wrapped.push_segment(segment, replay.width_profile)?;
                 }
             }
             Ok(())
         },
     )?;
     wrapped.finish(ends_with_authored_break)
-}
-
-fn materialize_wrapped_label(
-    replay: LabelReplay<'_>,
-    max_width: usize,
-    expected_lines: usize,
-    checkpoint: &mut impl FnMut() -> Result<()>,
-) -> Result<MaterializedLabelRows> {
-    process_wrapped_label(
-        replay,
-        max_width,
-        checkpoint,
-        MaterializedWrappedLabelSink::try_new(expected_lines, replay.policy)?,
-    )
 }
 
 fn visit_selected_label_output_with_checkpoint(
@@ -1481,11 +950,7 @@ fn visit_selected_label_output_with_checkpoint(
             offset = token_end;
             let selected = match selection {
                 LabelSelection::All => 0..trim_text.len(),
-                LabelSelection::Range {
-                    start,
-                    end,
-                    source_len: _,
-                } => {
+                LabelSelection::Range { start, end, .. } => {
                     let kept_start = start.max(token_start);
                     let kept_end = end.min(token_end);
                     if kept_start >= kept_end {
@@ -1529,8 +994,6 @@ fn visit_selected_label_output_with_checkpoint(
     })
 }
 
-const LABEL_TOKEN_CHECKPOINT_INTERVAL: usize = 64;
-
 fn checkpoint_resources(resources: &ResourceContext) -> Result<()> {
     resources.check(
         AsciiResourceLimitId::MaxLayoutWorkUnits,
@@ -1538,15 +1001,12 @@ fn checkpoint_resources(resources: &ResourceContext) -> Result<()> {
     )
 }
 
-fn visit_label_tokens<F>(
+fn visit_label_tokens<F: FnMut() -> Result<()>>(
     raw: &str,
     break_policy: LabelBreakPolicy,
     checkpoint: &mut F,
     mut visit: impl FnMut(LabelToken<'_>, &mut F) -> Result<()>,
-) -> Result<()>
-where
-    F: FnMut() -> Result<()>,
-{
+) -> Result<()> {
     if matches!(
         break_policy,
         LabelBreakPolicy::VisibleLine | LabelBreakPolicy::LiteralRows
@@ -1578,7 +1038,6 @@ where
             chunk_start = end;
             continue;
         }
-
         let Some(ch) = raw[index..].chars().next() else {
             break;
         };
@@ -1593,7 +1052,6 @@ fn mermaid_escaped_newline_end(raw: &str, index: usize) -> Option<usize> {
     if !raw.get(index..)?.starts_with("\\n") {
         return None;
     }
-
     let preceding_backslashes = raw[..index]
         .bytes()
         .rev()
@@ -1649,11 +1107,10 @@ fn invalid_label_extent_plan() -> AsciiError {
 
 #[cfg(test)]
 mod cancellation_tests {
-    use std::cell::Cell;
-
     use super::*;
     use crate::operation::AsciiExecution;
     use merman_model::{CancelReason, OperationControl, OperationPhase};
+    use std::cell::Cell;
 
     #[test]
     fn trimmed_label_keeps_a_complete_leading_grapheme() {

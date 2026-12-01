@@ -10,7 +10,8 @@ use merman_render::resources::{
     RenderResourcePolicy, ResourceLimitCause, ResourceLimitId, ResourceLimitPhase,
 };
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
-use merman_render::theme::{NativeTheme, ThemeCompiler};
+use merman_render::theme::NativeTheme;
+use merman_theme_contract::v2::ThemeCompiler;
 use regex::Regex;
 
 #[test]
@@ -136,7 +137,8 @@ fn block_crossing_marker<'a, 'input>(
 
 #[test]
 fn native_block_resolves_composite_ink_without_shoal_placement() {
-    use merman_render::theme::{Appearance, BuiltinPreset, Color};
+    use merman_render::theme::{Appearance, Color};
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let source = format!("{BLOCK_SURFACE_CROSSING}style Panel fill:#101827\n");
     let parsed = MermaidEngine::new()
@@ -809,7 +811,7 @@ fn native_block_uses_filled_point_glyphs_and_keeps_named_decorations() {
 #[test]
 fn native_block_viewport_keeps_rough_and_depth_path_ink() {
     use kurbo::{BezPath, Rect, Shape, Vec2};
-    use merman_render::theme::BuiltinPreset;
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync(

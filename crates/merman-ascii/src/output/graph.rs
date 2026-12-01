@@ -1,227 +1,489 @@
-//! A complete graph document over the existing bounded semantic projection.
+//! Complete Flowchart and State reading documents directly over borrowed typed models.
 //!
 //! N/G keys are reader identities, E keys identify individual relationships. Remaining authored
-//! properties stay with their owner in compact detail records. Raw slices borrow the one admitted
-//! serialization; this adapter neither serializes the model again nor reconstructs a JSON tree.
-//!
-//! Flow nodes are declared with their full quoted label and type at first relationship use, then
-//! referenced by key. Group declarations stay scoped; isolated nodes are declared separately.
-//! Relationships always name source then target, including headless and invisible constraints.
-//! Only non-obvious marker/stroke distinctions receive a legend. State's declarations and complete
-//! authored-document records retain their separate ownership.
+//! properties stay with their owner in compact detail records without JSON roundtrips.
 
-use super::record::{RecordPart, details, write_plain_record, write_record};
-use super::{AsciiDiagram, AsciiError, RawValue, Result, SemanticFallbackWriter};
-#[cfg(test)]
-use crate::TerminalWidthProfile;
-#[cfg(test)]
-use crate::resource::AsciiResourceLimitId;
-use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "diagram-state")]
+use super::record::{DetailRecord, RecordWriter, sorted_map_entries, write_plain_record};
+use super::record::{RecordPart, SemanticRecordWriter, write_record};
+use super::{AsciiDiagram, AsciiError, Result};
+use crate::AsciiSourceContext;
+use std::collections::BTreeMap;
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+use std::collections::BTreeSet;
 
-type Fields<'a> = BTreeMap<String, &'a RawValue>;
-type Identities = BTreeMap<String, String>;
-
-struct Entity<'a> {
-    key: String,
-    fields: Fields<'a>,
-}
-
-struct NodeRecord<'a> {
-    key: String,
-    prefix: String,
-    label: NodeLabel<'a>,
-    fields: Fields<'a>,
-    parent: Option<String>,
-}
-
-enum NodeLabel<'a> {
-    Text(String),
-    Structured(&'a RawValue),
-}
-
-impl NodeRecord<'_> {
-    fn parts(&self) -> [RecordPart<'_>; 2] {
-        [
-            RecordPart::Plain(&self.prefix),
-            match &self.label {
-                NodeLabel::Text(label) => RecordPart::Quoted(label),
-                NodeLabel::Structured(raw) => RecordPart::Plain(raw.get()),
-            },
-        ]
-    }
-}
+type Identities<'a> = BTreeMap<&'a str, String>;
 
 pub(super) fn write_if_graph(
     model: &AsciiDiagram<'_>,
-    bytes: &[u8],
-    lines: &mut SemanticFallbackWriter<'_>,
+    source: AsciiSourceContext<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
 ) -> Result<bool> {
-    let state = match model {
+    match model {
         #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-        AsciiDiagram::Flowchart(_) => false,
+        AsciiDiagram::Flowchart(model) => write_flowchart(model, source, lines)?,
         #[cfg(feature = "diagram-state")]
-        AsciiDiagram::State(_) => true,
+        AsciiDiagram::State(model) => write_state(*model, source, lines)?,
         _ => return Ok(false),
-    };
-    let raw = serde_json::from_slice::<&RawValue>(bytes).map_err(|_| invalid_projection())?;
-    let mut root: Fields<'_> = decode(raw, lines)?;
-    let mut identities = Identities::new();
-    let mut groups = Vec::new();
-    for (index, raw) in take_array(&mut root, "subgraphs", lines)?
-        .into_iter()
-        .enumerate()
-    {
-        let fields: Fields<'_> = decode(raw, lines)?;
-        let id = text(&fields, "id", lines)?.ok_or_else(invalid_projection)?;
-        let key = format!("G{}", index + 1);
-        // The primary adapter keeps the first group declaration as the endpoint owner.
-        identities.entry(id).or_insert_with(|| key.clone());
-        groups.push(Entity { key, fields });
     }
-    let mut nodes = Vec::new();
+    Ok(true)
+}
+
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+fn write_flowchart(
+    model: &merman_model::families::flowchart::FlowchartModel,
+    source: AsciiSourceContext<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
+) -> Result<()> {
+    use merman_model::families::flowchart::{FlowEdgeStroke, FlowEdgeVisibility, FlowNode};
+
+    let mut identities = Identities::new();
+    let mut group_keys = Vec::with_capacity(model.subgraphs.len());
+    for (index, subgraph) in model.subgraphs.iter().enumerate() {
+        let key = format!("G{}", index + 1);
+        identities
+            .entry(subgraph.id.as_str())
+            .or_insert_with(|| key.clone());
+        group_keys.push(key);
+    }
+
+    let mut node_keys = Vec::with_capacity(model.nodes.len());
     let mut node_count = 0usize;
-    let mut group_count = 0usize;
-    for raw in take_array(&mut root, "nodes", lines)? {
-        let fields: Fields<'_> = decode(raw, lines)?;
-        let id = text(&fields, "id", lines)?.ok_or_else(invalid_projection)?;
-        let key = if state {
-            if fields.get("isGroup").is_some_and(|raw| raw.get() == "true") {
-                group_count += 1;
-                format!("G{group_count}")
-            } else {
-                node_count += 1;
-                format!("N{node_count}")
-            }
-        } else if let Some(group) = identities.get(&id) {
+    for node in &model.nodes {
+        let key = if let Some(group) = identities.get(node.id.as_str()) {
             group.clone()
         } else {
             node_count += 1;
             format!("N{node_count}")
         };
-        identities.insert(id, key.clone());
-        nodes.push(Entity { key, fields });
+        identities.insert(node.id.as_str(), key.clone());
+        node_keys.push(key);
     }
 
-    if let Some(direction) = take_text(&mut root, "direction", lines)? {
+    if let Some(direction) = model.direction.as_deref() {
         lines.push(format!("direction: {direction}"))?;
     }
-    if let Some(title) = take_text(&mut root, "sourceTitle", lines)? {
-        lines.push_quoted("title", &title)?;
+    if let Some(title) = source.title {
+        lines.push_quoted("title", title)?;
     }
     lines.push("Keys: N nodes; G groups; E edges, source then target.")?;
-    if state || !groups.is_empty() {
+    if !model.subgraphs.is_empty() {
         lines.push("Local directions inherit unless marked explicit.")?;
     }
 
-    let explicit_directions = take_array(&mut root, "subgraphExplicitDirections", lines)?;
-    write_groups(groups, explicit_directions, &identities, lines)?;
-    let nodes = prepare_nodes(nodes, state, &identities, lines)?;
-    let mut pending = BTreeMap::new();
-    if state {
-        write_nodes(nodes, lines)?;
-    } else {
-        let (group_vertices, inline): (Vec<_>, Vec<_>) = nodes
-            .into_iter()
-            .partition(|node| node.key.starts_with('G'));
-        write_nodes(group_vertices, lines)?;
-        for node in inline {
-            if let Some(previous) = pending.insert(node.key.clone(), node) {
-                // Detached models may repeat an ID. Retain every declaration and its details.
-                write_nodes(vec![previous], lines)?;
-            }
-        }
-    }
-    write_relationships(&mut root, state, &identities, &mut pending, lines)?;
-    write_nodes(pending.into_values().collect(), lines)?;
-    if state {
-        state_details(&mut root, &identities, lines)?;
-    } else {
-        flow_details(&mut root, &identities, lines)?;
-    }
-    root.remove("type");
-    root.remove("keyword");
-    omit_empty(
-        &mut root,
-        &[
-            "accTitle",
-            "accDescr",
-            "sourceConfig",
-            "classDefs",
-            "styleClasses",
-        ],
-    );
-    details("graph", &root, lines)?;
-    Ok(true)
-}
-
-fn write_groups(
-    groups: Vec<Entity<'_>>,
-    explicit_directions: Vec<&RawValue>,
-    identities: &Identities,
-    lines: &mut SemanticFallbackWriter<'_>,
-) -> Result<()> {
-    if !groups.is_empty() {
+    if !model.subgraphs.is_empty() {
         lines.push("Groups:")?;
     }
-    for (index, mut group) in groups.into_iter().enumerate() {
-        let id = take_text(&mut group.fields, "id", lines)?.ok_or_else(invalid_projection)?;
-        let canonical = identity(identities, &id)?;
-        let title = take_text(&mut group.fields, "title", lines)?.unwrap_or_default();
-        let direction = take_text(&mut group.fields, "dir", lines)?;
-        let explicit = explicit_directions
-            .get(index)
-            .is_some_and(|raw| raw.get() == "true");
-        let mut kind = if canonical == group.key {
+    for (subgraph, key) in model.subgraphs.iter().zip(&group_keys) {
+        lines.admit_node(1)?;
+        let canonical = identity(&identities, &subgraph.id)?;
+        let mut kind = if canonical == key.as_str() {
             "group".to_owned()
         } else {
             format!("group declaration of {canonical}")
         };
-        append_direction(&mut kind, direction.as_deref(), explicit);
-        lines.push_quoted(&format!("{} [{kind}]", group.key), &title)?;
-        let members = take_array(&mut group.fields, "nodes", lines)?;
-        let mut member_keys = Vec::new();
-        for member in members {
-            let id: String = decode(member, lines)?;
-            member_keys.push(identity(identities, &id)?.to_owned());
+        append_direction(
+            &mut kind,
+            subgraph.dir.as_deref(),
+            subgraph.has_explicit_dir,
+        );
+        lines.push_quoted(&format!("{key} [{kind}]"), &subgraph.title)?;
+        let mut member_keys = Vec::with_capacity(subgraph.nodes.len());
+        for member in &subgraph.nodes {
+            member_keys.push(identity(&identities, member)?.to_owned());
         }
         lines.push(format!("members {canonical}: {}", member_keys.join(", ")))?;
-        omit_text_default(&mut group.fields, "labelType", &["text"], lines)?;
-        omit_empty(&mut group.fields, &["classes", "styles"]);
-        details(&group.key, &group.fields, lines)?;
+        lines.details(key, |details| {
+            if !subgraph.classes.is_empty() {
+                details.field_str_slice("classes", &subgraph.classes)?;
+            }
+            if let Some(label_type) = subgraph.label_type.as_deref()
+                && label_type != "text"
+            {
+                details.field_str("labelType", label_type)?;
+            }
+            details.field_json_some("metadata", subgraph.metadata.as_ref())?;
+            if !subgraph.styles.is_empty() {
+                details.field_str_slice("styles", &subgraph.styles)?;
+            }
+            Ok(())
+        })?;
     }
-    Ok(())
-}
 
-fn prepare_nodes<'a>(
-    nodes: Vec<Entity<'a>>,
-    state: bool,
-    identities: &Identities,
-    lines: &mut SemanticFallbackWriter<'_>,
-) -> Result<Vec<NodeRecord<'a>>> {
-    let mut records = Vec::new();
-    for mut node in nodes {
-        if take_text(&mut node.fields, "provenance", lines)?.as_deref() == Some("subgraph_anchor") {
+    struct FlowNodeDecl<'a> {
+        key: String,
+        prefix: String,
+        label: &'a str,
+        node: &'a FlowNode,
+        keep_source_shape: bool,
+    }
+
+    let mut group_vertices = Vec::new();
+    let mut pending: BTreeMap<String, FlowNodeDecl<'_>> = BTreeMap::new();
+    for (node, key) in model.nodes.iter().zip(node_keys) {
+        if node.is_subgraph_anchor() {
             continue;
         }
-        let id = take_text(&mut node.fields, "id", lines)?.ok_or_else(invalid_projection)?;
-        // layoutShape is the terminal adapter's authoritative type. Keep a non-equivalent
-        // source shape with its owner; core normalizes square/round to the aliases below.
-        let source_shape = text(&node.fields, "shape", lines)?;
-        let shape = take_text(&mut node.fields, "layoutShape", lines)?
-            .or_else(|| source_shape.clone())
-            .unwrap_or_else(|| if state { "state" } else { "node" }.into());
-        if source_shape.as_deref().is_none_or(|source_shape| {
-            source_shape == shape
-                || matches!(
-                    (source_shape, shape.as_str()),
+        let source_shape = node.shape.as_deref();
+        let shape = node
+            .layout_shape
+            .as_deref()
+            .or(source_shape)
+            .unwrap_or("node");
+        let keep_source_shape = source_shape.is_some_and(|src| {
+            src != shape
+                && !matches!(
+                    (src, shape),
                     ("square", "squareRect") | ("round", "roundedRect")
                 )
-        }) {
-            node.fields.remove("shape");
+        });
+        let prefix = if key.starts_with('G') {
+            format!("{key} vertex [{shape}]: ")
+        } else {
+            format!("{key} [{shape}]: ")
+        };
+        let label = node.label.as_deref().unwrap_or(&node.id);
+        let decl = FlowNodeDecl {
+            key,
+            prefix,
+            label,
+            node,
+            keep_source_shape,
+        };
+        if decl.key.starts_with('G') {
+            group_vertices.push(decl);
+        } else if let Some(previous) = pending.insert(decl.key.clone(), decl) {
+            lines.push("Nodes:")?;
+            write_record(
+                &[
+                    RecordPart::Plain(&previous.prefix),
+                    RecordPart::Quoted(previous.label),
+                ],
+                lines,
+            )?;
+            write_flow_node_details(
+                &previous.key,
+                previous.node,
+                previous.keep_source_shape,
+                lines,
+            )?;
         }
-        let mut kind = if state {
-            match shape.as_str() {
+    }
+
+    if !group_vertices.is_empty() {
+        lines.push("Nodes:")?;
+        for decl in group_vertices {
+            write_record(
+                &[
+                    RecordPart::Plain(&decl.prefix),
+                    RecordPart::Quoted(decl.label),
+                ],
+                lines,
+            )?;
+            write_flow_node_details(&decl.key, decl.node, decl.keep_source_shape, lines)?;
+        }
+    }
+
+    let mut explained_markers = BTreeSet::new();
+    let mut explained_strokes = BTreeSet::new();
+    for (index, edge) in model.edges.iter().enumerate() {
+        lines.admit_node(1)?;
+        let key = format!("E{}", index + 1);
+        let start = flow_marker_name(edge.start_marker);
+        let end = flow_marker_name(edge.end_marker);
+        let stroke = match edge.stroke_kind {
+            FlowEdgeStroke::Normal => "normal",
+            FlowEdgeStroke::Dotted => "dotted",
+            FlowEdgeStroke::Thick => "thick",
+        };
+        let mut marker_key = Vec::new();
+        for (kind, description) in [("circle", "circle o"), ("cross", "cross x")] {
+            if (start == kind || end == kind) && explained_markers.insert(kind) {
+                marker_key.push(description);
+            }
+        }
+        if start == "none" && end == "none" && explained_markers.insert("none") {
+            marker_key.push("none empty");
+        }
+        if !marker_key.is_empty() {
+            lines.push(format!(
+                "Markers (startMarker/endMarker): {}.",
+                marker_key.join("; ")
+            ))?;
+        }
+        if stroke != "normal" && explained_strokes.insert(stroke) {
+            let description = match edge.stroke_kind {
+                FlowEdgeStroke::Dotted => "dotted ..",
+                FlowEdgeStroke::Thick => "thick ==",
+                FlowEdgeStroke::Normal => unreachable!(),
+            };
+            lines.push(format!("Stroke: {description}."))?;
+        }
+        let line = match edge.stroke_kind {
+            FlowEdgeStroke::Normal => "--",
+            FlowEdgeStroke::Dotted => "..",
+            FlowEdgeStroke::Thick => "==",
+        };
+        let mut connector = format!(
+            "{}{line}{}",
+            flow_marker_glyph(edge.start_marker, true),
+            flow_marker_glyph(edge.end_marker, false),
+        );
+        if edge.visibility == FlowEdgeVisibility::Invisible {
+            connector.push_str(" (invisible constraint)");
+        }
+        let from = identity(&identities, &edge.from)?;
+        let to = identity(&identities, &edge.to)?;
+        let source_node = pending.remove(from);
+        let target_node = pending.remove(to);
+        let prefix = format!("{key}: ");
+        let connector = format!(" {connector} ");
+        let mut parts = vec![RecordPart::Plain(&prefix)];
+        if let Some(node) = &source_node {
+            parts.push(RecordPart::Plain(&node.prefix));
+            parts.push(RecordPart::Quoted(node.label));
+        } else {
+            parts.push(RecordPart::Plain(from));
+        }
+        parts.push(RecordPart::Plain(&connector));
+        if let Some(node) = &target_node {
+            parts.push(RecordPart::Plain(&node.prefix));
+            parts.push(RecordPart::Quoted(node.label));
+        } else {
+            parts.push(RecordPart::Plain(to));
+        }
+        if let Some(label) = edge.label.as_deref().filter(|label| !label.is_empty()) {
+            parts.push(RecordPart::Plain(": "));
+            parts.push(RecordPart::Quoted(label));
+        }
+        write_record(&parts, lines)?;
+        for decl in [&source_node, &target_node].into_iter().flatten() {
+            write_flow_node_details(&decl.key, decl.node, decl.keep_source_shape, lines)?;
+        }
+        lines.details(&key, |details| {
+            details.field_opt_bool_some("animate", edge.animate)?;
+            if let Some(animation) = edge.animation.as_deref().filter(|s| !s.is_empty()) {
+                details.field_str("animation", animation)?;
+            }
+            if !edge.classes.is_empty() {
+                details.field_str_slice("classes", &edge.classes)?;
+            }
+            if edge.is_user_defined_id {
+                details.field_str("id", &edge.id)?;
+            }
+            if let Some(interpolate) = edge.interpolate.as_deref().filter(|s| !s.is_empty()) {
+                details.field_str("interpolate", interpolate)?;
+            }
+            if let Some(label_type) = edge.label_type.as_deref()
+                && label_type != "text"
+            {
+                details.field_str("labelType", label_type)?;
+            }
+            if edge.length != 1 {
+                details.field_int("length", edge.length)?;
+            }
+            details.field_json_some("step", edge.step.as_ref())?;
+            if !edge.style.is_empty() {
+                details.field_str_slice("style", &edge.style)?;
+            }
+            Ok(())
+        })?;
+    }
+
+    if !pending.is_empty() {
+        lines.push("Nodes:")?;
+        for decl in pending.into_values() {
+            write_record(
+                &[
+                    RecordPart::Plain(&decl.prefix),
+                    RecordPart::Quoted(decl.label),
+                ],
+                lines,
+            )?;
+            write_flow_node_details(&decl.key, decl.node, decl.keep_source_shape, lines)?;
+        }
+    }
+
+    if let Some(defaults) = &model.edge_defaults {
+        lines.details("edge defaults", |details| {
+            if let Some(interpolate) = defaults.interpolate.as_deref().filter(|s| !s.is_empty()) {
+                details.field_str("interpolate", interpolate)?;
+            }
+            if !defaults.style.is_empty() {
+                details.field_str_slice("style", &defaults.style)?;
+            }
+            Ok(())
+        })?;
+    }
+    if !model.tooltips.is_empty() {
+        let mut tooltips: Vec<(&str, &str)> = model
+            .tooltips
+            .iter()
+            .map(|(id, tip)| (id.as_str(), tip.as_str()))
+            .collect();
+        tooltips.sort_unstable_by_key(|(lhs, _)| *lhs);
+        for (id, tooltip) in tooltips {
+            lines.push_quoted(
+                &format!("{} tooltip", authored_identity(&identities, id)),
+                tooltip,
+            )?;
+        }
+    }
+    {
+        let mut styles: Vec<(
+            &str,
+            usize,
+            &merman_model::families::flowchart::FlowSubgraphVertexStyle,
+        )> = model.subgraph_vertex_styles.iter().collect();
+        styles.sort_unstable_by_key(|(lhs, _, _)| *lhs);
+        for (_, ordinal, style) in styles {
+            lines.details(&format!("G{} vertex", ordinal + 1), |details| {
+                details.field_json("style", style)
+            })?;
+        }
+    }
+    for dropped in &model.dropped_subgraph_members {
+        lines.push(format!(
+            "membership: {} kept in {}; excluded from {}",
+            authored_identity(&identities, &dropped.node),
+            authored_identity(&identities, &dropped.kept_by),
+            authored_identity(&identities, &dropped.dropped_from),
+        ))?;
+    }
+
+    lines.details("graph", |details| {
+        if let Some(acc_descr) = model.acc_descr.as_deref().filter(|s| !s.is_empty()) {
+            details.field_str("accDescr", acc_descr)?;
+        }
+        if let Some(acc_title) = model.acc_title.as_deref().filter(|s| !s.is_empty()) {
+            details.field_str("accTitle", acc_title)?;
+        }
+        if !model.class_defs.is_empty() {
+            details.field_json("classDefs", &model.class_defs)?;
+        }
+        if !model.label_sources.is_empty() {
+            details.field_json("labelSources", &model.label_sources)?;
+        }
+        details.field_source_config(source, true)
+    })
+}
+
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+fn write_flow_node_details(
+    key: &str,
+    node: &merman_model::families::flowchart::FlowNode,
+    keep_source_shape: bool,
+    lines: &mut SemanticRecordWriter<'_>,
+) -> Result<()> {
+    lines.details(key, |details| {
+        details.field_json_some("assetHeight", node.asset_height.as_ref())?;
+        details.field_json_some("assetWidth", node.asset_width.as_ref())?;
+        if !node.classes.is_empty() {
+            details.field_str_slice("classes", &node.classes)?;
+        }
+        if let Some(constraint) = node.constraint.as_deref().filter(|s| !s.is_empty()) {
+            details.field_str("constraint", constraint)?;
+        }
+        if let Some(form) = node.form.as_deref().filter(|s| !s.is_empty()) {
+            details.field_str("form", form)?;
+        }
+        if node.have_callback {
+            details.field_bool("haveCallback", true)?;
+        }
+        if let Some(icon) = node.icon.as_deref().filter(|s| !s.is_empty()) {
+            details.field_str("icon", icon)?;
+        }
+        if let Some(img) = node.img.as_deref().filter(|s| !s.is_empty()) {
+            details.field_str("img", img)?;
+        }
+        if let Some(label_type) = node.label_type.as_deref()
+            && label_type != "text"
+        {
+            details.field_str("labelType", label_type)?;
+        }
+        if let Some(link) = node.link.as_deref().filter(|s| !s.is_empty()) {
+            details.field_str("link", link)?;
+        }
+        if let Some(link_target) = node.link_target.as_deref().filter(|s| !s.is_empty()) {
+            details.field_str("linkTarget", link_target)?;
+        }
+        if let Some(pos) = node.pos.as_deref().filter(|s| !s.is_empty()) {
+            details.field_str("pos", pos)?;
+        }
+        if keep_source_shape && let Some(shape) = node.shape.as_deref() {
+            details.field_str("shape", shape)?;
+        }
+        if !node.styles.is_empty() {
+            details.field_str_slice("styles", &node.styles)?;
+        }
+        Ok(())
+    })
+}
+
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+fn flow_marker_name(marker: merman_model::families::flowchart::FlowEdgeMarker) -> &'static str {
+    use merman_model::families::flowchart::FlowEdgeMarker;
+    match marker {
+        FlowEdgeMarker::None => "none",
+        FlowEdgeMarker::Point => "point",
+        FlowEdgeMarker::Circle => "circle",
+        FlowEdgeMarker::Cross => "cross",
+    }
+}
+
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+fn flow_marker_glyph(
+    marker: merman_model::families::flowchart::FlowEdgeMarker,
+    start: bool,
+) -> &'static str {
+    use merman_model::families::flowchart::FlowEdgeMarker;
+    match marker {
+        FlowEdgeMarker::None => "",
+        FlowEdgeMarker::Point if start => "<",
+        FlowEdgeMarker::Point => ">",
+        FlowEdgeMarker::Circle => "o",
+        FlowEdgeMarker::Cross => "x",
+    }
+}
+
+#[cfg(feature = "diagram-state")]
+fn write_state(
+    model: merman_model::families::state::StateTerminalView<'_>,
+    source: AsciiSourceContext<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
+) -> Result<()> {
+    use merman_model::families::state::StateStatement;
+    use serde_json::Value;
+
+    let mut identities = Identities::new();
+    let mut node_keys = Vec::with_capacity(model.nodes().len());
+    let mut node_count = 0usize;
+    let mut group_count = 0usize;
+    for node in model.nodes().iter() {
+        let key = if node.is_group {
+            group_count += 1;
+            format!("G{group_count}")
+        } else {
+            node_count += 1;
+            format!("N{node_count}")
+        };
+        identities.insert(node.id, key.clone());
+        node_keys.push(key);
+    }
+
+    lines.push(format!("direction: {}", model.direction()))?;
+    if let Some(title) = source.title {
+        lines.push_quoted("title", title)?;
+    }
+    lines.push("Keys: N nodes; G groups; E edges, source then target.")?;
+    lines.push("Local directions inherit unless marked explicit.")?;
+
+    if !model.nodes().is_empty() {
+        lines.push("Nodes:")?;
+        let mut membership: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (node, key) in model.nodes().iter().zip(&node_keys) {
+            lines.admit_node(1)?;
+            let mut kind = match node.shape {
                 "stateStart" => "start",
                 "stateEnd" => "end",
                 "divider" => "concurrent region",
@@ -229,284 +491,340 @@ fn prepare_nodes<'a>(
                 "rectWithTitle" => "state with description",
                 "roundedWithTitle" => "composite",
                 "noteGroup" => "note group",
-                _ => &shape,
+                other => other,
             }
-            .to_owned()
-        } else {
-            shape.clone()
-        };
-        if let Some(node_type) = take_text(&mut node.fields, "type", lines)?
-            && !matches!(node_type.as_str(), "default" | "group")
-            && node_type != kind
-        {
-            kind.push_str(&format!("; type={node_type}"));
-        }
-        let direction = take_text(&mut node.fields, "dir", lines)?;
-        let explicit = node
-            .fields
-            .remove("explicitDir")
-            .is_some_and(|raw| raw.get() == "true");
-        append_direction(&mut kind, direction.as_deref(), explicit);
-        let group = node
-            .fields
-            .remove("isGroup")
-            .is_some_and(|raw| raw.get() == "true");
-        if group {
-            kind.insert_str(0, "group; ");
-        }
-        let prefix = if !state && node.key.starts_with('G') {
-            format!("{} vertex [{kind}]: ", node.key)
-        } else {
-            format!("{} [{kind}]: ", node.key)
-        };
-        let label = node.fields.remove("label");
-        let label = match label.filter(|raw| raw.get() != "null") {
-            Some(raw) if raw.get().starts_with('"') => {
-                let mut label: String = decode(raw, lines)?;
-                if state && label == id {
-                    match shape.as_str() {
-                        "stateStart" => label = "start".into(),
-                        "stateEnd" => label = "end".into(),
-                        "divider" => label = "concurrent region".into(),
-                        _ => {}
-                    }
+            .to_owned();
+            if let Some(node_type) = node.node_type
+                && !matches!(node_type, "default" | "group")
+                && node_type != kind
+            {
+                kind.push_str(&format!("; type={node_type}"));
+            }
+            append_direction(&mut kind, node.dir, node.explicit_dir == Some(true));
+            if node.is_group {
+                kind.insert_str(0, "group; ");
+            }
+            let prefix = format!("{key} [{kind}]: ");
+            let mut record = RecordWriter::new(lines)?;
+            record.plain(&prefix)?;
+            match node.label.filter(|value| !value.is_null()) {
+                Some(Value::String(label)) => {
+                    let effective = if label == node.id {
+                        match node.shape {
+                            "stateStart" => "start",
+                            "stateEnd" => "end",
+                            "divider" => "concurrent region",
+                            _ => label.as_str(),
+                        }
+                    } else {
+                        label.as_str()
+                    };
+                    record.quoted(effective)?;
                 }
-                NodeLabel::Text(label)
+                Some(structured) => {
+                    record.json_value(structured)?;
+                }
+                None => {
+                    let effective = match node.shape {
+                        "stateStart" => "start",
+                        "stateEnd" => "end",
+                        "divider" => "concurrent region",
+                        _ => node.id,
+                    };
+                    record.quoted(effective)?;
+                }
             }
-            Some(raw) => {
-                // State labels may be authored arrays/objects; retain their exact structure.
-                NodeLabel::Structured(raw)
+            record.finish()?;
+
+            lines.details(key, |details| {
+                if !node.css_classes.is_empty()
+                    && !matches!(
+                        node.css_classes,
+                        "statediagram-state"
+                            | "statediagram-note"
+                            | "statediagram-state statediagram-cluster"
+                            | "statediagram-state statediagram-cluster statediagram-cluster-alt"
+                    )
+                {
+                    details.field_str("cssClasses", node.css_classes)?;
+                }
+                if !node.css_compiled_styles.is_empty() {
+                    details.field_str_slice("cssCompiledStyles", node.css_compiled_styles)?;
+                }
+                if !node.css_styles.is_empty() {
+                    details.field_str_slice("cssStyles", node.css_styles)?;
+                }
+                if let Some(description) = node.description.filter(|items| !items.is_empty()) {
+                    details.field_str_slice("description", description)?;
+                }
+                if !node.label_style.is_empty() {
+                    details.field_str("labelStyle", node.label_style)?;
+                }
+                if let Some(position) = node.position.filter(|s| !s.is_empty()) {
+                    details.field_str("position", position)?;
+                }
+                Ok(())
+            })?;
+
+            if let Some(parent) = node.parent_id {
+                let parent_key = identity(&identities, parent)?.to_owned();
+                membership.entry(parent_key).or_default().push(key.clone());
             }
-            None => {
-                let label = if state && shape == "stateStart" {
-                    "start"
-                } else if state && shape == "stateEnd" {
-                    "end"
-                } else if state && shape == "divider" {
-                    "concurrent region"
-                } else {
-                    &id
-                };
-                NodeLabel::Text(label.to_owned())
-            }
-        };
-        let parent = take_text(&mut node.fields, "parentId", lines)?
-            .map(|parent| identity(identities, &parent).map(str::to_owned))
-            .transpose()?;
-        omit_text_default(&mut node.fields, "labelType", &["text"], lines)?;
-        if node
-            .fields
-            .get("haveCallback")
-            .is_some_and(|raw| raw.get() == "false")
-        {
-            node.fields.remove("haveCallback");
         }
-        if state {
-            omit_text_default(
-                &mut node.fields,
-                "cssClasses",
-                &[
-                    "statediagram-state",
-                    "statediagram-note",
-                    "statediagram-state statediagram-cluster",
-                    "statediagram-state statediagram-cluster statediagram-cluster-alt",
-                ],
+        for (group, members) in membership {
+            lines.push(format!("members {group}: {}", members.join(", ")))?;
+        }
+    }
+
+    lines.push("Relationships:")?;
+    for (index, edge) in model.edges().iter().enumerate() {
+        lines.admit_node(1)?;
+        let key = format!("E{}", index + 1);
+        let connector = if edge.classes.split_whitespace().any(|c| c == "note-edge") {
+            "--"
+        } else {
+            "-->"
+        };
+        let from = identity(&identities, edge.start)?;
+        let to = identity(&identities, edge.end)?;
+        let prefix = format!("{key}: ");
+        let connector_str = format!(" {connector} ");
+        let mut parts = vec![
+            RecordPart::Plain(&prefix),
+            RecordPart::Plain(from),
+            RecordPart::Plain(&connector_str),
+            RecordPart::Plain(to),
+        ];
+        if !edge.label.is_empty() {
+            parts.push(RecordPart::Plain(": "));
+            parts.push(RecordPart::Quoted(edge.label));
+        }
+        write_record(&parts, lines)?;
+        if !edge.classes.is_empty() && edge.classes != "transition" {
+            lines.details(&key, |details| details.field_str("classes", edge.classes))?;
+        }
+    }
+
+    // State records (sorted by map key).
+    for (id, record) in sorted_map_entries(model.states(), &lines.semantic_resources)? {
+        if let Some(doc) = record.doc {
+            write_plain_record(
+                &format!(
+                    "{} authored-document: D{}",
+                    authored_identity(&identities, id),
+                    doc.index() + 1
+                ),
                 lines,
             )?;
         }
-        // Only known struct defaults are omitted. Opaque authored metadata and unknown fields
-        // retain even empty objects, false, zero, and null.
-        omit_empty(
-            &mut node.fields,
-            &[
-                "description",
-                "icon",
-                "form",
-                "pos",
-                "img",
-                "constraint",
-                "assetWidth",
-                "assetHeight",
-                "classes",
-                "styles",
-                "link",
-                "linkTarget",
-                "haveCallback",
-                "cssClasses",
-                "cssCompiledStyles",
-                "cssStyles",
-                "position",
-                "labelStyle",
-            ],
-        );
-        for field in [
-            "domId",
-            "padding",
-            "rx",
-            "ry",
-            "colorIndex",
-            "wrappingWidth",
-            "minWidth",
-        ] {
-            node.fields.remove(field);
-        }
-        records.push(NodeRecord {
-            key: node.key,
-            prefix,
-            label,
-            fields: node.fields,
-            parent,
-        });
+        lines.details(
+            &format!("authored state {}", authored_identity(&identities, id)),
+            |details| {
+                if !record.classes.is_empty() {
+                    details.field_str_slice("classes", &record.classes)?;
+                }
+                if !record.descriptions.is_empty() {
+                    details.field_str_slice("descriptions", &record.descriptions)?;
+                }
+                if record.id != id {
+                    details.field_str("id", &record.id)?;
+                }
+                details.field_json_some("note", record.note.as_ref())?;
+                details.field_opt_bool_some("start", record.start)?;
+                if !record.styles.is_empty() {
+                    details.field_str_slice("styles", &record.styles)?;
+                }
+                if !record.text_styles.is_empty() {
+                    details.field_str_slice("textStyles", &record.text_styles)?;
+                }
+                if record.state_type != "default" {
+                    details.field_str("type", &record.state_type)?;
+                }
+                Ok(())
+            },
+        )?;
     }
-    Ok(records)
-}
 
-fn write_nodes(nodes: Vec<NodeRecord<'_>>, lines: &mut SemanticFallbackWriter<'_>) -> Result<()> {
-    if nodes.is_empty() {
-        return Ok(());
+    // Links (sorted by map key).
+    for (id, link) in sorted_map_entries(model.links(), &lines.semantic_resources)? {
+        let mut record = RecordWriter::new(lines)?;
+        record.plain(&format!("{} links: ", authored_identity(&identities, id)))?;
+        record.json_value(link)?;
+        record.finish()?;
     }
-    lines.push("Nodes:")?;
-    let mut membership: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for node in nodes {
-        write_record(&node.parts(), lines)?;
-        details(&node.key, &node.fields, lines)?;
-        if let Some(parent) = node.parent {
-            membership.entry(parent).or_default().push(node.key);
-        }
-    }
-    for (group, members) in membership {
-        lines.push(format!("members {group}: {}", members.join(", ")))?;
-    }
-    Ok(())
-}
 
-fn write_relationships<'a>(
-    root: &mut Fields<'a>,
-    state: bool,
-    identities: &Identities,
-    pending: &mut BTreeMap<String, NodeRecord<'a>>,
-    lines: &mut SemanticFallbackWriter<'_>,
-) -> Result<()> {
-    if state {
-        lines.push("Relationships:")?;
+    // Flat authored document store.
+    let document = model.document();
+    if let Some(root) = document.root() {
+        write_plain_record(&format!("authored root: D{}", root.index() + 1), lines)?;
     }
-    let mut explained_markers = BTreeSet::new();
-    let mut explained_strokes = BTreeSet::new();
-    for (index, raw) in take_array(root, "edges", lines)?.into_iter().enumerate() {
-        let mut edge: Fields<'_> = decode(raw, lines)?;
-        let key = format!("E{}", index + 1);
-        let from = take_text(&mut edge, if state { "start" } else { "from" }, lines)?
-            .ok_or_else(invalid_projection)?;
-        let to = take_text(&mut edge, if state { "end" } else { "to" }, lines)?
-            .ok_or_else(invalid_projection)?;
-        let mut connector = if state {
-            if text(&edge, "classes", lines)?
-                .is_some_and(|value| value.split_whitespace().any(|class| class == "note-edge"))
-            {
-                "--".to_owned()
-            } else {
-                "-->".to_owned()
-            }
-        } else {
-            let start =
-                take_text(&mut edge, "startMarker", lines)?.unwrap_or_else(|| "none".into());
-            let end = take_text(&mut edge, "endMarker", lines)?.unwrap_or_else(|| "none".into());
-            let stroke =
-                take_text(&mut edge, "strokeKind", lines)?.unwrap_or_else(|| "normal".into());
-            let mut marker_key = Vec::new();
-            for (kind, description) in [("circle", "circle o"), ("cross", "cross x")] {
-                if (start == kind || end == kind) && explained_markers.insert(kind) {
-                    marker_key.push(description);
+    for (doc_id, statements) in document.iter() {
+        for (ordinal, statement) in statements.iter().enumerate() {
+            let base_scope = format!("authored D{}.{}", doc_id.index() + 1, ordinal + 1);
+            match statement {
+                StateStatement::Noop => continue,
+                StateStatement::AccTitle(text) | StateStatement::AccDescr(text) => {
+                    let mut record = RecordWriter::new(lines)?;
+                    record.plain(&format!("{base_scope}: "))?;
+                    record.json_str(text)?;
+                    record.finish()?;
+                }
+                StateStatement::State(state) => {
+                    let owner = format_owner_ids(&state.id, &identities);
+                    let scope = format!("{base_scope} state {owner}");
+                    if let Some(doc) = state.doc {
+                        write_plain_record(
+                            &format!("{scope} document: D{}", doc.index() + 1),
+                            lines,
+                        )?;
+                    }
+                    lines.details(scope.trim_end(), |details| {
+                        write_state_statement_details(state, details)
+                    })?;
+                }
+                StateStatement::Relation(relation) => {
+                    let scope = format!("{base_scope} relation ");
+                    let mut endpoints = Vec::with_capacity(2);
+                    for (endpoint_name, state) in
+                        [("state1", &relation.state1), ("state2", &relation.state2)]
+                    {
+                        let mapped = authored_identity(&identities, &state.id);
+                        let endpoint_scope = format!("{scope} {endpoint_name} {mapped}");
+                        if let Some(doc) = state.doc {
+                            write_plain_record(
+                                &format!("{endpoint_scope} document: D{}", doc.index() + 1),
+                                lines,
+                            )?;
+                        }
+                        endpoints.push(mapped.to_owned());
+                        lines.details(&endpoint_scope, |details| {
+                            write_state_statement_details(state, details)
+                        })?;
+                    }
+                    write_plain_record(
+                        &format!("{scope}{} --> {}", endpoints[0], endpoints[1]),
+                        lines,
+                    )?;
+                    lines.details(scope.trim_end(), |details| {
+                        if let Some(desc) =
+                            relation.description.as_deref().filter(|s| !s.is_empty())
+                        {
+                            details.field_str("description", desc)?;
+                        }
+                        Ok(())
+                    })?;
+                }
+                StateStatement::ClassDef { id, classes } => {
+                    let scope = format!("{base_scope} classDef {id}");
+                    lines.details(scope.trim_end(), |details| {
+                        if !classes.is_empty() {
+                            details.field_str("classes", classes)?;
+                        }
+                        Ok(())
+                    })?;
+                }
+                StateStatement::ApplyClass { ids, class_name } => {
+                    let owner = format_owner_ids(ids, &identities);
+                    let scope = format!("{base_scope} applyClass {owner}");
+                    lines.details(scope.trim_end(), |details| {
+                        details.field_str("styleClass", class_name)
+                    })?;
+                }
+                StateStatement::Style { ids, styles } => {
+                    let owner = format_owner_ids(ids, &identities);
+                    let scope = format!("{base_scope} style {owner}");
+                    lines.details(scope.trim_end(), |details| {
+                        details.field_str("styleClass", styles)
+                    })?;
+                }
+                StateStatement::Direction(direction) => {
+                    let scope = format!("{base_scope} dir");
+                    lines.details(&scope, |details| details.field_str("value", direction))?;
+                }
+                StateStatement::Click(click) => {
+                    let owner = format_owner_ids(&click.id, &identities);
+                    let scope = format!("{base_scope} click {owner}");
+                    lines.details(scope.trim_end(), |details| {
+                        details.field_str("tooltip", &click.tooltip)?;
+                        details.field_str("url", &click.url)
+                    })?;
                 }
             }
-            if start == "none" && end == "none" && explained_markers.insert("none") {
-                marker_key.push("none empty");
-            }
-            if !marker_key.is_empty() {
-                lines.push(format!(
-                    "Markers (startMarker/endMarker): {}.",
-                    marker_key.join("; ")
-                ))?;
-            }
-            if stroke != "normal" && explained_strokes.insert(stroke.clone()) {
-                let description = match stroke.as_str() {
-                    "dotted" => "dotted ..",
-                    "thick" => "thick ==",
-                    _ => return Err(invalid_projection()),
-                };
-                lines.push(format!("Stroke: {description}."))?;
-            }
-            let line = match stroke.as_str() {
-                "normal" => "--",
-                "dotted" => "..",
-                "thick" => "==",
-                _ => return Err(invalid_projection()),
-            };
-            format!("{}{line}{}", marker(&start, true)?, marker(&end, false)?)
-        };
-        if take_text(&mut edge, "visibility", lines)?.as_deref() == Some("invisible") {
-            connector.push_str(" (invisible constraint)");
         }
-        let from = identity(identities, &from)?;
-        let to = identity(identities, &to)?;
-        // Removing the source first also declares a self-loop exactly once.
-        let source_node = pending.remove(from);
-        let target_node = pending.remove(to);
-        let prefix = format!("{key}: ");
-        let connector = format!(" {connector} ");
-        let mut parts = vec![RecordPart::Plain(&prefix)];
-        if let Some(node) = &source_node {
-            parts.extend(node.parts());
-        } else {
-            parts.push(RecordPart::Plain(from));
-        }
-        parts.push(RecordPart::Plain(&connector));
-        if let Some(node) = &target_node {
-            parts.extend(node.parts());
-        } else {
-            parts.push(RecordPart::Plain(to));
-        }
-        let label = take_text(&mut edge, "label", lines)?.filter(|label| !label.is_empty());
-        if let Some(label) = &label {
-            parts.push(RecordPart::Plain(": "));
-            parts.push(RecordPart::Quoted(label));
-        }
-        write_record(&parts, lines)?;
-        for node in [&source_node, &target_node].into_iter().flatten() {
-            details(&node.key, &node.fields, lines)?;
-            if let Some(parent) = &node.parent {
-                lines.push(format!("members {parent}: {}", node.key))?;
-            }
-        }
-        if !edge
-            .remove("isUserDefinedId")
-            .is_some_and(|raw| raw.get() == "true")
-        {
-            edge.remove("id");
-        }
-        // Typed endpoint markers and strokes supersede Mermaid's redundant aggregate aliases.
-        for field in ["type", "arrow", "stroke", "arrowTypeEnd"] {
-            edge.remove(field);
-        }
-        if edge.get("length").is_some_and(|raw| raw.get() == "1") {
-            edge.remove("length");
-        }
-        omit_text_default(&mut edge, "labelType", &["text"], lines)?;
-        omit_empty(
-            &mut edge,
-            &[
-                "interpolate",
-                "classes",
-                "style",
-                "animate",
-                "animation",
-                "step",
-            ],
+    }
+
+    for (index, relation) in model.relations().iter().enumerate() {
+        let scope = format!(
+            "authored relation {}: {} --> {}",
+            index + 1,
+            authored_identity(&identities, &relation.id1),
+            authored_identity(&identities, &relation.id2),
         );
-        if state {
-            omit_text_default(&mut edge, "classes", &["transition"], lines)?;
+        lines.details(&scope, |details| {
+            details.field_opt_str("relationTitle", relation.relation_title.as_deref())
+        })?;
+    }
+
+    lines.details("graph", |details| {
+        if let Some(acc_descr) = model.acc_descr().filter(|s| !s.is_empty()) {
+            details.field_str("accDescr", acc_descr)?;
         }
-        details(&key, &edge, lines)?;
+        if let Some(acc_title) = model.acc_title().filter(|s| !s.is_empty()) {
+            details.field_str("accTitle", acc_title)?;
+        }
+        details.field_source_config(source, true)?;
+        if !model.style_classes().is_empty() {
+            details.field_json("styleClasses", model.style_classes())?;
+        }
+        Ok(())
+    })
+}
+
+#[cfg(feature = "diagram-state")]
+fn format_owner_ids(ids: &str, identities: &Identities<'_>) -> String {
+    ids.split(',')
+        .map(|id| authored_identity(identities, id.trim()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(feature = "diagram-state")]
+fn write_state_statement_details(
+    state: &merman_model::families::state::StateStatementState,
+    details: &mut DetailRecord<'_, '_>,
+) -> Result<()> {
+    #[derive(serde::Serialize)]
+    struct NoteFields<'a> {
+        position: &'a Option<String>,
+        text: &'a str,
+    }
+    if !state.classes.is_empty() {
+        details.field_str_slice("classes", &state.classes)?;
+    }
+    if let Some(desc) = state.description.as_deref().filter(|s| !s.is_empty()) {
+        details.field_str("description", desc)?;
+    }
+    if !state.descriptions.is_empty() {
+        details.field_str_slice("descriptions", &state.descriptions)?;
+    }
+    if let Some(note) = &state.note {
+        details.field_json(
+            "note",
+            &NoteFields {
+                position: &note.position,
+                text: &note.text,
+            },
+        )?;
+    }
+    details.field_opt_bool_some("start", state.start)?;
+    if !state.styles.is_empty() {
+        details.field_str_slice("styles", &state.styles)?;
+    }
+    if !state.text_styles.is_empty() {
+        details.field_str_slice("textStyles", &state.text_styles)?;
+    }
+    if state.ty != "default" {
+        details.field_str("type", &state.ty)?;
     }
     Ok(())
 }
@@ -521,541 +839,20 @@ fn append_direction(kind: &mut String, direction: Option<&str>, explicit: bool) 
     }
 }
 
-fn marker(kind: &str, start: bool) -> Result<&'static str> {
-    Ok(match kind {
-        "none" => "",
-        "point" if start => "<",
-        "point" => ">",
-        "circle" => "o",
-        "cross" => "x",
-        _ => return Err(invalid_projection()),
-    })
-}
-
-fn flow_details(
-    root: &mut Fields<'_>,
-    identities: &Identities,
-    lines: &mut SemanticFallbackWriter<'_>,
-) -> Result<()> {
-    root.remove("vertexCalls");
-    root.remove("warningFacts");
-    if let Some(defaults) = root
-        .remove("edgeDefaults")
-        .filter(|raw| raw.get() != "null")
-    {
-        let mut defaults: Fields<'_> = decode(defaults, lines)?;
-        omit_empty(&mut defaults, &["interpolate", "style"]);
-        details("edge defaults", &defaults, lines)?;
-    }
-    if let Some(raw) = root.remove("tooltips") {
-        let tooltips: Fields<'_> = decode(raw, lines)?;
-        for (id, tooltip) in tooltips {
-            let tooltip: String = decode(tooltip, lines)?;
-            lines.push_quoted(
-                &format!("{} tooltip", authored_identity(identities, &id)),
-                &tooltip,
-            )?;
-        }
-    }
-    if let Some(raw) = root
-        .remove("subgraphVertexStyles")
-        .filter(|raw| raw.get() != "null")
-    {
-        let styles: Fields<'_> = decode(raw, lines)?;
-        for (_, raw) in styles {
-            let mut fields: Fields<'_> = decode(raw, lines)?;
-            let ordinal = fields
-                .remove("declarationOrdinal")
-                .ok_or_else(invalid_projection)?;
-            let ordinal: usize = decode(ordinal, lines)?;
-            details(&format!("G{} vertex", ordinal + 1), &fields, lines)?;
-        }
-    }
-    for raw in take_array(root, "droppedSubGraphMembers", lines)? {
-        let fields: Fields<'_> = decode(raw, lines)?;
-        let member = text(&fields, "node", lines)?.ok_or_else(invalid_projection)?;
-        let kept = text(&fields, "keptBy", lines)?.ok_or_else(invalid_projection)?;
-        let dropped = text(&fields, "droppedFrom", lines)?.ok_or_else(invalid_projection)?;
-        lines.push(format!(
-            "membership: {} kept in {}; excluded from {}",
-            authored_identity(identities, &member),
-            authored_identity(identities, &kept),
-            authored_identity(identities, &dropped)
-        ))?;
-    }
-    Ok(())
-}
-
-fn state_details(
-    root: &mut Fields<'_>,
-    identities: &Identities,
-    lines: &mut SemanticFallbackWriter<'_>,
-) -> Result<()> {
-    if let Some(raw) = root.remove("states") {
-        let states: Fields<'_> = decode(raw, lines)?;
-        for (id, raw) in states {
-            let mut fields: Fields<'_> = decode(raw, lines)?;
-            if text(&fields, "id", lines)?.as_deref() == Some(id.as_str()) {
-                fields.remove("id");
-            }
-            if let Some(doc) = fields.remove("doc").filter(|raw| raw.get() != "null") {
-                let doc: usize = decode(doc, lines)?;
-                write_plain_record(
-                    &format!(
-                        "{} authored-document: D{}",
-                        authored_identity(identities, &id),
-                        doc + 1
-                    ),
-                    lines,
-                )?;
-            }
-            omit_text_default(&mut fields, "type", &["default"], lines)?;
-            omit_empty(
-                &mut fields,
-                &[
-                    "descriptions",
-                    "note",
-                    "classes",
-                    "styles",
-                    "textStyles",
-                    "start",
-                ],
-            );
-            details(
-                &format!("authored state {}", authored_identity(identities, &id)),
-                &fields,
-                lines,
-            )?;
-        }
-    }
-    if let Some(raw) = root.remove("links") {
-        let links: Fields<'_> = decode(raw, lines)?;
-        for (id, link) in links {
-            write_plain_record(
-                &format!(
-                    "{} links: {}",
-                    authored_identity(identities, &id),
-                    link.get()
-                ),
-                lines,
-            )?;
-        }
-    }
-    // The flat statement store can retain authored facts absent from the terminal graph (for
-    // example a class assignment, click, repeated declaration, or note). Keep these in scoped
-    // records, pruning only known defaults and source-position bookkeeping.
-    if let Some(raw) = root.remove("document") {
-        let mut document: Fields<'_> = decode(raw, lines)?;
-        if let Some(root) = document.remove("root").filter(|raw| raw.get() != "null") {
-            let root: usize = decode(root, lines)?;
-            write_plain_record(&format!("authored root: D{}", root + 1), lines)?;
-        }
-        for (index, raw) in take_array(&mut document, "documents", lines)?
-            .into_iter()
-            .enumerate()
-        {
-            let statements: Vec<&RawValue> = decode(raw, lines)?;
-            for (ordinal, statement) in statements.into_iter().enumerate() {
-                let scope = format!("authored D{}.{}", index + 1, ordinal + 1);
-                if statement.get() == "null" {
-                    continue;
-                }
-                if !statement.get().starts_with('{') {
-                    write_plain_record(&format!("{scope}: {}", statement.get()), lines)?;
-                    continue;
-                }
-                let mut fields: Fields<'_> = decode(statement, lines)?;
-                let kind = take_text(&mut fields, "stmt", lines)?.unwrap_or_default();
-                let id = take_text(&mut fields, "id", lines)?;
-                let owner = id
-                    .as_deref()
-                    .map(|id| {
-                        if kind == "classDef" {
-                            id.to_owned()
-                        } else {
-                            id.split(',')
-                                .map(|id| authored_identity(identities, id.trim()))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        }
-                    })
-                    .unwrap_or_default();
-                let scope = format!("{scope} {kind} {owner}");
-                fields.remove("idSpan");
-                if let Some(doc) = fields.remove("doc").filter(|raw| raw.get() != "null") {
-                    let doc: usize = decode(doc, lines)?;
-                    write_plain_record(&format!("{scope} document: D{}", doc + 1), lines)?;
-                }
-                let mut endpoints = Vec::new();
-                for endpoint in ["state1", "state2"] {
-                    if let Some(raw) = fields.remove(endpoint) {
-                        let mut state: Fields<'_> = decode(raw, lines)?;
-                        let id =
-                            take_text(&mut state, "id", lines)?.ok_or_else(invalid_projection)?;
-                        prune_statement_defaults(&mut state, lines)?;
-                        let endpoint_scope =
-                            format!("{scope} {endpoint} {}", authored_identity(identities, &id));
-                        if let Some(doc) = state.remove("doc") {
-                            let doc: usize = decode(doc, lines)?;
-                            write_plain_record(
-                                &format!("{endpoint_scope} document: D{}", doc + 1),
-                                lines,
-                            )?;
-                        }
-                        endpoints.push(authored_identity(identities, &id).to_owned());
-                        details(&endpoint_scope, &state, lines)?;
-                    }
-                }
-                if endpoints.len() == 2 {
-                    write_plain_record(
-                        &format!("{scope}{} --> {}", endpoints[0], endpoints[1]),
-                        lines,
-                    )?;
-                }
-                prune_statement_defaults(&mut fields, lines)?;
-                details(scope.trim_end(), &fields, lines)?;
-            }
-        }
-        details("authored document", &document, lines)?;
-    }
-    // Relations duplicate the transition table but may be independently authored on detached
-    // models. Retain each one with the same reader endpoint keys, including duplicates.
-    for (index, raw) in take_array(root, "relations", lines)?
-        .into_iter()
-        .enumerate()
-    {
-        let mut relation: Fields<'_> = decode(raw, lines)?;
-        let from = take_text(&mut relation, "id1", lines)?.ok_or_else(invalid_projection)?;
-        let to = take_text(&mut relation, "id2", lines)?.ok_or_else(invalid_projection)?;
-        let scope = format!(
-            "authored relation {}: {} --> {}",
-            index + 1,
-            authored_identity(identities, &from),
-            authored_identity(identities, &to)
-        );
-        // Even an unlabeled relation on a detached model must keep its endpoints.
-        if relation.is_empty() {
-            write_plain_record(&scope, lines)?;
-        } else {
-            details(&scope, &relation, lines)?;
-        }
-    }
-    Ok(())
-}
-
-fn prune_statement_defaults(
-    fields: &mut Fields<'_>,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<()> {
-    fields.remove("idSpan");
-    omit_text_default(fields, "type", &["default"], lines)?;
-    omit_empty(
-        fields,
-        &[
-            "description",
-            "descriptions",
-            "doc",
-            "note",
-            "classes",
-            "styles",
-            "textStyles",
-            "start",
-        ],
-    );
-    Ok(())
-}
-
-fn identity<'a>(identities: &'a Identities, id: &str) -> Result<&'a str> {
+fn identity<'a>(identities: &'a Identities<'_>, id: &str) -> Result<&'a str> {
     identities
         .get(id)
         .map(String::as_str)
         .ok_or_else(invalid_projection)
 }
 
-fn authored_identity<'a>(identities: &'a Identities, id: &'a str) -> &'a str {
+fn authored_identity<'a>(identities: &'a Identities<'_>, id: &'a str) -> &'a str {
     identities.get(id).map_or(id, String::as_str)
-}
-
-fn decode<'a, T: Deserialize<'a>>(
-    raw: &'a RawValue,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<T> {
-    lines.admit_node(1)?;
-    lines
-        .semantic_resources
-        .charge_layout_work(raw.get().len())?;
-    serde_json::from_str(raw.get()).map_err(|_| invalid_projection())
-}
-
-fn take_array<'a>(
-    fields: &mut Fields<'a>,
-    key: &str,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<Vec<&'a RawValue>> {
-    fields
-        .remove(key)
-        .map_or_else(|| Ok(Vec::new()), |raw| decode(raw, lines))
-}
-
-fn text(
-    fields: &Fields<'_>,
-    key: &str,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<Option<String>> {
-    fields
-        .get(key)
-        .filter(|raw| raw.get() != "null")
-        .map(|raw| decode(raw, lines))
-        .transpose()
-}
-
-fn take_text(
-    fields: &mut Fields<'_>,
-    key: &str,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<Option<String>> {
-    fields
-        .remove(key)
-        .filter(|raw| raw.get() != "null")
-        .map(|raw| decode(raw, lines))
-        .transpose()
-}
-
-fn omit_text_default(
-    fields: &mut Fields<'_>,
-    key: &str,
-    defaults: &[&str],
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<()> {
-    if text(fields, key, lines)?.is_none_or(|value| defaults.contains(&value.as_str())) {
-        fields.remove(key);
-    }
-    Ok(())
-}
-
-fn omit_empty(fields: &mut Fields<'_>, keys: &[&str]) {
-    for key in keys {
-        if fields
-            .get(*key)
-            .is_some_and(|raw| matches!(raw.get(), "null" | "[]" | "{}" | "\"\""))
-        {
-            fields.remove(*key);
-        }
-    }
 }
 
 fn invalid_projection() -> AsciiError {
     AsciiError::UnsupportedFeature {
-        diagram_type: "ascii",
-        feature: "invalid serialized graph projection",
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::AsciiResourcePolicy;
-    use crate::operation::AsciiExecution;
-
-    #[test]
-    fn continuation_spaces_count_at_exact_output_and_document_limits() {
-        let expected = "E1: \"alpha \n  beta \n  gamma\"";
-        for (id, exact) in [
-            (AsciiResourceLimitId::MaxOutputBytes, 28),
-            (AsciiResourceLimitId::MaxDocumentCells, 26),
-        ] {
-            for (limit, accepted) in [(exact, true), (exact - 1, false)] {
-                let policy = AsciiResourcePolicy::unbounded()
-                    .with_limit(id, limit)
-                    .unwrap();
-                let mut writer = SemanticFallbackWriter::new(
-                    AsciiExecution::for_test(&policy),
-                    12,
-                    TerminalWidthProfile::Unicode,
-                );
-                let result = write_record(
-                    &[
-                        RecordPart::Plain("E1: "),
-                        RecordPart::Quoted("alpha beta gamma"),
-                    ],
-                    &mut writer,
-                );
-                if accepted {
-                    result.unwrap();
-                    let output = writer.finish();
-                    assert_eq!(output.text(), expected);
-                    assert_eq!(output.metrics().document_cells, 26);
-                    assert_eq!(output.metrics().encoded_bytes, 28);
-                    assert_eq!(output.metrics().extent, crate::AsciiExtent::new(11, 3));
-                } else {
-                    assert!(
-                        matches!(result, Err(AsciiError::ResourceLimitExceeded(details))
-                        if details.limit == id && details.actual == exact && details.max == limit)
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn narrow_continuations_preserve_atomic_escapes_that_fit_the_full_width() {
-        let policy = AsciiResourcePolicy::unbounded();
-        for width in [8, 9, 10] {
-            let mut writer = SemanticFallbackWriter::new(
-                AsciiExecution::for_test(&policy),
-                width,
-                TerminalWidthProfile::Unicode,
-            );
-            write_record(
-                &[RecordPart::Plain("E1: "), RecordPart::Quoted("\u{202e}")],
-                &mut writer,
-            )
-            .unwrap();
-            let output = writer.finish();
-            assert!(output.text().contains("\\u{202E}"), "{}", output.text());
-            assert!(output.metrics().extent.width <= width, "{}", output.text());
-            let unwrapped: String = output
-                .text()
-                .lines()
-                .map(|line| line.strip_prefix("  ").unwrap_or(line))
-                .collect();
-            assert_eq!(unwrapped, "E1: \"\\u{202E}\"");
-        }
-    }
-
-    #[test]
-    fn fitting_words_can_use_the_full_viewport_without_continuation_padding() {
-        let policy = AsciiResourcePolicy::unbounded();
-        for word in ["abcdefghijk", "abcdefghijkl"] {
-            let mut writer = SemanticFallbackWriter::new(
-                AsciiExecution::for_test(&policy),
-                12,
-                TerminalWidthProfile::Unicode,
-            );
-            write_plain_record(&format!("key: {word}"), &mut writer).unwrap();
-            let output = writer.finish();
-            assert_eq!(output.text(), format!("key: \n{word}"));
-            assert!(output.metrics().extent.width <= 12);
-        }
-    }
-
-    #[test]
-    fn detail_continuations_count_at_exact_output_and_document_limits() {
-        let raw = RawValue::from_string("\"alpha beta gamma\"".into()).unwrap();
-        let fields = BTreeMap::from([("description".into(), raw.as_ref())]);
-        let expected = "N1 details: {\n  description:\n  \"alpha beta \n  gamma\"}";
-        let cells = expected.lines().map(str::len).sum::<usize>();
-        for (id, exact) in [
-            (AsciiResourceLimitId::MaxOutputBytes, expected.len()),
-            (AsciiResourceLimitId::MaxDocumentCells, cells),
-        ] {
-            for (limit, accepted) in [(exact, true), (exact - 1, false)] {
-                let policy = AsciiResourcePolicy::unbounded()
-                    .with_limit(id, limit)
-                    .unwrap();
-                let mut writer = SemanticFallbackWriter::new(
-                    AsciiExecution::for_test(&policy),
-                    14,
-                    TerminalWidthProfile::Unicode,
-                );
-                let result = details("N1", &fields, &mut writer);
-                if accepted {
-                    result.unwrap();
-                    let output = writer.finish();
-                    assert_eq!(output.text(), expected);
-                    assert_eq!(output.metrics().encoded_bytes, expected.len());
-                    assert_eq!(output.metrics().document_cells, cells);
-                    assert_eq!(output.metrics().extent, crate::AsciiExtent::new(14, 4));
-                } else {
-                    assert!(
-                        matches!(result, Err(AsciiError::ResourceLimitExceeded(details))
-                        if details.limit == id && details.actual == exact && details.max == limit)
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn long_detail_atoms_hard_wrap_without_losing_authored_spaces() {
-        let policy = AsciiResourcePolicy::unbounded();
-        let value = format!("  {}   tail  ", "https://example.org/long-atom".repeat(8));
-        let raw = RawValue::from_string(serde_json::to_string(&value).unwrap()).unwrap();
-        let fields = BTreeMap::from([("description".into(), raw.as_ref())]);
-        let expected = format!("authored D1.1 relation details: {{description:{raw}}}");
-        for width in [1, 2, 3, 7, 19, 40] {
-            let mut writer = SemanticFallbackWriter::new(
-                AsciiExecution::for_test(&policy),
-                width,
-                TerminalWidthProfile::Unicode,
-            );
-            details("authored D1.1 relation", &fields, &mut writer).unwrap();
-            let output = writer.finish();
-            assert!(output.metrics().extent.width <= width, "{}", output.text());
-            let recovered: String = output
-                .text()
-                .lines()
-                .map(|line| {
-                    if width > 2 {
-                        line.strip_prefix("  ").unwrap_or(line)
-                    } else {
-                        line
-                    }
-                })
-                .collect();
-            assert_eq!(recovered, expected, "width={width}: {}", output.text());
-        }
-    }
-
-    #[test]
-    fn detail_word_scans_observe_work_limits_and_emit_cancellation() {
-        let raw = RawValue::from_string(
-            serde_json::to_string(&"permission complete production operation ".repeat(256))
-                .unwrap(),
-        )
-        .unwrap();
-        let fields = BTreeMap::from([("description".into(), raw.as_ref())]);
-        let policy = AsciiResourcePolicy::unbounded();
-        let mut baseline = SemanticFallbackWriter::new(
-            AsciiExecution::for_test(&policy),
-            40,
-            TerminalWidthProfile::Unicode,
-        );
-        details("authored D1.1 relation", &fields, &mut baseline).unwrap();
-        let work = baseline.emit_resources.layout_work_used();
-        assert!(work > raw.get().len());
-        let expected = baseline.finish().into_text();
-        for (limit, accepted) in [(work, true), (work - 1, false)] {
-            let policy = AsciiResourcePolicy::unbounded()
-                .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, limit)
-                .unwrap();
-            let mut writer = SemanticFallbackWriter::new(
-                AsciiExecution::for_test(&policy),
-                40,
-                TerminalWidthProfile::Unicode,
-            );
-            let result = details("authored D1.1 relation", &fields, &mut writer);
-            if accepted {
-                result.unwrap();
-                assert_eq!(writer.finish().into_text(), expected);
-            } else {
-                assert!(
-                    matches!(result, Err(AsciiError::ResourceLimitExceeded(details))
-                    if details.limit == AsciiResourceLimitId::MaxLayoutWorkUnits)
-                );
-            }
-        }
-
-        let control = merman_model::OperationControl::new();
-        control.cancel_after_checkpoints(64);
-        let mut writer = SemanticFallbackWriter::new(
-            AsciiExecution::new(&control, &policy),
-            40,
-            TerminalWidthProfile::Unicode,
-        );
-        assert!(
-            matches!(details("authored D1.1 relation", &fields, &mut writer),
-            Err(AsciiError::Cancelled(cancelled)) if cancelled.phase == merman_model::OperationPhase::Emit)
-        );
+        diagram_type: "graph",
+        feature: "invalid serialized semantic projection",
     }
 }

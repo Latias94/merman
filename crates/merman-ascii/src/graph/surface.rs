@@ -38,6 +38,13 @@ impl OutputTransform {
         }
     }
 
+    pub(super) fn box_y(self, y: usize, box_height: usize, height: usize) -> usize {
+        match self {
+            Self::VerticalMirror => height.saturating_sub(y).saturating_sub(box_height),
+            Self::Identity | Self::HorizontalMirror => y,
+        }
+    }
+
     pub(super) fn map_char(self, ch: char) -> char {
         match self {
             Self::Identity => ch,
@@ -281,12 +288,22 @@ fn mirror_horizontal_char(ch: char) -> char {
         '◄' => '►',
         '/' => '\\',
         '\\' => '/',
+        '╱' => '╲',
+        '╲' => '╱',
         '┌' => '┐',
         '┐' => '┌',
         '└' => '┘',
         '┘' => '└',
+        '┏' => '┓',
+        '┓' => '┏',
+        '┗' => '┛',
+        '┛' => '┗',
         '├' => '┤',
         '┤' => '├',
+        '┣' => '┫',
+        '┫' => '┣',
+        '┝' => '┥',
+        '┥' => '┝',
         '╭' => '╮',
         '╮' => '╭',
         '╰' => '╯',
@@ -309,12 +326,22 @@ fn mirror_vertical_char(ch: char) -> char {
         '▼' => '▲',
         '/' => '\\',
         '\\' => '/',
+        '╱' => '╲',
+        '╲' => '╱',
         '┌' => '└',
         '└' => '┌',
         '┐' => '┘',
         '┘' => '┐',
+        '┏' => '┗',
+        '┗' => '┏',
+        '┓' => '┛',
+        '┛' => '┓',
         '┬' => '┴',
         '┴' => '┬',
+        '┳' => '┻',
+        '┻' => '┳',
+        '┰' => '┸',
+        '┸' => '┰',
         '╭' => '╰',
         '╰' => '╭',
         '╮' => '╯',
@@ -324,5 +351,31 @@ fn mirror_vertical_char(ch: char) -> char {
         '⌝' => '⌟',
         '⌟' => '⌝',
         ch => ch,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mirror_horizontal_char, mirror_vertical_char};
+
+    #[test]
+    fn mirror_thick_and_mixed_box_drawing_glyphs_in_horizontal_and_vertical_transforms() {
+        for (a, b) in [('┏', '┓'), ('┗', '┛'), ('┣', '┫'), ('┝', '┥'), ('╱', '╲')]
+        {
+            assert_eq!(mirror_horizontal_char(a), b);
+            assert_eq!(mirror_horizontal_char(b), a);
+        }
+        for symmetric in ['┳', '┻', '┰', '┸'] {
+            assert_eq!(mirror_horizontal_char(symmetric), symmetric);
+        }
+
+        for (a, b) in [('┏', '┗'), ('┓', '┛'), ('┳', '┻'), ('┰', '┸'), ('╱', '╲')]
+        {
+            assert_eq!(mirror_vertical_char(a), b);
+            assert_eq!(mirror_vertical_char(b), a);
+        }
+        for symmetric in ['┣', '┫', '┝', '┥'] {
+            assert_eq!(mirror_vertical_char(symmetric), symmetric);
+        }
     }
 }

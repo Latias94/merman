@@ -18,9 +18,10 @@
 use kurbo::{BezPath, ParamCurve, PathSeg};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
-use merman_render::theme::{NativeTheme, ThemeCompiler, ThemePortabilityRequirement};
+use merman_render::theme::{NativeTheme, ThemePortabilityRequirement};
 use merman_render::{LayoutOptions, RenderCapability, family};
 use merman_theme_contract::v2::Form;
+use merman_theme_contract::v2::ThemeCompiler;
 
 struct Edge {
     id: String,

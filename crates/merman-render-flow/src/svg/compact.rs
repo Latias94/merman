@@ -3,7 +3,6 @@
 use std::ops::Range;
 
 use kurbo::{Rect, Vec2};
-use merman_markup::theme_color::ThemeColor;
 use merman_model::{
     OperationPhase,
     families::flowchart::{FlowEdgeMarker, FlowEdgeStroke, FlowEdgeVisibility},
@@ -100,9 +99,9 @@ fn admit_token(text: &str, meter: &OperationWorkMeter) -> Result<()> {
 
 fn resolved_color(text: &str, meter: &OperationWorkMeter) -> Result<SceneColor> {
     admit_token(text, meter)?;
-    let color = ThemeColor::parse(text.trim())
-        .map_err(|_| unsupported(meter, "flowchart-paint"))?
-        .rgba_channels();
+    let color = merman_model::css_color::parse(text.trim())
+        .ok_or_else(|| unsupported(meter, "flowchart-paint"))?
+        .rgba;
     meter.checkpoint(OperationPhase::Emit)?;
     Ok(color)
 }
@@ -143,17 +142,6 @@ fn admit_native_paint<'a>(
             .any(|texture| !matches!(texture, Texture::None))
     {
         return Err(unsupported(meter, "flowchart-canvas-texture"));
-    }
-    if let Some(native) = native
-        && [
-            &native.roles.surface_node,
-            &native.roles.stroke_border,
-            &native.roles.stroke_connector,
-        ]
-        .into_iter()
-        .any(|paint| !matches!(paint, Paint::Solid(_)))
-    {
-        return Err(unsupported(meter, "flowchart-native-material"));
     }
     let elevation = native.map_or(&Elevation::Flat, |theme| &theme.elevation);
     let shadows = HardShadows::resolve(elevation)
@@ -639,16 +627,8 @@ fn render_scene(
     let marker_mode = (marker_style, ctx.layout.route_contract.is_canonical_axis());
     let start_viewport = compact_point_viewport(true, marker_mode, Default::default());
 
-    let native_roles = services.native_family_theme.map(|theme| &theme.roles);
-    if cluster_count != 0
-        && native_roles.is_some_and(|roles| !matches!(roles.surface_container, Paint::Solid(_)))
-    {
-        return Err(unsupported(meter, "flowchart-native-material"));
-    }
-    let non_solid_emphasis =
-        native_roles.is_some_and(|roles| !matches!(roles.surface_emphasis, Paint::Solid(_)));
     let mut clusters = Clusters::new(cluster_count)?;
-    let mut prepared_nodes = PreparedNodes::new(node_count, non_solid_emphasis)?;
+    let mut prepared_nodes = PreparedNodes::new(node_count)?;
     if let Some((order, offsets)) = order.as_ref().zip(group_offsets.as_mut()) {
         for &(cluster, world_y) in &order.clusters {
             clusters.push(

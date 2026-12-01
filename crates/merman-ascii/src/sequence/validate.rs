@@ -307,15 +307,28 @@ fn validate_activated_signals(
 ) -> Result<()> {
     for (index, message) in model.messages.iter().enumerate() {
         execution.checkpoint(OperationPhase::Semantic)?;
-        if message.semantic_kind() != SequenceMessageKind::Signal
-            || !message.activate
-            || message.central_decoration() != Some(SequenceCentralDecoration::None)
-        {
+        if message.semantic_kind() != SequenceMessageKind::Signal || !message.activate {
             continue;
         }
+        let central_records = match message.central_decoration() {
+            Some(SequenceCentralDecoration::None) => 0,
+            // Target-side central connectors (e.g. `A->>()B`) set `activate = true` in the
+            // parser without emitting a separate `ActivationStart` record; source-only central
+            // connectors still require a following `ActivationStart` if `activate` is set.
+            Some(SequenceCentralDecoration::Target | SequenceCentralDecoration::Both) => {
+                continue;
+            }
+            Some(SequenceCentralDecoration::Source) => 1,
+            None => {
+                return Err(AsciiError::UnsupportedFeature {
+                    diagram_type: "sequence",
+                    feature: "activation state events",
+                });
+            }
+        };
 
         let target = message.to.as_deref();
-        let state_event = model.messages.get(index + 1);
+        let state_event = model.messages.get(index + 1 + central_records);
         if !state_event.is_some_and(|event| {
             event.semantic_kind() == SequenceMessageKind::ActivationStart
                 && event.from.as_deref() == target
@@ -343,4 +356,88 @@ fn is_supported_sequence_actor_type(actor_type: &str) -> bool {
             | "collections"
             | "queue"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resource::AsciiResourcePolicy;
+    use merman_model::families::sequence::{
+        LINETYPE_ACTIVE_START, LINETYPE_CENTRAL_CONNECTION_REVERSE, LINETYPE_SOLID, SequenceActor,
+        SequenceMessage, SequenceMessagePayload,
+    };
+    use std::collections::BTreeMap;
+
+    fn message(from: &str, to: &str, message_type: i32, activate: bool) -> SequenceMessage {
+        SequenceMessage {
+            from: Some(from.to_string()),
+            to: Some(to.to_string()),
+            message: SequenceMessagePayload::Text("call".to_string()),
+            message_type,
+            activate,
+            wrap: false,
+            id: String::new(),
+            placement: None,
+            central_connection: 0,
+        }
+    }
+
+    fn two_actor_model(messages: Vec<SequenceMessage>) -> SequenceDiagramModel {
+        let mut actors = BTreeMap::new();
+        for name in ["A", "B"] {
+            actors.insert(
+                name.to_string(),
+                SequenceActor {
+                    name: name.to_string(),
+                    description: name.to_string(),
+                    actor_type: "participant".to_string(),
+                    wrap: false,
+                    links: Default::default(),
+                    properties: Default::default(),
+                },
+            );
+        }
+        SequenceDiagramModel {
+            acc_title: None,
+            acc_descr: None,
+            title: None,
+            actor_order: vec!["A".to_string(), "B".to_string()],
+            actors,
+            boxes: Vec::new(),
+            messages,
+            notes: Vec::new(),
+            created_actors: BTreeMap::new(),
+            destroyed_actors: BTreeMap::new(),
+            actor_lifecycles: None,
+        }
+    }
+
+    #[test]
+    fn activated_source_central_decoration_requires_activation_start_record() {
+        let policy = AsciiResourcePolicy::default();
+        let execution = AsciiExecution::for_test(&policy);
+
+        // Source central signal with activate=true and NO following ActivationStart must fail.
+        let mut source_sig = message("A", "B", LINETYPE_SOLID, true);
+        source_sig.central_connection = LINETYPE_CENTRAL_CONNECTION_REVERSE;
+        let central_record = message("A", "B", LINETYPE_CENTRAL_CONNECTION_REVERSE, false);
+        let unbacked = two_actor_model(vec![source_sig.clone(), central_record.clone()]);
+        assert!(validate_activated_signals(&unbacked, execution).is_err());
+
+        // With the backing ActivationStart after the central record, validation succeeds.
+        let activation_start = message("B", "B", LINETYPE_ACTIVE_START, false);
+        let backed = two_actor_model(vec![source_sig, central_record, activation_start]);
+        assert!(validate_activated_signals(&backed, execution).is_ok());
+    }
+
+    #[test]
+    fn activated_unknown_central_decoration_is_rejected() {
+        let policy = AsciiResourcePolicy::default();
+        let execution = AsciiExecution::for_test(&policy);
+
+        let mut unknown_sig = message("A", "B", LINETYPE_SOLID, true);
+        unknown_sig.central_connection = 999;
+        let model = two_actor_model(vec![unknown_sig]);
+        assert!(validate_activated_signals(&model, execution).is_err());
+    }
 }

@@ -49,11 +49,16 @@ export interface MermanBindingOptions {
   };
   /** A supplied selection replaces the constructor theme. Use `null` or `"none"` to clear it. */
   theme?: DiagramThemeSelection | null;
-  /** Overrides the SVG canvas base with a hex color or `"transparent"`. */
+  /** Overrides the SVG canvas base with a solid CSS color or `"transparent"`. */
   background?: string;
+  /** Opaque solid CSS color composited behind translucent canvas/fills during PNG, JPEG, or PDF export. */
+  export_matte?: string;
   ascii?: MermanAsciiRenderOptions;
   [key: string]: unknown;
 }
+
+// BEGIN Theme v2 declarations
+// @generated from crates/xtask/src/cmd/theme_contract/types.ts by `cargo run --locked -p xtask -- gen-theme-contract`.
 
 /** A concrete appearance selected by the host. */
 export type ThemeAppearance = "light" | "dark";
@@ -64,6 +69,7 @@ export interface ThemeCatalog {
   readonly schema_version: 2;
   readonly presets: readonly ThemePresetCatalogEntry[];
   readonly mermaid_themes: readonly string[];
+  /** Native theme capability bit masks by logical diagram family. */
   readonly families: readonly { id: string; capabilities: number }[];
 }
 
@@ -129,13 +135,13 @@ export type ThemePaint = string | {
 
 export interface ThemeRoles {
   readonly canvas: ThemePaint;
-  readonly "surface.node": ThemePaint;
-  readonly "surface.container": ThemePaint;
-  readonly "surface.callout": ThemePaint;
-  readonly "surface.emphasis": ThemePaint;
-  readonly "stroke.border": ThemePaint;
-  readonly "stroke.connector": ThemePaint;
-  readonly "stroke.guide": ThemePaint;
+  readonly "surface.node": string;
+  readonly "surface.container": string;
+  readonly "surface.callout": string;
+  readonly "surface.emphasis": string;
+  readonly "stroke.border": string;
+  readonly "stroke.connector": string;
+  readonly "stroke.guide": string;
   readonly "text.primary": string;
   readonly "text.muted": string;
   readonly "text.title": string;
@@ -208,7 +214,7 @@ export interface ThemeTypography {
   readonly serif: readonly string[];
   readonly body_family: ThemeFontRole;
   readonly title_family: ThemeFontRole;
-  readonly code_family: ThemeFontRole;
+  readonly code_family: "mono" | "sans";
   readonly base_size_px: number;
   readonly title_weight: number;
   readonly label_weight: number;
@@ -301,13 +307,25 @@ export interface ThemeOutcome {
   readonly notices: readonly (ThemeNotice | string)[];
 }
 
+export type ThemeContrastGrade = "warning" | "AA" | "AAA";
+
+export interface ThemeContrastRow {
+  readonly foreground: string;
+  readonly background: string;
+  readonly ratio: number;
+}
+
 export interface ThemeResolveOptions extends Pick<RenderSvgOptions, "signal" | "timeoutMs"> {
   readonly appearance?: ThemeAppearance;
+  /** Adjust foreground colors in the resolved preview and emit `fixed_document` when it fits. */
   readonly auto_fix_contrast?: boolean;
+  /** Inline `extends` into a standalone authoring document in `expanded_document`. */
+  readonly expand?: boolean;
 }
 
 export interface ThemeResolveError {
   readonly ok: false;
+  /** One-based coordinates in the input document, when known. */
   readonly line: number | null;
   readonly column: number | null;
   readonly path: string | null;
@@ -315,8 +333,17 @@ export interface ThemeResolveError {
 }
 
 export type ThemeResolution =
-  | { readonly ok: true; readonly resolved: ResolvedThemeV2; readonly notices: readonly ThemeNotice[] }
+  | {
+      readonly ok: true;
+      readonly resolved: ResolvedThemeV2;
+      readonly notices: readonly ThemeNotice[];
+      readonly contrast_grade?: ThemeContrastGrade;
+      readonly contrast_rows?: readonly ThemeContrastRow[];
+      readonly expanded_document?: ThemeDocumentV2;
+      readonly fixed_document?: ThemeDocumentV2;
+    }
   | ThemeResolveError;
+// END Theme v2 declarations
 
 /** One host-loaded Iconify pack, admitted once into an immutable engine-local registry. */
 export interface MermanIconPack {

@@ -1,4 +1,4 @@
-use merman_markup::theme_color::{ColorChannel, ThemeColor, invert};
+use merman_markup::theme_color::invert;
 use merman_render_core::{
     Result,
     config::{
@@ -196,14 +196,12 @@ fn default_c_scale_peer(index: usize) -> &'static str {
 }
 
 fn is_transparent(color: &str) -> bool {
-    ThemeColor::parse(color.trim()).is_ok_and(|color| color.channel(ColorChannel::Alpha) == 0.0)
+    merman_model::css_color::parse(color.trim()).is_some_and(|color| color.rgba.alpha == 0.0)
 }
 
 fn is_white_like(color: &str) -> bool {
-    ThemeColor::parse(color.trim()).is_ok_and(|color| {
-        color.channel(ColorChannel::Red) >= 250.0
-            && color.channel(ColorChannel::Green) >= 250.0
-            && color.channel(ColorChannel::Blue) >= 250.0
+    merman_model::css_color::parse(color.trim()).is_some_and(|color| {
+        color.rgba.red >= 250.0 && color.rgba.green >= 250.0 && color.rgba.blue >= 250.0
     })
 }
 

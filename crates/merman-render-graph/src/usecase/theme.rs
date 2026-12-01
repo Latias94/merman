@@ -2,7 +2,7 @@
 
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
-    config::{config_f64, config_string},
+    config::{HandDrawnSeedConfig, HandDrawnSeedPolicy, config_string},
     svg_css::{PreparedCommonNeoCss, PreparedLookDefs},
     text::TextStyle,
 };
@@ -103,12 +103,7 @@ impl UsecaseCssBinding {
         canonical: bool,
     ) -> &UsecaseCssPaint {
         if canonical && self.mermaid_look.is_some() && !self.actor_border.is_authored(config) {
-            let color = |paint: &str| {
-                let [r, g, b, a] = merman_model::css_color::parse(paint.trim())?
-                    .rgba
-                    .to_rgba8();
-                Some(Color::rgba(r, g, b, a))
-            };
+            let color = merman_render_core::theme_svg::parse_css_to_color;
             let backdrop = self
                 .canvas_background
                 .or_else(|| color(config.get_str("themeVariables.background")?));
@@ -219,7 +214,8 @@ impl UsecaseCssBinding {
                 .pointer("/usecase/colorScheme")
                 .and_then(Value::as_str)
                 == Some("rotate"),
-            hand_drawn_seed: config_f64(config, &["handDrawnSeed"]).unwrap_or(0.0),
+            hand_drawn_seed: HandDrawnSeedConfig::from_value(config.get("handDrawnSeed"))
+                .resolve_or_zero(HandDrawnSeedPolicy::CompatNumber),
             native_edge_style: None,
             marker_style: MarkerStyle::Classic,
             connector_width: 1.0,
@@ -252,9 +248,9 @@ impl UsecaseCssBinding {
                 *binding = UsecaseCssPaint::literal(&color.to_string());
             }
         };
-        let node = roles.surface_node.first_color();
-        let outline = roles.stroke_border.first_color();
-        let connector = roles.stroke_connector.first_color();
+        let node = roles.surface_node;
+        let outline = roles.stroke_border;
+        let connector = roles.stroke_connector;
         for binding in [&mut self.main, &mut self.body, &mut self.actor] {
             paint(binding, node);
         }
@@ -278,8 +274,8 @@ impl UsecaseCssBinding {
             paint(binding, roles.text_primary);
         }
         paint(&mut self.title, roles.text_title);
-        paint(&mut self.boundary, roles.surface_container.first_color());
-        paint(&mut self.note, roles.surface_callout.first_color());
+        paint(&mut self.boundary, roles.surface_container);
+        paint(&mut self.note, roles.surface_callout);
         paint(&mut self.note_text, roles.text_callout);
         let canvas = background.unwrap_or_else(|| roles.canvas.first_color());
         let edge_label = match theme.form.edge_label_bg {

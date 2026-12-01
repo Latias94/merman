@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "svg")]
 use crate::invocation::{ResolvedDestination, ResolvedThemeCheck};
 #[cfg(feature = "svg")]
-use crate::runtime::{ExecutionContext, SharedWriter};
+use crate::runtime::{RunContext, SharedWriter};
 #[cfg(feature = "svg")]
 use merman::theme::{
-    Category, Color, Paint, ResolvedThemeV2, ThemeNotice, ThemeOutcome, ThemeOutcomeNotice,
+    Category, Color, ResolvedThemeV2, ThemeNotice, ThemeOutcome, ThemeOutcomeNotice,
 };
 #[cfg(feature = "svg")]
 use serde::Serialize;
@@ -83,11 +83,8 @@ pub(crate) fn validate_bare_document_name(
 
 #[cfg(feature = "svg")]
 pub(crate) fn parse_background(value: &str) -> Result<Color, String> {
-    let [r, g, b, a] = merman_markup::theme_color::ThemeColor::parse(value.trim())
-        .map_err(|_| "expected a CSS color or 'transparent'".to_owned())?
-        .rgba_channels()
-        .to_rgba8();
-    Ok(Color::rgba(r, g, b, a))
+    merman::theme::parse_css_color(value)
+        .ok_or_else(|| "expected a CSS color or 'transparent'".to_owned())
 }
 
 pub(crate) fn prepare(
@@ -128,9 +125,7 @@ fn read_document(
     } else {
         crate::input::read_bytes_with_limit_controlled(stdin, "theme stdin", limit, None, control)
             .map_err(|error| match error {
-                InputReadError::Cancelled(cancelled) => {
-                    CliError::Render(merman::RenderError::Cancelled(cancelled))
-                }
+                InputReadError::Cancelled(cancelled) => CliError::cancelled(cancelled),
                 error => CliError::auxiliary_input(error),
             })
     }
@@ -199,26 +194,21 @@ pub(crate) fn export(
     minimal: bool,
     output: ResolvedDestination,
     publications: &crate::output::PublicationGuards,
-    control: &OperationControl,
-    context: &mut ExecutionContext,
+    context: &mut RunContext,
 ) -> Result<(), CliError> {
-    let document = if minimal {
-        serde_json::to_string_pretty(&serde_json::json!({
-            "$schema": "https://merman.dev/schemas/theme-v2.schema.json",
-            "schema_version": 2,
-            "extends": preset,
-            "seed": {},
-            "typography": {},
-            "form": {}
-        }))
-        .map_err(CliError::json_output)?
+    let mut document = if minimal {
+        let template =
+            serde_json::to_value(preset.minimal_document()).map_err(CliError::json_output)?;
+        serde_json::to_string_pretty(&template).map_err(CliError::json_output)?
     } else {
         preset.json().trim_end().to_owned()
     };
+    document.push('\n');
+    let control = context.operation_control().clone();
     crate::io::write_output(
         &output,
-        format!("{document}\n").as_bytes(),
-        control,
+        document.as_bytes(),
+        &control,
         publications,
         &context.stdout,
         context.publication.as_mut(),
@@ -226,20 +216,17 @@ pub(crate) fn export(
 }
 
 #[cfg(feature = "svg")]
-pub(crate) fn check(
-    args: ResolvedThemeCheck,
-    control: &OperationControl,
-    context: &mut ExecutionContext,
-) -> Result<i32, CliError> {
+pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Result<i32, CliError> {
+    let control = context.operation_control().clone();
     let compiler = ThemeCompiler::new();
     let document = read_document(
         args.input.file(),
         context.stdin.as_mut(),
         &compiler,
-        control,
+        &control,
     )?;
     let resolved = compiler.compile_json(&document, args.appearance);
-    crate::operation::checkpoint(control, OperationPhase::Emit)?;
+    crate::operation::checkpoint(&control, OperationPhase::Emit)?;
     let resolved = match resolved {
         Ok(resolved) => resolved,
         Err(error) if args.json => {
@@ -263,7 +250,7 @@ pub(crate) fn check(
             )));
         }
     };
-    let contrast = contrast_rows(&resolved);
+    let contrast = resolved.contrast_rows();
     let notices = resolved.notices();
     let ok = !args.strict_contrast
         || !notices
@@ -271,10 +258,10 @@ pub(crate) fn check(
             .any(|notice| matches!(notice, ThemeNotice::LowContrast { .. }));
     if args.json {
         #[derive(Serialize)]
-        struct CheckResult<'a> {
+        struct CheckResult<'a, Row> {
             ok: bool,
             resolved: &'a ResolvedThemeV2,
-            contrast: &'a [ContrastRow],
+            contrast: &'a [Row],
             notices: &'a [ThemeNotice],
         }
         crate::diagnostics::write_json_stdout(
@@ -307,104 +294,6 @@ pub(crate) fn check(
         crate::io::write_stdout(output.as_bytes(), &context.stdout)?;
     }
     Ok(i32::from(!ok))
-}
-
-#[cfg(feature = "svg")]
-#[derive(Serialize)]
-struct ContrastRow {
-    foreground: &'static str,
-    background: &'static str,
-    ratio: f64,
-}
-
-#[cfg(feature = "svg")]
-fn contrast_rows(theme: &ResolvedThemeV2) -> [ContrastRow; 13] {
-    let roles = theme.roles();
-    let appearance = theme.appearance();
-    let pie = theme.family("pie");
-    let on_canvas = |foreground, paint: &Paint| ContrastRow {
-        foreground,
-        background: "canvas",
-        ratio: paint.minimum_contrast_over(&roles.canvas, 1.0, None, appearance),
-    };
-    let solid_on_canvas = |foreground, color| on_canvas(foreground, &Paint::Solid(color));
-    let on_surface =
-        |foreground, color, background, paint: &Paint, background_opacity| ContrastRow {
-            foreground,
-            background,
-            ratio: Paint::Solid(color).minimum_contrast_over(
-                paint,
-                background_opacity,
-                Some(&roles.canvas),
-                appearance,
-            ),
-        };
-    [
-        solid_on_canvas("text.primary", roles.text_primary),
-        on_surface(
-            "text.primary",
-            roles.text_primary,
-            "surface.node",
-            &roles.surface_node,
-            1.0,
-        ),
-        on_surface(
-            "text.primary",
-            roles.text_primary,
-            "surface.container",
-            &roles.surface_container,
-            1.0,
-        ),
-        solid_on_canvas("text.muted", roles.text_muted),
-        on_surface(
-            "text.muted",
-            roles.text_muted,
-            "surface.node",
-            &roles.surface_node,
-            1.0,
-        ),
-        solid_on_canvas("text.title", roles.text_title),
-        on_surface(
-            "text.title",
-            roles.text_title,
-            "surface.container",
-            &roles.surface_container,
-            1.0,
-        ),
-        on_surface(
-            "text.callout",
-            roles.text_callout,
-            "surface.callout",
-            &roles.surface_callout,
-            1.0,
-        ),
-        on_surface(
-            "text.on_emphasis",
-            roles.text_on_emphasis,
-            "surface.emphasis",
-            &roles.surface_emphasis,
-            1.0,
-        ),
-        on_canvas("stroke.connector", &roles.stroke_connector),
-        solid_on_canvas("data.ink[0]", theme.data().ink(0)),
-        on_surface(
-            "data.fill_ink[0]",
-            theme.data().fill_ink(0),
-            "data.fill",
-            &Paint::Solid(theme.data().fill(0)),
-            1.0,
-        ),
-        ContrastRow {
-            foreground: "data.fill_ink[0]",
-            background: "pie.data.fill",
-            ratio: Paint::Solid(pie.data.fill_ink(0)).minimum_contrast_over(
-                &Paint::Solid(pie.data.fill(0)),
-                pie.form.chart.pie_opacity,
-                Some(&pie.roles.canvas),
-                appearance,
-            ),
-        },
-    ]
 }
 
 #[cfg(feature = "svg")]

@@ -102,19 +102,19 @@
     {
       "artifact_profile_id": "android-native",
       "target": "aarch64-linux-android",
-      "package_count": 166,
-      "packages_sha256": "1e558321eae22fdaddfc61975450d39379fd51a6d25355262b191d6447fa3863"
+      "package_count": 164,
+      "packages_sha256": "4dfbbaa70994790d850b3e52ec6791f5d00bd13ba3d3d18fe1156266df66011f"
     },
     {
       "artifact_profile_id": "android-native",
       "target": "x86_64-linux-android",
-      "package_count": 166,
-      "packages_sha256": "1e558321eae22fdaddfc61975450d39379fd51a6d25355262b191d6447fa3863"
+      "package_count": 164,
+      "packages_sha256": "4dfbbaa70994790d850b3e52ec6791f5d00bd13ba3d3d18fe1156266df66011f"
     }
   ],
   "dependency_closure": {
-    "package_count": 166,
-    "packages_sha256": "1e558321eae22fdaddfc61975450d39379fd51a6d25355262b191d6447fa3863"
+    "package_count": 164,
+    "packages_sha256": "4dfbbaa70994790d850b3e52ec6791f5d00bd13ba3d3d18fe1156266df66011f"
   },
   "licenses": [
     {
@@ -326,14 +326,6 @@
             "Erick Tryzelaar <erick.tryzelaar@gmail.com>"
           ],
           "repository": "https://github.com/serde-rs/serde"
-        },
-        {
-          "name": "serde-saphyr",
-          "version": "2.1.1",
-          "source": "registry+https://github.com/rust-lang/crates.io-index",
-          "license_expression": "MIT OR Apache-2.0",
-          "authors": [],
-          "repository": "https://github.com/bourumir-wyngs/serde-saphyr"
         },
         {
           "name": "serde_core",
@@ -1184,16 +1176,6 @@
           "license_expression": "Apache-2.0 OR MIT",
           "authors": [],
           "repository": "https://github.com/linebender/kurbo"
-        },
-        {
-          "name": "nohash-hasher",
-          "version": "0.2.0",
-          "source": "registry+https://github.com/rust-lang/crates.io-index",
-          "license_expression": "Apache-2.0 OR MIT",
-          "authors": [
-            "Parity Technologies <admin@parity.io>"
-          ],
-          "repository": "https://github.com/paritytech/nohash-hasher"
         },
         {
           "name": "polycool",

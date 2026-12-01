@@ -271,7 +271,7 @@ fn spacing(config: &PresentationConfig, path: &str, key: &str, default: f64) -> 
     if !config.explicit_config_owns_path(path) {
         return default;
     }
-    config_f64(config.as_value(), &["architecture", key])
+    config_f64(config, &["architecture", key])
         .filter(|value| value.is_finite() && *value > 0.0)
         .unwrap_or(default)
 }

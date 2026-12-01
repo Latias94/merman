@@ -1,5 +1,7 @@
 use super::config::{self, Config, Fragment, SourceDisplay};
-use super::svg::static_inline_pipeline;
+use super::svg::{
+    rebase_static_inline_svg, static_inline_pipeline, static_inline_unrebased_pipeline,
+};
 use crate::error::{CliError, FileOperation, safe_path};
 use crate::input::InputLimit;
 use crate::input::InputReadError;
@@ -12,6 +14,9 @@ use merman_doc::{
     BlockKind, Embedding, Location as MarkdownFenceLocation, SvgVariants, visit_blocks,
     write_diagram_html,
 };
+use merman_fs_tx::same_file;
+#[cfg(feature = "parallel-markdown")]
+use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -21,6 +26,8 @@ pub(crate) struct GeneratedRustdocBundle {
     fragments: Vec<GeneratedFragment>,
     inputs: Vec<GeneratedInput>,
     diagrams: usize,
+    #[cfg(test)]
+    unique_render_tasks: usize,
 }
 
 impl GeneratedRustdocBundle {
@@ -34,6 +41,11 @@ impl GeneratedRustdocBundle {
 
     pub(crate) fn diagrams(&self) -> usize {
         self.diagrams
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unique_render_tasks(&self) -> usize {
+        self.unique_render_tasks
     }
 }
 
@@ -94,19 +106,58 @@ impl GeneratedInput {
     }
 }
 
+struct ManagedOutputIndex {
+    outputs: HashMap<same_file::Handle, PathBuf>,
+    receipt: Option<(same_file::Handle, PathBuf)>,
+}
+
+struct UniqueDiagramSource {
+    source: Arc<str>,
+    first_fragment_index: usize,
+    first_location: MarkdownFenceLocation,
+    single_base_id: Option<String>,
+    occurrence_count: usize,
+}
+
+struct PlannedDiagram {
+    unique_index: usize,
+    base_id: String,
+    location: MarkdownFenceLocation,
+    embedding: Embedding,
+    span: std::ops::Range<usize>,
+}
+
+enum PlannedFragmentKind {
+    RawMermaid(PlannedDiagram),
+    PlainMarkdown,
+    MarkdownWithDiagrams(Vec<PlannedDiagram>),
+}
+
+struct PlannedFragment {
+    fragment_index: usize,
+    kind: PlannedFragmentKind,
+}
+
+struct UniqueRenderTask {
+    unique_index: usize,
+    theme: RustdocTheme,
+}
+
 struct GenerationState<'a> {
     config: &'a Config,
     resources: &'a ResolvedResourcePolicy,
     control: &'a OperationControl,
     stderr: &'a SharedWriter,
-    renderers: crate::render::PreparedRustdocRenderers,
     same_source_occurrences: HashMap<(String, String), u64>,
+    unique_sources: Vec<UniqueDiagramSource>,
+    unique_source_index: HashMap<String, usize>,
     staged_bytes: CheckedBytes,
     input_bytes: CheckedBytes,
     inputs: BTreeMap<String, GeneratedInput>,
     acquired_inputs: BTreeMap<String, Arc<config::AcquiredText>>,
     input_aliases: HashMap<String, String>,
     input_identities: HashMap<Arc<same_file::Handle>, String>,
+    managed_outputs: Option<ManagedOutputIndex>,
 }
 
 #[derive(Clone, Copy)]
@@ -115,13 +166,21 @@ enum RustdocTheme {
     Dark,
 }
 
+impl RustdocTheme {
+    const fn suffix(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
 pub(crate) fn generate(
     config: &Config,
     resources: &ResolvedResourcePolicy,
     control: &OperationControl,
     stderr: &SharedWriter,
 ) -> Result<GeneratedRustdocBundle, CliError> {
-    let renderers = crate::render::prepare_rustdoc_renderers(resources, control)?;
     let mut input_bytes = resources.checked_bytes(ByteLedgerKind::RustdocInput);
     input_bytes
         .try_add(config.acquired_input_bytes())
@@ -131,31 +190,49 @@ pub(crate) fn generate(
         resources,
         control,
         stderr,
-        renderers,
         same_source_occurrences: HashMap::new(),
+        unique_sources: Vec::new(),
+        unique_source_index: HashMap::new(),
         staged_bytes: resources.checked_bytes(ByteLedgerKind::StagedOutput),
         input_bytes,
         inputs: BTreeMap::new(),
         acquired_inputs: BTreeMap::new(),
         input_aliases: HashMap::new(),
         input_identities: HashMap::new(),
+        managed_outputs: None,
     };
     for fragment in config.fragments() {
         state.record_fragment_input(fragment);
     }
-    let mut fragments = Vec::with_capacity(config.fragments().len());
-    for fragment in config.fragments() {
-        fragments.push(state.generate_fragment(fragment)?);
+
+    // Pass 1: deterministically scan fragments, load includes, and deduplicate unique diagrams.
+    let mut planned_fragments = Vec::with_capacity(config.fragments().len());
+    for (fragment_index, fragment) in config.fragments().iter().enumerate() {
+        planned_fragments.push(state.plan_fragment(fragment_index, fragment)?);
     }
+
+    // Pass 2: render each unique (source, theme) once, in parallel when Rayon is available.
+    let (mut rendered_svgs, unique_render_tasks) = state.render_unique_diagrams()?;
+
+    // Pass 3: deterministically assemble fragments, rebasing IDs per duplicate occurrence.
+    let mut fragments = Vec::with_capacity(planned_fragments.len());
+    for planned in planned_fragments {
+        fragments.push(state.assemble_fragment(planned, &mut rendered_svgs)?);
+    }
+
     let diagrams = state
         .same_source_occurrences
         .values()
         .copied()
         .fold(0_u64, u64::saturating_add);
+    #[cfg(not(test))]
+    let _ = unique_render_tasks;
     Ok(GeneratedRustdocBundle {
         fragments,
         inputs: state.inputs.into_values().collect(),
         diagrams: usize::try_from(diagrams).unwrap_or(usize::MAX),
+        #[cfg(test)]
+        unique_render_tasks,
     })
 }
 
@@ -165,20 +242,22 @@ pub(super) fn verify_input_snapshots(
     resources: &ResolvedResourcePolicy,
     control: &OperationControl,
 ) -> Result<(), CliError> {
-    let config_snapshot = config::acquire_text(
+    let mut buffer = [0_u8; config::SNAPSHOT_VERIFY_CHUNK_BYTES];
+    let config_matches = config::verify_text_snapshot(
         config.requested_path(),
         "Rustdoc configuration",
         InputLimit::new(
             CliResourceLimitId::MaxConfigBytes.as_str(),
             resources.files().config_bytes,
         ),
+        config.path(),
+        config.identity(),
+        config.sha256(),
+        &mut buffer,
         control,
     )
     .map_err(|error| snapshot_error(config.requested_path(), error))?;
-    if config_snapshot.canonical != config.path()
-        || *config_snapshot.identity != **config.identity()
-        || config_snapshot.sha256 != config.sha256()
-    {
+    if !config_matches {
         return Err(super::operational_error(
             config.requested_path(),
             "Rustdoc configuration changed after generation",
@@ -186,18 +265,19 @@ pub(super) fn verify_input_snapshots(
     }
 
     for input in generated.inputs() {
-        let snapshot = config::acquire_rooted_text(
+        let input_matches = config::verify_rooted_text_snapshot(
             input.requested_path(),
             "Rustdoc input",
             config::fragment_source_limit(input.requested_path(), resources),
             config.root(),
+            input.path(),
+            input.identity(),
+            input.sha256(),
+            &mut buffer,
             control,
         )
         .map_err(|error| snapshot_error(input.requested_path(), error))?;
-        if snapshot.canonical != input.path()
-            || *snapshot.identity != **input.identity()
-            || snapshot.sha256 != input.sha256()
-        {
+        if !input_matches {
             return Err(super::operational_error(
                 input.requested_path(),
                 "Rustdoc source or include changed after generation",
@@ -238,9 +318,13 @@ impl GenerationState<'_> {
         );
     }
 
-    fn generate_fragment(&mut self, fragment: &Fragment) -> Result<GeneratedFragment, CliError> {
-        let bytes = if fragment.is_markdown() {
-            self.generate_markdown(fragment)?.into_bytes()
+    fn plan_fragment(
+        &mut self,
+        fragment_index: usize,
+        fragment: &Fragment,
+    ) -> Result<PlannedFragment, CliError> {
+        let kind = if fragment.is_markdown() {
+            self.plan_markdown(fragment_index, fragment)?
         } else {
             let location = MarkdownFenceLocation { line: 1, column: 1 };
             let mut chart_count = self
@@ -254,26 +338,29 @@ impl GenerationState<'_> {
                     error.to_string(),
                 )
             })?;
-            let mut output = String::new();
-            self.append_render_html(
-                &mut output,
-                fragment.logical_source(),
-                fragment,
+            let planned = self.register_diagram(
+                fragment_index,
                 location,
-                fragment.text(),
-                &Embedding::default(),
-            )?;
-            output.into_bytes()
+                DiagramSource::Snapshot {
+                    logical_path: fragment.logical_source(),
+                    acquired: fragment.acquired(),
+                },
+                Embedding::default(),
+                0..0,
+            );
+            PlannedFragmentKind::RawMermaid(planned)
         };
-        Ok(GeneratedFragment {
-            id: fragment.id().to_string(),
-            logical_source: fragment.logical_source().to_string(),
-            output: fragment.output(self.config.output_root()),
-            bytes,
+        Ok(PlannedFragment {
+            fragment_index,
+            kind,
         })
     }
 
-    fn generate_markdown(&mut self, fragment: &Fragment) -> Result<String, CliError> {
+    fn plan_markdown(
+        &mut self,
+        fragment_index: usize,
+        fragment: &Fragment,
+    ) -> Result<PlannedFragmentKind, CliError> {
         let mut chart_count = self
             .resources
             .checked_count(CountLedgerKind::MarkdownCharts);
@@ -283,9 +370,7 @@ impl GenerationState<'_> {
             || {
                 self.control
                     .checkpoint_at(merman::OperationPhase::Admission)
-                    .map_err(|cancelled| {
-                        CliError::Render(merman::RenderError::Cancelled(cancelled))
-                    })
+                    .map_err(CliError::cancelled)
             },
             |block| {
                 if let BlockKind::Invalid(error) = &block.kind {
@@ -309,58 +394,407 @@ impl GenerationState<'_> {
             },
         )?;
         if replacements.is_empty() {
-            self.charge_staged_output(
-                fragment.text().len(),
-                fragment.source(),
-                MarkdownFenceLocation { line: 1, column: 1 },
-            )?;
-            return Ok(fragment.text().to_string());
+            return Ok(PlannedFragmentKind::PlainMarkdown);
         }
 
-        let mut output = String::new();
-        let mut copied_until = 0;
+        let mut planned_diagrams = Vec::with_capacity(replacements.len());
         for replacement in replacements {
             let span = replacement.span;
-            self.charge_staged_output(
-                span.start - copied_until,
-                fragment.source(),
-                MarkdownFenceLocation { line: 1, column: 1 },
-            )?;
-            output.push_str(&fragment.text()[copied_until..span.start]);
             let location = replacement.location;
-            match replacement.kind {
-                BlockKind::Mermaid(source) => self.append_render_html(
-                    &mut output,
-                    fragment.logical_source(),
-                    fragment,
+            let embedding = replacement.embedding;
+            let planned = match replacement.kind {
+                BlockKind::Mermaid(source) => self.register_diagram(
+                    fragment_index,
                     location,
-                    &source,
-                    &replacement.embedding,
-                )?,
+                    DiagramSource::Fence {
+                        logical_path: fragment.logical_source(),
+                        text: &source,
+                    },
+                    embedding,
+                    span,
+                ),
                 BlockKind::Include(path) => {
                     let included = self.load_include(fragment, &path, location)?;
-                    self.append_render_html(
-                        &mut output,
-                        &included.logical_path,
-                        fragment,
+                    self.register_diagram(
+                        fragment_index,
                         location,
-                        &included.text,
-                        &replacement.embedding,
-                    )?;
+                        DiagramSource::Snapshot {
+                            logical_path: &included.logical_path,
+                            acquired: &included.acquired,
+                        },
+                        embedding,
+                        span,
+                    )
                 }
                 BlockKind::Invalid(_) => {
                     unreachable!("invalid blocks were rejected during admission")
                 }
-            }
-            copied_until = span.end;
+            };
+            planned_diagrams.push(planned);
         }
-        self.charge_staged_output(
-            fragment.text().len() - copied_until,
-            fragment.source(),
-            MarkdownFenceLocation { line: 1, column: 1 },
+        Ok(PlannedFragmentKind::MarkdownWithDiagrams(planned_diagrams))
+    }
+
+    fn register_diagram(
+        &mut self,
+        fragment_index: usize,
+        location: MarkdownFenceLocation,
+        source: DiagramSource<'_>,
+        embedding: Embedding,
+        span: std::ops::Range<usize>,
+    ) -> PlannedDiagram {
+        let (logical_path, source_arc, source_hash) = match source {
+            DiagramSource::Snapshot {
+                logical_path,
+                acquired,
+            } => (
+                logical_path,
+                Arc::clone(&acquired.text),
+                acquired.sha256.clone(),
+            ),
+            DiagramSource::Fence { logical_path, text } => (
+                logical_path,
+                Arc::<str>::from(text),
+                super::sha256_hex(text.as_bytes()),
+            ),
+        };
+        let occurrence = self
+            .same_source_occurrences
+            .entry((logical_path.to_string(), source_hash.clone()))
+            .or_insert(0);
+        let current_occurrence = *occurrence;
+        *occurrence = occurrence.saturating_add(1);
+        let base_id = stable_base_id(logical_path, &source_hash, current_occurrence);
+
+        let unique_index = if let Some(&existing_index) = self
+            .unique_source_index
+            .get(&source_hash)
+            .filter(|&&index| self.unique_sources[index].source.as_ref() == source_arc.as_ref())
+        {
+            let entry = &mut self.unique_sources[existing_index];
+            entry.occurrence_count = entry.occurrence_count.saturating_add(1);
+            entry.single_base_id = None;
+            existing_index
+        } else {
+            let index = self.unique_sources.len();
+            self.unique_sources.push(UniqueDiagramSource {
+                source: source_arc,
+                first_fragment_index: fragment_index,
+                first_location: location,
+                single_base_id: Some(base_id.clone()),
+                occurrence_count: 1,
+            });
+            self.unique_source_index.entry(source_hash).or_insert(index);
+            index
+        };
+
+        PlannedDiagram {
+            unique_index,
+            base_id,
+            location,
+            embedding,
+            span,
+        }
+    }
+
+    fn render_unique_diagrams(&self) -> Result<(Vec<Option<String>>, usize), CliError> {
+        if self.unique_sources.is_empty() {
+            return Ok((Vec::new(), 0));
+        }
+        let renderers = crate::render::prepare_rustdoc_renderers(self.resources, self.control)?;
+        let mut tasks = Vec::with_capacity(self.unique_sources.len() * 2);
+        for unique_index in 0..self.unique_sources.len() {
+            tasks.push(UniqueRenderTask {
+                unique_index,
+                theme: RustdocTheme::Light,
+            });
+            tasks.push(UniqueRenderTask {
+                unique_index,
+                theme: RustdocTheme::Dark,
+            });
+        }
+        let task_count = tasks.len();
+
+        let run_task = |task: &UniqueRenderTask| -> Result<String, CliError> {
+            let unique = &self.unique_sources[task.unique_index];
+            let diagnostic_path = self.config.fragments()[unique.first_fragment_index].source();
+            let pipeline = match &unique.single_base_id {
+                Some(base_id) => {
+                    static_inline_pipeline(format!("{base_id}-{}", task.theme.suffix()))
+                }
+                None => static_inline_unrebased_pipeline(),
+            };
+            let task_control = self.control.child();
+            let renderer = match task.theme {
+                RustdocTheme::Light => &renderers.light,
+                RustdocTheme::Dark => &renderers.dark,
+            };
+            crate::render::execute_rustdoc_svg_raw(
+                renderer,
+                &pipeline,
+                &unique.source,
+                &task_control,
+                self.stderr,
+            )
+            .map_err(|error| {
+                rustdoc_render_error(
+                    error,
+                    diagnostic_path,
+                    unique.first_location,
+                    format!(
+                        "failed to render Mermaid source near {:?}",
+                        source_preview(&unique.source)
+                    ),
+                )
+            })
+        };
+
+        #[cfg(feature = "parallel-markdown")]
+        let results: Vec<Result<String, CliError>> = {
+            let jobs = self.resources.batch().default_jobs.min(tasks.len());
+            if tasks.len() > 1 && jobs > 1 {
+                let mut builder = rayon::ThreadPoolBuilder::new().num_threads(jobs);
+                #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+                {
+                    let stack_bytes = merman::svg::export::RECURSIVE_SVG_BACKEND_STACK_BYTES;
+                    if stack_bytes > 0 {
+                        builder = builder.stack_size(stack_bytes).start_handler(|_| {
+                            merman::svg::export::mark_current_thread_has_large_export_stack();
+                        });
+                    }
+                }
+                #[cfg(not(any(feature = "png", feature = "jpeg", feature = "pdf")))]
+                {
+                    builder = builder.stack_size(8 * 1024 * 1024);
+                }
+                let pool = builder.build().map_err(|error| {
+                    CliError::InvalidInput(format!(
+                        "failed to configure Rustdoc render jobs: {error}"
+                    ))
+                })?;
+                pool.install(|| tasks.par_iter().map(run_task).collect())
+            } else {
+                tasks.iter().map(run_task).collect()
+            }
+        };
+        #[cfg(not(feature = "parallel-markdown"))]
+        let results: Vec<Result<String, CliError>> = tasks.iter().map(run_task).collect();
+
+        let rendered = results
+            .into_iter()
+            .map(|result| result.map(Some))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((rendered, task_count))
+    }
+
+    fn assemble_fragment(
+        &mut self,
+        planned: PlannedFragment,
+        rendered_svgs: &mut [Option<String>],
+    ) -> Result<GeneratedFragment, CliError> {
+        let fragment = &self.config.fragments()[planned.fragment_index];
+        let bytes = match planned.kind {
+            PlannedFragmentKind::RawMermaid(diagram) => {
+                let mut output = String::new();
+                self.append_assembled_diagram(&mut output, fragment, &diagram, rendered_svgs)?;
+                output.into_bytes()
+            }
+            PlannedFragmentKind::PlainMarkdown => {
+                self.charge_staged_output(
+                    fragment.text().len(),
+                    fragment.source(),
+                    MarkdownFenceLocation { line: 1, column: 1 },
+                )?;
+                fragment.text().as_bytes().to_vec()
+            }
+            PlannedFragmentKind::MarkdownWithDiagrams(diagrams) => {
+                let mut output = String::with_capacity(fragment.text().len());
+                let mut copied_until = 0;
+                for diagram in diagrams {
+                    let span = diagram.span.clone();
+                    self.charge_staged_output(
+                        span.start - copied_until,
+                        fragment.source(),
+                        MarkdownFenceLocation { line: 1, column: 1 },
+                    )?;
+                    output.push_str(&fragment.text()[copied_until..span.start]);
+                    self.append_assembled_diagram(&mut output, fragment, &diagram, rendered_svgs)?;
+                    copied_until = span.end;
+                }
+                self.charge_staged_output(
+                    fragment.text().len() - copied_until,
+                    fragment.source(),
+                    MarkdownFenceLocation { line: 1, column: 1 },
+                )?;
+                output.push_str(&fragment.text()[copied_until..]);
+                output.into_bytes()
+            }
+        };
+        Ok(GeneratedFragment {
+            id: fragment.id().to_string(),
+            logical_source: fragment.logical_source().to_string(),
+            output: fragment.output(self.config.output_root()),
+            bytes,
+        })
+    }
+
+    fn append_assembled_diagram(
+        &mut self,
+        output: &mut String,
+        fragment: &Fragment,
+        diagram: &PlannedDiagram,
+        rendered_svgs: &mut [Option<String>],
+    ) -> Result<(), CliError> {
+        let diagnostic_path = fragment.source();
+        let location = diagram.location;
+        let light_slot = diagram.unique_index * 2;
+        let dark_slot = light_slot + 1;
+        let (source, is_single) = {
+            let unique = &self.unique_sources[diagram.unique_index];
+            (Arc::clone(&unique.source), unique.occurrence_count == 1)
+        };
+        let (light, dark) = if is_single {
+            (
+                rendered_svgs[light_slot]
+                    .take()
+                    .expect("single-occurrence light SVG must be present"),
+                rendered_svgs[dark_slot]
+                    .take()
+                    .expect("single-occurrence dark SVG must be present"),
+            )
+        } else {
+            let light_base = rendered_svgs[light_slot]
+                .as_deref()
+                .expect("shared light SVG must be present");
+            let dark_base = rendered_svgs[dark_slot]
+                .as_deref()
+                .expect("shared dark SVG must be present");
+            let light = rebase_static_inline_svg(
+                light_base,
+                format!("{}-light", diagram.base_id),
+                self.resources,
+                self.control,
+            )
+            .map_err(|error| {
+                rustdoc_render_error(
+                    error,
+                    diagnostic_path,
+                    location,
+                    format!(
+                        "failed to render Mermaid source near {:?}",
+                        source_preview(&source)
+                    ),
+                )
+            })?;
+            let dark = rebase_static_inline_svg(
+                dark_base,
+                format!("{}-dark", diagram.base_id),
+                self.resources,
+                self.control,
+            )
+            .map_err(|error| {
+                rustdoc_render_error(
+                    error,
+                    diagnostic_path,
+                    location,
+                    format!(
+                        "failed to render Mermaid source near {:?}",
+                        source_preview(&source)
+                    ),
+                )
+            })?;
+            (light, dark)
+        };
+
+        let wrapper_id = format!("{}-wrapper", diagram.base_id);
+        let variants = SvgVariants::RustdocTheme {
+            light: &light,
+            dark: &dark,
+        };
+        let show_source = fragment.source_display() == SourceDisplay::Details;
+        let mut html = String::new();
+        write_diagram_html(&mut html, Some(&wrapper_id), &source, variants, show_source).map_err(
+            |error| {
+                CliError::rustdoc_content(
+                    diagnostic_path,
+                    location.line,
+                    location.column,
+                    format!("failed to assemble Rustdoc diagram HTML: {error}"),
+                )
+            },
         )?;
-        output.push_str(&fragment.text()[copied_until..]);
-        Ok(output)
+        let output_bytes = diagram.embedding.html_len(&html).ok_or_else(|| {
+            CliError::rustdoc_content(
+                diagnostic_path,
+                location.line,
+                location.column,
+                "generated Rustdoc diagram size overflow",
+            )
+        })?;
+        self.charge_staged_output(output_bytes, diagnostic_path, location)?;
+        diagram
+            .embedding
+            .write_html(output, &html)
+            .map_err(|error| {
+                CliError::rustdoc_content(
+                    diagnostic_path,
+                    location.line,
+                    location.column,
+                    format!("failed to assemble Rustdoc diagram HTML: {error}"),
+                )
+            })
+    }
+
+    fn ensure_managed_output_index(
+        &mut self,
+        fragment: &Fragment,
+        location: MarkdownFenceLocation,
+    ) -> Result<&ManagedOutputIndex, CliError> {
+        if self.managed_outputs.is_none() {
+            let mut outputs = HashMap::new();
+            let mut receipt = None;
+            if self.config.output_root().exists() {
+                for output in self
+                    .config
+                    .fragments()
+                    .iter()
+                    .map(|candidate| candidate.output(self.config.output_root()))
+                {
+                    match same_file::Handle::from_path(&output) {
+                        Ok(identity) => {
+                            outputs.entry(identity).or_insert(output);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => {
+                            return Err(CliError::rustdoc_input(
+                                fragment.source(),
+                                location.line,
+                                location.column,
+                                CliError::file(FileOperation::InspectIdentity, &output, error),
+                            ));
+                        }
+                    }
+                }
+                let receipt_path = self.config.receipt_path();
+                receipt = match same_file::Handle::from_path(&receipt_path) {
+                    Ok(identity) => Some((identity, receipt_path)),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => {
+                        return Err(CliError::rustdoc_input(
+                            fragment.source(),
+                            location.line,
+                            location.column,
+                            CliError::file(FileOperation::InspectIdentity, &receipt_path, error),
+                        ));
+                    }
+                };
+            }
+            self.managed_outputs = Some(ManagedOutputIndex { outputs, receipt });
+        }
+        Ok(self
+            .managed_outputs
+            .as_ref()
+            .expect("managed output index must be initialized"))
     }
 
     fn load_include(
@@ -376,7 +810,7 @@ impl GenerationState<'_> {
         if let Some(acquired) = self.acquired_inputs.get(&logical_path) {
             return Ok(LoadedInclude {
                 logical_path,
-                text: Arc::clone(&acquired.text),
+                acquired: Arc::clone(acquired),
             });
         }
         let alias = config::portable_path_alias(&logical_path);
@@ -428,56 +862,32 @@ impl GenerationState<'_> {
                 ),
             ));
         }
-        for output in self
-            .config
-            .fragments()
-            .iter()
-            .map(|fragment| fragment.output(self.config.output_root()))
-            .filter(|output| output.exists())
-        {
-            let output_identity = same_file::Handle::from_path(&output).map_err(|error| {
-                CliError::rustdoc_input(
-                    fragment.source(),
-                    location.line,
-                    location.column,
-                    CliError::file(FileOperation::InspectIdentity, &output, error),
-                )
-            })?;
-            if output_identity == *acquired.identity {
-                return Err(CliError::rustdoc_content(
-                    fragment.source(),
-                    location.line,
-                    location.column,
-                    format!(
-                        "include {} aliases managed output {}",
-                        safe_path(&relative),
-                        safe_path(&output)
-                    ),
-                ));
-            }
+        let managed = self.ensure_managed_output_index(fragment, location)?;
+        if let Some(output) = managed.outputs.get(acquired.identity.as_ref()) {
+            return Err(CliError::rustdoc_content(
+                fragment.source(),
+                location.line,
+                location.column,
+                format!(
+                    "include {} aliases managed output {}",
+                    safe_path(&relative),
+                    safe_path(output)
+                ),
+            ));
         }
-        let receipt = self.config.receipt_path();
-        if receipt.exists() {
-            let receipt_identity = same_file::Handle::from_path(&receipt).map_err(|error| {
-                CliError::rustdoc_input(
-                    fragment.source(),
-                    location.line,
-                    location.column,
-                    CliError::file(FileOperation::InspectIdentity, &receipt, error),
-                )
-            })?;
-            if receipt_identity == *acquired.identity {
-                return Err(CliError::rustdoc_content(
-                    fragment.source(),
-                    location.line,
-                    location.column,
-                    format!(
-                        "include {} aliases managed receipt {}",
-                        safe_path(&relative),
-                        safe_path(&receipt)
-                    ),
-                ));
-            }
+        if let Some((receipt_identity, receipt)) = managed.receipt.as_ref()
+            && receipt_identity == acquired.identity.as_ref()
+        {
+            return Err(CliError::rustdoc_content(
+                fragment.source(),
+                location.line,
+                location.column,
+                format!(
+                    "include {} aliases managed receipt {}",
+                    safe_path(&relative),
+                    safe_path(receipt)
+                ),
+            ));
         }
 
         if let Some(previous) = self.input_identities.get(&acquired.identity) {
@@ -507,117 +917,7 @@ impl GenerationState<'_> {
             .insert(logical_path.clone(), Arc::clone(&acquired));
         Ok(LoadedInclude {
             logical_path,
-            text: Arc::clone(&acquired.text),
-        })
-    }
-
-    fn append_render_html(
-        &mut self,
-        output: &mut String,
-        logical_path: &str,
-        fragment: &Fragment,
-        location: MarkdownFenceLocation,
-        source: &str,
-        embedding: &Embedding,
-    ) -> Result<(), CliError> {
-        let diagnostic_path = fragment.source();
-        let source_hash = super::sha256_hex(source.as_bytes());
-        let occurrence = self
-            .same_source_occurrences
-            .entry((logical_path.to_string(), source_hash.clone()))
-            .or_insert(0);
-        let current_occurrence = *occurrence;
-        *occurrence = occurrence.saturating_add(1);
-        let base_id = stable_base_id(logical_path, &source_hash, current_occurrence);
-
-        let light = self.render_svg(
-            RustdocTheme::Light,
-            source,
-            format!("{base_id}-light"),
-            diagnostic_path,
-            location,
-        )?;
-        let dark = self.render_svg(
-            RustdocTheme::Dark,
-            source,
-            format!("{base_id}-dark"),
-            diagnostic_path,
-            location,
-        )?;
-        let wrapper_id = format!("{base_id}-wrapper");
-        let variants = SvgVariants::RustdocTheme {
-            light: &light,
-            dark: &dark,
-        };
-        let show_source = fragment.source_display() == SourceDisplay::Details;
-        let mut html = String::new();
-        write_diagram_html(&mut html, Some(&wrapper_id), source, variants, show_source).map_err(
-            |error| {
-                CliError::rustdoc_content(
-                    diagnostic_path,
-                    location.line,
-                    location.column,
-                    format!("failed to assemble Rustdoc diagram HTML: {error}"),
-                )
-            },
-        )?;
-        let output_bytes = embedding.html_len(&html).ok_or_else(|| {
-            CliError::rustdoc_content(
-                diagnostic_path,
-                location.line,
-                location.column,
-                "generated Rustdoc diagram size overflow",
-            )
-        })?;
-        self.charge_staged_output(output_bytes, diagnostic_path, location)?;
-        embedding.write_html(output, &html).map_err(|error| {
-            CliError::rustdoc_content(
-                diagnostic_path,
-                location.line,
-                location.column,
-                format!("failed to assemble Rustdoc diagram HTML: {error}"),
-            )
-        })
-    }
-
-    fn render_svg(
-        &self,
-        theme: RustdocTheme,
-        source: &str,
-        id_prefix: String,
-        diagnostic_path: &Path,
-        location: MarkdownFenceLocation,
-    ) -> Result<String, CliError> {
-        let renderer = match theme {
-            RustdocTheme::Light => &self.renderers.light,
-            RustdocTheme::Dark => &self.renderers.dark,
-        };
-        let pipeline = static_inline_pipeline(id_prefix);
-        let bytes = crate::render::execute_rustdoc_svg_raw(
-            renderer,
-            &pipeline,
-            source,
-            self.control,
-            self.stderr,
-        )
-        .map_err(|error| {
-            rustdoc_render_error(
-                error,
-                diagnostic_path,
-                location,
-                format!(
-                    "failed to render Mermaid source near {:?}",
-                    source_preview(source)
-                ),
-            )
-        })?;
-        String::from_utf8(bytes).map_err(|error| {
-            CliError::rustdoc_content(
-                diagnostic_path,
-                location.line,
-                location.column,
-                format!("renderer returned non-UTF-8 SVG: {error}"),
-            )
+            acquired,
         })
     }
 
@@ -652,15 +952,17 @@ fn include_acquisition_error(
     location: MarkdownFenceLocation,
     error: CliError,
 ) -> CliError {
-    if matches!(
-        &error,
-        CliError::Input {
-            error: InputReadError::NotFound { .. }
+    let is_content_input_error = match &error {
+        CliError::Input { error, .. } => matches!(
+            error.as_ref(),
+            InputReadError::NotFound { .. }
                 | InputReadError::LimitExceeded { .. }
-                | InputReadError::InvalidUtf8 { .. },
-            ..
-        } | CliError::InvalidInput(_)
-    ) {
+                | InputReadError::InvalidUtf8 { .. }
+        ),
+        CliError::InvalidInput(_) => true,
+        _ => false,
+    };
+    if is_content_input_error {
         CliError::rustdoc_content(
             fragment.source(),
             location.line,
@@ -678,24 +980,38 @@ fn rustdoc_render_error(
     location: MarkdownFenceLocation,
     context: String,
 ) -> CliError {
-    match error {
-        error @ CliError::Render(
+    if let CliError::Render(render) = &error
+        && matches!(
+            render.as_ref(),
             merman::RenderError::Cancelled(_)
-            | merman::RenderError::RuntimePolicy(_)
-            | merman::RenderError::ResourceLimitExceeded(_),
-        ) => error,
-        error => CliError::rustdoc_content(
-            diagnostic_path,
-            location.line,
-            location.column,
-            format!("{context}: {error}"),
-        ),
+                | merman::RenderError::RuntimePolicy(_)
+                | merman::RenderError::ResourceLimitExceeded(_)
+        )
+    {
+        return error;
     }
+    CliError::rustdoc_content(
+        diagnostic_path,
+        location.line,
+        location.column,
+        format!("{context}: {error}"),
+    )
 }
 
 struct LoadedInclude {
     logical_path: String,
-    text: Arc<str>,
+    acquired: Arc<config::AcquiredText>,
+}
+
+enum DiagramSource<'a> {
+    Snapshot {
+        logical_path: &'a str,
+        acquired: &'a config::AcquiredText,
+    },
+    Fence {
+        logical_path: &'a str,
+        text: &'a str,
+    },
 }
 
 fn validate_include_path(path: &str) -> Result<PathBuf, String> {
@@ -894,8 +1210,31 @@ mod tests {
         let control = OperationControl::new();
         control.cancel();
         let error = generate(&config, &resources(), &control, &stderr()).unwrap_err();
+        assert!(error.as_cancelled().is_some(), "{error}");
+    }
+
+    #[test]
+    fn rustdoc_svg_cancellation_stops_at_shared_admission() {
+        let control = OperationControl::new();
+        let renderers = crate::render::prepare_rustdoc_renderers(&resources(), &control).unwrap();
+        control.cancel();
+
+        let error = crate::render::execute_rustdoc_svg_raw(
+            &renderers.light,
+            &static_inline_pipeline("cancelled"),
+            "not a diagram",
+            &control,
+            &stderr(),
+        )
+        .unwrap_err();
         assert!(
-            matches!(error, CliError::Render(merman::RenderError::Cancelled(_))),
+            matches!(
+                error.as_cancelled(),
+                Some(merman::OperationCancelled {
+                    phase: merman::OperationPhase::Admission,
+                    reason: merman::CancelReason::Requested,
+                })
+            ),
             "{error}"
         );
     }
@@ -927,20 +1266,20 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         fs::write(
             root.path().join("wrapper.md"),
-            "include_mmd!(\"shared.mmd\")\n",
+            "include_mmd!(\"shared.mmd\")\n\ninclude_mmd!(\"shared.mmd\")\n",
         )
         .unwrap();
-        fs::write(
-            root.path().join("shared.mmd"),
-            "flowchart LR\nOld-->Graph\n",
-        )
-        .unwrap();
+        let source = "flowchart LR\r\nOld-->Graph\r\n";
+        fs::write(root.path().join("shared.mmd"), source).unwrap();
         fs::write(
             root.path().join("merman-rustdoc.toml"),
             concat!(
                 "schema = 1\n",
                 "[[fragments]]\nid = \"wrapper\"\nsource = \"wrapper.md\"\n",
+                "source_display = \"details\"\n",
                 "[[fragments]]\nid = \"shared\"\nsource = \"shared.mmd\"\n",
+                "[[fragments]]\nid = \"shared-again\"\nsource = \"shared.mmd\"\n",
+                "source_display = \"details\"\n",
             ),
         )
         .unwrap();
@@ -949,12 +1288,34 @@ mod tests {
 
         let bundle = generate_test(&config, &resources(), &stderr()).unwrap();
 
-        assert_eq!(bundle.diagrams(), 2);
+        assert_eq!(bundle.diagrams(), 4);
         assert_eq!(bundle.inputs().len(), 2);
-        for fragment in bundle.fragments() {
+        assert_eq!(bundle.fragments().len(), 3);
+        let source_hash = super::super::sha256_hex(source.as_bytes());
+        for (fragment, (occurrences, show_source)) in
+            bundle
+                .fragments()
+                .iter()
+                .zip([(0..2, true), (2..3, false), (3..4, true)])
+        {
             let output = std::str::from_utf8(fragment.bytes()).unwrap();
             assert!(output.contains("Old"), "{output}");
             assert!(!output.contains("not-a-diagram"), "{output}");
+            assert_eq!(
+                output.contains("class=\"merman-rustdoc-source\""),
+                show_source
+            );
+            if show_source {
+                assert!(output.contains("flowchart LR&#13;&#10;Old--&gt;Graph&#13;&#10;"));
+            }
+            let mut rest = output;
+            for occurrence in occurrences {
+                let base_id = stable_base_id("shared.mmd", &source_hash, occurrence);
+                rest = rest
+                    .split_once(&format!("<div id=\"{base_id}-wrapper\""))
+                    .unwrap_or_else(|| panic!("missing {base_id}-wrapper in {output}"))
+                    .1;
+            }
         }
         let error = verify_input_snapshots_test(&config, &bundle, &resources()).unwrap_err();
         assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
@@ -1015,26 +1376,46 @@ mod tests {
     }
 
     #[test]
-    fn includes_join_declared_sources_in_the_aggregate_input_budget() {
+    fn same_bytes_at_distinct_paths_keep_separate_ids_and_input_charges() {
         let root = tempfile::tempdir().unwrap();
-        fs::write(
-            root.path().join("source.md"),
-            "include_mmd!(\"included.mmd\")\n",
-        )
-        .unwrap();
-        fs::write(root.path().join("included.mmd"), "flowchart LR\nA-->B\n").unwrap();
+        let markdown = "include_mmd!(\"included.mermaid\")\n";
+        let diagram = "flowchart LR\nA-->B\n";
+        fs::write(root.path().join("source.md"), markdown).unwrap();
+        fs::write(root.path().join("declared.mmd"), diagram).unwrap();
+        fs::write(root.path().join("included.mermaid"), diagram).unwrap();
         fs::write(
             root.path().join("merman-rustdoc.toml"),
-            "schema = 1\n[[fragments]]\nid = \"api\"\nsource = \"source.md\"\n",
+            concat!(
+                "schema = 1\n",
+                "[[fragments]]\nid = \"declared\"\nsource = \"declared.mmd\"\n",
+                "[[fragments]]\nid = \"api\"\nsource = \"source.md\"\n",
+            ),
         )
         .unwrap();
-        let source_bytes = fs::metadata(root.path().join("source.md")).unwrap().len();
+        let exact_input_bytes = (markdown.len() + 2 * diagram.len()) as u64;
         let mut limited = resources();
         limited
-            .apply_override("max_rustdoc_input_bytes", source_bytes)
+            .apply_override("max_rustdoc_input_bytes", exact_input_bytes)
             .unwrap();
         let config = load_config(&root.path().join("merman-rustdoc.toml"), &limited).unwrap();
+        let bundle = generate_test(&config, &limited, &stderr()).unwrap();
+        assert_eq!(bundle.diagrams(), 2);
+        assert_eq!(bundle.fragments().len(), 2);
+        assert_eq!(bundle.inputs().len(), 3);
+        let source_hash = super::super::sha256_hex(diagram.as_bytes());
+        for (fragment, logical_path) in bundle
+            .fragments()
+            .iter()
+            .zip(["declared.mmd", "included.mermaid"])
+        {
+            let base_id = stable_base_id(logical_path, &source_hash, 0);
+            let output = std::str::from_utf8(fragment.bytes()).unwrap();
+            assert!(output.contains(&format!("<div id=\"{base_id}-wrapper\"")));
+        }
 
+        limited
+            .apply_override("max_rustdoc_input_bytes", exact_input_bytes - 1)
+            .unwrap();
         let error = generate_test(&config, &limited, &stderr()).unwrap_err();
 
         assert!(error.to_string().contains("max_rustdoc_input_bytes"));
@@ -1289,14 +1670,20 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let config = write_config(
             root.path(),
-            "```mermaid\nflowchart LR\nA[\"HTML label words\"] --> B\n```\n",
+            "```mermaid\nflowchart LR\nA[\"HTML label café\"] --> B\n```\n",
             "hide",
         );
 
         let bundle = generate_test(&config, &resources(), &stderr()).unwrap();
         let output = std::str::from_utf8(bundle.fragments()[0].bytes()).unwrap();
 
-        assert!(output.contains("HTML label words"));
+        for theme in ["light", "dark"] {
+            let (_, variant) = output
+                .split_once(&format!("data-merman-rustdoc-theme=\"{theme}\""))
+                .unwrap();
+            let (svg, _) = variant.split_once("</svg>").unwrap();
+            assert!(svg.contains("HTML label café"), "{theme}: {svg}");
+        }
         assert!(!output.contains("<foreignObject"));
     }
 
@@ -1409,5 +1796,134 @@ mod tests {
 
         assert_eq!(bundle.diagrams(), 2);
         assert_eq!(bundle.fragments().len(), 2);
+    }
+
+    #[test]
+    fn duplicate_sources_deduplicate_rendering_and_match_direct_rebase_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let flowchart = "flowchart LR\nA[\"HTML label café\"] --> B\n";
+        let sequence = "sequenceDiagram\nA->>B: Message\n";
+        fs::write(root.path().join("shared.mmd"), sequence).unwrap();
+        let repeated_markdown = format!(
+            concat!(
+                "```mermaid\n{flowchart}```\n\n",
+                "include_mmd!(\"shared.mmd\")\n\n",
+                "```mermaid\n{flowchart}```\n\n",
+                "include_mmd!(\"shared.mmd\")\n",
+            ),
+            flowchart = flowchart,
+        );
+        fs::write(root.path().join("doc.md"), repeated_markdown).unwrap();
+        fs::write(
+            root.path().join("merman-rustdoc.toml"),
+            concat!(
+                "schema = 1\n",
+                "[[fragments]]\nid = \"doc\"\nsource = \"doc.md\"\n",
+                "[[fragments]]\nid = \"raw\"\nsource = \"shared.mmd\"\n",
+            ),
+        )
+        .unwrap();
+        let config = load_config(&root.path().join("merman-rustdoc.toml"), &resources()).unwrap();
+
+        let bundle = generate_test(&config, &resources(), &stderr()).unwrap();
+        assert_eq!(bundle.diagrams(), 5);
+        // Only 2 unique diagram sources (flowchart + sequence) × 2 themes (light + dark) = 4 render tasks.
+        assert_eq!(bundle.unique_render_tasks(), 4);
+
+        // Verify post-render rebase produces byte-identical SVGs and assembled HTML
+        // to single-pass static_inline_pipeline.
+        let control = OperationControl::new();
+        let policy = resources();
+        let renderers = crate::render::prepare_rustdoc_renderers(&policy, &control).unwrap();
+        let flow_hash = super::super::sha256_hex(flowchart.as_bytes());
+        let doc_output = std::str::from_utf8(bundle.fragments()[0].bytes()).unwrap();
+        for occ in 0..2_u64 {
+            let base_id = stable_base_id("doc.md", &flow_hash, occ);
+            let direct_light = crate::render::execute_rustdoc_svg_raw(
+                &renderers.light,
+                &static_inline_pipeline(format!("{base_id}-light")),
+                flowchart,
+                &control,
+                &stderr(),
+            )
+            .unwrap();
+            let direct_dark = crate::render::execute_rustdoc_svg_raw(
+                &renderers.dark,
+                &static_inline_pipeline(format!("{base_id}-dark")),
+                flowchart,
+                &control,
+                &stderr(),
+            )
+            .unwrap();
+            let unrebased_light = crate::render::execute_rustdoc_svg_raw(
+                &renderers.light,
+                &static_inline_unrebased_pipeline(),
+                flowchart,
+                &control,
+                &stderr(),
+            )
+            .unwrap();
+            let rebased_light = rebase_static_inline_svg(
+                &unrebased_light,
+                format!("{base_id}-light"),
+                &policy,
+                &control,
+            )
+            .unwrap();
+            assert_eq!(rebased_light, direct_light);
+
+            let mut expected_html = String::new();
+            write_diagram_html(
+                &mut expected_html,
+                Some(&format!("{base_id}-wrapper")),
+                flowchart,
+                SvgVariants::RustdocTheme {
+                    light: &direct_light,
+                    dark: &direct_dark,
+                },
+                false,
+            )
+            .unwrap();
+            assert!(
+                doc_output.contains(&expected_html),
+                "occurrence {occ} assembled HTML diverged from direct pipeline"
+            );
+        }
+
+        let seq_hash = super::super::sha256_hex(sequence.as_bytes());
+        let raw_base_id = stable_base_id("shared.mmd", &seq_hash, 2);
+        let direct_seq_light = crate::render::execute_rustdoc_svg_raw(
+            &renderers.light,
+            &static_inline_pipeline(format!("{raw_base_id}-light")),
+            sequence,
+            &control,
+            &stderr(),
+        )
+        .unwrap();
+        let direct_seq_dark = crate::render::execute_rustdoc_svg_raw(
+            &renderers.dark,
+            &static_inline_pipeline(format!("{raw_base_id}-dark")),
+            sequence,
+            &control,
+            &stderr(),
+        )
+        .unwrap();
+        let mut expected_raw_html = String::new();
+        write_diagram_html(
+            &mut expected_raw_html,
+            Some(&format!("{raw_base_id}-wrapper")),
+            sequence,
+            SvgVariants::RustdocTheme {
+                light: &direct_seq_light,
+                dark: &direct_seq_dark,
+            },
+            false,
+        )
+        .unwrap();
+        let raw_output = std::str::from_utf8(bundle.fragments()[1].bytes()).unwrap();
+        assert_eq!(
+            raw_output, expected_raw_html,
+            "rebased sequenceDiagram fragment diverged from direct pipeline"
+        );
     }
 }

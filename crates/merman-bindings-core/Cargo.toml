@@ -54,6 +54,31 @@ all-diagrams = [
     "diagram-xychart",
     "diagram-zenuml",
 ]
+ascii-diagrams = [
+    "diagram-agentflow",
+    "diagram-architecture",
+    "diagram-block",
+    "diagram-c4",
+    "diagram-class",
+    "diagram-er",
+    "diagram-flowchart",
+    "diagram-gantt",
+    "diagram-git-graph",
+    "diagram-journey",
+    "diagram-kanban",
+    "diagram-mindmap",
+    "diagram-packet",
+    "diagram-pie",
+    "diagram-requirement",
+    "diagram-sequence",
+    "diagram-state",
+    "diagram-swimlane",
+    "diagram-timeline",
+    "diagram-tree-view",
+    "diagram-usecase",
+    "diagram-xychart",
+    "diagram-zenuml",
+]
 diagram-architecture = ["merman-analysis?/diagram-architecture", "merman/diagram-architecture"]
 diagram-block = ["merman-analysis?/diagram-block", "merman/diagram-block"]
 diagram-c4 = ["merman-analysis?/diagram-c4", "merman/diagram-c4"]
@@ -105,8 +130,9 @@ native-runtime = [
 ]
 analysis = ["dep:merman-analysis"]
 ascii = ["merman/ascii"]
+compat-json = ["merman/compat-json"]
 export-resource-metadata = ["dep:merman-export", "merman-export/resource-metadata"]
-svg = ["dep:quick-xml", "merman/svg"]
+svg = ["dep:quick-xml", "compat-json", "merman/svg"]
 native-fonts = ["svg", "merman/native-fonts"]
 system-fonts = ["native-fonts", "merman/system-fonts"]
 png = ["svg", "merman/png"]
@@ -123,7 +149,7 @@ math = ["svg", "merman/math"]
 [dependencies]
 merman-analysis = { workspace = true, optional = true }
 merman-export = { workspace = true, optional = true }
-merman = { workspace = true, features = ["compat-json"] }
+merman.workspace = true
 quick-xml = { workspace = true, optional = true }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }

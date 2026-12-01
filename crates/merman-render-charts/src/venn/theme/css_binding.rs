@@ -5,7 +5,7 @@ use merman_model::families::venn::VennDiagramModel;
 
 use merman_render_core::{
     Result,
-    config::{config_diagram_look, config_string},
+    config::{ConfigLookup, HandDrawnSeedPolicy, ResolvedRootConfig, config_string},
     mermaid_style::{
         is_safe_browser_css_color_value, is_safe_css_interpolation_value,
         is_supported_css_color_value, parse_style_declaration,
@@ -27,7 +27,6 @@ pub(in crate::venn) struct VennCirclePaintBinding {
     pub(in crate::venn) source_stroke_owned: bool,
     pub(in crate::venn) source_text_owned: bool,
     pub(in crate::venn) source_opacity_owned: bool,
-    pub(in crate::venn) fill_config_role: Option<usize>,
 }
 
 fn circle_text_color(fill: &str, dark: bool) -> Result<String> {
@@ -45,7 +44,6 @@ pub(in crate::venn) enum VennAreaPaintBinding {
         fill: Option<String>,
         text: Option<String>,
         source_text_owned: bool,
-        config_text_role: Option<&'static str>,
     },
 }
 
@@ -74,11 +72,10 @@ fn color_declaration(value: &str, svg_fill: bool) -> Option<VennColorDeclaration
 }
 
 fn intersection_text(
-    config: &serde_json::Value,
+    config: &(impl ConfigLookup + ?Sized),
     source: Option<&str>,
     stylesheet: Option<&VennColorDeclaration>,
-    root_color: Option<&VennColorDeclaration>,
-) -> (Option<String>, bool, Option<&'static str>) {
+) -> (Option<String>, bool) {
     // Nullish selection precedes CSS admission. A non-string value must not reveal an unused
     // primaryTextColor fallback: D3's rejected assignment retains venn.js's initial #444.
     let selected = ["vennSetTextColor", "primaryTextColor", "textColor"]
@@ -88,9 +85,8 @@ fn intersection_text(
                 .get("themeVariables")?
                 .get(key)
                 .filter(|value| !value.is_null())
-                .map(|value| (key, value))
         });
-    let raw = source.or_else(|| selected.and_then(|(_, value)| value.as_str()));
+    let raw = source.or_else(|| selected.and_then(|value| value.as_str()));
     let admitted = raw.and_then(|value| color_declaration(value, true));
     let inline = if raw == Some("") || (source.is_none() && selected.is_none()) {
         None
@@ -103,31 +99,13 @@ fn intersection_text(
         )
     };
     if stylesheet.is_some_and(|color| color.important) {
-        return (inline, false, Some("themeVariables.vennSetTextColor"));
+        return (inline, false);
     }
-    if admitted
+    let source_owned = admitted
         .as_ref()
         .is_some_and(|color| color.inline.is_some())
-    {
-        let role = if source.is_some() {
-            None
-        } else {
-            selected.map(|(key, _)| match key {
-                "vennSetTextColor" => "themeVariables.vennSetTextColor",
-                "primaryTextColor" => "themeVariables.primaryTextColor",
-                _ => "themeVariables.textColor",
-            })
-        };
-        return (inline, source.is_some(), role);
-    }
-    let role = inline.is_none().then(|| {
-        if stylesheet.is_some() {
-            Some("themeVariables.vennSetTextColor")
-        } else {
-            root_color.map(|_| "themeVariables.textColor")
-        }
-    });
-    (inline, false, role.flatten())
+        && source.is_some();
+    (inline, source_owned)
 }
 
 #[cfg(test)]
@@ -190,24 +168,18 @@ mod tests {
 
     #[test]
     fn only_a_nullish_role_selects_the_primary_intersection_fallback() {
-        for (value, fill, role) in [
-            (json!(false), Some("#444"), None),
-            (json!(7), Some("#444"), None),
-            (json!(" "), Some("#444"), None),
-            (json!(""), None, None),
-            (
-                json!(null),
-                Some("#abcdef"),
-                Some("themeVariables.primaryTextColor"),
-            ),
+        for (value, fill) in [
+            (json!(false), Some("#444")),
+            (json!(7), Some("#444")),
+            (json!(" "), Some("#444")),
+            (json!(""), None),
+            (json!(null), Some("#abcdef")),
         ] {
             let config = json!({"themeVariables": {
                 "vennSetTextColor": value, "primaryTextColor": "#abcdef"
             }});
-            let (actual_fill, source_owned, actual_role) =
-                intersection_text(&config, None, None, None);
+            let (actual_fill, source_owned) = intersection_text(&config, None, None);
             assert_eq!(actual_fill.as_deref(), fill, "{value}");
-            assert_eq!(actual_role, role, "{value}");
             assert!(!source_owned);
         }
     }
@@ -491,7 +463,9 @@ pub(in crate::venn) struct VennCssBinding {
 }
 
 impl VennCssBinding {
-    pub(super) fn title_color_source(config: &serde_json::Value) -> Option<(&'static str, String)> {
+    pub(super) fn title_color_source(
+        config: &(impl ConfigLookup + ?Sized),
+    ) -> Option<(&'static str, String)> {
         config_string(config, &["themeVariables", "vennTitleTextColor"])
             .filter(|color| !color.is_empty() && is_safe_css_interpolation_value(color))
             .map(|color| ("themeVariables.vennTitleTextColor", color))
@@ -514,8 +488,20 @@ impl VennCssBinding {
             .unwrap()
     }
 
+    #[cfg(test)]
     pub(super) fn resolve(
-        config: &serde_json::Value,
+        config: &(impl ConfigLookup + ?Sized),
+        model: &VennDiagramModel,
+        layout: &VennDiagramLayout,
+        work_meter: &OperationWorkMeter,
+    ) -> Result<Self> {
+        let root = ResolvedRootConfig::from_config(config);
+        Self::resolve_with_root(config, &root, model, layout, work_meter)
+    }
+
+    pub(super) fn resolve_with_root(
+        config: &(impl ConfigLookup + ?Sized),
+        root: &ResolvedRootConfig,
         model: &VennDiagramModel,
         layout: &VennDiagramLayout,
         work_meter: &OperationWorkMeter,
@@ -526,11 +512,7 @@ impl VennCssBinding {
         };
         let dark = is_dark(&option("background").unwrap_or_else(|| "#f4f4f4".into()))?;
         let palette = (1..=8)
-            .filter_map(|index| {
-                option(&format!("venn{index}"))
-                    .filter(|color| !color.is_empty())
-                    .map(|color| (index, color))
-            })
+            .filter_map(|index| option(&format!("venn{index}")).filter(|color| !color.is_empty()))
             .collect::<Vec<_>>();
         let primary = option("primaryColor").unwrap_or_else(|| "#ECECFF".into());
         let mut styles = HashMap::<String, BTreeMap<String, String>>::new();
@@ -568,16 +550,14 @@ impl VennCssBinding {
                 };
                 if area.sets.len() != 1 {
                     let source_text = source.and_then(|style| style.get("color"));
-                    let (text, source_text_owned, config_text_role) = intersection_text(
+                    let (text, source_text_owned) = intersection_text(
                         config,
                         source_text.map(String::as_str),
                         set_text_color.as_ref(),
-                        root_color.as_ref(),
                     );
                     return Ok(VennAreaPaintBinding::Intersection {
                         fill: value("fill"),
                         source_text_owned,
-                        config_text_role,
                         text,
                     });
                 }
@@ -585,23 +565,19 @@ impl VennCssBinding {
                 let fill = value("fill").unwrap_or_else(|| {
                     palette
                         .get(circle_index % palette.len().max(1))
-                        .map(|(_, color)| color.clone())
+                        .cloned()
                         .unwrap_or_else(|| primary.clone())
                 });
                 let text = match value("color") {
                     Some(text) => text,
                     None => circle_text_color(&fill, dark)?,
                 };
-                let fill_config_role = palette
-                    .get(circle_index % palette.len().max(1))
-                    .map(|(index, _)| *index);
                 circle_index += 1;
                 Ok(VennAreaPaintBinding::Circle(VennCirclePaintBinding {
                     source_fill_owned: value("fill").is_some(),
                     source_stroke_owned: value("stroke").is_some(),
                     source_text_owned: value("color").is_some(),
                     source_opacity_owned: value("fill-opacity").is_some(),
-                    fill_config_role,
                     fill_opacity: value("fill-opacity").unwrap_or_else(|| "0.1".into()),
                     stroke: value("stroke").unwrap_or_else(|| fill.clone()),
                     stroke_width: value("stroke-width")
@@ -642,10 +618,8 @@ impl VennCssBinding {
             text_node_color: text_node_color.map(|color| color.css),
             areas,
             text_node_colors,
-            is_hand_drawn: config_diagram_look(config).as_str() == "handDrawn",
-            hand_drawn_seed: config
-                .get("handDrawnSeed")
-                .and_then(serde_json::Value::as_f64),
+            is_hand_drawn: root.look().is_hand_drawn(),
+            hand_drawn_seed: root.hand_drawn_seed_with(HandDrawnSeedPolicy::JsonNumber),
         })
     }
 }

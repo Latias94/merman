@@ -12,7 +12,8 @@ use merman_render::resources::{
 };
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 use merman_render::text::{TextMetrics, TextStyle};
-use merman_render::theme::{NativeTheme, ThemeCompiler};
+use merman_render::theme::NativeTheme;
+use merman_theme_contract::v2::ThemeCompiler;
 use std::sync::{Arc, Mutex};
 
 fn c4_layout_prefixes() -> &'static [&'static str] {
@@ -285,7 +286,8 @@ UpdateElementStyle(inner, $bgColor="#445566")
 fn c4_transparent_canvas_softens_theme_boundaries_and_keeps_titles_readable() {
     use kurbo::{Point, Rect};
     use merman_render::text::{DeterministicTextMeasurer, TextMeasurer};
-    use merman_render::theme::{Appearance, BuiltinPreset, Color};
+    use merman_render::theme::{Appearance, Color};
+    use merman_theme_contract::v2::BuiltinPreset;
 
     const DESCRIPTION: &str = "A long boundary description reaches past the compatibility viewport while having its own text size";
     let source = |layout| {
@@ -447,7 +449,8 @@ UpdateElementStyle(inner, $bgColor="#445566")
 fn c4_transparent_shoal_relations_keep_contrast_and_authored_paint() {
     use kurbo::{Point, Rect, Vec2};
     use merman_render::text::{DeterministicTextMeasurer, TextMeasurer};
-    use merman_render::theme::{Appearance, BuiltinPreset, Color};
+    use merman_render::theme::{Appearance, Color};
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let source = r##"---
 config:
@@ -762,7 +765,8 @@ fn c4_nodes_render_each_layout_occurrence_after_alias_updates() {
 #[test]
 fn c4_shoal_unseatable_caption_is_exported_below_its_graph() {
     use kurbo::{BezPath, Shape};
-    use merman_render::theme::{Appearance, BuiltinPreset};
+    use merman_render::theme::Appearance;
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let source = r#"---
 config:
@@ -963,7 +967,8 @@ Rel({alias}, {alias}, "{caption}", "HTTPS")
 #[test]
 fn c4_shoal_fits_the_painted_mesh_without_losing_relationship_captions() {
     use kurbo::{BezPath, ParamCurve, PathSeg, Rect, Shape, Vec2};
-    use merman_render::theme::{Appearance, BuiltinPreset, Color};
+    use merman_render::theme::{Appearance, Color};
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let source = r#"---
 config:
@@ -1329,7 +1334,8 @@ fn layout_c4_with_options(source: &str, options: &LayoutOptions) -> C4DiagramLay
 #[test]
 fn c4_shoal_singleton_border_entry_follows_the_exterior_contact() {
     use kurbo::{BezPath, PathEl, Point};
-    use merman_render::theme::{Appearance, BuiltinPreset};
+    use merman_render::theme::Appearance;
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let source = include_str!(
         "../../../fixtures/_verification/shoal-stress/mmd/G10_c4_dynamic_birel_legend.mmd"
@@ -1490,7 +1496,7 @@ Boundary(group, "Logical") {
 }
 "#;
     let theme = ThemeCompiler::new()
-        .compile_preset(merman_render::theme::BuiltinPreset::Studio, None)
+        .compile_preset(merman_theme_contract::v2::BuiltinPreset::Studio, None)
         .unwrap();
     let prefixes = c4_layout_prefixes()
         .iter()
@@ -1698,7 +1704,7 @@ fn c4_relation_metadata_svgs(source: &str) -> Vec<(&'static str, String)> {
         .unwrap()
         .unwrap();
     let theme = ThemeCompiler::new()
-        .compile_preset(merman_render::theme::BuiltinPreset::Studio, None)
+        .compile_preset(merman_theme_contract::v2::BuiltinPreset::Studio, None)
         .unwrap();
     let session = environment
         .begin_session_with_native_theme(NativeTheme::new(theme))
@@ -2748,7 +2754,8 @@ System(queue, "Queue", "SQS", $shape="queue")
 
 #[test]
 fn native_c4_viewport_contains_each_rough_shape_with_zero_diagram_margin() {
-    use merman_render::theme::{Appearance, BuiltinPreset};
+    use merman_render::theme::Appearance;
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let body = r#"%%{init: {"look":"handDrawn","handDrawnSeed":19,"c4":{"diagramMarginX":0,"diagramMarginY":0}}}%%
 C4Context
@@ -3254,7 +3261,8 @@ fn c4_svg_preserves_db_accessibility_text() {
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn c4_authored_dark_boundary_adapts_title_ink_unless_font_color_authored() {
-    use merman_render::theme::{BuiltinPreset, Color};
+    use merman_render::theme::Color;
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let source = r##"---
 config:

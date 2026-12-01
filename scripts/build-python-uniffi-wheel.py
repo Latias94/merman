@@ -393,6 +393,10 @@ def require_native_platform_wheel(wheel: Path) -> None:
                 f"{wheel.name} stores native libraries under purelib: {joined}"
             )
 
+        for marker in ("merman/py.typed", "merman/theme/py.typed"):
+            if marker not in names:
+                raise RuntimeError(f"{wheel.name} is missing PEP 561 marker {marker}")
+
 
 def main() -> int:
     args = parse_args()

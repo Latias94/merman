@@ -205,7 +205,8 @@ fn svg_literal_node_wrap_keeps_classic_backends_and_shoal_swimlane() {
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn native_shoal_decisions_measure_and_paint_their_natural_label() {
-    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, None)
@@ -280,7 +281,8 @@ fn native_shoal_decisions_measure_and_paint_their_natural_label() {
 #[test]
 fn shoal_triangles_route_to_the_measured_paint_outline() {
     use kurbo::{BezPath, Shape};
-    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, None)
@@ -485,8 +487,9 @@ fn shoal_compact_uses_only_physical_routes() {
 fn shoal_compact_open_markers_anchor_at_the_tip_and_scale_thick_edges() {
     use kurbo::{BezPath, ParamCurve};
     use merman_render::svg::{SvgGeneration, SvgOutputProfile};
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
     use merman_theme_contract::v2::Color;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let parsed = parse(concat!(
         "---\nconfig: {layout: shoal, look: classic, htmlLabels: false, flowchart: {curve: linear}}\n---\n",
@@ -778,7 +781,8 @@ fn shoal_fork_join_follows_the_inherited_direction_in_natural_layout() {
 #[test]
 fn shoal_prepares_native_rectangle_radii_before_growing_parallel_faces() {
     use merman_render::model::FlowchartLayout;
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let theme = ThemeCompiler::new()
         .compile_json(
@@ -1512,7 +1516,8 @@ fn shoal_docks_both_labeled_decision_branches_on_their_side_vertices() {
 #[test]
 fn shoal_docks_labeled_branches_on_the_native_wide_diamond() {
     use merman_render::model::FlowchartLayout;
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let parsed = parse(
         "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n  flowchart:\n    curve: rounded\n---\nflowchart TB\nA[Start] --> B{Condition?}\nB yes@-->|Yes| C[Execute]\nB no@-->|No| D[End]",
@@ -1825,7 +1830,8 @@ fn render_native_title_fixture(
     merman_render::model::FlowchartLayout,
     merman_render::family::RenderedFamilySvg,
 ) {
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let parsed = parse(source);
     let theme = ThemeCompiler::new().compile_json(theme, None).unwrap();
@@ -1906,7 +1912,8 @@ fn flowchart_shoal_nested_title_clears_entering_edge_in_both_label_modes() {
 #[test]
 fn compound_step_routes_preserve_title_clearance_and_svg_references_across_themes() {
     use merman_render::svg::SvgPipeline;
-    use merman_render::theme::{Appearance, BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, Color, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
     use std::collections::HashSet;
 
     let compiler = ThemeCompiler::new();
@@ -2216,7 +2223,8 @@ fn agentflow_shoal_consumes_its_family_spacing() {
 
 #[cfg(feature = "layout-shoal")]
 fn render_studio_shoal(source: &str) -> String {
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
     let parsed = parse(source);
     let theme = ThemeCompiler::new()
         .compile_json(br#"{"schema_version":2,"extends":"studio"}"#, None)

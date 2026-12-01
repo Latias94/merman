@@ -1,6 +1,7 @@
 """Exercise Python wheel and SDK behavior without loading a native library."""
 
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import types
@@ -50,19 +51,25 @@ class EngineShimTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        class GeneratedEngine:
+        class GeneratedClient:
             def __init__(self):
-                self.close = Mock()
                 self.execute = Mock()
+
+        class GeneratedEngine(GeneratedClient):
+            def __init__(self):
+                super().__init__()
+                self.close = Mock()
 
         class BindingError(Exception):
             pass
 
         shim_spec = importlib.util.spec_from_file_location(
-            "_merman_sdk_test", cls.shipped_shim, submodule_search_locations=[]
+            "_merman_sdk_test", cls.shipped_shim,
+            submodule_search_locations=[str(cls.shipped_shim.parent)],
         )
         cls.sdk = importlib.util.module_from_spec(shim_spec)
         cls.bindings = Mock(
+            Merman=GeneratedClient,
             MermanEngine=GeneratedEngine,
             MermanError=types.SimpleNamespace(Binding=BindingError),
             MermanOperationRequestV4=types.SimpleNamespace,
@@ -75,9 +82,11 @@ class EngineShimTests(unittest.TestCase):
                 "_resource_options",
             )
         }
+        modules[shim_spec.name] = cls.sdk
         modules[f"{shim_spec.name}.merman_uniffi"] = cls.bindings
         with patch.dict(sys.modules, modules):
             shim_spec.loader.exec_module(cls.sdk)
+            cls.theme = importlib.import_module(f"{shim_spec.name}.theme")
 
     def test_shipped_engine_shim_matches_generator_template(self):
         template = (
@@ -149,6 +158,106 @@ class EngineShimTests(unittest.TestCase):
                 operation_id="svg", source=source, uri=None, options_json=None, control=None
             )
         )
+
+    def test_export_theme_preset_sends_raw_id_and_returns_editable_document(self):
+        document = {
+            "schema_version": 2, "id": "studio", "appearances": {"light": {}, "dark": {}}
+        }
+        for client in (self.sdk.Merman(), self.sdk.MermanEngine()):
+            with self.subTest(client=type(client).__name__):
+                client.execute.return_value = types.SimpleNamespace(data=json.dumps(document).encode())
+                self.assertEqual(self.theme.export_theme_preset(client, "studio"), document)
+                client.execute.assert_called_once_with(types.SimpleNamespace(
+                    operation_id="export-theme-preset", source="studio",
+                    uri=None, options_json=None, control=None,
+                ))
+
+    def test_resolve_theme_sends_inline_mapping_without_default_options(self):
+        engine = self.sdk.MermanEngine()
+        document = types.MappingProxyType({"schema_version": 2, "extends": "studio"})
+        response = {"ok": True, "resolved": {"appearance": "light"}, "notices": []}
+        engine.execute.return_value = types.SimpleNamespace(data=json.dumps(response).encode())
+        self.assertEqual(self.theme.resolve_theme(engine, document), response)
+        engine.execute.assert_called_once_with(types.SimpleNamespace(
+            operation_id="resolve-theme", source='{"document":{"schema_version":2,"extends":"studio"}}',
+            uri=None, options_json=None, control=None,
+        ))
+
+    def test_resolve_theme_preserves_raw_text_diagnostics_and_explicit_options(self):
+        client = self.sdk.Merman()
+        raw = '  {\r\n  "name": "Café 🐈",\r\n  "schema_version": 2,\r\n  "schema_version": 2\r\n}\r\n'
+        diagnostic = {
+            "ok": False, "line": 4, "column": 18, "path": ".", "message": "duplicate key"
+        }
+        client.execute.return_value = types.SimpleNamespace(data=json.dumps(diagnostic).encode())
+        result = self.theme.resolve_theme(client, raw, appearance="dark", auto_fix_contrast=False)
+        self.assertEqual(result, diagnostic)
+        client.execute.assert_called_once()
+        request = client.execute.call_args.args[0]
+        self.assertEqual(request.operation_id, "resolve-theme")
+        self.assertEqual(request.uri, None)
+        self.assertEqual(request.options_json, None)
+        self.assertEqual(request.control, None)
+        self.assertEqual(json.loads(request.source), {
+            "document": raw, "appearance": "dark", "auto_fix_contrast": False,
+        })
+
+    def test_resolve_theme_propagates_binding_errors_unchanged(self):
+        engine = self.sdk.MermanEngine()
+        error_type = self.sdk.MermanError.Binding
+        error = error_type("missing capability")
+        engine.execute.side_effect = error
+
+        with self.assertRaises(error_type) as caught:
+            self.theme.resolve_theme(engine, {"schema_version": 2}, auto_fix_contrast=True)
+
+        self.assertIs(caught.exception, error)
+        engine.execute.assert_called_once()
+        self.assertEqual(json.loads(engine.execute.call_args.args[0].source), {
+            "document": {"schema_version": 2}, "auto_fix_contrast": True,
+        })
+
+    def test_resolve_theme_normalizes_nested_mappings_rejects_nan_and_forwards_control(self):
+        engine = self.sdk.MermanEngine()
+        control = types.SimpleNamespace(timeout_ms=250)
+        nested = types.MappingProxyType({
+            "schema_version": 2,
+            "extends": "studio",
+            "seed": types.MappingProxyType({"canvas": "#ffffff"}),
+            "overrides": (types.MappingProxyType({"family": "flowchart"}),),
+        })
+        response = {"ok": True, "resolved": {"appearance": "light"}, "notices": []}
+        engine.execute.return_value = types.SimpleNamespace(data=json.dumps(response).encode())
+
+        self.assertEqual(self.theme.resolve_theme(engine, nested, control=control), response)
+        request = engine.execute.call_args.args[0]
+        self.assertIs(request.control, control)
+        self.assertEqual(json.loads(request.source), {
+            "document": {
+                "schema_version": 2,
+                "extends": "studio",
+                "seed": {"canvas": "#ffffff"},
+                "overrides": [{"family": "flowchart"}],
+            }
+        })
+
+        with self.assertRaises(ValueError):
+            self.theme.resolve_theme(engine, {"schema_version": 2, "form": {"radius": float("nan")}})
+        with self.assertRaises(ValueError):
+            self.theme.resolve_theme(engine, {"schema_version": 2, "form": {"radius": float("inf")}})
+
+        engine.execute.reset_mock()
+        preset_doc = {"schema_version": 2, "id": "studio", "appearances": {"light": {}, "dark": {}}}
+        engine.execute.return_value = types.SimpleNamespace(data=json.dumps(preset_doc).encode())
+        self.assertEqual(self.theme.export_theme_preset(engine, "studio", control=control), preset_doc)
+        self.assertIs(engine.execute.call_args.args[0].control, control)
+
+    def test_pyproject_packages_pep561_typing_markers(self):
+        pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('"py.typed"', pyproject)
+        self.assertIn('"merman.theme" = ["py.typed"]', pyproject)
+        self.assertTrue((Path(__file__).resolve().parents[1] / "src/merman/py.typed").is_file())
+        self.assertTrue((Path(__file__).resolve().parents[1] / "src/merman/theme/py.typed").is_file())
 
 
 if __name__ == "__main__":

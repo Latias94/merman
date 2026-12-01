@@ -34,6 +34,7 @@ export async function loadNodeWasmTransport(
     modulePath = process.env.MERMAN_NODE_WASM_BINDING,
     loadModule = (specifier) => import(specifier),
     localLayout = null,
+    directSvgResponse = false,
   } = {},
   iconPacksJson,
 ) {
@@ -68,7 +69,7 @@ export async function loadNodeWasmTransport(
         ? new WasmEngine(optionsJson)
         : new WasmEngine(optionsJson, iconPacksJson),
       "The Node-targeted WASM candidate",
-      { forwardsAbortSignal: false },
+      { forwardsAbortSignal: false, directSvgResponse },
     );
   } catch (cause) {
     throw decodeWireCreationError(cause, "The Node-targeted WASM candidate");

@@ -7,8 +7,9 @@ use kurbo::{BezPath, ParamCurve, PathSeg, Point, Rect, Shape};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
 use merman_render::svg::SvgRenderOptions;
-use merman_render::theme::{Appearance, BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Appearance, Color, NativeTheme};
 use merman_render::{LayoutOptions, family};
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 use roxmltree::{Document, Node};
 
 fn render(body: &str, look: &str, seed: u32, appearance: Appearance) -> String {

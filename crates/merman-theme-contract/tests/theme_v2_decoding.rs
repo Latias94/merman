@@ -1,4 +1,4 @@
-use merman_theme_contract::v2::{ThemeCompiler, ThemeDocumentV2};
+use merman_theme_contract::v2::{Appearance, ThemeCompiler, ThemeDocumentV2};
 use serde_json::json;
 
 #[test]
@@ -48,6 +48,8 @@ fn reordered_fields_keep_the_same_theme_and_wire_shape() {
         document,
         serde_json::from_slice::<ThemeDocumentV2>(ordered).unwrap()
     );
+    let encoded = serde_json::to_vec(&document).unwrap();
+    assert_eq!(document, compiler.parse_json(&encoded).unwrap());
 
     let wire = serde_json::to_value(compiler.compile(&document, None).unwrap()).unwrap();
     assert_eq!(wire["roles"]["canvas"]["kind"], "linear_gradient");
@@ -70,6 +72,125 @@ fn reordered_fields_keep_the_same_theme_and_wire_shape() {
 }
 
 #[test]
+fn solid_roles_keep_canonical_hex_in_authored_and_resolved_documents() {
+    let input = json!({
+        "schema_version": 2,
+        "roles": {
+            "canvas": "transparent",
+            "surface.node": "transparent",
+            "surface.container": "#aabbcc",
+            "surface.callout": "#102030ff",
+            "surface.emphasis": "#fedcba7f",
+            "stroke.border": "#586b80",
+            "stroke.connector": "#55667788",
+            "stroke.guide": "#11223300"
+        },
+        "appearances": {"light": {
+            "seed": {"canvas": "#FFFFFF", "ink": "#222222", "accent": "#334488"},
+            "roles": {"surface.container": "transparent"}
+        }},
+        "overrides": [{"families": ["flowchart"], "roles": {"stroke.guide": "transparent"}}]
+    });
+    let compiler = ThemeCompiler::new();
+    let document = compiler.parse_json(input.to_string().as_bytes()).unwrap();
+    let serialized = serde_json::to_value(&document).unwrap();
+    let resolved = serde_json::to_value(compiler.compile(&document, None).unwrap()).unwrap();
+    let roles = [
+        ("canvas", "#00000000"),
+        ("surface.node", "#00000000"),
+        ("surface.container", "#AABBCC"),
+        ("surface.callout", "#102030"),
+        ("surface.emphasis", "#FEDCBA7F"),
+        ("stroke.border", "#586B80"),
+        ("stroke.connector", "#55667788"),
+        ("stroke.guide", "#11223300"),
+    ];
+    for (role, hex) in roles {
+        assert_eq!(serialized["roles"][role], hex, "{role}");
+        let resolved_hex = if role == "surface.container" {
+            "#00000000"
+        } else {
+            hex
+        };
+        assert_eq!(resolved["roles"][role], resolved_hex, "{role}");
+    }
+    assert_eq!(
+        serialized["appearances"]["light"]["roles"],
+        json!({"surface.container": "#00000000"}),
+    );
+    assert_eq!(
+        serialized["overrides"][0]["roles"],
+        json!({"stroke.guide": "#00000000"}),
+    );
+    assert_eq!(
+        resolved["family_overrides"]["flowchart"]["roles"]["stroke.guide"],
+        "#00000000",
+    );
+    assert_eq!(
+        compiler
+            .parse_json(serialized.to_string().as_bytes())
+            .unwrap(),
+        document,
+    );
+}
+
+#[test]
+fn non_canvas_gradients_are_rejected_at_the_role_in_every_layer() {
+    let compiler = ThemeCompiler::new();
+    for role in [
+        "surface.node",
+        "surface.container",
+        "surface.callout",
+        "surface.emphasis",
+        "stroke.border",
+        "stroke.connector",
+        "stroke.guide",
+    ] {
+        for (pointer, layer) in [
+            ("", "roles"),
+            ("/appearances/dark", "appearances.dark.roles"),
+            ("/overrides/0", "overrides[0].roles"),
+        ] {
+            let mut input = json!({
+                "schema_version": 2,
+                "appearances": {
+                    "light": {"seed": {"canvas": "#FFFFFF", "ink": "#222222", "accent": "#334488"}},
+                    "dark": {"seed": {"canvas": "#111111", "ink": "#EEEEEE", "accent": "#99BBFF"}}
+                },
+                "overrides": [{"families": ["flowchart"], "appearance": "dark"}]
+            });
+            input.pointer_mut(pointer).unwrap()["roles"] = json!({(role): {
+                "kind": "linear_gradient", "stops": [
+                    {"offset": 0, "color": "#FFFFFF"}, {"offset": 1, "color": "#000000"}
+                ]
+            }});
+            let error = compiler
+                .compile_json(input.to_string().as_bytes(), Some(Appearance::Light))
+                .unwrap_err();
+            let path = format!("{layer}.{role}");
+            assert_eq!(error.path(), Some(path.as_str()), "{error}");
+            assert!(
+                error.to_string().contains("only canvas supports gradients"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[cfg(not(feature = "presets"))]
+#[test]
+fn expansion_uses_the_compiler_error_when_presets_are_disabled() {
+    let compiler = ThemeCompiler::new();
+    let document = compiler
+        .parse_json(br#"{"schema_version":2,"extends":"studio"}"#)
+        .unwrap();
+    let compile_error = compiler.compile(&document, None).unwrap_err();
+    let expand_error = document.expand().unwrap_err();
+    assert_eq!(expand_error.path(), Some("extends"));
+    assert_eq!(expand_error.to_string(), compile_error.to_string());
+}
+
+#[test]
 fn duplicate_keys_keep_the_sdk_diagnostic_and_track_nested_objects() {
     let compiler = ThemeCompiler::new();
     let error = compiler
@@ -87,6 +208,11 @@ fn duplicate_keys_keep_the_sdk_diagnostic_and_track_nested_objects() {
             r#""roles":{"canvas":{"stops":[{"offset":0,"\u006fffset":1}],"kind":"linear_gradient"}}"#,
             "roles.canvas.stops[0]",
             "offset",
+        ),
+        (
+            r##""roles":{"surface.node":"transparent","surface.node":"#112233"}"##,
+            "roles",
+            "surface.node",
         ),
         (
             r#""appearances":{"light":{"canvas":{"textures":[{"step_px":16,"kind":"grid","kind":"dots"}]}}}"#,
@@ -181,6 +307,15 @@ fn tagged_objects_reject_extras_nulls_and_missing_required_fields() {
         let error = compiler.parse_json(input.as_bytes()).unwrap_err();
         assert!(error.to_string().starts_with(message), "{input}: {error}");
     }
+}
+
+#[test]
+fn explicit_null_is_not_an_omitted_solid_role() {
+    let error = ThemeCompiler::new()
+        .parse_json(br#"{"schema_version":2,"roles":{"stroke.guide":null}}"#)
+        .unwrap_err();
+    assert_eq!(error.path(), Some("roles.stroke.guide"));
+    assert!(error.to_string().contains("invalid type: null"), "{error}");
 }
 
 #[test]

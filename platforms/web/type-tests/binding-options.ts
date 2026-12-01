@@ -70,7 +70,7 @@ const themeDocument: ThemeDocumentV2 = {
   extends: preset.id,
   seed: { accent: "#0052CC" },
   roles: { canvas: gradient },
-  typography: { body_family: "serif", base_size_px: 16 },
+  typography: { body_family: "serif", code_family: "mono", base_size_px: 16 },
   form: { marker_style: "open", elevation: "soft" },
   appearances: { dark: { canvas: { textures: [{ kind: "grid", step_px: 16 }] } } },
   overrides: [{ families: ["flowchart"], roles: { "text.primary": "#171717" } }],
@@ -120,8 +120,13 @@ renderSvgResult(source, { theme: { ...themeDocument, appearance } });
 resolveTheme({ schema_version: 1 });
 // @ts-expect-error Text roles use solid colors.
 resolveTheme({ schema_version: 2, roles: { "text.primary": gradient } });
+resolveTheme({ schema_version: 2, typography: { code_family: "sans" } });
+// @ts-expect-error Code typography accepts only mono or sans.
+resolveTheme({ schema_version: 2, typography: { code_family: "serif" } });
 // @ts-expect-error SVG output has no theme portability option.
 renderSvgResult(source, { environment: { theme_portability: "require-portable" } });
+// @ts-expect-error Browser SVG output does not accept raster/PDF export_matte.
+renderSvgResult(source, { export_matte: "#FFFFFF" });
 void [schema, swatch, familyFlags];
 
 const editorResources: EditorResourceOptions = {

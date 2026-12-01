@@ -1,5 +1,6 @@
 //! Semantic-only parsing without resolving Mermaid themes or creating render state.
 
+use crate::config::{ConfigResolutionMode, ConfigResolutionPipeline, SiteConfigState};
 use crate::preprocess::{preprocess_builtin_semantic_controlled, validate_grid_for_parser};
 use crate::{Error, MermaidConfig, OperationControl, OperationControlResult, Result};
 
@@ -12,7 +13,7 @@ use merman_model::semantic::{ParsedSemanticDiagram, SemanticDiagramModel, Semant
 
 fn remap_semantic_source_positions(
     model: &mut SemanticDiagramModel,
-    source: &crate::PreprocessedSource,
+    source: &crate::PreprocessedSource<'_>,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
     control.checkpoint()?;
@@ -45,7 +46,7 @@ fn remap_semantic_source_positions(
 #[derive(Debug, Clone)]
 pub struct SemanticParser {
     site_config: MermaidConfig,
-    site_config_overrides: MermaidConfig,
+    site: SiteConfigState,
     runtime_policy: merman_model::runtime::RuntimePolicy,
 }
 
@@ -79,7 +80,7 @@ impl Default for SemanticParser {
     fn default() -> Self {
         Self {
             site_config: crate::generated::default_site_config(),
-            site_config_overrides: MermaidConfig::empty_object(),
+            site: SiteConfigState::default(),
             runtime_policy: merman_model::runtime::RuntimePolicy::deterministic(),
         }
     }
@@ -110,7 +111,7 @@ impl SemanticParser {
 
     /// Returns the cumulative host overrides applied before source-config admission.
     pub fn site_config_overrides(&self) -> &MermaidConfig {
-        &self.site_config_overrides
+        self.site.overrides()
     }
 
     pub fn begin_operation(
@@ -239,6 +240,9 @@ impl SemanticParser {
                 }
             };
             let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(error) = pre.unclosed_frontmatter_controlled(control)? {
+                    return Ok(Err(error));
+                }
                 let diagram_type = match diagram_type {
                     Some(diagram_type) => diagram_type,
                     None => match crate::detect::detect_builtin_precleaned_controlled(
@@ -356,38 +360,18 @@ impl SemanticParser {
     /// Accumulates host config using Mermaid merge semantics, including ignored type mismatches.
     ///
     /// Effective config is rebuilt from hardened defaults and this cumulative host layer after
-    /// each update. An explicit `secure` array replaces earlier host policies and the hardened
-    /// defaults, matching the full parser's site-policy behavior.
-    pub fn with_site_config(mut self, mut overrides: MermaidConfig) -> Self {
-        if overrides.is_empty_object() {
-            return self;
+    /// each update. Explicit `secure` arrays add locks to the defaults and earlier host layers.
+    pub fn with_site_config(mut self, overrides: MermaidConfig) -> Self {
+        if self.site.append(overrides) {
+            self.site_config = self.site.semantic_config();
         }
-        crate::config::mirror_legacy_font_family_into_theme_variables(&mut overrides);
-        normalize_global_theme(&mut overrides);
-        let explicit_secure = overrides
-            .as_value()
-            .get("secure")
-            .filter(|value| value.is_array())
-            .map(crate::json_value::clone_value_nonrecursive);
+        self
+    }
 
-        self.site_config_overrides.deep_merge(overrides.as_value());
-        if let Some(secure) = explicit_secure {
-            self.site_config_overrides.set_value("secure", secure);
-        }
-        self.site_config = crate::generated::default_site_config();
-        self.site_config
-            .deep_merge(self.site_config_overrides.as_value());
-        if let Some(secure) = self
-            .site_config_overrides
-            .as_value()
-            .get("secure")
-            .filter(|value| value.is_array())
-        {
-            self.site_config.set_value(
-                "secure",
-                crate::json_value::clone_value_nonrecursive(secure),
-            );
-        }
+    /// Replaces the host layers with an optional config over the hardened defaults.
+    pub fn with_exact_site_config(mut self, config: Option<MermaidConfig>) -> Self {
+        self.site = SiteConfigState::exact(config);
+        self.site_config = self.site.semantic_config();
         self
     }
 
@@ -465,8 +449,8 @@ impl SemanticParser {
                 Err(Error::DetectType(_)) if missing_is_none => return Ok(Ok(None)),
                 Err(error) => return Ok(Err(error)),
             };
-            if pre.code().trim_start().starts_with("---") {
-                return Ok(Err(Error::MalformedFrontMatter));
+            if let Some(error) = pre.unclosed_frontmatter_controlled(&control)? {
+                return Ok(Err(error));
             }
             let diagram_type =
                 match crate::detect::detect_builtin_precleaned_controlled(pre.code(), &control)? {
@@ -520,6 +504,9 @@ impl SemanticParser {
                 Ok(pre) => pre,
                 Err(error) => return Ok(Err(error)),
             };
+            if let Some(error) = pre.unclosed_frontmatter_controlled(control)? {
+                return Ok(Err(error));
+            }
             let diagram_type = match diagram_type {
                 Some(diagram_type) => diagram_type,
                 None => {
@@ -546,7 +533,7 @@ impl SemanticParser {
         &self,
         input: &str,
         diagram_type: &str,
-        pre: crate::PreprocessResult,
+        pre: crate::PreprocessResult<'_>,
         options: crate::ParseOptions,
         control: &OperationControl,
     ) -> OperationControlResult<Result<ParsedSemanticDiagram>> {
@@ -606,65 +593,39 @@ impl SemanticParser {
         Ok(Ok(ParsedSemanticDiagram { metadata, model }))
     }
 
-    fn prepare_semantic_source_controlled(
+    fn prepare_semantic_source_controlled<'source>(
         &self,
         input: &str,
         diagram_type: &str,
-        pre: crate::PreprocessResult,
+        pre: crate::PreprocessResult<'source>,
         #[cfg(feature = "editor-facts")] source_config: Option<
             &mut crate::preprocess::SourceConfigEvidence,
         >,
         control: &OperationControl,
-    ) -> OperationControlResult<Result<(SemanticMetadata, crate::PreprocessedSource)>> {
-        control.checkpoint()?;
-        if pre.code().trim_start().starts_with("---") {
-            return Ok(Err(Error::MalformedFrontMatter));
-        }
-
-        let upstream_defaults = crate::generated::upstream_default_config();
-        let admitted_source = if pre.config.is_empty_object() {
-            pre.config.clone()
-        } else {
-            crate::config::source_filtered_overrides(&self.site_config, &pre.config, control)?
-        };
-        #[cfg(feature = "editor-facts")]
-        if let Some(evidence) = source_config {
-            evidence.freeze_appearance(diagram_type, &admitted_source);
-        }
-        let mut semantic_config = self.site_config.clone();
-        if !admitted_source.is_empty_object() {
-            semantic_config.deep_merge(admitted_source.as_value());
-        }
-        crate::config::resolve_semantic_appearance(
+    ) -> OperationControlResult<Result<(SemanticMetadata, crate::PreprocessedSource<'source>)>>
+    {
+        let resolved = match ConfigResolutionPipeline::new(
+            &self.site,
             diagram_type,
-            &admitted_source,
-            &self.site_config_overrides,
-            &upstream_defaults,
-            &mut semantic_config,
+            pre.config,
+            pre.title.as_deref(),
+        )
+        .resolve_operation_config(
+            ConfigResolutionMode::SemanticOnly {
+                site_config: &self.site_config,
+            },
+            #[cfg(feature = "editor-facts")]
+            source_config,
             control,
-        )?;
-        crate::detect::builtin_config_effect(diagram_type).apply(&mut semantic_config);
-        let source_authority = if self
-            .site_config_overrides
-            .as_value()
-            .get("secure")
-            .is_some()
-        {
-            &self.site_config_overrides
-        } else {
-            &upstream_defaults
+        )? {
+            Ok(resolved) => resolved,
+            Err(error) => return Ok(Err(error)),
         };
-        let config =
-            crate::config::authored_source_overrides(source_authority, pre.config, control)?;
-        let title = pre
-            .title
-            .as_deref()
-            .map(|title| crate::sanitize::sanitize_text(title, &semantic_config));
         let metadata = SemanticMetadata {
             diagram_type: diagram_type.to_string(),
-            config,
-            semantic_config,
-            title,
+            config: resolved.authored_config,
+            semantic_config: resolved.effective_config.into_semantic(),
+            title: resolved.title,
         };
         let source = crate::preprocess::select_family_parser_source_controlled(
             input,
@@ -675,22 +636,6 @@ impl SemanticParser {
             control,
         )?;
         Ok(Ok((metadata, source)))
-    }
-}
-
-fn normalize_global_theme(config: &mut MermaidConfig) {
-    let invalid_theme = config.as_value().get("theme").is_some_and(|value| {
-        !value.is_null()
-            && !value
-                .as_str()
-                .is_some_and(|name| name == "null" || crate::MermaidThemeId::NAMES.contains(&name))
-    });
-    if invalid_theme
-        && let Some(theme) = crate::generated::upstream_default_config()
-            .as_value()
-            .get("theme")
-    {
-        config.set_value("theme", crate::json_value::clone_value_nonrecursive(theme));
     }
 }
 
@@ -1675,46 +1620,43 @@ mod tests {
                 "maxEdges": 2
             })))
             .with_site_config(MermaidConfig::from_value(json!({"theme": "dark"})));
+        let defaults = crate::generated::default_site_config();
         assert_eq!(
-            host_policy.site_config_overrides.as_value()["secure"],
-            json!([])
+            host_policy.site_config_overrides().get("secure"),
+            defaults.get("secure")
         );
-        assert_eq!(host_policy.site_config.as_value()["secure"], json!([]));
+        assert_eq!(
+            host_policy.site_config.get("secure"),
+            defaults.get("secure")
+        );
         let allowed = host_policy
-            .parse_diagram_sync(
-                "%%{init: {securityLevel: 'loose', maxEdges: 2}}%%\nflowchart TD\nA-->B\nB-->C",
-            )
-            .expect("the latest host secure array replaces earlier policies");
+            .parse_diagram_sync(source)
+            .expect("an empty host secure array cannot unlock earlier policies");
         assert_eq!(
             allowed.metadata.semantic_config.get_str("securityLevel"),
-            Some("loose")
+            Some("strict")
         );
         assert_eq!(
             allowed.metadata.semantic_config.as_value()["maxEdges"],
             json!(2)
         );
-        let error = host_policy
-            .parse_diagram_with_type_sync("flowchart-v2", source)
-            .expect_err("explicit host policy allows the source maxEdges override");
-        assert!(error.to_string().contains("maxEdges"));
-
         let locked = host_policy.with_site_config(MermaidConfig::from_value(json!({
             "secure": ["maxEdges"],
             "maxEdges": 1
         })));
-        assert_eq!(locked.site_config.as_value()["secure"], json!(["maxEdges"]));
+        assert_eq!(locked.site_config.get("secure"), defaults.get("secure"));
         let one_edge = locked
             .parse_diagram_sync(
                 "%%{init: {securityLevel: 'loose', maxEdges: 3}}%%\nflowchart TD\nA-->B",
             )
-            .expect("source securityLevel remains unlocked while maxEdges is host-owned");
+            .expect("the host still controls the locked edge budget");
         assert_eq!(
             one_edge.metadata.semantic_config.as_value()["maxEdges"],
             json!(1)
         );
         assert_eq!(
             one_edge.metadata.semantic_config.get_str("securityLevel"),
-            Some("loose")
+            Some("strict")
         );
         assert!(
             locked

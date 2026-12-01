@@ -1,6 +1,4 @@
-#![cfg(feature = "diagram-gantt")]
-
-mod support;
+use crate::support;
 
 use merman_ascii::{
     AsciiColorMode, AsciiDiagram, AsciiError, AsciiOutput, AsciiOutputOutcome, AsciiProjection,

@@ -256,7 +256,7 @@ fn stadium_geometry(
         metrics.width,
         metrics.height,
         ctx.node_padding,
-        merman_render_core::config::mermaid_config_diagram_look(ctx.config).is_neo(),
+        ctx.effective_look_is_neo,
     )
 }
 

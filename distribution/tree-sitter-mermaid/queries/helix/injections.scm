@@ -1,10 +1,9 @@
 ; Helix 25.07.1 consumes this file through SyntaxConfig::new.
-; Frontmatter content excludes Mermaid's --- delimiters, so the combined ranges
-; form a valid YAML document for every Mermaid family.
+; Frontmatter body excludes Mermaid's --- delimiters while preserving YAML line
+; endings in a single contiguous range for every Mermaid family.
 
-((frontmatter_content) @injection.content
- (#set! injection.language "yaml")
- (#set! injection.combined))
+((frontmatter_body) @injection.content
+ (#set! injection.language "yaml"))
 
 ((comment) @injection.content
  (#set! injection.language "comment"))

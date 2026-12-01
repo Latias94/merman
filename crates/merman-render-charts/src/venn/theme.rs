@@ -2,7 +2,9 @@ use std::fmt::Write as _;
 
 use merman_model::{families::venn::VennDiagramModel, presentation::PresentationConfig};
 use merman_render_core::{
-    Result, config::config_font_family_css, resources::OperationWorkMeter,
+    Result,
+    config::{FontFamilyPolicy, ResolvedRootConfig},
+    resources::OperationWorkMeter,
     svg_css::escape_css_identifier,
 };
 use merman_theme_contract::v2::{Color, FamilyTheme};
@@ -27,19 +29,31 @@ impl VennStyle {
         layout: &VennDiagramLayout,
         model: &VennDiagramModel,
         canvas: Option<Color>,
+        export_backdrop: Option<Color>,
         work: &OperationWorkMeter,
     ) -> Result<Self> {
-        let mut css_binding = VennCssBinding::resolve(config.as_value(), model, layout, work)?;
+        let root = ResolvedRootConfig::from_presentation(config);
+        let mut css_binding =
+            VennCssBinding::resolve_with_root(config, &root, model, layout, work)?;
         let native = if let Some(theme) = theme {
-            native_theme::apply_paints(&mut css_binding, theme, config, layout, canvas, work)?;
-            Some(native_theme::VennNativeTypography::resolve(theme, config))
+            native_theme::apply_paints(
+                &mut css_binding,
+                theme,
+                layout,
+                canvas,
+                export_backdrop,
+                work,
+            )?;
+            Some(native_theme::VennNativeTypography::resolve(theme, &root))
         } else {
             None
         };
         Ok(Self {
             css_binding,
             native,
-            font_family_css: config_font_family_css(config),
+            font_family_css: root
+                .font_family_css(FontFamilyPolicy::ThemeThenRoot)
+                .to_owned(),
         })
     }
 

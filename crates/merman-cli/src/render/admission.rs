@@ -1,10 +1,18 @@
 use crate::error::CliError;
 use crate::resources::{CheckedSchedulingWeight, ResolvedResourcePolicy, ResourceLedgerError};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 #[cfg(any(feature = "svg", feature = "ascii"))]
 use std::time::Duration;
 
 const MIB: u64 = 1024 * 1024;
+const INITIAL_SOURCE_ALLOCATION_MULTIPLIER: u64 = 4;
+const INITIAL_PARSE_BASE_BYTES: u64 = 4 * MIB;
+#[cfg(feature = "svg")]
+const DYNAMIC_LAYOUT_ITEM_WEIGHT_BYTES: u64 = 4096;
+#[cfg(feature = "svg")]
+const DYNAMIC_LAYOUT_MIN_BYTES: u64 = 2 * MIB;
 #[cfg(feature = "svg")]
 const SVG_ALLOCATION_MULTIPLIER: u64 = 2;
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
@@ -259,19 +267,143 @@ impl BackendAdmission {
     /// Admits one backend operation while observing its cooperative control at the blocking
     /// boundary. The short timed waits keep cancellation and deadlines responsive without
     /// introducing an asynchronous executor into the synchronous CLI path.
-    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[cfg(test)]
     pub(super) fn acquire_controlled(
         &self,
         control: &merman::OperationControl,
     ) -> Result<BackendPermit, CliError> {
+        self.acquire_weight_controlled(self.weight, control)
+    }
+
+    /// Admits a lightweight initial parse permit sized to the input source rather than the
+    /// worst-case policy envelope, allowing multiple diagrams to proceed concurrently before
+    /// dynamic phase weights are known.
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    pub(super) fn acquire_initial_controlled(
+        &self,
+        source_bytes: usize,
+        control: &merman::OperationControl,
+    ) -> Result<BackendPermit, CliError> {
+        let initial = self.initial_parse_weight(source_bytes)?;
+        self.acquire_weight_controlled(initial, control)
+    }
+
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    fn acquire_weight_controlled(
+        &self,
+        requested: u64,
+        control: &merman::OperationControl,
+    ) -> Result<BackendPermit, CliError> {
         self.budget
-            .acquire_controlled(self.weight, control)
+            .acquire_controlled(requested, control)
             .map_err(|error| match error {
-                ControlledAcquireError::Cancelled(error) => {
-                    CliError::Render(merman::RenderError::Cancelled(error))
-                }
-                ControlledAcquireError::Resource(error) => CliError::Resource(error),
+                ControlledAcquireError::Cancelled(error) => CliError::cancelled(error),
+                ControlledAcquireError::Resource(error) => CliError::from(error),
             })
+    }
+
+    fn is_bounded(&self) -> bool {
+        self.budget.maximum().is_some()
+    }
+
+    pub(super) fn initial_parse_weight(&self, source_bytes: usize) -> Result<u64, CliError> {
+        if !self.is_bounded() {
+            return Ok(1);
+        }
+        let source = u64::try_from(source_bytes).map_err(|_| {
+            CliError::InvalidInput("source length does not fit admission accounting".to_string())
+        })?;
+        let estimate = checked_sum(&[
+            checked_mul(source, INITIAL_SOURCE_ALLOCATION_MULTIPLIER)?,
+            INITIAL_PARSE_BASE_BYTES,
+        ])?;
+        Ok(estimate.min(self.weight))
+    }
+
+    #[cfg(feature = "svg")]
+    pub(super) fn layout_phase_dynamic_weight(
+        &self,
+        source_bytes: usize,
+        complexity: merman::model::resources::ModelComplexity,
+    ) -> Result<u64, CliError> {
+        if !self.is_bounded() {
+            return Ok(1);
+        }
+        let source = u64::try_from(source_bytes).map_err(|_| {
+            CliError::InvalidInput("source length does not fit admission accounting".to_string())
+        })?;
+        let items = u64::try_from(complexity.items).map_err(|_| {
+            CliError::InvalidInput("model item count does not fit admission accounting".to_string())
+        })?;
+        let text = u64::try_from(complexity.text_bytes).map_err(|_| {
+            CliError::InvalidInput(
+                "model text length does not fit admission accounting".to_string(),
+            )
+        })?;
+        let semantic = checked_sum(&[
+            checked_mul(source, SOURCE_ALLOCATION_MULTIPLIER)?,
+            checked_mul(items, MODEL_ITEM_WEIGHT_BYTES)?,
+            checked_mul(text, MODEL_TEXT_ALLOCATION_MULTIPLIER)?,
+        ])?;
+        let layout_and_svg =
+            checked_mul(items, DYNAMIC_LAYOUT_ITEM_WEIGHT_BYTES)?.max(DYNAMIC_LAYOUT_MIN_BYTES);
+        let estimate = checked_sum(&[semantic, layout_and_svg, BASIC_BACKEND_OVERHEAD_BYTES])?;
+        Ok(estimate.min(self.weight))
+    }
+
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    pub(super) fn post_svg_weight(&self, svg_bytes: usize, raw_svg: bool) -> Result<u64, CliError> {
+        if !self.is_bounded() {
+            return Ok(1);
+        }
+        let svg = u64::try_from(svg_bytes).map_err(|_| {
+            CliError::InvalidInput("SVG length does not fit admission accounting".to_string())
+        })?;
+        let multiplier = if raw_svg {
+            RAW_SVG_ALLOCATION_MULTIPLIER
+        } else {
+            SVG_ALLOCATION_MULTIPLIER
+        };
+        let estimate = checked_sum(&[checked_mul(svg, multiplier)?, BASIC_BACKEND_OVERHEAD_BYTES])?;
+        Ok(estimate.min(self.weight))
+    }
+
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    pub(super) fn encode_phase_dynamic_weight(
+        &self,
+        svg_bytes: usize,
+        raw_svg: bool,
+        actual_encoding: u64,
+    ) -> Result<u64, CliError> {
+        self.ensure_actual_weight(actual_encoding)?;
+        if !self.is_bounded() {
+            return Ok(1);
+        }
+        let svg = u64::try_from(svg_bytes).map_err(|_| {
+            CliError::InvalidInput("SVG length does not fit admission accounting".to_string())
+        })?;
+        let multiplier = if raw_svg {
+            RAW_SVG_ALLOCATION_MULTIPLIER
+        } else {
+            SVG_ALLOCATION_MULTIPLIER
+        };
+        let actual = checked_sum(&[checked_mul(svg, multiplier)?, actual_encoding])?;
+        Ok(actual.min(self.weight))
+    }
+
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    pub(super) fn materialized_output_weight(&self, output_bytes: usize) -> u64 {
+        if !self.is_bounded() {
+            return 1;
+        }
+        u64::try_from(output_bytes)
+            .unwrap_or(self.weight)
+            .min(self.weight)
+    }
+
+    #[cfg(test)]
+    pub(super) fn peak_concurrent_permits(&self) -> usize {
+        self.budget.peak_active_permits.load(Ordering::Acquire)
     }
 
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
@@ -329,6 +461,10 @@ fn checked_encoding_weight(
 struct BackendAdmissionBudget {
     in_flight: Mutex<CheckedSchedulingWeight>,
     capacity_changed: Condvar,
+    #[cfg(test)]
+    active_permits: AtomicUsize,
+    #[cfg(test)]
+    peak_active_permits: AtomicUsize,
 }
 
 #[cfg(any(feature = "svg", feature = "ascii"))]
@@ -342,10 +478,13 @@ impl BackendAdmissionBudget {
         Self {
             in_flight: Mutex::new(in_flight),
             capacity_changed: Condvar::new(),
+            #[cfg(test)]
+            active_permits: AtomicUsize::new(0),
+            #[cfg(test)]
+            peak_active_permits: AtomicUsize::new(0),
         }
     }
 
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
     fn maximum(&self) -> Option<u64> {
         self.in_flight
             .lock()
@@ -393,10 +532,104 @@ impl BackendAdmissionBudget {
                 Err(error) => return Err(ControlledAcquireError::Resource(error)),
             }
         }
+        #[cfg(test)]
+        {
+            let active = self.active_permits.fetch_add(1, Ordering::AcqRel) + 1;
+            self.peak_active_permits.fetch_max(active, Ordering::AcqRel);
+        }
         Ok(BackendPermit {
             budget: Arc::clone(self),
             weight: requested,
         })
+    }
+
+    #[cfg(feature = "svg")]
+    fn resize_controlled(
+        &self,
+        current: &mut u64,
+        requested: u64,
+        control: &merman::OperationControl,
+    ) -> Result<(), ControlledAcquireError> {
+        let mut in_flight = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        in_flight
+            .check_single(requested)
+            .map_err(ControlledAcquireError::Resource)?;
+        if requested <= *current {
+            let delta = *current - requested;
+            if delta > 0 {
+                in_flight
+                    .release(delta)
+                    .expect("a live backend permit must own its charged weight");
+                *current = requested;
+                self.capacity_changed.notify_all();
+            }
+            drop(in_flight);
+            control
+                .checkpoint_at(merman::OperationPhase::Admission)
+                .map_err(ControlledAcquireError::Cancelled)?;
+            return Ok(());
+        }
+
+        control
+            .checkpoint_at(merman::OperationPhase::Admission)
+            .map_err(ControlledAcquireError::Cancelled)?;
+        let delta = requested - *current;
+        if in_flight.try_acquire(delta).is_ok() {
+            *current = requested;
+            return Ok(());
+        }
+
+        // Contended grow: temporarily release the held weight so peer workers cannot deadlock
+        // while simultaneously upgrading permits, then acquire the complete target weight.
+        if *current > 0 {
+            in_flight
+                .release(*current)
+                .expect("a live backend permit must own its charged weight");
+            *current = 0;
+            self.capacity_changed.notify_all();
+        }
+        loop {
+            control
+                .checkpoint_at(merman::OperationPhase::Admission)
+                .map_err(ControlledAcquireError::Cancelled)?;
+            match in_flight.try_acquire(requested) {
+                Ok(()) => {
+                    *current = requested;
+                    return Ok(());
+                }
+                Err(
+                    ResourceLedgerError::LimitExceeded { .. }
+                    | ResourceLedgerError::ArithmeticOverflow { .. },
+                ) if in_flight.max().is_some() => {
+                    let (next, _) = self
+                        .capacity_changed
+                        .wait_timeout(in_flight, Duration::from_millis(25))
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    in_flight = next;
+                }
+                Err(error) => return Err(ControlledAcquireError::Resource(error)),
+            }
+        }
+    }
+
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    fn shrink(&self, current: &mut u64, requested: u64) {
+        if requested >= *current {
+            return;
+        }
+        let delta = *current - requested;
+        let mut in_flight = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        in_flight
+            .release(delta)
+            .expect("a live backend permit must own its charged weight");
+        *current = requested;
+        self.capacity_changed.notify_all();
     }
 }
 
@@ -405,8 +638,34 @@ pub(super) struct BackendPermit {
     weight: u64,
 }
 
+impl BackendPermit {
+    #[cfg(feature = "svg")]
+    pub(super) fn resize_controlled(
+        &mut self,
+        requested: u64,
+        control: &merman::OperationControl,
+    ) -> Result<(), CliError> {
+        self.budget
+            .resize_controlled(&mut self.weight, requested, control)
+            .map_err(|error| match error {
+                ControlledAcquireError::Cancelled(error) => CliError::cancelled(error),
+                ControlledAcquireError::Resource(error) => CliError::from(error),
+            })
+    }
+
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    pub(super) fn shrink_to(&mut self, requested: u64) {
+        self.budget.shrink(&mut self.weight, requested);
+    }
+}
+
 impl Drop for BackendPermit {
     fn drop(&mut self) {
+        #[cfg(test)]
+        self.budget.active_permits.fetch_sub(1, Ordering::AcqRel);
+        if self.weight == 0 {
+            return;
+        }
         let mut in_flight = self
             .budget
             .in_flight
@@ -415,6 +674,7 @@ impl Drop for BackendPermit {
         in_flight
             .release(self.weight)
             .expect("a live backend permit must own its charged weight");
+        self.weight = 0;
         self.budget.capacity_changed.notify_all();
     }
 }
@@ -915,5 +1175,68 @@ mod tests {
         let error = checked_encoding_weight(1, 1, embedded)
             .expect_err("actual backend accounting must not saturate");
         assert!(error.to_string().contains("arithmetic overflow"));
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn trusted_native_two_phase_admission_allows_concurrent_diagrams() {
+        let policy = ResolvedResourcePolicy::for_profile(ResourceProfile::TrustedNative);
+        let admission = BackendAdmission::for_svg(&policy).unwrap();
+        let control = merman::OperationControl::new();
+        let complexity = merman::model::resources::ModelComplexity::new(32, 512, 3);
+
+        let mut permits = Vec::new();
+        for _ in 0..8 {
+            let mut permit = admission.acquire_initial_controlled(256, &control).unwrap();
+            let layout_weight = admission
+                .layout_phase_dynamic_weight(256, complexity)
+                .unwrap();
+            permit.resize_controlled(layout_weight, &control).unwrap();
+            permits.push(permit);
+        }
+        assert_eq!(admission.peak_concurrent_permits(), 8);
+        drop(permits);
+        assert_eq!(admission.budget.in_flight.lock().unwrap().used(), 0);
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn contended_permit_growth_does_not_deadlock_and_preserves_single_limit() {
+        let mut policy = ResolvedResourcePolicy::for_profile(ResourceProfile::Constrained);
+        policy
+            .apply_override("max_scheduling_weight_bytes", 50)
+            .unwrap();
+        let admission = BackendAdmission::bounded(&policy, 50).unwrap();
+        let control = merman::OperationControl::new();
+
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let admission = admission.clone();
+            let control = control.clone();
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                let mut permit = admission.acquire_weight_controlled(25, &control).unwrap();
+                barrier.wait();
+                permit.resize_controlled(40, &control).unwrap();
+                permit.shrink_to(10);
+                drop(permit);
+            }));
+        }
+        for handle in handles {
+            handle
+                .join()
+                .expect("contended permit upgrades must finish without deadlock");
+        }
+        assert_eq!(admission.budget.in_flight.lock().unwrap().used(), 0);
+
+        let mut permit = admission.acquire_weight_controlled(20, &control).unwrap();
+        let error = permit
+            .resize_controlled(51, &control)
+            .expect_err("growing past max_scheduling_weight_bytes must fail");
+        assert!(error.to_string().contains("max_scheduling_weight_bytes"));
+        assert_eq!(admission.budget.in_flight.lock().unwrap().used(), 20);
+        drop(permit);
+        assert_eq!(admission.budget.in_flight.lock().unwrap().used(), 0);
     }
 }

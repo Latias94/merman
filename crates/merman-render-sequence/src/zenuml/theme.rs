@@ -21,7 +21,7 @@ impl ZenumlSourceStyle {
         }
     }
 
-    pub(super) fn new(config: &serde_json::Value) -> Self {
+    pub(super) fn new(config: &(impl config::ConfigLookup + ?Sized)) -> Self {
         let Some(config) = config::value_at(config, &["themeVariables", "zenuml"])
             .and_then(serde_json::Value::as_object)
         else {

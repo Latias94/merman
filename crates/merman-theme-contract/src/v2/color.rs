@@ -120,8 +120,16 @@ impl Color {
     #[cfg(any(feature = "compile", test))]
     pub(super) fn from_oklch(lightness: f64, chroma: f64, hue: f64) -> Self {
         let lightness = lightness.clamp(0.0, 1.0);
+        let chroma = chroma.max(0.0);
         let (sin_hue, cos_hue) = hue.to_radians().sin_cos();
-        let (mut lower, mut upper) = (0.0, chroma.max(0.0));
+        let direct = oklab_to_linear_rgb([lightness, chroma * cos_hue, chroma * sin_hue]);
+        if direct
+            .iter()
+            .all(|channel| LINEAR_RGB_GAMUT.contains(channel))
+        {
+            return Self::from_linear_rgb(direct);
+        }
+        let (mut lower, mut upper) = (0.0, chroma);
         let mut best = oklab_to_linear_rgb([lightness, 0.0, 0.0]);
         for _ in 0..GAMUT_SEARCH_STEPS {
             let mid = (lower + upper) * 0.5;
@@ -137,6 +145,14 @@ impl Color {
             }
         }
         Self::from_linear_rgb(best)
+    }
+
+    /// Returns the Euclidean OKLab distance between the RGB channels of two colors.
+    #[cfg(any(feature = "compile", test))]
+    pub fn oklab_distance(self, other: Self) -> f64 {
+        let [l1, a1, b1] = self.oklab();
+        let [l2, a2, b2] = other.oklab();
+        ((l1 - l2).powi(2) + (a1 - a2).powi(2) + (b1 - b2).powi(2)).sqrt()
     }
 
     /// Interpolates the RGB channels in OKLab and returns an opaque sRGB color.
@@ -295,6 +311,62 @@ mod tests {
         let blue = Color::rgb(0, 0, 255);
         assert_eq!(red.mix_oklab(blue, 0.5), Color::rgb(140, 83, 162));
         assert_eq!(Color::from_oklch(0.65, 0.4, 250.0), Color::rgb(0, 146, 249));
+    }
+
+    #[test]
+    fn from_oklch_in_gamut_fast_path_matches_bisection_reference() {
+        let reference_bisect = |lightness: f64, chroma: f64, hue: f64| -> Color {
+            let lightness = lightness.clamp(0.0, 1.0);
+            let (sin_hue, cos_hue) = hue.to_radians().sin_cos();
+            let (mut lower, mut upper) = (0.0, chroma.max(0.0));
+            let mut best = super::oklab_to_linear_rgb([lightness, 0.0, 0.0]);
+            for _ in 0..super::GAMUT_SEARCH_STEPS {
+                let mid = (lower + upper) * 0.5;
+                let candidate =
+                    super::oklab_to_linear_rgb([lightness, mid * cos_hue, mid * sin_hue]);
+                if candidate
+                    .iter()
+                    .all(|channel| super::LINEAR_RGB_GAMUT.contains(channel))
+                {
+                    best = candidate;
+                    lower = mid;
+                } else {
+                    upper = mid;
+                }
+            }
+            Color::from_linear_rgb(best)
+        };
+
+        // In-gamut round-trip from sRGB (including boundary blues where intermediate
+        // chroma steps dip below -1e-4 due to OKLab's cubic nonlinearity) and neutral grays,
+        // plus out-of-gamut colors matching the bisection reference.
+        for r in (0..=255u8).step_by(51) {
+            for g in (0..=255u8).step_by(51) {
+                for b in (0..=255u8).step_by(51) {
+                    let source = Color::rgb(r, g, b);
+                    let [l, c, h] = source.oklch();
+                    let fast = Color::from_oklch(l, c, h);
+                    assert_eq!(fast, source, "in-gamut round-trip mismatch for {source}");
+                    if r > 0 && g > 0 && b > 0 && r < 255 && g < 255 && b < 255 {
+                        let ref_color = reference_bisect(l, c, h);
+                        for (a, b) in fast.channels().into_iter().zip(ref_color.channels()) {
+                            assert!(
+                                a.abs_diff(b) <= 1,
+                                "interior fast={fast} vs ref={ref_color} for {source}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for (l, c, h) in [
+            (0.65, 0.4, 250.0),
+            (0.92, 0.35, 110.0),
+            (0.25, 0.3, 30.0),
+            (0.5, 0.0, 180.0),
+        ] {
+            assert_eq!(Color::from_oklch(l, c, h), reference_bisect(l, c, h));
+        }
     }
 
     #[test]

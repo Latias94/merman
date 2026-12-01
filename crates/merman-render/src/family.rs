@@ -2684,7 +2684,7 @@ fn prepare_for<'parsed>(
         let metadata = parsed.metadata();
         let control = context.session().work_meter().control();
         if let Some(effective_config) =
-            theme.render_config_for(&metadata.effective_config, control)?
+            theme.render_config_for(&metadata.effective_config, expected_family, control)?
         {
             context.native_metadata = Some(Box::new(PresentationMetadata {
                 effective_config,

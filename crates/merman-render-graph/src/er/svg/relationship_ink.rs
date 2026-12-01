@@ -37,11 +37,9 @@ impl<'a> RelationshipInk<'a> {
         work: &'a OperationWorkMeter,
     ) -> Option<Self> {
         // Trusted CSS may change both the relationship and the surfaces it crosses.
-        if config
-            .get_str("themeCSS")
-            .is_some_and(|css| !css.trim().is_empty())
-            || (binding.native.is_none()
-                && config.explicit_config_owns_path("themeVariables.lineColor"))
+        let root = merman_render_core::config::ResolvedRootConfig::from_presentation(config);
+        if root.has_non_blank_theme_css()
+            || (binding.native.is_none() && root.explicit().theme_line_color())
         {
             return None;
         }

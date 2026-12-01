@@ -205,8 +205,8 @@ impl TreemapStyle {
         };
         let native_section = native.map(|theme| {
             (
-                theme.roles.surface_container.first_color().to_string(),
-                theme.roles.stroke_border.first_color().to_string(),
+                theme.roles.surface_container.to_string(),
+                theme.roles.stroke_border.to_string(),
                 theme.roles.text_primary.to_string(),
             )
         });

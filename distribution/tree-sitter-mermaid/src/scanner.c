@@ -31,6 +31,10 @@ enum TokenType {
   CLASS_COMPACT_IDENTIFIER,
   FLOWCHART_GROUP_SEPARATOR,
   FLOW_DIRECTION_PREFIX,
+  FRONTMATTER_OPEN,
+  FRONTMATTER_CLOSE,
+  FRONTMATTER_LINE_ENDING,
+  FRONTMATTER_RANGE_BOM,
 };
 
 enum ScannerMode {
@@ -39,6 +43,7 @@ enum ScannerMode {
   MODE_TREEMAP = 2,
   MODE_TREE_VIEW = 3,
   MODE_KANBAN = 4,
+  MODE_FRONTMATTER = 5,
 };
 
 enum {
@@ -58,6 +63,7 @@ typedef struct {
   uint8_t mode;
   uint16_t count;
   uint16_t levels[MAX_DEPTH];
+  uint32_t frontmatter_lines_to_close;
 } Scanner;
 
 typedef struct {
@@ -84,6 +90,7 @@ static void scanner_reset(Scanner *scanner) {
   scanner->mode = MODE_NONE;
   scanner->count = 0;
   memset(scanner->levels, 0, sizeof(scanner->levels));
+  scanner->frontmatter_lines_to_close = 0;
 }
 
 static uint16_t read_u16(const char *buffer) {
@@ -194,7 +201,7 @@ static bool is_horizontal_space(int32_t lookahead) {
          lookahead == 0xa0;
 }
 
-static bool is_flowchart_group_space(int32_t lookahead) {
+static bool is_ecmascript_space_except_cr_lf(int32_t lookahead) {
   return is_horizontal_space(lookahead) || lookahead == '\v' ||
          lookahead == 0x1680 || (lookahead >= 0x2000 && lookahead <= 0x200a) ||
          lookahead == 0x2028 || lookahead == 0x2029 || lookahead == 0x202f ||
@@ -204,28 +211,166 @@ static bool is_flowchart_group_space(int32_t lookahead) {
 static bool scan_flowchart_group_separator(TSLexer *lexer) {
   // The grouping token requires whitespace on both sides. Leaving this to the
   // ordinary lexer makes it absorb a failed whitespace prefix into the arrow.
-  if (!is_flowchart_group_space(lexer->lookahead)) {
+  if (!is_ecmascript_space_except_cr_lf(lexer->lookahead)) {
     return false;
   }
   do {
     lexer->advance(lexer, true);
-  } while (is_flowchart_group_space(lexer->lookahead));
+  } while (is_ecmascript_space_except_cr_lf(lexer->lookahead));
   if (lexer->lookahead != '&') {
     return false;
   }
   lexer->advance(lexer, false);
-  if (!is_flowchart_group_space(lexer->lookahead)) {
+  if (!is_ecmascript_space_except_cr_lf(lexer->lookahead)) {
     return false;
   }
   do {
     lexer->advance(lexer, false);
-  } while (is_flowchart_group_space(lexer->lookahead));
+  } while (is_ecmascript_space_except_cr_lf(lexer->lookahead));
   lexer->mark_end(lexer);
   lexer->result_symbol = FLOWCHART_GROUP_SEPARATOR;
   return true;
 }
 
 static bool is_line_ending(int32_t c) { return c == '\r' || c == '\n'; }
+
+static void consume_line_ending(TSLexer *lexer) {
+  const bool may_be_crlf = lexer->lookahead == '\r';
+  lexer->advance(lexer, false);
+  if (may_be_crlf && lexer->lookahead == '\n') {
+    lexer->advance(lexer, false);
+  }
+}
+
+static uint32_t find_frontmatter_closing_line(TSLexer *lexer,
+                                             const uint16_t *indent,
+                                             size_t indent_size) {
+  while (is_ecmascript_space_except_cr_lf(lexer->lookahead)) {
+    lexer->advance(lexer, false);
+  }
+  if (!is_line_ending(lexer->lookahead)) {
+    return 0;
+  }
+  consume_line_ending(lexer);
+
+  bool first_content_line = true;
+  uint32_t blank_body_fallback = 0;
+  for (uint32_t line = 1; line < UINT32_MAX && !lexer->eof(lexer); ++line) {
+    size_t matched = 0;
+    bool same_indent = true;
+    while (is_ecmascript_space_except_cr_lf(lexer->lookahead)) {
+      if (matched < indent_size && lexer->lookahead == indent[matched]) {
+        ++matched;
+      } else {
+        same_indent = false;
+      }
+      lexer->advance(lexer, false);
+    }
+    if (is_line_ending(lexer->lookahead)) {
+      consume_line_ending(lexer);
+      continue;
+    }
+    if (same_indent && matched == indent_size && consume_literal(lexer, "---")) {
+      while (is_ecmascript_space_except_cr_lf(lexer->lookahead)) {
+        lexer->advance(lexer, false);
+      }
+      if (is_line_ending(lexer->lookahead)) {
+        if (!first_content_line) {
+          return line;
+        }
+        if (line > 1) {
+          blank_body_fallback = line;
+        }
+      }
+    }
+    first_content_line = false;
+    while (!lexer->eof(lexer) && !is_line_ending(lexer->lookahead)) {
+      lexer->advance(lexer, false);
+    }
+    if (is_line_ending(lexer->lookahead)) {
+      consume_line_ending(lexer);
+    }
+  }
+  return blank_body_fallback;
+}
+
+static bool scan_frontmatter_open(Scanner *scanner, TSLexer *lexer) {
+  uint16_t inline_indent[32];
+  uint16_t *indent = inline_indent;
+  size_t indent_size = 0;
+  size_t capacity = sizeof(inline_indent) / sizeof(*inline_indent);
+  while (is_ecmascript_space_except_cr_lf(lexer->lookahead)) {
+    if (indent_size == capacity) {
+      if (capacity > SIZE_MAX / sizeof(*indent) / 2) {
+        break;
+      }
+      const size_t grown_capacity = capacity * 2;
+      const size_t bytes = grown_capacity * sizeof(*indent);
+      uint16_t *grown =
+          indent == inline_indent ? malloc(bytes) : realloc(indent, bytes);
+      if (grown == NULL) {
+        break;
+      }
+      if (indent == inline_indent) {
+        memcpy(grown, inline_indent, sizeof(inline_indent));
+      }
+      indent = grown;
+      capacity = grown_capacity;
+    }
+    indent[indent_size++] = (uint16_t)lexer->lookahead;
+    lexer->advance(lexer, true);
+  }
+  uint32_t closing_line = 0;
+  if (consume_literal(lexer, "---")) {
+    lexer->mark_end(lexer);
+    closing_line = find_frontmatter_closing_line(lexer, indent, indent_size);
+  }
+  if (indent != inline_indent) {
+    free(indent);
+  }
+  if (closing_line == 0) {
+    return false;
+  }
+  scanner->mode = MODE_FRONTMATTER;
+  scanner->frontmatter_lines_to_close = closing_line;
+  lexer->result_symbol = FRONTMATTER_OPEN;
+  return true;
+}
+
+static bool scan_frontmatter_body(Scanner *scanner, TSLexer *lexer,
+                                  const bool *valid_symbols) {
+  if (scanner->frontmatter_lines_to_close == 0) {
+    if (!valid_symbols[FRONTMATTER_CLOSE]) {
+      return false;
+    }
+    while (is_ecmascript_space_except_cr_lf(lexer->lookahead)) {
+      lexer->advance(lexer, true);
+    }
+    if (!consume_literal(lexer, "---")) {
+      return false;
+    }
+    lexer->mark_end(lexer);
+    scanner->mode = MODE_NONE;
+    lexer->result_symbol = FRONTMATTER_CLOSE;
+    return true;
+  }
+  if (!valid_symbols[FRONTMATTER_LINE_ENDING]) {
+    return false;
+  }
+  while (valid_symbols[FRONTMATTER_CLOSE]
+             ? is_horizontal_space(lexer->lookahead)
+             : is_ecmascript_space_except_cr_lf(lexer->lookahead)) {
+    lexer->advance(lexer, false);
+  }
+  if (!is_line_ending(lexer->lookahead)) {
+    return false;
+  }
+  consume_line_ending(lexer);
+  lexer->mark_end(lexer);
+  --scanner->frontmatter_lines_to_close;
+  lexer->result_symbol = FRONTMATTER_LINE_ENDING;
+  return true;
+}
 
 // Only the whitespace after a keyword can cross lines in flow.jison. A later
 // keyword at the end of this line may get its value after stripped comments.
@@ -503,16 +648,22 @@ void tree_sitter_mermaid_external_scanner_destroy(void *payload) {
 unsigned tree_sitter_mermaid_external_scanner_serialize(void *payload,
                                                         char *buffer) {
   const Scanner *scanner = (const Scanner *)payload;
-  if (scanner == NULL || scanner->mode == MODE_NONE || scanner->count == 0) {
+  if (scanner == NULL || scanner->mode == MODE_NONE) {
     return 0;
   }
 
-  const unsigned body_length = STATE_PREFIX_SIZE + scanner->count * 2;
-  const unsigned total_length = body_length + STATE_CHECKSUM_SIZE;
   buffer[0] = 'M';
   buffer[1] = 'M';
   buffer[2] = STATE_VERSION;
   buffer[3] = (char)scanner->mode;
+  if (scanner->mode == MODE_FRONTMATTER) {
+    write_u32(buffer + 4, scanner->frontmatter_lines_to_close);
+    write_u16(buffer + 8, 0);
+    write_u32(buffer + STATE_PREFIX_SIZE, checksum(buffer, STATE_PREFIX_SIZE));
+    return STATE_PREFIX_SIZE + STATE_CHECKSUM_SIZE;
+  }
+
+  const unsigned body_length = STATE_PREFIX_SIZE + scanner->count * 2;
   buffer[4] = 0;
   buffer[5] = 0;
   write_u16(buffer + 6, scanner->count);
@@ -521,7 +672,7 @@ unsigned tree_sitter_mermaid_external_scanner_serialize(void *payload,
     write_u16(buffer + STATE_PREFIX_SIZE + index * 2, scanner->levels[index]);
   }
   write_u32(buffer + body_length, checksum(buffer, body_length));
-  return total_length;
+  return body_length + STATE_CHECKSUM_SIZE;
 }
 
 void tree_sitter_mermaid_external_scanner_deserialize(void *payload,
@@ -537,8 +688,20 @@ void tree_sitter_mermaid_external_scanner_deserialize(void *payload,
   }
   if (buffer == NULL || length < STATE_PREFIX_SIZE + STATE_CHECKSUM_SIZE ||
       buffer[0] != 'M' || buffer[1] != 'M' ||
-      (uint8_t)buffer[2] != STATE_VERSION || !mode_is_valid(buffer[3]) ||
-      buffer[4] != 0 || buffer[5] != 0) {
+      (uint8_t)buffer[2] != STATE_VERSION) {
+    return;
+  }
+  if (buffer[3] == MODE_FRONTMATTER) {
+    if (length == STATE_PREFIX_SIZE + STATE_CHECKSUM_SIZE &&
+        read_u16(buffer + 8) == 0 &&
+        checksum(buffer, STATE_PREFIX_SIZE) ==
+            read_u32(buffer + STATE_PREFIX_SIZE)) {
+      scanner->mode = MODE_FRONTMATTER;
+      scanner->frontmatter_lines_to_close = read_u32(buffer + 4);
+    }
+    return;
+  }
+  if (!mode_is_valid(buffer[3]) || buffer[4] != 0 || buffer[5] != 0) {
     return;
   }
 
@@ -579,6 +742,23 @@ bool tree_sitter_mermaid_external_scanner_scan(void *payload, TSLexer *lexer,
     lexer->mark_end(lexer);
     lexer->result_symbol = END_OF_INPUT;
     return true;
+  }
+
+  if (!valid_symbols[FRONTMATTER_CLOSE] && !valid_symbols[FRONTMATTER_LINE_ENDING]) {
+    if (valid_symbols[FRONTMATTER_RANGE_BOM] && lexer->lookahead == 0xfeff &&
+        lexer->is_at_included_range_start(lexer)) {
+      lexer->advance(lexer, false);
+      lexer->mark_end(lexer);
+      lexer->result_symbol = FRONTMATTER_RANGE_BOM;
+      return true;
+    }
+    if (valid_symbols[FRONTMATTER_OPEN]) {
+      return scan_frontmatter_open(scanner, lexer);
+    }
+  }
+  if (scanner->mode == MODE_FRONTMATTER && !valid_symbols[FRONTMATTER_OPEN] &&
+      (valid_symbols[FRONTMATTER_CLOSE] || valid_symbols[FRONTMATTER_LINE_ENDING])) {
+    return scan_frontmatter_body(scanner, lexer, valid_symbols);
   }
 
   if (directive_body_is_unambiguous(valid_symbols)) {

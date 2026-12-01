@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 use merman_ascii::{AsciiError, AsciiRenderOptions, AsciiResourcePolicy};
 use merman_model::families::gantt::{

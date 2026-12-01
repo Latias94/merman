@@ -10989,9 +10989,24 @@
       "required": true,
       "types": [
         {
-          "type": "frontmatter_delimiter",
+          "type": "frontmatter_body",
           "named": true
         },
+        {
+          "type": "frontmatter_delimiter",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "frontmatter_body",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
         {
           "type": "frontmatter_line",
           "named": true

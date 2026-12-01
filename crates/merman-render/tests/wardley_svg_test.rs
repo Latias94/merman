@@ -13,7 +13,8 @@ use merman_render::resources::{
 };
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 use merman_render::text::{TextMeasurer, TextMetrics, TextStyle};
-use merman_render::theme::{BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Color, NativeTheme};
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 use serde_json::Value;
 
 const WARDLEY_COMPLETE_FEATURE_SOURCE: &str = r#"wardley-beta

@@ -82,6 +82,8 @@ fn endpoint_context<'a>(ctx: &'a FlowchartRenderCtx<'a>) -> FlowchartEndpointCon
         measurer: ctx.measurer,
         math_renderer: ctx.math_renderer,
         config: ctx.config,
+        look_is_neo: ctx.effective_look_is_neo,
+        min_node_width: ctx.min_node_width,
         wrapping_width: ctx.wrapping_width,
         node_wrap_mode: ctx.node_wrap_mode,
         node_padding: ctx.node_padding,

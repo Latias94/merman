@@ -13,7 +13,8 @@ use merman_render::resources::{
 };
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 use merman_render::text::{TextMeasurer, TextMetrics, TextStyle};
-use merman_render::theme::{NativeTheme, ThemeCompiler};
+use merman_render::theme::NativeTheme;
+use merman_theme_contract::v2::ThemeCompiler;
 use serde_json::{Value, json};
 
 const RAILROAD_SOURCE: &str = r#"railroad-beta
@@ -66,7 +67,7 @@ short = choice(terminal(""), terminal("")) ;
 
 #[test]
 fn railroad_native_repetition_counts_retain_exact_and_bounded_abnf() {
-    use merman_render::theme::BuiltinPreset;
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let source = r#"railroad-abnf-beta
 exact = 12"x" ;

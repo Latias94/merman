@@ -33,19 +33,19 @@ impl FlowchartNativeStyle {
             elevation: theme.elevation.clone(),
             canvas: background.unwrap_or_else(|| roles.canvas.first_color()),
             caption_theme_surface: TransparentCanvasCaption::theme_surface(theme),
-            node: roles.surface_node.first_color(),
-            border: roles.stroke_border.first_color(),
-            container: roles.surface_container.first_color(),
-            emphasis: roles.surface_emphasis.first_color(),
+            node: roles.surface_node,
+            border: roles.stroke_border,
+            container: roles.surface_container,
+            emphasis: roles.surface_emphasis,
             on_emphasis: roles.text_on_emphasis,
-            guide: roles.stroke_guide.first_color(),
+            guide: roles.stroke_guide,
             title_style: TextStyle {
                 font_family: Some(font_family_css(typography.stack(typography.title_family))),
                 font_size: typography.base_size_px * 1.25,
                 font_weight: Some(typography.title_weight.to_string()),
                 font_style: None,
             },
-            callout: roles.surface_callout.first_color(),
+            callout: roles.surface_callout,
             on_callout: roles.text_callout,
             data: theme.data.clone(),
             node_ordinal_palette: theme.node_ordinal_palette,
@@ -109,7 +109,27 @@ pub fn default_curve(
     model: &FlowchartModel,
     config: &PresentationConfig,
 ) -> Option<&'static str> {
-    if config.explicit_config_owns_path("flowchart.curve")
+    default_curve_with_explicit(
+        edge_style,
+        model,
+        config.explicit_config_owns_path("flowchart.curve"),
+    )
+}
+
+pub(crate) fn default_curve_with_root(
+    edge_style: EdgeStyle,
+    model: &FlowchartModel,
+    root: &merman_render_core::config::ResolvedRootConfig,
+) -> Option<&'static str> {
+    default_curve_with_explicit(edge_style, model, root.explicit().flowchart_curve())
+}
+
+fn default_curve_with_explicit(
+    edge_style: EdgeStyle,
+    model: &FlowchartModel,
+    curve_explicit: bool,
+) -> Option<&'static str> {
+    if curve_explicit
         || model
             .edge_defaults
             .as_ref()

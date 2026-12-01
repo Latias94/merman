@@ -76,6 +76,7 @@ pub struct GanttStyle {
     css: GanttCssBinding,
     native: Option<GanttNativeStyle>,
     canvas: Option<Color>,
+    export_backdrop: Option<Color>,
     axis_label_visibility: Vec<bool>,
 }
 
@@ -88,6 +89,7 @@ impl GanttStyle {
                     css,
                     native: Some(native),
                     canvas: None,
+                    export_backdrop: None,
                     axis_label_visibility: Vec::new(),
                 }
             }
@@ -95,6 +97,7 @@ impl GanttStyle {
                 css: GanttCssBinding::new(config, &gantt_config_font_family_css(config)),
                 native: None,
                 canvas: None,
+                export_backdrop: None,
                 axis_label_visibility: Vec::new(),
             },
         }
@@ -151,8 +154,18 @@ impl GanttStyle {
         self
     }
 
+    #[doc(hidden)]
+    pub fn with_export_backdrop(mut self, export_backdrop: Option<Color>) -> Self {
+        self.export_backdrop = export_backdrop;
+        self
+    }
+
     pub(super) fn canvas_background(&self) -> Option<Color> {
         self.canvas
+    }
+
+    pub(super) fn export_backdrop(&self) -> Option<Color> {
+        self.export_backdrop
     }
 
     pub(crate) fn native(&self) -> Option<&GanttNativeStyle> {
@@ -178,5 +191,9 @@ fn gantt_config_font_family_css(config: &dyn ConfigLookup) -> String {
         .and_then(|gantt| gantt.get("fontFamily"))
         .and_then(serde_json::Value::as_str)
         .and_then(merman_render_core::config::normalized_config_font_family);
-    value.unwrap_or_else(|| merman_render_core::config::config_font_family_css(config))
+    value.unwrap_or_else(|| {
+        merman_render_core::config::ResolvedRootConfig::from_config(config)
+            .font_family_css(merman_render_core::config::FontFamilyPolicy::ThemeThenRoot)
+            .to_owned()
+    })
 }

@@ -37,7 +37,7 @@ pub use merman_render::svg::{
     ScopedCssPostprocessor, StripForeignObjectPostprocessor, SvgDebugOptions,
     SvgFinalizationReport, SvgGeneration, SvgOutputPolicy, SvgOutputProfile, SvgPipeline,
     SvgPipelinePreset, SvgPostprocessContext, SvgPostprocessMetadata, SvgPostprocessor,
-    SvgRenderOptions, SvgResourceClosure, finalize_resvg_svg,
+    SvgRenderOptions, SvgResourceClosure, extract_svg_root_metadata, finalize_resvg_svg,
     foreign_object_label_fallback_svg_text, icon_registry_resource_limit_descriptors,
 };
 pub use merman_render::text::{

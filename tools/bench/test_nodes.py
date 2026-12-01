@@ -21,7 +21,6 @@ from merman_bench.report_node import load_matrix, load_rounds
 
 
 HERE = Path(__file__).resolve().parent
-SCRATCH = HERE.parents[1] / "target"
 
 def browser_reply(rows, **changes):
     data = dict(browser="Chrome/test", observer_sha256=hashlib.sha256(OBSERVER.read_bytes()).hexdigest(), results=rows)
@@ -122,8 +121,7 @@ class NodeMatrixTests(unittest.TestCase):
                 self.assertEqual(row[key]["right_over_left"] is not None, left == right == "passed")
 
     def test_failed_peer_keeps_the_other_comparison_and_raw_inputs(self):
-        SCRATCH.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = "flowchart LR\nA[Alpha] --> B"
             request = dict(fixture="example", diagram_id="id-0", source_sha256=hashlib.sha256(source.encode()).hexdigest(),
@@ -169,8 +167,7 @@ class NodeMatrixTests(unittest.TestCase):
             self.assertIn("| doc | 1/1 | 1 |", (args.out_dir / "summary.md").read_text(encoding="utf-8"))
 
     def test_matrix_preserves_drawings_and_both_pairs_across_throw_exit_and_timeout(self):
-        SCRATCH.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             project = root / "node-reference"
             project.mkdir()
@@ -248,8 +245,7 @@ class ProcessRoundTests(unittest.TestCase):
 
 
     def setUp(self):
-        SCRATCH.mkdir(exist_ok=True)
-        tmp = tempfile.TemporaryDirectory(dir=SCRATCH)
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         self.args = SimpleNamespace(plan=root / "input.json", out_dir=root / "bundle", peer=None,

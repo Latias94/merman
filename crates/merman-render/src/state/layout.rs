@@ -59,7 +59,7 @@ pub(crate) fn prepare_state_diagram(
         return preparation.prepare_canonical(|style, labels, work| {
             super::shoal::layout_state_diagram_shoal(
                 model,
-                config.as_value(),
+                config,
                 style,
                 Some(labels),
                 execution,

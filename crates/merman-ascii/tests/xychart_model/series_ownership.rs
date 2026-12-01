@@ -1,18 +1,36 @@
 use super::*;
 use merman_ascii::{AsciiCharset, TerminalWidthProfile};
 
-fn colored_run(mode: AsciiColorMode, color: AsciiRgb, text: &str) -> String {
+fn colored_runs(mode: AsciiColorMode, runs: &[(AsciiRgb, &str)]) -> String {
     match mode {
-        AsciiColorMode::Html => format!(
-            "<span style=\"color:#{:02x}{:02x}{:02x}\">{text}</span>",
-            color.r, color.g, color.b
-        ),
-        AsciiColorMode::TrueColor => format!(
-            "\u{1b}[38;2;{};{};{}m{text}\u{1b}[0m",
-            color.r, color.g, color.b
-        ),
+        AsciiColorMode::Html => runs
+            .iter()
+            .map(|(color, text)| {
+                format!(
+                    "<span style=\"color:#{:02x}{:02x}{:02x}\">{text}</span>",
+                    color.r, color.g, color.b
+                )
+            })
+            .collect(),
+        AsciiColorMode::TrueColor => {
+            let mut out = String::new();
+            for (color, text) in runs {
+                out.push_str(&format!(
+                    "\u{1b}[38;2;{};{};{}m{text}",
+                    color.r, color.g, color.b
+                ));
+            }
+            if !runs.is_empty() {
+                out.push_str("\u{1b}[0m");
+            }
+            out
+        }
         _ => panic!("ownership assertions require HTML or truecolor output"),
     }
+}
+
+fn colored_run(mode: AsciiColorMode, color: AsciiRgb, text: &str) -> String {
+    colored_runs(mode, &[(color, text)])
 }
 
 #[test]
@@ -92,11 +110,13 @@ fn xychart_shared_line_cells_preserve_exclusive_point_colors() {
                             };
                             vec![
                                 String::new(),
-                                format!(
-                                    "{}{}{}",
-                                    colored_run(mode, axis_color, left),
-                                    point,
-                                    colored_run(mode, axis_color, right)
+                                colored_runs(
+                                    mode,
+                                    &[
+                                        (axis_color, left),
+                                        (series_colors[dense_owner], &marker),
+                                        (axis_color, right),
+                                    ],
                                 ),
                                 String::new(),
                             ]

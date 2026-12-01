@@ -44,6 +44,10 @@ class ApplePackageTests(unittest.TestCase):
         self.descriptor = self.repo / "capabilities/artifact-profiles-v2.json"
         self.write(self.descriptor, json.dumps({"schema_version": 2, "profiles": [self.profile]}))
         self.generated = self.repo / "platforms/apple/Sources/Merman/Generated"
+        self.write(
+            self.repo / "platforms/apple/Sources/Merman/MermanThemeAuthoring.swift",
+            "public enum MermanThemeAppearance: String { case light, dark }\n",
+        )
         for name, text in {
             "Merman.swift": "public struct Merman {}\n",
             "MermanResourceContract.swift": "public enum ResourceContract {}\n",
@@ -117,6 +121,7 @@ class ApplePackageTests(unittest.TestCase):
             if path.is_file():
                 self.assertEqual(local["Sources/Merman/Generated/" + path.relative_to(self.generated).as_posix()],
                                  path.read_bytes())
+        self.assertIn("Sources/Merman/MermanThemeAuthoring.swift", local)
         binary = self.members(result["binary_archive"])
         for path in self.xcf.rglob("*"):
             if path.is_file():

@@ -54,7 +54,7 @@ impl SequenceCompatBinding {
         let roles = &theme.roles;
         let typography = &theme.typography;
         let font_family = font_family_css(typography.stack(typography.body_family));
-        let connector = roles.stroke_connector.first_color();
+        let connector = roles.stroke_connector;
         let canvas = background.unwrap_or_else(|| roles.canvas.first_color());
         let badge = connector.composite(canvas, 1.0);
         let black = Color::rgb(0, 0, 0);
@@ -74,28 +74,28 @@ impl SequenceCompatBinding {
             line_color: connector.to_string(),
             error_bkg: roles.status_danger.to_string(),
             error_text: roles.text_primary.to_string(),
-            actor_border: roles.stroke_border.first_color().to_string(),
-            actor_fill: roles.surface_node.first_color().to_string(),
+            actor_border: roles.stroke_border.to_string(),
+            actor_fill: roles.surface_node.to_string(),
             stroke_width: theme.form.stroke_width.to_string(),
             native_stroke_width: Some(theme.form.stroke_width),
             drop_shadow: "none".to_owned(),
-            note_border: roles.stroke_border.first_color().to_string(),
-            note_fill: roles.surface_callout.first_color().to_string(),
+            note_border: roles.stroke_border.to_string(),
+            note_fill: roles.surface_callout.to_string(),
             actor_text: roles.text_primary.to_string(),
-            actor_line: roles.stroke_guide.first_color().to_string(),
+            actor_line: roles.stroke_guide.to_string(),
             signal_color: connector.to_string(),
             sequence_number: ink.to_string(),
             signal_text: roles.text_primary.to_string(),
-            label_box_border: roles.stroke_border.first_color().to_string(),
-            label_box_fill: roles.surface_emphasis.first_color().to_string(),
+            label_box_border: roles.stroke_border.to_string(),
+            label_box_fill: roles.surface_emphasis.to_string(),
             label_text: roles.text_on_emphasis.to_string(),
             loop_text: roles.text_primary.to_string(),
             note_text: roles.text_callout.to_string(),
-            activation_fill: roles.surface_emphasis.first_color().to_string(),
+            activation_fill: roles.surface_emphasis.to_string(),
             activation_border: connector.to_string(),
-            node_border: roles.stroke_border.first_color().to_string(),
+            node_border: roles.stroke_border.to_string(),
             label_box_filter: "none".to_owned(),
-            rect_default_fill: roles.surface_container.first_color().to_string(),
+            rect_default_fill: roles.surface_container.to_string(),
             is_neo: config_diagram_look(config).is_neo(),
             neo_flood_color: "#000000",
             actor_palette: SequenceActorPalette::default(),

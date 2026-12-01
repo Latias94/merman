@@ -19,6 +19,7 @@ use merman_render_core::{
     svg_output::timing::RenderTiming,
     text::{DeterministicTextMeasurer, TextMeasurer, TextMetrics, TextStyle, WrapMode},
 };
+use merman_theme_contract::v2::Color;
 use quick_xml::{
     Reader,
     events::{BytesStart, Event},
@@ -33,7 +34,7 @@ use crate::{
     style::FlowchartEdgeStylePlan,
     svg::{
         FlowchartGridPaint, FlowchartSvgLayout, FlowchartSvgModelRequest, FlowchartSvgRoute,
-        FlowchartSvgServices, GridLineHops, render_parity,
+        FlowchartSvgServices, GridLineHops, paint::with_flowchart_paint_context, render_parity,
     },
     svg_label::FlowchartSvgLabelSidecar,
     theme::FlowchartPreparedTheme,
@@ -84,6 +85,24 @@ fn render_with_first_style(
     policy: RenderResourcePolicy,
     first_style: &str,
 ) -> Result<String> {
+    with_render_fixture(
+        diagram_id,
+        route,
+        node_html,
+        policy,
+        first_style,
+        |request, services| Ok(render_parity(request, services)?.as_str().to_owned()),
+    )
+}
+
+fn with_render_fixture<T>(
+    diagram_id: &str,
+    route: FlowchartSvgRoute<'_>,
+    node_html: bool,
+    policy: RenderResourcePolicy,
+    first_style: &str,
+    consume: impl FnOnce(FlowchartSvgModelRequest<'_>, &FlowchartSvgServices<'_>) -> Result<T>,
+) -> Result<T> {
     let mut value = json!({
         "look": "classic", "securityLevel": "strict",
         "flowchart": {"htmlLabels": !node_html, "wrappingWidth": 90}
@@ -248,7 +267,7 @@ fn render_with_first_style(
     };
     let id = SvgId::new(diagram_id).unwrap();
     let operation = RuntimePolicy::deterministic().begin_operation().unwrap();
-    let svg = render_parity(
+    consume(
         request,
         &FlowchartSvgServices {
             diagram_id: id,
@@ -266,8 +285,7 @@ fn render_with_first_style(
             native_family_theme: None,
             edge_trace: None,
         },
-    )?;
-    Ok(svg.as_str().to_owned())
+    )
 }
 
 fn attr(tag: &BytesStart<'_>, name: &str) -> Option<String> {
@@ -432,6 +450,85 @@ fn grid_label_rects_share_the_svg_byte_ceiling() {
         render("grid-helpers", GRID_ROUTE, true, with_bytes(svg.len() - 1)),
         Err(Error::ResourceLimitExceeded(_))
     ));
+}
+
+#[test]
+fn flowchart_paint_context_keeps_effective_settings_and_prepared_look_distinct() {
+    with_render_fixture(
+        "flow-root-settings",
+        GRID_ROUTE,
+        false,
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+        "color:#304050",
+        |request, services| {
+            let mut model = request.model.clone();
+            model.nodes[0].link = Some("https://example.test/guide".to_owned());
+            model.nodes[0].link_target = Some(" _blank ".to_owned());
+            let render_context = FlowchartRenderContext::from_model(&model);
+            for (overrides, neo, css, loose, canvas) in [
+                (
+                    json!({"look": " neo ", "themeCSS": " \t ", "securityLevel": "loose",
+                        "theme": "dark", "themeVariables": {"background": "none"}}),
+                    true,
+                    " \t ",
+                    true,
+                    Some(Color::TRANSPARENT),
+                ),
+                (
+                    json!({"look": "default", "themeCSS": false, "securityLevel": " loose ",
+                        "theme": "dark", "themeVariables": {"background": "var(--canvas)"}}),
+                    false,
+                    "",
+                    false,
+                    None,
+                ),
+                (
+                    json!({"look": "unknown", "securityLevel": "strict", "theme": "dark"}),
+                    false,
+                    "",
+                    false,
+                    Some(Color::rgb(0x1F, 0x20, 0x20)),
+                ),
+            ] {
+                let mut values = request.effective_config.as_config().clone();
+                values.deep_merge(&overrides);
+                let config = PresentationConfig::from_config_controlled(
+                    values,
+                    &InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput),
+                    &OperationControl::new(),
+                )
+                .unwrap()
+                .unwrap();
+                let request = FlowchartSvgModelRequest {
+                    model: &model,
+                    render_context: &render_context,
+                    effective_config: &config,
+                    ..request
+                };
+                with_flowchart_paint_context(request, services, |ctx, _, _| {
+                    assert_eq!(ctx.effective_look_is_neo, neo);
+                    assert_eq!(ctx.compatibility.look.as_str(), "classic");
+                    assert_eq!(ctx.theme_css, css);
+                    if let Some(source_css) = config.get_str("themeCSS") {
+                        assert!(std::ptr::eq(ctx.theme_css, source_css));
+                    }
+                    assert_eq!(ctx.security_level_loose, loose);
+                    assert_eq!(ctx.canvas, canvas);
+                    Ok(())
+                })?;
+                let svg = render_parity(request, services)?;
+                let (_, link) = svg
+                    .as_str()
+                    .split_once(r#"<a xlink:href="https://example.test/guide""#)
+                    .expect("safe link stays on the node");
+                let (attrs, _) = link.split_once('>').unwrap();
+                assert_eq!(attrs.contains(r#" target="_blank""#), loose);
+                assert!(attrs.contains(r#" data-look="classic""#));
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
 }
 
 #[test]

@@ -1,5 +1,8 @@
+use std::borrow::Cow;
+
 use merman_render_core::config::{
-    self, ConfigLookup, config_bool, config_diagram_look, config_f64, config_f64_css_px,
+    ConfigLookup, FontFamilyPolicy, HandDrawnSeedPolicy, HtmlLabelsPolicy, ResolvedRootConfig,
+    config_bool, config_f64, config_f64_css_px,
 };
 use merman_render_core::graph_layout::{Direction, direction_from_rank};
 use merman_render_core::text::{TextStyle, WrapMode};
@@ -17,6 +20,7 @@ const DEFAULT_TITLE_TOP_MARGIN: f64 = 25.0;
 
 pub struct ErConfigView<'a, C: ConfigLookup + ?Sized = Value> {
     effective_config: &'a C,
+    root: Cow<'a, ResolvedRootConfig>,
     er_config: &'a Value,
     flowchart_config: &'a Value,
 }
@@ -25,6 +29,16 @@ impl<'a, C: ConfigLookup + ?Sized> ErConfigView<'a, C> {
     pub fn new(effective_config: &'a C) -> Self {
         Self {
             effective_config,
+            root: Cow::Owned(ResolvedRootConfig::from_config(effective_config)),
+            er_config: effective_config.get("er").unwrap_or(&Value::Null),
+            flowchart_config: effective_config.get("flowchart").unwrap_or(&Value::Null),
+        }
+    }
+
+    pub(crate) fn with_root(effective_config: &'a C, root: &'a ResolvedRootConfig) -> Self {
+        Self {
+            effective_config,
+            root: Cow::Borrowed(root),
             er_config: effective_config.get("er").unwrap_or(&Value::Null),
             flowchart_config: effective_config.get("flowchart").unwrap_or(&Value::Null),
         }
@@ -112,9 +126,7 @@ impl<'a, C: ConfigLookup + ?Sized> ErConfigView<'a, C> {
             .unwrap_or_else(|| self.font_family_css());
         let font_size = font_size_override.unwrap_or_else(|| self.font_size());
         ErRenderSettings {
-            diagram_look: config_diagram_look(self.effective_config)
-                .as_str()
-                .to_string(),
+            diagram_look: self.root.look().as_str().to_string(),
             font_family: font_family.clone(),
             font_size,
             title_top_margin: self.title_top_margin_with_root_fallback().max(0.0),
@@ -129,16 +141,16 @@ impl<'a, C: ConfigLookup + ?Sized> ErConfigView<'a, C> {
             entity_html_label_wrap_mode: self.entity_html_label_wrap_mode(),
             entity_measurement: self.entity_measurement_settings(),
             hand_drawn_seed: self
-                .effective_config
-                .get("handDrawnSeed")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0),
+                .root
+                .hand_drawn_seed_or_zero(HandDrawnSeedPolicy::JsonNumber),
         }
     }
 
     pub fn entity_measurement_settings(&self) -> ErEntityMeasurementSettings {
         ErEntityMeasurementSettings {
-            html_labels_raw: self.root_bool("htmlLabels").unwrap_or(false),
+            html_labels_raw: self
+                .root
+                .html_labels_with(HtmlLabelsPolicy::RootDefaultFalse),
             label_wrap_mode: self.entity_html_label_wrap_mode(),
             diagram_padding: self
                 .er_f64("diagramPadding")
@@ -176,7 +188,7 @@ impl<'a, C: ConfigLookup + ?Sized> ErConfigView<'a, C> {
 
     pub fn relationship_html_labels(&self, uses_label_rect: bool) -> bool {
         if uses_label_rect {
-            return Self::evaluate_html_labels(self.effective_config.get("htmlLabels"));
+            return self.root.html_labels_with(HtmlLabelsPolicy::EvaluateRoot);
         }
         // Mermaid ER relationship labels follow `getEffectiveHtmlLabels(config)` from
         // `rendering-elements/edges.js`:
@@ -186,16 +198,17 @@ impl<'a, C: ConfigLookup + ?Sized> ErConfigView<'a, C> {
         //
         // This intentionally differs from the entity padding quirk, which keys off raw
         // `!config.htmlLabels` in `erBox.ts`.
-        self.root_bool("htmlLabels")
-            .or_else(|| self.flowchart_bool("htmlLabels"))
-            .unwrap_or(true)
+        self.root.html_labels_with(HtmlLabelsPolicy::Effective)
     }
 
     pub fn entity_html_label_wrap_mode(&self) -> WrapMode {
         // Mermaid's ER box painter reads the root config directly. This deliberately does
         // not use `getEffectiveHtmlLabels`: `flowchart.htmlLabels` controls relationship
         // labels, but does not override ER entity, attribute, or subgraph labels.
-        if self.root_bool("htmlLabels").unwrap_or(true) {
+        if self
+            .root
+            .html_labels_with(HtmlLabelsPolicy::RootDefaultTrue)
+        {
             WrapMode::HtmlLike
         } else {
             WrapMode::SvgLike
@@ -203,22 +216,20 @@ impl<'a, C: ConfigLookup + ?Sized> ErConfigView<'a, C> {
     }
 
     fn font_family_css(&self) -> String {
-        config::config_font_family_css(self.effective_config)
+        self.root
+            .font_family_css(FontFamilyPolicy::ThemeThenRoot)
+            .to_owned()
     }
 
     fn calculation_text_style(&self) -> TextStyle {
         // erBox passes the root config to calculateTextWidth, independently of label CSS.
         TextStyle {
-            font_family: Some(config::normalize_css_font_family(
-                &config::config_string(self.effective_config, &["fontFamily"])
-                    .unwrap_or_else(|| config::MERMAID_DEFAULT_FONT_FAMILY_CSS.to_owned()),
-            )),
-            font_size: config_f64_css_px(self.effective_config, &["fontSize"])
+            font_family: Some(self.root.root_font_family_normalized_or_empty().to_owned()),
+            font_size: self
+                .root
+                .root_font_size_css_px()
                 .unwrap_or(DEFAULT_FONT_SIZE),
-            font_weight: config::config_css_number_or_string(
-                self.effective_config,
-                &["fontWeight"],
-            ),
+            font_weight: self.root.root_font_weight().map(str::to_owned),
             font_style: None,
         }
     }
@@ -226,7 +237,9 @@ impl<'a, C: ConfigLookup + ?Sized> ErConfigView<'a, C> {
     fn font_size(&self) -> f64 {
         // Mermaid ER unified renderer inherits the root SVG font-size, so
         // `themeVariables.fontSize` wins when present (including Mermaid's common `"NNpx"` form).
-        config::config_theme_or_root_font_size_px_opt(self.effective_config)
+        self.root
+            .theme_or_root_font_size_px()
+            .map(|(size, _)| size)
             .or_else(|| {
                 config_f64_css_px(self.er_config, &["fontSize"]).filter(|size| *size >= 0.0)
             })
@@ -255,7 +268,8 @@ impl<'a, C: ConfigLookup + ?Sized> ErConfigView<'a, C> {
 
     pub fn swimlane_title_html_labels(&self) -> bool {
         // The Swimlane cluster shape reads evaluate(flowchart.htmlLabels) directly.
-        Self::evaluate_html_labels(self.flowchart_config.get("htmlLabels"))
+        self.root
+            .html_labels_with(HtmlLabelsPolicy::EvaluateFlowchart)
     }
 
     pub fn subgraph_html_labels(
@@ -270,29 +284,8 @@ impl<'a, C: ConfigLookup + ?Sized> ErConfigView<'a, C> {
         }
     }
 
-    fn evaluate_html_labels(value: Option<&Value>) -> bool {
-        match value {
-            None => true,
-            Some(Value::Bool(false) | Value::Null) => false,
-            Some(Value::Number(value)) => value.as_f64() != Some(0.0),
-            Some(Value::String(value)) => !matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "false" | "null" | "0"
-            ),
-            Some(_) => true,
-        }
-    }
-
-    fn root_bool(&self, key: &str) -> Option<bool> {
-        config_bool(self.effective_config, &[key])
-    }
-
     fn er_bool(&self, key: &str) -> Option<bool> {
         config_bool(self.er_config, &[key])
-    }
-
-    fn flowchart_bool(&self, key: &str) -> Option<bool> {
-        config_bool(self.flowchart_config, &[key])
     }
 
     fn er_f64(&self, key: &str) -> Option<f64> {
@@ -364,7 +357,7 @@ mod tests {
                 .text_style_with_resolved_typography(None, None)
                 .font_family
                 .as_deref(),
-            Some(config::MERMAID_DEFAULT_FONT_FAMILY_CSS)
+            Some(merman_render_core::config::MERMAID_DEFAULT_FONT_FAMILY_CSS)
         );
     }
 

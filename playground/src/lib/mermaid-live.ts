@@ -1,4 +1,4 @@
-import { buildMermaidConfig } from "@/src/lib/mermaid-config";
+import { buildMermaidConfig } from "./mermaid-config.ts";
 
 const MERMAID_LIVE_EDIT_URL = "https://mermaid.live/edit";
 const MERMAID_INK_IMAGE_URL = "https://mermaid.ink/img";

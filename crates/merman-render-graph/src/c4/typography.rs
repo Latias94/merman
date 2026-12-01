@@ -268,7 +268,7 @@ impl C4TypographyThemePlan {
                 && !effective_config.explicit_config_owns_path(path)
             {
                 if connector {
-                    theme.roles.stroke_connector.first_color().to_string()
+                    theme.roles.stroke_connector.to_string()
                 } else {
                     theme.roles.text_primary.to_string()
                 }

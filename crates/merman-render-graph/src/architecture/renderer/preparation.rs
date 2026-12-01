@@ -35,7 +35,7 @@ impl ArchitecturePreparedArtifact {
         let group_theme = ArchitectureGroupThemePlan::resolve(native_theme, config);
         let layout = super::fcose::layout_architecture_diagram_typed(
             model,
-            config.as_value(),
+            config,
             measurer,
             operation_seed,
             work_meter,

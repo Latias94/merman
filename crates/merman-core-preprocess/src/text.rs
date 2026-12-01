@@ -56,7 +56,7 @@ impl PreprocessMarkers {
 ///
 /// Returns whether the leading BOM was removed.
 pub fn cleanup_text_controlled(
-    source: &mut MappedSource,
+    source: &mut MappedSource<'_>,
     markers: PreprocessMarkers,
     control: &OperationControl,
 ) -> OperationControlResult<bool> {
@@ -79,7 +79,7 @@ pub fn cleanup_text_controlled(
 
 /// Removes leading ECMAScript whitespace while tracking its original byte range.
 pub fn trim_source_start_controlled(
-    source: &mut MappedSource,
+    source: &mut MappedSource<'_>,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
     let mut checkpoints = ControlledScanCheckpoints::new(control)?;
@@ -155,7 +155,7 @@ pub fn mermaid_comment_edits_controlled(
 
 /// Normalizes CR and CRLF source line endings.
 pub fn normalize_crlf_controlled(
-    source: &mut MappedSource,
+    source: &mut MappedSource<'_>,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
     let bytes = source.text().as_bytes();
@@ -187,7 +187,7 @@ pub fn normalize_crlf_controlled(
 
 /// Rewrites double-quoted HTML attributes for the Mermaid grammar.
 pub fn normalize_html_tag_attributes_like_upstream_controlled(
-    source: &mut MappedSource,
+    source: &mut MappedSource<'_>,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
     let text = source.text();
@@ -269,7 +269,7 @@ fn html_attribute_quote_edits_controlled(
 
 /// Encodes Mermaid entity notation while preserving hexadecimal style colors.
 pub fn encode_mermaid_entities_like_upstream_controlled(
-    source: &mut MappedSource,
+    source: &mut MappedSource<'_>,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
     // Mirrors Mermaid `encodeEntities` (Mermaid@11.12.2):
@@ -284,7 +284,7 @@ pub fn encode_mermaid_entities_like_upstream_controlled(
 }
 
 fn encode_entity_placeholders_like_upstream_controlled(
-    source: &mut MappedSource,
+    source: &mut MappedSource<'_>,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
     let text = source.text();
@@ -336,7 +336,7 @@ fn is_mermaid_js_word_byte(byte: u8) -> bool {
 }
 
 fn strip_hex_style_semicolons_like_upstream_controlled(
-    source: &mut MappedSource,
+    source: &mut MappedSource<'_>,
     keyword: &str,
     control: &OperationControl,
 ) -> OperationControlResult<()> {

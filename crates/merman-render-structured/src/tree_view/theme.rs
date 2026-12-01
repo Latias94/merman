@@ -72,7 +72,7 @@ impl TreeViewCssBinding {
             .max(0.0);
         Self {
             native: Some(TreeViewNativeStyle {
-                node_fill: roles.surface_node.first_color(),
+                node_fill: roles.surface_node,
                 on_highlight: roles.text_on_emphasis,
                 label_weight: typography.label_weight.to_string(),
                 directory_weight: typography.title_weight.to_string(),
@@ -86,11 +86,11 @@ impl TreeViewCssBinding {
             label_font_size_verified: true,
             line_thickness,
             label_color: roles.text_primary.to_string(),
-            line_color: roles.stroke_guide.first_color().to_string(),
+            line_color: roles.stroke_guide.to_string(),
             icon_color: roles.text_muted.to_string(),
             description_color: roles.text_muted.to_string(),
-            highlight_bg: roles.surface_emphasis.first_color().to_string(),
-            highlight_stroke: roles.stroke_border.first_color().to_string(),
+            highlight_bg: roles.surface_emphasis.to_string(),
+            highlight_stroke: roles.stroke_border.to_string(),
         }
     }
 

@@ -1769,7 +1769,8 @@ fn treemap_svg_preserves_db_accessibility_text() {
 
 #[test]
 fn native_theme_v2_treemap_preserves_class_styles_and_uses_canvas_separators() {
-    use merman_render::theme::{Color, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Color, NativeTheme};
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let source = r#"treemap
 title Allocation
@@ -1836,7 +1837,8 @@ classDef chosen fill:#123456,color:#abcdef;
 
 #[test]
 fn native_treemap_headers_fit_their_cells_and_measure_their_value_room() {
-    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let source = r##"---
 config:
@@ -1918,7 +1920,8 @@ classDef wide font-size:20px;
 
 #[test]
 fn native_treemap_keeps_a_fitting_value_and_hides_a_wider_value_in_equal_headers() {
-    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let source = r#"---
 config:

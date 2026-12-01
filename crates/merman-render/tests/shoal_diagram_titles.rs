@@ -3,8 +3,9 @@
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
-use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Appearance, NativeTheme};
 use merman_render::{LayoutAdaptation, LayoutOptions, family};
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 use roxmltree::{Document, Node};
 
 const TITLE: &str = "A long title for the public drawing showing several stages of the order process from validation through the final settlement and reporting steps";

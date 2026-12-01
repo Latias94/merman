@@ -62,8 +62,8 @@ impl<'a> GridLabels<'a> {
             config,
             font,
             svg_edge_font,
-            html: config_bool(config.as_value(), &["htmlLabels"]).unwrap_or(true),
-            wrapping_width: config_f64(config.as_value(), &["flowchart", "wrappingWidth"])
+            html: config_bool(config, &["htmlLabels"]).unwrap_or(true),
+            wrapping_width: config_f64(config, &["flowchart", "wrappingWidth"])
                 .filter(|width| width.is_finite() && *width > 0.0)
                 .unwrap_or(120.0),
             measurer,

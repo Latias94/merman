@@ -154,6 +154,8 @@ fn print_help(topic: Option<&str>) {
     println!("  verify-generated (requires --features render-parity)");
     println!("  verify-default-config");
     println!("  verify-dompurify-defaults");
+    println!("  gen-theme-contract");
+    println!("  verify-theme-contract");
     println!("  verify-theme-snapshot");
     println!("  verify-editor-language-contract");
     println!("  verify-binding-contract (requires --features render-parity)");
@@ -265,6 +267,7 @@ fn main() -> Result<(), XtaskError> {
     match cmd_name.as_str() {
         "gen-default-config" => cmd::gen_default_config(args.collect()),
         "gen-dompurify-defaults" => cmd::gen_dompurify_defaults(args.collect()),
+        "gen-theme-contract" => cmd::gen_theme_contract(args.collect()),
         "gen-theme-snapshot" => cmd::gen_theme_snapshot(args.collect()),
         "gen-editor-language-contract" => cmd::gen_editor_language_contract(args.collect()),
         "gen-binding-contract" => {
@@ -294,6 +297,7 @@ fn main() -> Result<(), XtaskError> {
         "verify" => delegate_verify(args),
         "verify-default-config" => cmd::verify_default_config(args.collect()),
         "verify-dompurify-defaults" => cmd::verify_dompurify_defaults(args.collect()),
+        "verify-theme-contract" => cmd::verify_theme_contract(args.collect()),
         "verify-theme-snapshot" => cmd::verify_theme_snapshot(args.collect()),
         "verify-editor-language-contract" => cmd::verify_editor_language_contract(args.collect()),
         "verify-binding-contract" => {

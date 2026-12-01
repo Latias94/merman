@@ -3,7 +3,7 @@ const {
   langiumConflicts,
   langiumRules,
 } = require('./grammar/shared/langium');
-const { preambleRules } = require('./grammar/shared/preamble');
+const { preambleExternals, preambleRules } = require('./grammar/shared/preamble');
 const {
   architectureConflicts,
   architectureRules,
@@ -87,6 +87,7 @@ module.exports = grammar({
     $._class_compact_identifier,
     $._flowchart_group_separator,
     $._flow_direction_prefix,
+    ...preambleExternals($),
   ],
 
   conflicts: ($) => [
@@ -111,8 +112,12 @@ module.exports = grammar({
 
   rules: {
     source_file: ($) => seq(
-      optional($.bom),
-      repeat(choice($.frontmatter, $.directive, $.comment, $._blank_line)),
+      optional(choice(
+        $.bom,
+        seq(alias($._frontmatter_range_bom, $.bom), optional($._frontmatter_preamble)),
+        $._frontmatter_preamble,
+      )),
+      repeat(choice($.directive, $.comment, $._blank_line)),
       optional(choice(
         $.architecture_diagram,
         $.block_diagram,

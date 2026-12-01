@@ -125,11 +125,8 @@ fn update_rows(
 }
 
 fn ensure_xychart_theme(tv: &mut Map<String, Value>) {
-    let constructor = generated_theme_runtime()
-        .prepared_constructors
-        .default
-        .xy_chart
-        .resolved();
+    let runtime = generated_theme_runtime();
+    let constructor = runtime.resolved_snapshot(&runtime.prepared_constructors.default.xy_chart);
     // An absent object keeps constructor snapshots. An authored object replaces that snapshot
     // before updateColors derives missing fields; explicit replay restores its authored leaves.
     let mut xy = match tv.get("xyChart") {

@@ -119,7 +119,10 @@ impl<'a> UsecaseSvgContext<'a> {
     }
 }
 
-fn config_bool(config: &serde_json::Value, path: &[&str]) -> Option<bool> {
+fn config_bool(
+    config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
+    path: &[&str],
+) -> Option<bool> {
     value_at(config, path).and_then(json_bool)
 }
 
@@ -267,7 +270,7 @@ fn write_label(
         #[cfg(feature = "layout-shoal")]
         ink,
     } = context;
-    let html = config_bool(config.as_value(), &["htmlLabels"]).unwrap_or(true);
+    let html = config_bool(config, &["htmlLabels"]).unwrap_or(true);
     let font_family = plan.style.font_family.as_deref().unwrap_or("sans-serif");
     let font_weight = plan.style.font_weight.as_deref().unwrap_or("normal");
     let mut css: String = plan
@@ -1401,9 +1404,10 @@ pub fn render_usecase_diagram_svg_model(
     let hopped_paths = line_hops::elk_line_hop_paths(cfg, &hop_edges, options.work_meter)?;
     out.push_str("</g>");
     if let Some(elevation) = elevation {
+        let mut depth_filters = elevation::DepthFilters::default();
         for (index, silhouette, center) in depth {
             let id = format!("{diagram_id}-usecase-{index}");
-            let _ = elevation::write_depth(&mut out, elevation, &id, &silhouette, center);
+            let _ = depth_filters.write_depth(&mut out, elevation, &id, &silhouette, center);
             out.checkpoint()?;
         }
     }

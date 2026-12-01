@@ -42,7 +42,7 @@ impl C4NativeStyle {
             title_weight: theme.typography.title_weight,
             text_ink: theme.roles.text_primary.to_string(),
             #[cfg(feature = "layout-shoal")]
-            container_background: theme.roles.surface_container.first_color(),
+            container_background: theme.roles.surface_container,
             #[cfg(feature = "layout-shoal")]
             edge_label_bg: theme.form.edge_label_bg,
         }
@@ -63,12 +63,7 @@ pub(super) fn element_colors(
     };
     let data_slot = slot(name.split('_').next().unwrap_or_default());
     let (fill, ink) = data_slot.map_or_else(
-        || {
-            (
-                theme.roles.surface_node.first_color(),
-                theme.roles.text_primary,
-            )
-        },
+        || (theme.roles.surface_node, theme.roles.text_primary),
         |index| (theme.data.fill(index), theme.data.fill_ink(index)),
     );
     let color = |key| {
@@ -79,20 +74,18 @@ pub(super) fn element_colors(
     };
     super::typography::C4ElementColors {
         background: color("bg").map_or_else(|| fill.to_string(), str::to_owned),
-        border: color("border").map_or_else(
-            || theme.roles.stroke_border.first_color().to_string(),
-            str::to_owned,
-        ),
+        border: color("border")
+            .map_or_else(|| theme.roles.stroke_border.to_string(), str::to_owned),
         text: color("font").map_or_else(|| ink.to_string(), str::to_owned),
     }
 }
 
 pub(super) fn authored_font_family(config: &PresentationConfig) -> Option<String> {
-    ["themeVariables.fontFamily", "fontFamily"]
-        .into_iter()
-        .filter(|path| config.explicit_config_owns_path(path))
-        .filter_map(|path| config.get_str(path))
-        .find_map(merman_render_core::config::normalized_config_font_family)
+    config
+        .explicit_config_owns_path("fontFamily")
+        .then(|| config.get_str("fontFamily"))
+        .flatten()
+        .and_then(merman_render_core::config::normalized_config_font_family)
 }
 
 pub(super) fn font_stack(theme: &FamilyTheme, role: merman_theme_contract::v2::FontRole) -> String {

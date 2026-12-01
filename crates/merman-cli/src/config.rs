@@ -154,12 +154,16 @@ pub(crate) fn site_config_for(
     parse: &ParseCliArgs,
     resources: &ResolvedResourcePolicy,
 ) -> Result<MermaidConfig, CliError> {
-    site_config_from_parts(
-        parse.theme.as_deref(),
+    let mut site_config = site_config_from_parts(
+        None,
         parse.source.config_file.as_deref(),
         resources,
         |path, limit| read_named_text_file(path, "configuration file", limit),
-    )
+    )?;
+    if let Some(theme) = parse.theme.as_deref() {
+        apply_site_theme(&mut site_config, theme);
+    }
+    Ok(site_config)
 }
 
 #[cfg(any(feature = "svg", feature = "ascii"))]
@@ -179,39 +183,28 @@ pub(crate) fn site_config_for_resolved(
         |path, limit| read_named_text_file_controlled(path, "configuration file", limit, control),
     )?;
     if let (Some(theme), Some(precedence)) = (&parse.theme, parse.theme_precedence) {
-        let value = Value::String(theme.clone());
-        site_config.set_value("theme", value.clone());
-        if let Some(root) = site_config.as_value_mut().as_object_mut() {
-            for family in merman::model::family::FAMILY_CATALOG {
-                if let Some(config) = family.config
-                    && let Some(existing) = root
-                        .get_mut(config.namespace)
-                        .and_then(|section| section.get_mut("theme"))
-                {
-                    *existing = value.clone();
-                }
-            }
-        }
+        apply_site_theme(&mut site_config, theme);
         if precedence == ThemePrecedence::Host {
-            lock_site_theme(&mut site_config);
+            merman::lock_site_theme(&mut site_config);
         }
     }
     Ok(site_config)
 }
 
-#[cfg(any(feature = "svg", feature = "ascii"))]
-fn lock_site_theme(site_config: &mut MermaidConfig) {
-    let defaults = merman::default_site_config();
-    let mut secure = site_config
-        .as_value()
-        .get("secure")
-        .and_then(Value::as_array)
-        .or_else(|| defaults.as_value().get("secure").and_then(Value::as_array))
-        .cloned()
-        .unwrap_or_default();
-    if !secure.iter().any(|value| value.as_str() == Some("theme")) {
-        secure.push(Value::String("theme".to_owned()));
-        site_config.set_value("secure", Value::Array(secure));
+fn apply_site_theme(site_config: &mut MermaidConfig, theme: &str) {
+    let value = Value::String(theme.to_owned());
+    site_config.set_value("theme", value.clone());
+    let Some(root) = site_config.as_value_mut().as_object_mut() else {
+        return;
+    };
+    for family in merman::model::family::FAMILY_CATALOG {
+        if let Some(config) = family.config
+            && let Some(existing) = root
+                .get_mut(config.namespace)
+                .and_then(|section| section.get_mut("theme"))
+        {
+            merman::model::config::replace_value_nonrecursive(existing, value.clone());
+        }
     }
 }
 
@@ -282,7 +275,7 @@ pub(crate) fn rustdoc_renderer_for_resolved(
     control: &merman::OperationControl,
 ) -> Result<ConfiguredRenderer, CliError> {
     let mut site_config = site_config_for_resolved(parse, resources, control)?;
-    lock_site_theme(&mut site_config);
+    merman::lock_site_theme(&mut site_config);
     Ok(renderer_from_config(parse, site_config, render, resources))
 }
 

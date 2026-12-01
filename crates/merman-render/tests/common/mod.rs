@@ -59,7 +59,7 @@ pub fn legacy_init_theme_compat_config() -> SourcePresentationConfig {
 
 #[allow(dead_code)]
 pub fn legacy_init_theme_compat_engine() -> MermaidEngine {
-    MermaidEngine::new().with_site_config(legacy_init_theme_compat_config())
+    MermaidEngine::new().with_upstream_compat_site_config(legacy_init_theme_compat_config())
 }
 
 #[allow(dead_code)]

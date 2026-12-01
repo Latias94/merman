@@ -8,12 +8,16 @@ use crate::{Error, Result, svg_output::SvgOutput};
 #[cfg(feature = "svg-css-postprocess")]
 mod css_override;
 mod id;
-#[cfg(feature = "svg-identity")]
-mod id_suffix;
+#[cfg(any(feature = "svg-identity", feature = "svg-safety"))]
+pub(crate) mod id_suffix;
 #[cfg(feature = "css-style")]
 mod palette;
-#[cfg(any(feature = "svg-css-postprocess", feature = "svg-identity"))]
-mod postprocess;
+#[cfg(any(
+    feature = "svg-css-postprocess",
+    feature = "svg-identity",
+    feature = "svg-safety"
+))]
+pub(crate) mod postprocess;
 #[cfg(feature = "css-style")]
 mod prepared;
 #[cfg(any(feature = "svg-identity", feature = "svg-validation"))]

@@ -13,7 +13,6 @@ impl ClassTextThemePlan {
         theme: Option<&merman_theme_contract::v2::FamilyTheme>,
         config: &PresentationConfig,
     ) -> Self {
-        let values = config.as_value();
         let owns = |paths: &[&str]| {
             paths
                 .iter()
@@ -29,7 +28,7 @@ impl ClassTextThemePlan {
         } else {
             (
                 merman_render_core::config::config_font_family_css(config),
-                super::super::config::ClassConfigView::new(values).layout_font_family_css(),
+                super::super::config::ClassConfigView::new(config).layout_font_family_css(),
             )
         };
         let size = theme
@@ -37,7 +36,7 @@ impl ClassTextThemePlan {
             .map_or_else(
                 || {
                     merman_render_core::config::config_css_number_or_string(
-                        values,
+                        config,
                         &["themeVariables", "fontSize"],
                     )
                     .unwrap_or_else(|| "16px".to_owned())
@@ -51,7 +50,7 @@ impl ClassTextThemePlan {
                 let paints = serde_json::json!({"themeVariables": {
                     "textColor": css.class_text,
                     "nodeBorder": css.node_border,
-                    "lineColor": theme.roles.stroke_connector.first_color().to_string(),
+                    "lineColor": theme.roles.stroke_connector.to_string(),
                     "strokeWidth": theme.form.stroke_width,
                 }});
                 let mut common =
@@ -59,16 +58,16 @@ impl ClassTextThemePlan {
                         &paints, family, size,
                     );
                 if native_family.is_none() {
-                    common = common.with_configured_root_font_family(values);
+                    common = common.with_configured_root_font_family(config);
                 }
                 (css, common)
             }
             None => (
-                super::ClassCssThemeBinding::resolve(values),
+                super::ClassCssThemeBinding::resolve(config),
                 merman_render_core::svg_css::PreparedCommonCss::with_resolved_typography(
-                    values, family, size,
+                    config, family, size,
                 )
-                .with_configured_root_font_family(values),
+                .with_configured_root_font_family(config),
             ),
         };
         Self {

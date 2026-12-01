@@ -14,7 +14,7 @@ pub(in crate::preprocess) struct GridSource(yaml::GridSource);
 
 impl GridSource {
     pub(in crate::preprocess) fn capture(
-        source: &PreprocessedSource,
+        source: &PreprocessedSource<'_>,
         evidence: Option<GridPlacementsSource>,
         offset: usize,
         construct: SourceSpan,

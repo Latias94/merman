@@ -1,22 +1,20 @@
 //! Frontmatter decoding from fenced source to fields and construct-local evidence.
 
-#[cfg(feature = "yaml-editor")]
-use super::split_frontmatter_block_controlled;
 use super::{
     FrontmatterBlockLocation, FrontmatterByteSpan, dedent_frontmatter_body_controlled,
     find_physical_line_ending_controlled, frontmatter_fields_from_yaml_value,
     frontmatter_has_prefix_controlled, locate_frontmatter_block_controlled,
 };
 #[cfg(feature = "yaml-editor")]
-use crate::config_order::{
-    JSON_ESCAPE_EXPANSION, MAX_CONFIG_REWRITE_DEPTH, clean_construct, ordered_yaml_json,
-};
+use crate::config_order::{JSON_ESCAPE_EXPANSION, MAX_CONFIG_REWRITE_DEPTH, ordered_yaml_json};
 #[cfg(feature = "yaml-editor")]
 use crate::directives::MAX_DIRECTIVE_CONFIG_PARSE_BYTES;
 use crate::scan::controlled::ControlledScanCheckpoints;
 use crate::yaml::GridPlacementsSource;
 #[cfg(feature = "yaml-editor")]
-use crate::yaml::{YamlConfigKeyEvidence, YamlInsertOrder, YamlInsertOrderRequest};
+use crate::yaml::{
+    YamlConfigKeyEvidence, YamlConfigReplacement, YamlInsertOrder, YamlInsertOrderRequest,
+};
 use crate::{MappedSource, SourceEdit};
 use merman_model::SourceSpan;
 use merman_model::config::MermaidConfig;
@@ -27,12 +25,15 @@ use merman_model::json::{clone_value_nonrecursive, drop_value_nonrecursive};
 use merman_model::{MAX_DIAGRAM_NESTING_DEPTH, OperationControl, OperationControlResult};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// One frontmatter block. Ranges address the input to this reader, before outer source mapping.
 pub struct DecodedFrontmatter<'a> {
     pub full: FrontmatterByteSpan,
     pub result: Result<FrontmatterFields, String>,
+    /// Scanner error range in the input to this decoder.
+    pub error_span: Option<SourceSpan>,
     /// Grid placement order and key ranges in this decoder's input.
     pub grid_placements: Option<GridPlacementsSource>,
     #[cfg(feature = "yaml-editor")]
@@ -43,6 +44,8 @@ pub struct DecodedFrontmatter<'a> {
     pub rewrite_safe: bool,
     #[cfg(feature = "yaml-editor")]
     pub insert_order: Option<YamlInsertOrder>,
+    #[cfg(feature = "yaml-editor")]
+    pub config_replacement: Option<YamlConfigReplacement>,
     pub indent: &'a str,
 }
 
@@ -70,25 +73,72 @@ impl FrontmatterFields {
 
     /// Moves routed values into the projected config when the caller can discard the original fields.
     pub fn take_config_values(&mut self) -> MermaidConfig {
+        let control = OperationControl::new();
+        self.take_config_values_controlled(&control)
+            .expect("a private frontmatter control cannot be cancelled")
+    }
+
+    /// Controlled variant of [`Self::take_config_values`].
+    pub fn take_config_values_controlled(
+        &mut self,
+        control: &OperationControl,
+    ) -> OperationControlResult<MermaidConfig> {
+        control.checkpoint()?;
         let mut config = MermaidConfig::empty_object();
         let routes = frontmatter_config_routes();
-        for (index, &(key, namespace)) in routes.iter().enumerate() {
-            let Some(value) = self.fields.get_mut(key) else {
-                continue;
-            };
-            // A field can be routed again, or supply the final explicit config merge.
-            let projected = if key == "config"
-                || routes[index + 1..]
-                    .iter()
-                    .any(|&(later_key, _)| later_key == key)
-            {
-                clone_value_nonrecursive(value)
-            } else {
-                std::mem::take(value)
-            };
-            config.set_value(namespace, projected);
+        let mut has_routed = false;
+        if self.fields.len() < routes.len() {
+            let route_index = frontmatter_config_route_index();
+            let mut matched = Vec::new();
+            for (index, key) in self.fields.keys().enumerate() {
+                if index != 0 && index.is_multiple_of(64) {
+                    control.checkpoint()?;
+                }
+                if let Some(&entry) = route_index.get(key.as_str()) {
+                    matched.push(entry);
+                }
+            }
+            if matched.len() > 1 {
+                matched.sort_unstable_by_key(|&(order, _, _)| order);
+            }
+            for (index, &(_, key, namespace)) in matched.iter().enumerate() {
+                if index != 0 && index.is_multiple_of(64) {
+                    control.checkpoint()?;
+                }
+                let value = self
+                    .fields
+                    .get_mut(key)
+                    .expect("matched frontmatter key exists");
+                config.set_value(namespace, std::mem::take(value));
+                has_routed = true;
+            }
+        } else {
+            for (index, &(key, namespace)) in routes.iter().enumerate() {
+                if index != 0 && index.is_multiple_of(64) {
+                    control.checkpoint()?;
+                }
+                let Some(value) = self.fields.get_mut(key) else {
+                    continue;
+                };
+                config.set_value(namespace, std::mem::take(value));
+                has_routed = true;
+            }
         }
-        self.merge_explicit_config(config)
+        if !has_routed {
+            let Some(explicit) = self.config() else {
+                return Ok(config);
+            };
+            if let Value::Object(map) = explicit
+                && can_move_config_object_verbatim(map, control)?
+            {
+                let moved = self
+                    .fields
+                    .remove("config")
+                    .expect("checked frontmatter config exists");
+                return Ok(MermaidConfig::from_value(moved));
+            }
+        }
+        self.merge_explicit_config_controlled(config, control)
     }
 
     fn merge_explicit_config(&self, mut config: MermaidConfig) -> MermaidConfig {
@@ -98,16 +148,15 @@ impl FrontmatterFields {
         config
     }
 
-    /// Projects authored order for root-level compatibility fields in an existing block.
-    #[cfg(feature = "yaml-editor")]
-    pub fn project_compatibility_order(fields: &OrderedJson) -> OrderedJson {
-        let mut order = OrderedJson::from(Value::Object(Map::new()));
-        let mut config = order.object_mut().expect("empty config object");
-        let fields = fields.view();
-        for (namespace, value) in routed_frontmatter_values(|key| fields.get(key)) {
-            config.insert(namespace.to_owned(), value.to_ordered());
+    fn merge_explicit_config_controlled(
+        &self,
+        mut config: MermaidConfig,
+        control: &OperationControl,
+    ) -> OperationControlResult<MermaidConfig> {
+        if let Some(value) = self.config() {
+            config.deep_merge_controlled(value, control)?;
         }
-        order
+        Ok(config)
     }
 }
 
@@ -192,7 +241,34 @@ fn decode_frontmatter_impl<'a>(
             key
         })
         .collect();
+    #[cfg(feature = "yaml-editor")]
+    let config_replacement = captured
+        .config_replacement
+        .take()
+        .and_then(|mut replacement| {
+            let span = yaml_input.try_map_enclosing_span_to_body(replacement.value_span)?;
+            let start = location.body.start.checked_add(span.start)?;
+            let end = location.body.start.checked_add(span.end)?;
+            replacement.value_span = SourceSpan::new(start, end);
+            Some(replacement)
+        });
 
+    let error_span = match captured.error_span {
+        Some(span) => {
+            let mapped = frontmatter_source_mapping(&yaml_input, body, location, control)?;
+            mapped
+                .as_ref()
+                .unwrap_or(&yaml_input)
+                .try_map_span_to_body(span)
+                .map(|span| {
+                    SourceSpan::new(
+                        location.body.start + span.start,
+                        location.body.start + span.end,
+                    )
+                })
+        }
+        None => None,
+    };
     let result = match frontmatter_fields_from_yaml_value(captured.value) {
         Ok(fields) => {
             if let Err(cancelled) = control.checkpoint() {
@@ -236,8 +312,11 @@ fn decode_frontmatter_impl<'a>(
         rewrite_safe: captured.rewrite_safe,
         #[cfg(feature = "yaml-editor")]
         insert_order,
+        #[cfg(feature = "yaml-editor")]
+        config_replacement,
         grid_placements,
         result,
+        error_span,
     }))
 }
 
@@ -247,6 +326,64 @@ fn routed_frontmatter_values<T>(
     frontmatter_config_routes()
         .iter()
         .filter_map(move |&(key, namespace)| lookup(key).map(|value| (namespace, value)))
+}
+
+fn frontmatter_config_route_index()
+-> &'static HashMap<&'static str, (usize, &'static str, &'static str)> {
+    static INDEX: OnceLock<HashMap<&'static str, (usize, &'static str, &'static str)>> =
+        OnceLock::new();
+    INDEX.get_or_init(|| {
+        let routes = frontmatter_config_routes();
+        let mut map = HashMap::with_capacity(routes.len());
+        for (order, &(key, namespace)) in routes.iter().enumerate() {
+            debug_assert_ne!(key, "config", "explicit config must not appear in routes");
+            let previous = map.insert(key, (order, key, namespace));
+            debug_assert!(
+                previous.is_none(),
+                "frontmatter route key `{key}` must be unique"
+            );
+        }
+        map
+    })
+}
+
+/// Returns `true` when moving `map` directly into `MermaidConfig` produces the exact same
+/// result as `MermaidConfig::empty_object().deep_merge_controlled(&Value::Object(map))`.
+///
+/// Under Mermaid's `assignWithDepth(2)`:
+/// - `null` members are ignored at depths 0 and 1, while preserved verbatim at depth >= 2;
+/// - arrays of length > 1 deduplicate JSON primitives at depths 0 and 1, while arrays of
+///   length <= 1 and any depth >= 2 subtree are assigned verbatim by `shallow_assign`.
+fn can_move_config_object_verbatim(
+    map: &Map<String, Value>,
+    control: &OperationControl,
+) -> OperationControlResult<bool> {
+    let mut visited = 0usize;
+    for value in map.values() {
+        if visited.is_multiple_of(64) {
+            control.checkpoint()?;
+        }
+        visited = visited.saturating_add(1);
+        match value {
+            Value::Null => return Ok(false),
+            Value::Array(items) if items.len() > 1 => return Ok(false),
+            Value::Object(section) => {
+                for nested in section.values() {
+                    if visited.is_multiple_of(64) {
+                        control.checkpoint()?;
+                    }
+                    visited = visited.saturating_add(1);
+                    match nested {
+                        Value::Null => return Ok(false),
+                        Value::Array(items) if items.len() > 1 => return Ok(false),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(true)
 }
 
 /// Root-level compatibility keys in assignment order, before the explicit `config` merge.
@@ -303,7 +440,7 @@ pub fn frontmatter_config_namespaces() -> &'static [&'static str] {
 
 enum FrontmatterYamlInput<'a> {
     Plain(Cow<'a, str>),
-    Mapped(Box<MappedSource>),
+    Mapped(Box<MappedSource<'a>>),
 }
 
 impl FrontmatterYamlInput<'_> {
@@ -348,6 +485,19 @@ fn map_frontmatter_yaml_span_to_preprocessed_source(
     ))
 }
 
+fn frontmatter_source_mapping<'a>(
+    yaml_input: &FrontmatterYamlInput<'_>,
+    body: &'a str,
+    location: FrontmatterBlockLocation<'a>,
+    control: &OperationControl,
+) -> OperationControlResult<Option<FrontmatterYamlInput<'a>>> {
+    if !location.indent.is_empty() && matches!(yaml_input, FrontmatterYamlInput::Plain(_)) {
+        dedented_frontmatter_yaml_input_controlled(body, location.indent, true, control).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 fn map_grid_placement_spans_controlled(
     placements: &mut GridPlacementsSource,
     yaml_input: &FrontmatterYamlInput<'_>,
@@ -355,19 +505,7 @@ fn map_grid_placement_spans_controlled(
     location: FrontmatterBlockLocation<'_>,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
-    // Plain decoding dedents without a source map. Reuse the controlled dedent mapping for
-    // indented Grid frontmatter after YAML has succeeded.
-    let mapped =
-        if !location.indent.is_empty() && matches!(yaml_input, FrontmatterYamlInput::Plain(_)) {
-            Some(dedented_frontmatter_yaml_input_controlled(
-                body,
-                location.indent,
-                true,
-                control,
-            )?)
-        } else {
-            None
-        };
+    let mapped = frontmatter_source_mapping(yaml_input, body, location, control)?;
     let source = mapped.as_ref().unwrap_or(yaml_input);
     for (index, span) in placements.key_spans_mut().enumerate() {
         if index.is_multiple_of(64) {
@@ -456,43 +594,9 @@ fn frontmatter_text(value: Option<&Value>, collection: Option<String>) -> Option
     }
 }
 
-/// Replays one already-selected frontmatter span for authored order. An empty block yields
-/// `Some(None)`. The caller supplies the advisory byte and depth budgets.
+/// Reads bounded order evidence emitted by the frontmatter decoder.
 #[cfg(feature = "yaml-editor")]
-pub fn read_ordered_frontmatter_controlled(
-    text: &str,
-    max_bytes: usize,
-    max_nesting_depth: usize,
-    control: &OperationControl,
-) -> OperationControlResult<Option<Option<OrderedJson>>> {
-    let max_bytes = max_bytes.min(MAX_DIRECTIVE_CONFIG_PARSE_BYTES);
-    if text.len() > max_bytes {
-        return Ok(None);
-    }
-    let max_nesting_depth = max_nesting_depth.min(MAX_CONFIG_REWRITE_DEPTH);
-    let cleaned = clean_construct(text, control)?;
-    let Some(block) = split_frontmatter_block_controlled(cleaned.text(), control)? else {
-        return Ok(None);
-    };
-    let Some(json) = crate::yaml::parse_yaml_ordered_document_controlled(
-        &block.dedented_body,
-        max_bytes,
-        max_nesting_depth,
-        control,
-    )?
-    else {
-        return Ok(None);
-    };
-    Ok(if json.is_empty() {
-        Some(None)
-    } else {
-        ordered_yaml_json(&json).map(Some)
-    })
-}
-
-/// Reads the bounded compatibility-order JSON captured for a new `config` field.
-#[cfg(feature = "yaml-editor")]
-pub fn parse_frontmatter_insert_order_json(json: &str) -> Option<OrderedJson> {
+pub fn parse_frontmatter_order_json(json: &str) -> Option<OrderedJson> {
     if json.len() > JSON_ESCAPE_EXPANSION * MAX_DIRECTIVE_CONFIG_PARSE_BYTES {
         return None;
     }
@@ -548,6 +652,84 @@ mod tests {
         assert_eq!(taken.get_str("flowchart.keep").unwrap().as_ptr(), original);
     }
 
+    #[test]
+    fn frontmatter_config_routes_have_unique_keys_without_explicit_config() {
+        let routes = frontmatter_config_routes();
+        let index = frontmatter_config_route_index();
+        assert_eq!(routes.len(), index.len());
+        assert!(!index.contains_key("config"));
+        assert_eq!(
+            routes
+                .iter()
+                .filter(|&&(key, _)| key == "agentflow")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn take_config_values_moves_clean_config_object_without_cloning() {
+        let input = concat!(
+            "---\n",
+            "title: Zero Clone\n",
+            "config:\n",
+            "  theme: forest\n",
+            "  flowchart:\n",
+            "    curve: basis\n",
+            "    subGraphTitleMargin:\n",
+            "      top: null\n",
+            "      tags: [dup, dup]\n",
+            "  single: [only]\n",
+            "---\n",
+        );
+        let mut fields = decode_frontmatter_controlled(input, &OperationControl::new())
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap();
+        let borrowed = fields.project_config_values();
+        let theme_ptr = fields.fields["config"]["theme"].as_str().unwrap().as_ptr();
+        let curve_ptr = fields.fields["config"]["flowchart"]["curve"]
+            .as_str()
+            .unwrap()
+            .as_ptr();
+
+        let taken = fields.take_config_values();
+        assert_eq!(taken.as_value(), borrowed.as_value());
+        assert_eq!(taken.get_str("theme").unwrap().as_ptr(), theme_ptr);
+        assert_eq!(
+            taken.get_str("flowchart.curve").unwrap().as_ptr(),
+            curve_ptr
+        );
+        assert_eq!(
+            taken.get_dotted_path("flowchart.subGraphTitleMargin.top"),
+            Some(&Value::Null)
+        );
+        assert_eq!(
+            taken.get_dotted_path("flowchart.subGraphTitleMargin.tags"),
+            Some(&json!(["dup", "dup"]))
+        );
+    }
+
+    #[test]
+    fn take_config_values_preserves_assign_with_depth_quirks_for_nulls_and_arrays() {
+        for input in [
+            "---\nconfig:\n  theme: null\n  flowchart:\n    padding: null\n    curve: linear\n---\n",
+            "---\nconfig:\n  secure: [a, a, b]\n  flowchart:\n    tags: [1, 1.0, 2]\n---\n",
+            "---\nconfig:\n  - theme: dark\n  - flowchart: { padding: 12 }\n---\n",
+            "---\nconfig: true\n---\n",
+        ] {
+            let mut fields = decode_frontmatter_controlled(input, &OperationControl::new())
+                .unwrap()
+                .unwrap()
+                .result
+                .unwrap();
+            let borrowed = fields.project_config_values();
+            let taken = fields.take_config_values();
+            assert_eq!(taken.as_value(), borrowed.as_value(), "{input:?}");
+        }
+    }
+
     #[cfg(feature = "yaml-editor")]
     #[test]
     fn frontmatter_order_projection_keeps_winning_members_in_authored_order() {
@@ -560,21 +742,69 @@ mod tests {
             "config: {flowchart: {fromConfig: true}, theme: dark}\n",
             "---\n",
         );
-        let fields = read_ordered_frontmatter_controlled(
-            input,
-            MAX_DIRECTIVE_CONFIG_PARSE_BYTES,
-            MAX_CONFIG_REWRITE_DEPTH,
-            &OperationControl::new(),
-        )
-        .unwrap()
-        .flatten()
-        .unwrap();
-        let order = FrontmatterFields::project_compatibility_order(&fields);
+        let replacement =
+            decode_frontmatter_with_evidence_controlled(input, &OperationControl::new())
+                .unwrap()
+                .unwrap()
+                .config_replacement
+                .unwrap();
+        let YamlInsertOrder::Captured(order) = replacement.compatibility else {
+            panic!("missing compatibility order");
+        };
         assert_eq!(
-            serde_json::to_string(&order.view()).unwrap(),
+            order.as_ref(),
             r#"{"flowchart":{"z":true,"a":false},"sequence":{"actorMargin":12}}"#
         );
-        assert_eq!(fields.value["config"]["theme"], "dark");
+        assert_eq!(
+            parse_frontmatter_order_json(&replacement.ordered_config)
+                .unwrap()
+                .value["theme"],
+            "dark"
+        );
+    }
+
+    #[cfg(feature = "yaml-editor")]
+    #[test]
+    fn config_replacement_range_stops_before_the_next_root_field() {
+        for value in ["", "  ", " {}", " null", "\r\n    theme: dark"] {
+            let input =
+                format!("  ---\r\n  'config':{value}\r\n  # keep\r\n  title: 🚀\r\n  ---\r\n");
+            let replacement =
+                decode_frontmatter_with_evidence_controlled(&input, &OperationControl::new())
+                    .unwrap()
+                    .unwrap()
+                    .config_replacement
+                    .expect(value);
+            let start = input.find("':").unwrap() + 2;
+            assert_eq!(
+                replacement.value_span,
+                SourceSpan::new(start, start + value.len()),
+                "{input:?}"
+            );
+        }
+    }
+
+    #[cfg(feature = "yaml-editor")]
+    #[test]
+    fn config_replacement_does_not_discard_local_yaml_structure() {
+        for value in [
+            " &anchor {theme: dark}",
+            " !!map {theme: dark}",
+            "\n  theme: dark # local note",
+            "\n  # local note\n  theme: dark",
+            "\n  theme: |-\n    dark",
+            "\n  ? [one, two]\n  : ignored",
+            "\n  fontFamily: *font",
+            "\n  items:\n    - true\n    -",
+        ] {
+            let input = format!("---\nfont: &font serif\nconfig:{value}\ntitle: Kept\n---\n");
+            let decoded =
+                decode_frontmatter_with_evidence_controlled(&input, &OperationControl::new())
+                    .unwrap()
+                    .unwrap();
+            assert!(decoded.result.is_ok(), "{input:?}");
+            assert!(decoded.config_replacement.is_none(), "{input:?}");
+        }
     }
 
     #[test]

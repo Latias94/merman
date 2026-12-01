@@ -1,4 +1,8 @@
-use merman_render_core::config::{config_css_number_or_string, config_string, value_at};
+use std::borrow::Cow;
+
+use merman_render_core::config::{
+    ConfigLookup, ResolvedRootConfig, config_css_number_or_string, config_string, value_at,
+};
 
 #[derive(Debug)]
 pub(crate) struct TimelineSectionCssBinding {
@@ -70,8 +74,17 @@ impl TimelineCssBinding {
         }
     }
 
-    pub(crate) fn resolve(config: &serde_json::Value) -> Self {
-        let theme = config_string(config, &["theme"]).unwrap_or_else(|| "default".into());
+    #[cfg(test)]
+    pub(crate) fn resolve(config: &(impl ConfigLookup + ?Sized)) -> Self {
+        let root = ResolvedRootConfig::from_config(config);
+        Self::resolve_with_root(config, &root)
+    }
+
+    pub(crate) fn resolve_with_root(
+        config: &(impl ConfigLookup + ?Sized),
+        root: &ResolvedRootConfig,
+    ) -> Self {
+        let theme = root.theme().unwrap_or("default");
         let color = |key: &str, fallback: &str| {
             config_string(config, &["themeVariables", key]).unwrap_or_else(|| fallback.into())
         };
@@ -89,8 +102,8 @@ impl TimelineCssBinding {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let is_color_theme = matches!(theme.as_str(), "redux-color" | "redux-dark-color")
-            && !border_colors.is_empty();
+        let is_color_theme =
+            matches!(theme, "redux-color" | "redux-dark-color") && !border_colors.is_empty();
         let sections = (0..section_count)
             .map(|index| {
                 let [fill, label, inverse] =
@@ -108,7 +121,8 @@ impl TimelineCssBinding {
             // Mermaid's Redux section generator selects this branch from the theme name.
             // The independent darkMode input must not change the selected paint source.
             is_dark_theme: theme.contains("dark"),
-            use_neo_gradient: super::TimelineConfigView::new(config).uses_neo_gradient(),
+            use_neo_gradient: super::TimelineConfigView::with_root(config, Cow::Borrowed(root))
+                .uses_neo_gradient(),
             stroke_width: css("strokeWidth", "1"),
             font_weight: css("fontWeight", "normal"),
             main_bkg: color("mainBkg", "#ECECFF"),

@@ -13,7 +13,7 @@ import type { ThemeDocumentLabel, WorkspaceSnapshot } from "@/src/lib/workspace-
 import { projectError } from "@/src/runtime/error-projection";
 import type { MermanDomainFacade } from "@/src/runtime/merman-core";
 import { useAppStore } from "@/src/store";
-import { applyContrastFix, contrastGrade, expandThemeDocument } from "@/src/themes/authoring";
+import { contrastGrade } from "@/src/themes/authoring";
 import { formatThemeDocument, parseThemeDocument, THEME_DOCUMENT_BYTE_LIMIT } from "@/src/themes/v2";
 import { ThemeCustomize } from "./ThemeCustomize";
 import { ThemeNotices } from "./ThemeNotices";
@@ -42,7 +42,7 @@ export function ThemeWorkshop({ catalog, facade, workspace, hostAppearance, view
   const raw = draft?.value ?? activeRaw;
   const preference = draft?.preference ?? (workspace.themePresetId !== null || workspace.themeDocumentJson !== null
     ? workspace.themeAppearance ?? "default" : "default");
-  const { appearance, supported_appearances: appearances } = resolveThemeSelection({ ...workspace, themeDocumentJson: raw, themeAppearance: preference }, hostAppearance, catalog);
+  const { appearance } = resolveThemeSelection({ ...workspace, themeDocumentJson: raw, themeAppearance: preference }, hostAppearance, catalog);
   const compileAppearance = preference === "default" ? undefined : appearance ?? undefined;
   const resolution = useMemo(() => resolve(facade, raw, { appearance: compileAppearance }), [facade, raw, compileAppearance]);
   const document = resolution.ok ? parseThemeDocument(raw) : null;
@@ -107,7 +107,7 @@ export function ThemeWorkshop({ catalog, facade, workspace, hostAppearance, view
       setMessage({ error: false, text: t("themeWorkshop.noContrastFix") });
       return;
     }
-    const candidate = applyContrastFix(document, resolution.resolved, fixed.resolved, appearances, base);
+    const candidate = fixed.fixed_document;
     if (!candidate) {
       setMessage({ error: true, text: t("themeWorkshop.contrastOverrideLimit") });
       return;
@@ -119,6 +119,18 @@ export function ThemeWorkshop({ catalog, facade, workspace, hostAppearance, view
       return;
     }
     apply(next);
+  }
+
+  function expandDocument() {
+    if (!document || !resolution.ok) return;
+    const expanded = resolve(facade, raw, { appearance: compileAppearance, expand: true });
+    if (!expanded.ok) {
+      setMessage({ error: true, text: expanded.message });
+      return;
+    }
+    if (expanded.expanded_document) {
+      apply(formatThemeDocument(expanded.expanded_document));
+    }
   }
 
   if (view === "gallery") return null;
@@ -161,7 +173,7 @@ export function ThemeWorkshop({ catalog, facade, workspace, hostAppearance, view
         <ThemeJsonEditor value={raw} onChange={apply} error={resolution.ok ? null : resolution} />
       </LazyFeatureBoundary>
       {document && base && <Button type="button" variant="outline" size="sm"
-        onClick={() => apply(formatThemeDocument(expandThemeDocument(document, base)))}>{t("themeWorkshop.expand")}</Button>}
+        onClick={expandDocument}>{t("themeWorkshop.expand")}</Button>}
     </>}
   </TabsContent>;
 }

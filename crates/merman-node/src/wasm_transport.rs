@@ -69,6 +69,21 @@ impl WasmEngine {
         ))
     }
 
+    #[wasm_bindgen(js_name = "executeSvgResponseSync")]
+    pub fn execute_svg_response_sync(
+        &self,
+        request_json: String,
+        timeout_ms: Option<u32>,
+    ) -> Result<String, JsValue> {
+        wire::execute_svg_response_with_admitted_control(
+            self.engine()?,
+            &request_json,
+            wire::admitted_operation_control(timeout_ms),
+            timeout_ms,
+        )
+        .map_err(|error| JsValue::from_str(&wire::error_envelope(&error)))
+    }
+
     pub fn dispose(&mut self) {
         self.engine.take();
     }

@@ -6,11 +6,12 @@ use crate::diagnostics::DiagnosticSink;
 use crate::error::{CliError, safe_path};
 use crate::output::{AcquiredTransaction, PublicationGuards};
 use crate::resources::{ByteLedgerKind, CliResourceLimitId, ResolvedResourcePolicy};
-use crate::runtime::ExecutionContext;
-use crate::transaction::{
+use crate::runtime::RunContext;
+use merman_fs_tx::engine::{
     GenerationOwner, RelativeTarget, TargetGeneration, TransactionEntryPlan, TransactionPlan,
     TransactionRole,
 };
+use merman_fs_tx::same_file;
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -57,7 +58,7 @@ pub(crate) fn build(
     resources: &ResolvedResourcePolicy,
     control: &merman::OperationControl,
     publications: &mut PublicationGuards,
-    context: &mut ExecutionContext,
+    context: &mut RunContext,
     quiet: bool,
 ) -> Result<(), CliError> {
     let receipt_path = config.receipt_path();
@@ -83,7 +84,6 @@ pub(crate) fn build(
             ),
         ));
     }
-    super::document::verify_input_snapshots(config, expected.generated(), resources, control)?;
 
     let mut backup_bytes = resources.checked_bytes(ByteLedgerKind::StagedOutput);
     let approved_fragments = approve_fragments(
@@ -140,15 +140,16 @@ pub(crate) fn build(
         for fragment in &approved_fragments {
             let bytes = expected.generated().fragments()[fragment.index].bytes();
             charge(&mut staged_bytes, bytes.len())?;
-            staging
-                .stage_slot(&fragment.target)?
-                .write_bytes_controlled(bytes, control)?;
+            let slot = staging.stage_slot(&fragment.target)?;
+            crate::output::write_stage_slot_controlled(slot, bytes, control)?;
         }
         charge(&mut staged_bytes, expected.receipt_bytes().len())?;
-        staging
-            .stage_slot(&approved_receipt.target)?
-            .write_bytes_controlled(expected.receipt_bytes(), control)?;
-        super::document::verify_input_snapshots(config, expected.generated(), resources, control)?;
+        let receipt_slot = staging.stage_slot(&approved_receipt.target)?;
+        crate::output::write_stage_slot_controlled(
+            receipt_slot,
+            expected.receipt_bytes(),
+            control,
+        )?;
         Ok::<(), CliError>(())
     })();
     if let Err(error) = stage_result {
@@ -702,11 +703,11 @@ mod tests {
         .expect_err("cancellation after the first chunk must stop hashing");
 
         assert!(matches!(
-            error,
-            CliError::Render(merman::RenderError::Cancelled(merman::OperationCancelled {
+            error.as_cancelled(),
+            Some(merman::OperationCancelled {
                 phase: merman::OperationPhase::Emit,
                 reason: merman::CancelReason::Requested,
-            }))
+            })
         ));
     }
 
@@ -727,11 +728,11 @@ mod tests {
         .expect_err("cancellation during the trailing probe must be reported");
 
         assert!(matches!(
-            error,
-            CliError::Render(merman::RenderError::Cancelled(merman::OperationCancelled {
+            error.as_cancelled(),
+            Some(merman::OperationCancelled {
                 phase: merman::OperationPhase::Emit,
                 reason: merman::CancelReason::Requested,
-            }))
+            })
         ));
     }
 }

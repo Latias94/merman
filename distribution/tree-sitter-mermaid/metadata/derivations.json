@@ -36,6 +36,23 @@
     },
     {
       "localPaths": [
+        "src/scanner.c"
+      ],
+      "localSymbols": [
+        "find_frontmatter_closing_line"
+      ],
+      "sources": [
+        {
+          "sourceId": "mermaid",
+          "relationship": "translated",
+          "sourcePaths": [
+            "packages/mermaid/src/diagram-api/regexes.ts:7-12"
+          ]
+        }
+      ]
+    },
+    {
+      "localPaths": [
         "grammar/shared/header.js"
       ],
       "localSymbols": [

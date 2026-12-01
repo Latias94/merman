@@ -403,14 +403,12 @@ impl ConfiguredMathBackend {
                         MathPreparationUnavailable::NotMath,
                     ));
                 }
-                let Ok(color) =
-                    merman_markup::theme_color::ThemeColor::parse(request.foreground.trim())
-                else {
+                let Some(color) = merman_model::css_color::parse(request.foreground.trim()) else {
                     return Ok(MathPreparationOutcome::Unavailable(
                         MathPreparationUnavailable::UnsupportedPaint,
                     ));
                 };
-                let color = color.rgba_channels();
+                let color = color.rgba;
                 let color = ratex_types::Color::new(
                     (color.red / 255.0) as f32,
                     (color.green / 255.0) as f32,
@@ -1184,16 +1182,20 @@ const FORMULA_ROW_OPEN: &str =
     r#"<div style="display:flex;align-items:center;justify-content:center;white-space:nowrap;">"#;
 
 #[cfg(feature = "math")]
-fn append_blank_math_row(
-    browser_html: &mut String,
-    font_size_px: f64,
-    request: PrepareMathLabelRequest<'_>,
-    work_meter: &OperationWorkMeter,
-) -> Result<f64, OperationWorkError> {
-    let line_height_px = match request.shell {
+fn blank_math_row_height_px(shell: MathLabelShell, font_size_px: f64) -> f64 {
+    match shell {
         MathLabelShell::Flowchart => crate::text::flowchart_html_line_height_px(font_size_px),
         MathLabelShell::Sequence => crate::text::sequence_text_line_step_px(font_size_px),
-    };
+    }
+}
+
+#[cfg(feature = "math")]
+fn append_blank_math_row(
+    browser_html: &mut String,
+    line_height_px: f64,
+    request: PrepareMathLabelRequest<'_>,
+    work_meter: &OperationWorkMeter,
+) -> Result<(), OperationWorkError> {
     const OPEN: &str = r#"<div style="display:flex;align-items:center;justify-content:center;white-space:nowrap;height:"#;
     const CLOSE: &str = r#"px;"></div>"#;
     let line_height = format_number(line_height_px);
@@ -1206,7 +1208,7 @@ fn append_blank_math_row(
             .saturating_add(line_height.len()),
     )?;
     let _ = write!(browser_html, "{OPEN}{line_height}{CLOSE}");
-    Ok(line_height_px)
+    Ok(())
 }
 
 #[cfg(feature = "math")]
@@ -1227,12 +1229,12 @@ fn prepare_compiled_ratex_pure_html_label(
 
     for formulas in lines {
         if formulas.is_empty() {
-            let line_height_px =
-                append_blank_math_row(&mut browser_html, font_size_px, request, work_meter)?;
+            let line_height_px = blank_math_row_height_px(request.shell, font_size_px);
             height_px += line_height_px;
             if !height_px.is_finite() {
                 return Ok(None);
             }
+            append_blank_math_row(&mut browser_html, line_height_px, request, work_meter)?;
             max_line_height_px = max_line_height_px.max(line_height_px);
             continue;
         }
@@ -1478,9 +1480,12 @@ fn prepare_compiled_ratex_mixed_html_label(
                 })
                 .collect::<String>();
             if trim_html_collapsible_ascii_whitespace(&text).is_empty() {
-                let line_height_px =
-                    append_blank_math_row(&mut browser_html, font_size_px, request, work_meter)?;
+                let line_height_px = blank_math_row_height_px(request.shell, font_size_px);
                 height_px += line_height_px;
+                if !height_px.is_finite() {
+                    return Ok(None);
+                }
+                append_blank_math_row(&mut browser_html, line_height_px, request, work_meter)?;
                 max_line_height_px = max_line_height_px.max(line_height_px);
                 line_count = line_count.saturating_add(1);
                 continue;

@@ -6,7 +6,8 @@ use merman_render::environment::RenderEnvironment;
 use merman_render::family;
 use merman_render::model::SequenceDiagramLayout;
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
-use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+use merman_render::theme::NativeTheme;
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 use serde_json::{Value, json};
 
 const DIAGRAM_ID: &str = "sequence-terminals";

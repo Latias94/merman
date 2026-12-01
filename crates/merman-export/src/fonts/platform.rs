@@ -1453,7 +1453,8 @@ mod tests {
             identity: "poisoned-platform-fixture".to_owned(),
             limits,
             control: OperationControl::new(),
-            state: Mutex::new(MeasurementState::default()),
+            strict_glyph_coverage: false,
+            state: RwLock::new(MeasurementState::default()),
             fatal: OnceLock::new(),
         }))
     }
@@ -1484,7 +1485,7 @@ mod tests {
                     .is_none()
             );
         }
-        let state = context.0.state.lock().unwrap();
+        let state = context.0.state.read().unwrap();
         assert_eq!(state.measurements, 1);
         assert_eq!(state.cache.len(), 1);
         drop(state);

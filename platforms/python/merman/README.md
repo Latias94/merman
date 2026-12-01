@@ -130,33 +130,26 @@ Call `client.theme_catalog_json()` and decode schema `2` to discover 13 built-in
 ```python
 import json
 import merman
+from merman.theme import export_theme_preset, resolve_theme
 
 client = merman.Merman()
-
-
-def execute(operation_id, source, options=None):
-    return client.execute(merman.MermanOperationRequestV4(
-        operation_id=operation_id, source=source, uri=None,
-        options_json=json.dumps(options) if options is not None else None,
-        control=None,
-    ))
-
-
-exported = execute("export-theme-preset", "studio")
-theme_json = bytes(exported.data).decode("utf-8")
-checked = execute("resolve-theme", json.dumps({"document": theme_json, "appearance": "dark"}))
-resolution = json.loads(bytes(checked.data))
+document = export_theme_preset(client, "studio")
+resolution = resolve_theme(client, document, appearance="dark", auto_fix_contrast=True)
 if not resolution["ok"]:
     raise ValueError(resolution["message"])
 
-rendered = execute("svg", "flowchart LR\nA[Review] --> B[Publish]", {
-    "theme": {"document": json.loads(theme_json), "appearance": "dark"},
-    "background": "transparent",
-})
+rendered = client.execute(merman.MermanOperationRequestV4(
+    operation_id="svg", source="flowchart LR\nA[Review] --> B[Publish]", uri=None,
+    options_json=json.dumps({
+        "theme": {"document": document, "appearance": "dark"},
+        "background": "transparent",
+    }),
+    control=None,
+))
 print(json.loads(rendered.metadata.raw_json)["theme_outcome"])
 ```
 
-`export-theme-preset` takes the raw preset ID and returns editable Theme v2 JSON. `resolve-theme` accepts a JSON object or original JSON text in `document`. Use the original text to retain document-relative error locations in `line`, `column`, and `path`. Set `auto_fix_contrast` in the same envelope to enable contrast correction. [Authoring smoke](examples/theme_authoring.py)
+Both helpers accept `Merman()` or `MermanEngine(...)`. `export_theme_preset` returns an editable dictionary with all declared appearances. `resolve_theme` accepts a mapping or original JSON text and returns either resolved settings and notices or a diagnostic. Pass text directly, without `json.loads`, to retain document-relative `line`, `column`, and `path`, including duplicate-key diagnostics. `auto_fix_contrast` adjusts the resolution preview only; it does not edit the document or change subsequent renders. Binding errors such as an unknown preset or unavailable capability still raise `MermanError.Binding`. [Authoring smoke](examples/theme_authoring.py)
 
 Use a preset ID such as `"studio"`, an inline Theme v2 document, or a selector containing `preset` or `document` as the `theme` value. Select `appearance` and `precedence` in a selector. Set `site_config.theme` for classic Mermaid themes. For a reusable engine, omit `theme` to inherit its selection or use `"none"` to clear it for one request. `background` replaces the SVG canvas paint. On custom artifacts with PNG, JPEG, or PDF export, use `export_matte` for an opaque export backing color. Native themes supply palettes for truecolor and 256-color ASCII, and `ascii.theme` supplies an explicit override. [Theme v2 schema](https://github.com/Latias94/merman/blob/main/schemas/theme-v2.schema.json)
 

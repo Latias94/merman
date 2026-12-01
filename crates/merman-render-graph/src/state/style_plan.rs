@@ -364,12 +364,9 @@ impl StateStylePlan {
         };
         #[cfg(feature = "layout-shoal")]
         let transition_canvas = {
-            let custom_edge_ink = ["themeVariables.transitionColor", "themeVariables.lineColor"]
-                .into_iter()
-                .any(|path| config.explicit_config_owns_path(path));
-            let custom_css = config
-                .get_str("themeCSS")
-                .is_some_and(|css| !css.trim().is_empty());
+            let root = merman_render_core::config::ResolvedRootConfig::from_presentation(config);
+            let custom_edge_ink = root.explicit().transition_or_line_color();
+            let custom_css = root.has_non_blank_theme_css();
             (!custom_edge_ink && !custom_css).then(|| {
                 background
                     .or_else(|| {
@@ -819,7 +816,7 @@ fn apply_source_shape_property(
         "fill" | "stroke" => {
             if declaration.is_single_component_value()
                 && (value.eq_ignore_ascii_case("none")
-                    || merman_markup::theme_color::ThemeColor::parse(value).is_ok())
+                    || merman_model::css_color::parse(value).is_some())
             {
                 if declaration.property() == "fill" {
                     *fill = Some(value.to_string());
@@ -932,7 +929,7 @@ fn apply_source_text_property(
         "color" | "fill"
             if (declaration.property() == "color" || native_class_fill)
                 && declaration.is_single_component_value()
-                && (merman_markup::theme_color::ThemeColor::parse(value).is_ok()
+                && (merman_model::css_color::parse(value).is_some()
                     || value.eq_ignore_ascii_case("currentcolor")
                     || (native_class_fill && value.eq_ignore_ascii_case("none"))) =>
         {

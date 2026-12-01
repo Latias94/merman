@@ -1,9 +1,4 @@
-use merman_render_core::{
-    config::{
-        config_bool, config_f64, config_string, config_theme_font_size_css_or_root_number_px,
-    },
-    number_format::canonicalize_number,
-};
+use merman_render_core::config::{ConfigLookup, config_bool, config_f64, config_string};
 use serde_json::Value;
 
 const DEFAULT_CHART_WIDTH: f64 = 500.0;
@@ -49,7 +44,7 @@ pub struct QuadrantChartLayoutSettings {
 }
 
 impl QuadrantChartLayoutSettings {
-    pub fn from_effective_config(effective_config: &Value) -> Self {
+    pub fn from_effective_config(effective_config: &(impl ConfigLookup + ?Sized)) -> Self {
         let quadrant_config = effective_config
             .get("quadrantChart")
             .unwrap_or(&Value::Null);
@@ -95,14 +90,7 @@ impl QuadrantChartLayoutSettings {
     }
 }
 
-pub(super) fn inherited_font_size_px(effective_config: &Value) -> f64 {
-    canonicalize_number(config_theme_font_size_css_or_root_number_px(
-        effective_config,
-        16.0,
-    ))
-}
-
-pub(super) fn use_max_width(effective_config: &Value) -> bool {
+pub(super) fn use_max_width(effective_config: &(impl ConfigLookup + ?Sized)) -> bool {
     effective_config
         .get("quadrantChart")
         .filter(|config| {

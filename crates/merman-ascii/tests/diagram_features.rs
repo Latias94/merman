@@ -2,7 +2,7 @@
 use merman_ascii::{AsciiError, AsciiRenderOptions, AsciiRenderer, AsciiResourcePolicy};
 use merman_core::{ParseOptions, presentation::MermaidEngine};
 
-mod support;
+use crate::support;
 
 #[test]
 fn capabilities_follow_selected_model_families() {

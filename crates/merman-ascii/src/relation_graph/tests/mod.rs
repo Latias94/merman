@@ -1,6 +1,6 @@
 use super::*;
 use crate::canvas::Canvas;
-use crate::safe_text::ComposedTextPlan;
+use crate::safe_text::SafeTextLine;
 use crate::{AsciiColorMode, AsciiColorRole, AsciiColorTheme, AsciiRenderOptions, AsciiRgb};
 use std::cell::Cell;
 
@@ -60,7 +60,7 @@ impl TestRelationEndpoints for NonCloneTestRelation {
     }
 }
 
-impl<'text, R> RelationComponentAdapter<'text, R> for TestRelationAdapter
+impl<R> RelationComponentAdapter<R> for TestRelationAdapter
 where
     R: TestRelationEndpoints,
 {
@@ -156,15 +156,10 @@ where
             )]);
         }
         if self.overlap == TestRelationOverlap::EndpointOnStem {
-            let mut deferred = DeferredTextRegistry::new();
-            let label = RelationGraphLabelPlan::try_new(
-                "0..*",
-                TerminalWidthProfile::Unicode,
-                &deferred,
-                _resources,
-            )?
-            .expect("a literal cardinality has label text")
-            .materialize(&mut deferred, _resources)?;
+            let label =
+                RelationGraphLabelPlan::try_new("0..*", TerminalWidthProfile::Unicode, _resources)?
+                    .expect("a literal cardinality has label text")
+                    .materialize(_resources)?;
             let mut overlay = RelationOverlay::label(
                 _geometry.source_x(),
                 _geometry.source_marker_y(),
@@ -187,13 +182,13 @@ where
         resources: &mut ResourceContext,
     ) -> Result<RelationRegionPlan<'plan>> {
         let top = find_box_ref(boxes, relation.source_id()).ok_or_else(|| {
-            <Self as RelationComponentAdapter<'text, R>>::layered_error(
+            <Self as RelationComponentAdapter<R>>::layered_error(
                 self,
                 LayeredRelationError::MissingEndpoint,
             )
         })?;
         let bottom = find_box_ref(boxes, relation.target_id()).ok_or_else(|| {
-            <Self as RelationComponentAdapter<'text, R>>::layered_error(
+            <Self as RelationComponentAdapter<R>>::layered_error(
                 self,
                 LayeredRelationError::MissingEndpoint,
             )
@@ -214,7 +209,6 @@ where
         _relations: Vec<&'plan R>,
         _options: &AsciiRenderOptions,
         resources: &mut ResourceContext,
-        _deferred: &mut DeferredTextRegistry<'text>,
     ) -> Result<RelationRegionPlan<'plan>> {
         Ok(RelationRegionPlan::BoxStrip(RelationBoxStripPlan::stacked(
             boxes, resources,
@@ -226,24 +220,12 @@ where
         _relation: &R,
         reason: LayeredRelationSummaryReason,
         resources: &ResourceContext,
-        deferred: &mut DeferredTextRegistry<'text>,
     ) -> Result<RelationGraphSummaryRow> {
         self.summary_reason.set(Some(reason));
-        let source = deferred.try_register(
-            ComposedTextPlan::try_new(resources, 1, |push| push("A"))?,
-            TerminalWidthProfile::Unicode,
-            resources,
-        )?;
-        let connector = deferred.try_register(
-            ComposedTextPlan::try_new(resources, 1, |push| push("-->"))?,
-            TerminalWidthProfile::Unicode,
-            resources,
-        )?;
-        let target = deferred.try_register(
-            ComposedTextPlan::try_new(resources, 1, |push| push("B"))?,
-            TerminalWidthProfile::Unicode,
-            resources,
-        )?;
+        let source = SafeTextLine::try_from_raw("A", TerminalWidthProfile::Unicode, resources)?;
+        let connector =
+            SafeTextLine::try_from_raw("-->", TerminalWidthProfile::Unicode, resources)?;
+        let target = SafeTextLine::try_from_raw("B", TerminalWidthProfile::Unicode, resources)?;
         Ok(RelationGraphSummaryRow::new(
             source,
             connector,

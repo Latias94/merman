@@ -6,7 +6,8 @@ use merman_render::environment::RenderEnvironment;
 use merman_render::family;
 use merman_render::model::PacketDiagramLayout;
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
-use merman_render::theme::{NativeTheme, ThemeCompiler};
+use merman_render::theme::NativeTheme;
+use merman_theme_contract::v2::ThemeCompiler;
 
 #[test]
 fn native_theme_v2_packet_owns_fields_and_bit_label_styles_without_relayout() {

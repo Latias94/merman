@@ -351,9 +351,11 @@ class PlannerTests(unittest.TestCase):
 
     def test_crate_changes_use_explicit_owner_boundaries(self) -> None:
         fixtures = {
-            "crates/merman-ascii/src/lib.rs": {"core", "hygiene"},
+            "crates/merman-ascii/src/lib.rs": {"core", "fuzz", "hygiene"},
             "crates/merman-cli/src/main.rs": {"cli", "core", "hygiene"},
             "crates/merman-doc/src/markdown.rs": {"cli", "core", "hygiene"},
+            "crates/merman-fs-tx/src/lib.rs": {"cli", "core", "hygiene"},
+            "crates/merman-icon-fetch/src/lib.rs": {"cli", "core", "hygiene"},
             "crates/merman-wasm/src/lib.rs": {"core", "hygiene", "npm", "web"},
             "crates/merman-uniffi/src/lib.rs": {
                 "core",
@@ -1258,6 +1260,110 @@ class PlannerTests(unittest.TestCase):
                 reason="invalid isolated selector",
                 svg_parity=True,
             )
+
+
+class PushPlannerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.repository = Path(temporary.name)
+        self.event_path = self.repository / ".git/push.json"
+        self.git("init", "-q", "--initial-branch=main")
+        self.git("config", "user.name", "CI Test")
+        self.git("config", "user.email", "ci@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+        self.write("playground/old.html", "playground\n")
+        self.base = self.commit("base")
+
+    def git(self, *arguments: str) -> str:
+        return subprocess.run(
+            ["git", "-C", self.repository, *arguments],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    def write(self, path: str, content: str = "changed\n") -> None:
+        target = self.repository / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+    def commit(self, message: str) -> str:
+        self.git("add", "--all")
+        self.git("commit", "-qm", message)
+        return self.git("rev-parse", "HEAD")
+
+    def write_event(self, base: str, head: str, **overrides: object) -> None:
+        self.event_path.write_text(json.dumps({
+            "ref": "refs/heads/main", "before": base, "after": head,
+            "forced": False, "created": False, "deleted": False, **overrides,
+        }), encoding="utf-8")
+
+    def plan(self, base: str, head: str) -> dict:
+        return _validate_plan(plan_push_full(
+            self.repository, base=base, head=head, reason="main push full lifecycle",
+            event_path=self.event_path,
+        ))
+
+    def test_pages_handoff_leaves_all_other_owners_and_lanes_unchanged(self) -> None:
+        self.write("playground/old.html")
+        middle = self.commit("change Playground")
+        self.write("docs/push-note.md")
+        head = self.commit("change docs")
+        self.write_event(self.base, head)
+        base_plan = _validate_plan(plan_push_full(
+            self.repository, base=self.base, head=head, reason="main push full lifecycle",
+        ))
+        stdout = StringIO()
+        output_path = self.repository / ".git/github-output"
+        with redirect_stdout(stdout):
+            result = main([
+                "plan", "--base", self.base, "--head", head, "--repository", str(self.repository),
+                "--push-full", "--reason", "main push full lifecycle",
+                "--push-event", str(self.event_path), "--github-output", str(output_path),
+            ])
+        self.assertEqual(result, 0)
+        outputs = dict(line.split("=", 1) for line in output_path.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(outputs["web"], "false")
+        self.assertTrue(base_plan["owners"]["web"])
+        base_plan["owners"]["web"] = False
+        base_plan["reasons"]["web"] = []
+        self.assertEqual(json.loads(stdout.getvalue()), base_plan)
+
+        self.write_event(middle, head)
+        self.assertTrue(self.plan(middle, head)["owners"]["web"])
+
+    def test_pages_handoff_requires_a_proven_main_fast_forward(self) -> None:
+        self.write("playground/old.html")
+        head = self.commit("change Playground")
+        for field, value in (
+            ("ref", "refs/heads/master"), ("forced", True), ("created", None), ("deleted", 0),
+            ("before", head), ("after", self.base),
+        ):
+            with self.subTest(field=field, value=value):
+                self.write_event(self.base, head, **{field: value})
+                self.assertTrue(self.plan(self.base, head)["owners"]["web"])
+        for base, after in ((head, self.base), ("0" * 40, head), ("deadbeef", head)):
+            with self.subTest(base=base, after=after):
+                self.write_event(base, after)
+                self.assertTrue(self.plan(base, after)["owners"]["web"])
+        self.write_event(self.base, head)
+        with patch.object(ci_plan_module, "parse_name_status_z", side_effect=ValueError("malformed diff")):
+            self.assertTrue(self.plan(self.base, head)["owners"]["web"])
+
+    def test_pages_handoff_keeps_web_on_an_uncertain_path_filter(self) -> None:
+        match = parse_name_status_z(b"M\0playground/old.html\0")
+        others = parse_name_status_z(b"".join(f"M\0docs/{index}.md\0".encode() for index in range(300)))
+        self.assertTrue(ci_plan_module._pages_deploy_matches(match + others[:-1]))
+        self.assertFalse(ci_plan_module._pages_deploy_matches(match + others))
+        for raw in (
+            b"A\0docs/moved.html\0D\0playground/old.html\0",
+            b"A\0playground/moved.html\0D\0docs/old.html\0",
+        ):
+            rename = parse_name_status_z(raw)
+            self.assertFalse(ci_plan_module._pages_deploy_matches(rename))
+            self.assertTrue(ci_plan_module._pages_deploy_matches(match + rename))
+        for file in ("pages.yml", "pages-deploy.yml"):
+            change = parse_name_status_z(f"M\0.github/workflows/{file}\0".encode())
+            self.assertFalse(ci_plan_module._pages_deploy_matches(match + change))
 
 
 class GateTests(unittest.TestCase):

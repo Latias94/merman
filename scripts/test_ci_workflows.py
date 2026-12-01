@@ -131,6 +131,48 @@ class ParserSourceWorkflowTests(unittest.TestCase):
                         self.assertFalse(output.exists())
 
 
+class DependencyAuditWorkflowTests(unittest.TestCase):
+    def test_npm_audits_all_tracked_locks_in_one_bounded_job(self) -> None:
+        workflow = (ROOT / ".github/workflows/npm-audit.yml").read_text(encoding="utf-8")
+        audit = workflow_job(workflow, "audit")
+        self.assertEqual(workflow.split("\njobs:\n", 1)[1].strip(), audit.strip())
+        self.assertIn("timeout-minutes: 30", audit)
+        self.assertIn("persist-credentials: false", audit)
+        self.assertIn("package-manager-cache: false", audit)
+        self.assertIn(
+            "npm install --global --ignore-scripts --registry=https://registry.npmjs.org/ npm@12.2.2", audit,
+        )
+        self.assertIn("run: python3 scripts/audit_plan.py --run npm", audit)
+        for obsolete in ("matrix:", "--github-output", "continue-on-error"):
+            self.assertNotIn(obsolete, audit)
+
+    def test_locked_cargo_audits_are_independent_of_the_consolidated_policy_checks(self) -> None:
+        workflow = (ROOT / ".github/workflows/security-audit.yml").read_text(encoding="utf-8")
+        job = workflow_job(workflow, "cargo-dependency-policy")
+        self.assertEqual(workflow.split("\njobs:\n", 1)[1].strip(), job.strip())
+        self.assertIn("timeout-minutes: 15", job)
+        self.assertIn("Swatinem/rust-cache@v2.9.3", job)
+        self.assertIn("persist-credentials: false", job)
+        self.assertNotIn("--github-output", job)
+        self.assertNotIn("continue-on-error", job)
+
+        policy, locked_audit = job.split("      - name: Install cargo-audit\n", 1)
+        self.assertIn("id: rust-toolchain", policy)
+        for command in (
+            "cargo deny --locked check advisories bans licenses sources",
+            "scripts/verify_rustsec_exceptions.py",
+            "cargo fetch --locked",
+            "scripts/verify_artifact_dependency_closures.py",
+            "scripts/generate-rust-license-report.py --check",
+        ):
+            self.assertIn(command, policy)
+        install, audit = locked_audit.split("      - name: Audit every tracked Cargo lockfile\n", 1)
+        self.assertIn("id: install-cargo-audit", install)
+        self.assertIn("if: ${{ !cancelled() && steps.rust-toolchain.outcome == 'success' }}", install)
+        self.assertIn("if: ${{ !cancelled() && steps.install-cargo-audit.outcome == 'success' }}", audit)
+        self.assertIn("run: python3 scripts/audit_plan.py --run cargo", audit)
+
+
 class WorkflowFontDependenciesTests(unittest.TestCase):
     def test_offline_artifact_closure_owners_prefetch_locked_dependencies(self) -> None:
         cases = (
@@ -174,7 +216,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         planner = workflow_job(ci, "ci-plan")
         self.assertIn("ALL_OWNERS: ${{ inputs.all_owners || false }}", planner)
         push_case = planner.split("push)", 1)[1].split(";;", 1)[0]
-        self.assertIn('--push-full --reason "main push full lifecycle"', push_case)
+        self.assertIn('extra+=(--push-full --reason "main push full lifecycle")', push_case)
         merge_case = planner.split("merge_group)", 1)[1].split(";;", 1)[0]
         self.assertIn("extra=(--merge-group)", merge_case)
         manual = planner.split("schedule|workflow_dispatch)", 1)[1].split(";;", 1)[0]
@@ -265,10 +307,12 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         )
         fontconfig = core.split("- name: Test automatic Fontconfig fallback on Linux\n", 1)[1].split("\n      - ", 1)[0]
         self.assertIn("if: runner.os == 'Linux'", fontconfig)
+        self.assertIn(
+            "-p merman-export --no-default-features --features experimental-system-font-query,png,jpeg,pdf --test linux_fontconfig",
+            fontconfig,
+        )
         self.assertIn("diagram-flowchart,layout-dagre,png,platform-system-font-query --test native_fonts_contract", fontconfig)
         self.assertIn("test(=fontconfig_availability_controls_automatic_fallback)", fontconfig)
-        self.assertIn("--test linux_fontconfig", fontconfig)
-        self.assertIn("binary(linux_fontconfig)", fontconfig)
         self.assertIn("verify_v2_presets.py --check-colors", theme)
         self.assertIn("-p merman-theme-contract --test theme_v2", theme)
         self.assertIn("Test native theme consumers", theme)
@@ -562,12 +606,6 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         nix = workflow_job(ci, "nix-cli-package")
         self.assertIn("nix-community/cache-nix-action@v7.0.2", nix)
         self.assertIn("gc-max-store-size: 2G", nix)
-
-        security = (ROOT / ".github/workflows/security-audit.yml").read_text(encoding="utf-8")
-        self.assertNotIn("  audit-plan:\n", security)
-        self.assertNotIn("  cargo-audit:\n", security)
-        self.assertIn("timeout-minutes: 15", security)
-        self.assertIn("Swatinem/rust-cache@v2.9.3", security)
 
         grammar = (ROOT / ".github/workflows/tree-sitter-mermaid.yml").read_text(encoding="utf-8")
         self.assertIn("  linux:\n", grammar)

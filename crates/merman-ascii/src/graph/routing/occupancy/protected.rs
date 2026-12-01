@@ -8,11 +8,103 @@ use crate::resource::ResourceContext;
 #[cfg(test)]
 mod tests;
 
+const MAX_PROTECTED_GRID_CELLS: usize = 1_048_576;
+
+/// Compact 1-bit spatial rejection filter covering `Bounds::protected` for every static obstacle.
+/// When a cell's bit is 0, no protected geometry or node reading margin can touch it, skipping
+/// the BVH traversal entirely in O(1).
+#[derive(Debug)]
+struct ProtectedBitGrid {
+    width: usize,
+    height: usize,
+    words: Vec<u64>,
+}
+
+impl ProtectedBitGrid {
+    fn try_from_geometry(
+        geometry: &[ProtectedGeometry<'_>],
+        extent: CanvasCoord,
+        resources: &ResourceContext,
+    ) -> Result<Option<Self>> {
+        if geometry.is_empty() {
+            return Ok(Some(Self {
+                width: 0,
+                height: 0,
+                words: Vec::new(),
+            }));
+        }
+        // Node reading margins extend by +1 beyond `node.right()` / `node.bottom()`, so cover
+        // `0..=extent.x + 1` and `0..=extent.y + 1`.
+        let Some(width) = extent.x.checked_add(2) else {
+            return Ok(None);
+        };
+        let Some(height) = extent.y.checked_add(2) else {
+            return Ok(None);
+        };
+        let Some(cell_count) = width.checked_mul(height) else {
+            return Ok(None);
+        };
+        if cell_count > MAX_PROTECTED_GRID_CELLS {
+            return Ok(None);
+        }
+        let word_count = cell_count.div_ceil(64);
+        let mut words = Vec::new();
+        words
+            .try_reserve_exact(word_count)
+            .map_err(|_| layout_allocation_failed())?;
+        words.resize(word_count, 0);
+        for item in geometry {
+            resources.checkpoint()?;
+            let bounds = Bounds::protected(*item);
+            let y_end = bounds.bottom.min(height - 1);
+            let x_end = bounds.right.min(width - 1);
+            if bounds.top > y_end || bounds.left > x_end {
+                continue;
+            }
+            for y in bounds.top..=y_end {
+                let row_offset = y * width;
+                let mut bit = row_offset + bounds.left;
+                let end_bit = row_offset + x_end;
+                while bit <= end_bit {
+                    let word_idx = bit >> 6;
+                    let start_in_word = bit & 63;
+                    let remaining = end_bit - bit + 1;
+                    let span = remaining.min(64 - start_in_word);
+                    let mask = if span == 64 {
+                        u64::MAX
+                    } else {
+                        ((1u64 << span) - 1) << start_in_word
+                    };
+                    words[word_idx] |= mask;
+                    bit += span;
+                }
+            }
+        }
+        Ok(Some(Self {
+            width,
+            height,
+            words,
+        }))
+    }
+
+    #[inline]
+    fn may_contain(&self, coord: CanvasCoord) -> bool {
+        if coord.x >= self.width || coord.y >= self.height {
+            return false;
+        }
+        let bit = coord.y * self.width + coord.x;
+        (self.words[bit >> 6] >> (bit & 63)) & 1 != 0
+    }
+}
+
 /// Immutable protection is shared by congestion trials; committed routes and labels stay local.
 #[derive(Debug)]
 pub(in crate::graph::routing) struct ProtectedScene<'layout> {
     geometry: Vec<ProtectedGeometry<'layout>>,
     index: Vec<SpatialNode>,
+    point_grid: Option<ProtectedBitGrid>,
+    has_group_borders: bool,
+    pub(super) min_extent: CanvasCoord,
     pub(super) extent: CanvasCoord,
 }
 
@@ -122,6 +214,12 @@ impl<'layout> ProtectedScene<'layout> {
         let mut scene = Self {
             geometry: Vec::new(),
             index: Vec::new(),
+            point_grid: None,
+            has_group_borders: false,
+            min_extent: CanvasCoord {
+                x: usize::MAX,
+                y: usize::MAX,
+            },
             extent: CanvasCoord { x: 0, y: 0 },
         };
         scene
@@ -130,6 +228,8 @@ impl<'layout> ProtectedScene<'layout> {
             .map_err(|_| layout_allocation_failed())?;
         for node in &layout.nodes {
             resources.charge_layout_work(1)?;
+            scene.min_extent.x = scene.min_extent.x.min(node.x);
+            scene.min_extent.y = scene.min_extent.y.min(node.y);
             scene.extent.x = scene.extent.x.max(node.right());
             scene.extent.y = scene.extent.y.max(node.bottom());
             scene.geometry.push(ProtectedGeometry {
@@ -147,22 +247,44 @@ impl<'layout> ProtectedScene<'layout> {
         }
         for (index, group) in layout.groups.iter().enumerate() {
             resources.charge_layout_work(1)?;
+            scene.min_extent.x = scene.min_extent.x.min(group.x);
+            scene.min_extent.y = scene.min_extent.y.min(group.y);
             scene.extent.x = scene.extent.x.max(group.right());
             scene.extent.y = scene.extent.y.max(group.bottom());
             scene.register_group(index, group, resources)?;
         }
         scene.build_index(resources)?;
+        scene.point_grid =
+            ProtectedBitGrid::try_from_geometry(&scene.geometry, scene.extent, resources)?;
         Ok(scene)
+    }
+
+    #[inline]
+    pub(super) fn may_contain_point(&self, coord: CanvasCoord) -> bool {
+        match &self.point_grid {
+            Some(grid) => grid.may_contain(coord),
+            None => true,
+        }
+    }
+
+    #[inline]
+    pub(super) fn miss_work_units(&self) -> usize {
+        if self.geometry.is_empty() {
+            0
+        } else {
+            (self.geometry.len().ilog2() as usize * 2) + 1
+        }
+    }
+
+    #[inline]
+    pub(super) fn has_group_borders(&self) -> bool {
+        self.has_group_borders
     }
 
     pub(in crate::graph::routing) fn iter(
         &self,
     ) -> std::slice::Iter<'_, ProtectedGeometry<'layout>> {
         self.geometry.iter()
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.geometry.len()
     }
 
     pub(super) fn all_at(
@@ -271,6 +393,7 @@ impl<'layout> ProtectedScene<'layout> {
         resources: &ResourceContext,
     ) -> Result<()> {
         let mut push_border = |shape| {
+            self.has_group_borders = true;
             self.geometry.push(ProtectedGeometry {
                 owner_id: &group.id,
                 group_index: Some(group_index),

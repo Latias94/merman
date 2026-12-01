@@ -771,14 +771,8 @@ mod tests {
             resvg::tiny_skia::Transform::identity(),
             &mut pixmap.as_mut(),
         );
-        assert!(
-            pixmap
-                .data()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|pixel| matches!(pixel, [255, 0, 0, 255]))
-        );
+        let (pixels, _) = pixmap.data().as_chunks::<4>();
+        assert!(pixels.contains(&[255, 0, 0, 255]));
     }
 
     #[cfg(feature = "pdf")]

@@ -7,8 +7,9 @@ use merman_render::environment::RenderEnvironment;
 use merman_render::model::LayoutPoint;
 use merman_render::resources::RenderResourcePolicy;
 use merman_render::svg::SvgRenderOptions;
-use merman_render::theme::{BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Color, NativeTheme};
 use merman_render::{LayoutOptions, family};
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 use roxmltree::{Document, Node};
 use serde_json::{Value, json};
 
@@ -242,10 +243,7 @@ fn shoal_block_auto_caption_samples_the_composite_within_the_reserved_footprint(
         .compile_preset(BuiltinPreset::Studio, None)
         .unwrap();
     let roles = &studio.family("block").roles;
-    let [container, canvas] = [
-        roles.surface_container.first_color(),
-        roles.canvas.first_color(),
-    ];
+    let [container, canvas] = [roles.surface_container, roles.canvas.first_color()];
     assert_ne!(container, canvas);
     let svg = render_source(source, Some(NativeTheme::new(studio)), Color::TRANSPARENT);
     let document = Document::parse(&svg).unwrap();
@@ -373,7 +371,8 @@ fn shoal_block_s61_separates_shapes_routes_and_transparent_captions() {
     use kurbo::{Line, PathSeg};
     use merman_layout_shoal::Side;
     use merman_render::model::{BlockDiagramLayout, LayoutPoint};
-    use merman_render::theme::{Appearance, BuiltinPreset};
+    use merman_render::theme::Appearance;
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let source = include_str!(
         "../../../fixtures/_verification/shoal-stress/mmd/S61_block_bidir_parallel_shapes_trans_handdrawn.mmd"

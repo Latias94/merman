@@ -14,6 +14,7 @@ pub(crate) const SIGINT_EXIT_CODE: u8 = 130;
 /// Owns one CLI render operation from local preflight through publication.
 pub(crate) struct HostOperation {
     control: OperationControl,
+    has_deadline: bool,
     _signal_registration: SignalRegistration,
 }
 
@@ -42,14 +43,21 @@ impl HostOperation {
         let control = timeout.map_or_else(OperationControl::new, |timeout| {
             OperationControl::new().with_deadline(timeout)
         });
+        // Reject an already-expired deadline before lazily installing the process SIGINT handler.
+        checkpoint(&control, OperationPhase::Admission)?;
         let signal_registration = SignalRegistration::register(control.clone());
         ensure_sigint_handler()?;
         let operation = Self {
             _signal_registration: signal_registration,
+            has_deadline: timeout.is_some(),
             control,
         };
         operation.checkpoint(OperationPhase::Admission)?;
         Ok(operation)
+    }
+
+    pub(crate) const fn has_deadline(&self) -> bool {
+        self.has_deadline
     }
 
     pub(crate) fn control(&self) -> &OperationControl {
@@ -65,9 +73,7 @@ pub(crate) fn checkpoint(
     control: &OperationControl,
     phase: OperationPhase,
 ) -> Result<(), CliError> {
-    control
-        .checkpoint_at(phase)
-        .map_err(|error| CliError::Render(merman::RenderError::Cancelled(error)))
+    control.checkpoint_at(phase).map_err(CliError::cancelled)
 }
 
 fn ensure_sigint_handler() -> Result<(), CliError> {
@@ -185,11 +191,11 @@ mod tests {
             .expect_err("zero timeout must expire at admission");
 
         assert!(matches!(
-            error,
-            CliError::Render(merman::RenderError::Cancelled(merman::OperationCancelled {
+            error.as_cancelled(),
+            Some(merman::OperationCancelled {
                 phase: OperationPhase::Admission,
                 reason: merman::CancelReason::DeadlineExceeded,
-            }))
+            })
         ));
     }
 }

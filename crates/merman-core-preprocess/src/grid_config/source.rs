@@ -38,7 +38,7 @@ pub struct GridSource {
 
 impl GridSource {
     pub fn capture(
-        source: &MappedSource,
+        source: &MappedSource<'_>,
         evidence: Option<GridPlacementsSource>,
         offset: usize,
         construct: SourceSpan,

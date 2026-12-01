@@ -1,0 +1,45 @@
+[package]
+name = "merman-fs-tx"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Crash-recoverable atomic file and multi-file publication transactions for Merman."
+documentation = "https://docs.rs/merman-fs-tx"
+readme = "README.md"
+keywords = ["mermaid", "filesystem", "atomic", "transaction", "journal"]
+categories = ["filesystem"]
+
+[features]
+default = []
+atomic = ["dep:atomic-write-file", "dep:same-file"]
+journal = [
+    "atomic",
+    "dep:rustix",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:sha2",
+    "dep:thiserror",
+    "dep:unicode-normalization",
+    "dep:windows-sys",
+]
+
+[dependencies]
+atomic-write-file = { workspace = true, optional = true }
+same-file = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+unicode-normalization = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, optional = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

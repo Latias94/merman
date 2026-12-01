@@ -49,7 +49,7 @@ pub(super) fn render_git_graph_diagram(
         }
     }
     let topology = document.finish()?;
-    crate::output::render_reading_primary(
+    crate::output::render_reading_primary_preflighted(
         &AsciiDiagram::GitGraph(model),
         source,
         options,

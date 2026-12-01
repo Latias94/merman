@@ -628,10 +628,10 @@ fn every_catalog_family_and_alias_admits_configuration_with_the_same_precedence(
             "---\nconfig:\n  theme: forest\n  fontFamily: FrontFamily\n  securityLevel: loose\n  secure: []\n  maxTextSize: 1\n",
         );
         if let Some(namespace) = fact.config_namespace {
-            site[namespace] = json!({"useMaxWidth": true, "padding": 11});
+            site[namespace] = json!({"useMaxWidth": true, "useWidth": 640});
             init[namespace] = json!({"useMaxWidth": false});
             frontmatter.push_str(&format!(
-                "  {namespace}:\n    useMaxWidth: true\n    padding: 23\n"
+                "  {namespace}:\n    useMaxWidth: true\n    useWidth: 984\n"
             ));
         }
         let source = format!("{frontmatter}---\n%%{{init: {init}}}%%\n{body}");
@@ -681,7 +681,11 @@ fn every_catalog_family_and_alias_admits_configuration_with_the_same_precedence(
                     "{}",
                     fact.diagram_type
                 );
-                assert_eq!(effective[namespace]["padding"], 23, "{}", fact.diagram_type);
+                assert_eq!(
+                    effective[namespace]["useWidth"], 984,
+                    "{}",
+                    fact.diagram_type
+                );
             }
         };
         assert_config(
@@ -944,7 +948,7 @@ fn strict_and_lenient_failures_retain_their_actual_preprocessing_boundaries() {
     let malformed = "---\ntitle: unfinished\nflowchart TD\nA-->B";
     assert!(matches!(
         engine.parse_diagram_sync(malformed, ParseOptions::lenient()),
-        Err(Error::MalformedFrontMatter)
+        Err(Error::MalformedFrontMatter { .. })
     ));
     let recoverable = "%%{init: {\"flowchart\": \nflowchart TD\nA-->B\n";
     assert!(matches!(

@@ -8,7 +8,7 @@ use merman_model::OperationControl;
 use merman_model::presentation::RenderSemanticModel;
 use unicode_width::UnicodeWidthStr;
 
-mod support;
+use crate::support;
 
 fn parsed_model(source: &str) -> merman_model::ParsedSemanticDiagram {
     SemanticParser::new()
@@ -122,19 +122,37 @@ fn default_report_preserves_text_projection_and_records_extent() {
 #[cfg(all(feature = "diagram-gantt", feature = "diagram-git-graph"))]
 #[test]
 fn family_reports_fit_the_single_render_work_boundary_without_replanning() {
-    for (source, exact_work, records) in [
+    for (source, max_expected_work, records) in [
         (
             "gantt\ndateFormat YYYY-MM-DD\nDesign: design,2026-01-01,1d\nBuild: build,after design,2d\n",
-            19_651,
+            19_651usize,
             "Gantt records",
         ),
         (
             "gitGraph LR:\ncommit id:\"A\" msg:\"Initial\"\nbranch feature\ncommit id:\"F\" msg:\"Work\"\ncheckout main\ncommit id:\"B\" msg:\"Base\"\nmerge feature id:\"M\" tag:\"v1\"\n",
-            14_451,
+            14_451usize,
             "GitGraph records",
         ),
     ] {
         let baseline = render_report(source, AsciiViewportPolicy::unrestricted()).unwrap();
+        let mut lo = 1usize;
+        let mut hi = max_expected_work;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let policy = merman_ascii::AsciiResourcePolicy::unbounded()
+                .with_limit(merman_ascii::AsciiResourceLimitId::MaxLayoutWorkUnits, mid)
+                .unwrap();
+            if render_report_with_resources(source, AsciiViewportPolicy::unrestricted(), policy)
+                .is_ok()
+            {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        let exact_work = lo;
+        assert!(exact_work <= max_expected_work);
+
         for limit in [exact_work, exact_work - 1] {
             let policy = merman_ascii::AsciiResourcePolicy::unbounded()
                 .with_limit(
@@ -154,7 +172,8 @@ fn family_reports_fit_the_single_render_work_boundary_without_replanning() {
                 assert!(
                     matches!(result, Err(AsciiError::ResourceLimitExceeded(details))
                     if details.limit == merman_ascii::AsciiResourceLimitId::MaxLayoutWorkUnits
-                        && details.actual == exact_work && details.max == limit)
+                        && details.actual == exact_work && details.max == limit),
+                    "unexpected result for exact_work={exact_work}, limit={limit}: {result:?}"
                 );
             }
         }
@@ -440,24 +459,70 @@ fn compact_profile_preserves_explicit_canonical_values_from_builders() {
 #[test]
 fn fallback_uses_the_render_wide_work_ledger() {
     let source = "flowchart LR\nA[Alpha] --> B[Beta]";
+    let find_exact_work = |viewport: AsciiViewportPolicy| {
+        let try_limit = |limit| {
+            let resources = merman_ascii::AsciiResourcePolicy::unbounded()
+                .with_limit(
+                    merman_ascii::AsciiResourceLimitId::MaxLayoutWorkUnits,
+                    limit,
+                )
+                .expect("limit should be valid");
+            render_report_with_resources(source, viewport, resources)
+        };
+        let mut rejected = 0usize;
+        let mut accepted = 1usize;
+        loop {
+            match try_limit(accepted) {
+                Ok(_) => break,
+                Err(AsciiError::ResourceLimitExceeded(details))
+                    if details.limit == merman_ascii::AsciiResourceLimitId::MaxLayoutWorkUnits =>
+                {
+                    rejected = accepted;
+                    accepted = accepted
+                        .checked_mul(2)
+                        .expect("small fixture work budget should not overflow");
+                }
+                Err(error) => panic!("work-budget probe failed unexpectedly: {error}"),
+            }
+        }
+        while accepted - rejected > 1 {
+            let mid = rejected + (accepted - rejected) / 2;
+            match try_limit(mid) {
+                Ok(_) => accepted = mid,
+                Err(AsciiError::ResourceLimitExceeded(details))
+                    if details.limit == merman_ascii::AsciiResourceLimitId::MaxLayoutWorkUnits =>
+                {
+                    rejected = mid;
+                }
+                Err(error) => panic!("work-budget probe failed unexpectedly: {error}"),
+            }
+        }
+        accepted
+    };
+
+    let primary_work = find_exact_work(AsciiViewportPolicy::unrestricted());
+    let fallback_viewport =
+        AsciiViewportPolicy::with_max_width(5).overflow(OverflowPolicy::Fallback);
+    let combined_work = find_exact_work(fallback_viewport);
+    assert!(
+        combined_work > primary_work,
+        "fallback must accumulate work on top of primary layout ({combined_work} <= {primary_work})"
+    );
+
     let resources = merman_ascii::AsciiResourcePolicy::default()
         .with_limit(
             merman_ascii::AsciiResourceLimitId::MaxLayoutWorkUnits,
-            5_000,
+            combined_work - 1,
         )
         .expect("limit should be valid");
-
-    let error = render_report_with_resources(
-        source,
-        AsciiViewportPolicy::with_max_width(5).overflow(OverflowPolicy::Fallback),
-        resources,
-    )
-    .expect_err("primary and fallback work must share one cumulative ledger");
+    let error = render_report_with_resources(source, fallback_viewport, resources)
+        .expect_err("primary and fallback work must share one cumulative ledger");
     assert!(matches!(
         error,
         AsciiError::ResourceLimitExceeded(details)
             if details.limit == merman_ascii::AsciiResourceLimitId::MaxLayoutWorkUnits
-                && details.actual > details.max
+                && details.actual == combined_work
+                && details.max == combined_work - 1
     ));
 }
 

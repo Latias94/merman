@@ -53,7 +53,7 @@ fn comment_frontmatter_and_directive_only_documents_are_valid_outer_inputs() {
     let cases = [
         b"%% comment only".as_slice(),
         b"%% first\r\n%% second\r\n".as_slice(),
-        "---\r\ntitle: 仅元数据\r\n---".as_bytes(),
+        "---\r\ntitle: 仅元数据\r\n---\r\n".as_bytes(),
         b"%%{init: {\"theme\": \"dark\"}}%%".as_slice(),
         b"---\ntitle: Combined\n---\n%%{config: {}}%%\n%% trailing comment\n".as_slice(),
     ];
