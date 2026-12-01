@@ -1,7 +1,7 @@
 use super::css_override::{CssOverridePolicy, strip_css_important};
 use super::postprocess::PostprocessWork;
 use super::{decode_mermaid_css_hash_placeholders, escape_css_identifier};
-use crate::resources::OperationWorkMeter;
+use crate::resources::{OperationWorkMeter, ResourceLimitId};
 use crate::svg_scan::{
     CssXmlLocation, SvgTag, SvgTagScanner, XmlCssSource, checkpoint_loop, end_tag_name,
     extract_quoted_attr_with_checkpoints, next_svg_quoted_attr_with_checkpoints, start_tag_name,
@@ -47,23 +47,25 @@ pub fn apply_scoped_css<'a>(
     let plan = InjectionPlan::locate(base.as_ref(), merge_into_existing_style, execution)?;
     let scope = css_scope(svg_id, plan.root, execution)?;
 
-    let projected_css_bytes =
-        rewrite::projected_css_bytes(css.as_ref(), scope.as_deref(), execution)?;
-    let projected_svg_bytes = plan
-        .projected_svg_bytes(base.len(), projected_css_bytes)
+    let fixed_svg_bytes = plan
+        .projected_svg_bytes(base.len(), 0)
         .ok_or_else(|| execution.svg_byte_count_overflow())?;
-    execution.preflight_svg_byte_count(projected_svg_bytes)?;
+    execution.preflight_svg_byte_count(fixed_svg_bytes)?;
     execution.checkpoint()?;
 
+    let max_svg_bytes = execution
+        .0
+        .policy()
+        .value(ResourceLimitId::MaxSvgBytes)
+        .unwrap_or(usize::MAX);
+    let initial_capacity = fixed_svg_bytes.saturating_add(css.len()).min(max_svg_bytes);
     let mut output = String::new();
-    output
-        .try_reserve_exact(projected_svg_bytes)
-        .map_err(|error| {
-            Error::svg_postprocess(
-                "scoped-css",
-                format!("failed to allocate scoped SVG: {error}"),
-            )
-        })?;
+    output.try_reserve(initial_capacity).map_err(|error| {
+        Error::svg_postprocess(
+            "scoped-css",
+            format!("failed to allocate scoped SVG: {error}"),
+        )
+    })?;
     if plan.location == InjectionLocation::ExpandRoot {
         output.push_str(&base[..plan.insertion - 2]);
         output.push('>');
@@ -77,7 +79,25 @@ pub fn apply_scoped_css<'a>(
         output.push_str(plan.prefix);
         output.push_str(STYLE_OPEN);
     }
-    rewrite::materialize_css(css.as_ref(), scope.as_deref(), &mut output, execution)?;
+    let css_bytes = rewrite::materialize_css_budgeted(
+        css.as_ref(),
+        scope.as_deref(),
+        &mut output,
+        fixed_svg_bytes,
+        max_svg_bytes,
+        execution,
+    )?;
+    let total_svg_bytes = fixed_svg_bytes
+        .checked_add(css_bytes)
+        .ok_or_else(|| execution.svg_byte_count_overflow())?;
+    execution.preflight_svg_byte_count(total_svg_bytes)?;
+    let tail_bytes = total_svg_bytes.saturating_sub(output.len());
+    output.try_reserve(tail_bytes).map_err(|error| {
+        Error::svg_postprocess(
+            "scoped-css",
+            format!("failed to allocate scoped SVG: {error}"),
+        )
+    })?;
     if plan.location != InjectionLocation::Merge {
         output.push_str("</");
         output.push_str(plan.prefix);
@@ -90,7 +110,7 @@ pub fn apply_scoped_css<'a>(
     }
     output.push_str(&base[plan.insertion..]);
     execution.checkpoint()?;
-    if output.len() != projected_svg_bytes {
+    if output.len() != total_svg_bytes {
         return Err(Error::svg_postprocess(
             "scoped-css",
             "scoped SVG byte projection changed during materialization",

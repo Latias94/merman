@@ -345,4 +345,16 @@ mod tests {
             "unknown variant `SOURCE`, expected `host` or `source`"
         );
     }
+
+    #[test]
+    fn theme_contract_family_constants_match_model_family_catalog() {
+        assert_eq!(
+            merman_theme_contract::v2::MAX_FAMILIES_PER_OVERRIDE,
+            merman_model::family::DiagramFamilyId::ALL.len()
+        );
+        assert_eq!(
+            merman_theme_contract::v2::PIE_FAMILY_ID,
+            merman_model::family::DiagramFamilyId::PIE.as_str()
+        );
+    }
 }

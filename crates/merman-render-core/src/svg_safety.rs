@@ -9,8 +9,8 @@ pub use attr::{
     parsed_attribute_violates_resvg_contract, sanitize_element_attributes_cow_with_checkpoints,
 };
 pub use css::{
-    CssValidationError, matches_external_image_function, sanitize_style_elements,
-    validate_resvg_css_declaration_list_with_checkpoints,
+    CssValidationError, StyleElementRewriter, matches_external_image_function,
+    sanitize_style_elements, validate_resvg_css_declaration_list_with_checkpoints,
     validate_resvg_css_stylesheet_with_checkpoints,
 };
 pub use raster_url::{inline_raster_url, is_data_url};

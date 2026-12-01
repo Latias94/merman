@@ -96,6 +96,7 @@ diagram-zenuml = ["merman-model/diagram-zenuml", "merman-render-core/resources-z
 default = []
 markdown-labels = ["merman-render-core/markdown-labels"]
 native-compact = ["merman-render-core/paint-scene", "merman-render-flow?/native-compact", "merman-render-sequence?/native-compact"]
+presets = ["merman-theme-contract/presets"]
 system-clock = ["merman-model/system-clock"]
 system-timezone = ["merman-model/system-timezone"]
 system-random = ["merman-model/system-random"]
@@ -127,7 +128,7 @@ kurbo = { workspace = true, optional = true }
 manatee = { workspace = true, optional = true }
 merman-layout-elk = { workspace = true, optional = true }
 merman-layout-shoal = { workspace = true, optional = true }
-merman-theme-contract = { workspace = true, features = ["presets"] }
+merman-theme-contract.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -147,6 +148,7 @@ merman-fixture-render-context = { path = "../merman-fixture-render-context" }
 merman-markup = { workspace = true, features = ["html", "color"] }
 merman-render-core = { workspace = true, features = ["graph-layout", "route-paint", "svg-edge-parity", "test-support"] }
 merman-render-flow = { workspace = true, features = ["canonical-edge-paint", "test-support"] }
+merman-theme-contract = { workspace = true, features = ["presets"] }
 regex.workspace = true
 roxmltree.workspace = true
 sha2.workspace = true

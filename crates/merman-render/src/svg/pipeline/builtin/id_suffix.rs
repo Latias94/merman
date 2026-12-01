@@ -1,8 +1,13 @@
+#[cfg(test)]
 use crate::Result;
+#[cfg(test)]
 use crate::svg::pipeline::SvgPostprocessExecution;
+#[cfg(test)]
 use merman_render_core::svg_css::lower_id_suffix_selectors;
+#[cfg(test)]
 use std::borrow::Cow;
 
+#[cfg(test)]
 pub(crate) fn apply_lower_id_suffix_selectors<'a>(
     svg: Cow<'a, str>,
     execution: SvgPostprocessExecution<'_>,

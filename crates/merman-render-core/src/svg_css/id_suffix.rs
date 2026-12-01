@@ -15,10 +15,12 @@
 
 use super::postprocess::PostprocessWork;
 use crate::resources::{OperationWorkMeter, ResourceLimitId};
-use crate::svg_scan::find_with_checkpoints;
+use crate::svg_scan::{
+    CssXmlLocation, SvgTagScanner, XmlCssSource, decode_xml_style_text_with_checkpoints,
+    find_with_checkpoints, next_svg_quoted_attr_with_checkpoints, start_tag_name,
+};
 use crate::{Error, Result};
 use cssparser::{Delimiter, ParseErrorKind, Parser, Token, serialize_string};
-use quick_xml::{Reader, events::Event};
 use std::borrow::Cow;
 use std::fmt;
 
@@ -101,63 +103,42 @@ pub fn lower_id_suffix_selectors<'a>(
 ) -> Result<Cow<'a, str>> {
     let execution = PostprocessWork(work_meter);
     execution.preflight_svg_byte_count(svg.len())?;
-    if find_with_checkpoints(&svg, "$=", &mut || execution.checkpoint())?.is_none() {
+    let mut checkpoint = || execution.checkpoint();
+    if find_with_checkpoints(&svg, "$=", &mut checkpoint)?.is_none() {
         return Ok(svg);
     }
     let mut ids = Vec::new();
     let mut styles = Vec::new();
-    let mut style = None::<(usize, String)>;
-    let mut reader = Reader::from_str(&svg);
-    loop {
-        execution.checkpoint()?;
-        let event_start = reader.buffer_position() as usize;
-        match reader.read_event().map_err(error)? {
-            Event::Start(tag) => {
-                collect_ids(&tag, &mut ids, execution)?;
-                if tag.local_name().as_ref() == "style" {
-                    style = Some((reader.buffer_position() as usize, String::new()));
-                }
-            }
-            Event::Empty(tag) => collect_ids(&tag, &mut ids, execution)?,
-            Event::End(tag) if tag.local_name().as_ref() == "style" => {
-                if let Some((start, css)) = style.take() {
-                    styles.push((start, event_start, css));
-                }
-            }
-            Event::Text(text) if style.is_some() => {
-                style
-                    .as_mut()
-                    .expect("guarded above")
-                    .1
-                    .push_str(&text.xml10_content());
-            }
-            Event::CData(text) if style.is_some() => {
-                style
-                    .as_mut()
-                    .expect("guarded above")
-                    .1
-                    .push_str(&text.xml10_content());
-            }
-            Event::GeneralRef(reference) if style.is_some() => {
-                let reference = format!("&{};", reference.as_ref());
-                style
-                    .as_mut()
-                    .expect("guarded above")
-                    .1
-                    .push_str(&quick_xml::escape::unescape(&reference).map_err(error)?);
-            }
-            Event::Eof => break,
-            _ => {}
+    let mut scanner = SvgTagScanner::new(&svg);
+    while let Some(tag) = scanner.next_with_checkpoints(&mut checkpoint)? {
+        if start_tag_name(tag.raw()).is_some() {
+            collect_tag_ids(tag.raw(), &mut ids, &mut checkpoint)?;
         }
+        if tag.is_self_closing()
+            || !start_tag_name(tag.raw())
+                .and_then(|name| name.rsplit(':').next())
+                .is_some_and(|name| name == "style")
+        {
+            continue;
+        }
+        let Some(close) = scanner.matching_end_with_checkpoints(tag, &mut checkpoint)? else {
+            return Err(error("unclosed <style> element"));
+        };
+        styles.push((tag.end(), close.start()));
+    }
+    if styles.is_empty() {
+        return Ok(svg);
     }
     ids.sort_unstable();
     ids.dedup();
     let mut output = String::new();
     let mut cursor = 0;
-    for (start, end, css) in styles {
+    for (start, end) in styles {
         execution.checkpoint()?;
+        let css = decode_xml_style_text_with_checkpoints(&svg[start..end], &mut checkpoint)?
+            .ok_or_else(|| error("invalid XML text inside <style> element"))?;
         let lowered = lower_stylesheet(&css, &ids, execution)?;
-        if lowered == css {
+        if lowered == css.as_ref() {
             continue;
         }
         append(&mut output, &svg[cursor..start], execution)?;
@@ -175,21 +156,21 @@ pub fn lower_id_suffix_selectors<'a>(
     Ok(Cow::Owned(output))
 }
 
-fn collect_ids(
-    tag: &quick_xml::events::BytesStart<'_>,
+pub(crate) fn collect_tag_ids<E>(
+    raw_tag: &str,
     ids: &mut Vec<String>,
-    execution: PostprocessWork<'_>,
-) -> Result<()> {
-    for attribute in tag.attributes() {
-        execution.checkpoint()?;
-        let attribute = attribute.map_err(error)?;
-        if attribute.key.as_ref() == "id" {
-            ids.push(
-                attribute
-                    .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                    .map_err(error)?
-                    .into_owned(),
-            );
+    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    let mut cursor = 0;
+    while let Some(attr) = next_svg_quoted_attr_with_checkpoints(raw_tag, cursor, checkpoint)? {
+        cursor = attr.full_end;
+        if &raw_tag[attr.name_start..attr.name_end] != "id" {
+            continue;
+        }
+        let raw_value = &raw_tag[attr.value_start..attr.value_end];
+        if let Some(decoded) = XmlCssSource::new(raw_value, CssXmlLocation::Attribute, checkpoint)?
+        {
+            ids.push(decoded.logical().to_owned());
         }
     }
     Ok(())
@@ -283,7 +264,7 @@ fn lower_stylesheet(css: &str, ids: &[String], execution: PostprocessWork<'_>) -
     Ok(output)
 }
 
-fn lower_selector_list(
+pub(crate) fn lower_selector_list(
     css: &str,
     ids: &[String],
     execution: PostprocessWork<'_>,
