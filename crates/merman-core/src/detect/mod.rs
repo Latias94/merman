@@ -27,7 +27,8 @@ pub(crate) enum DetectorConfigEffect {
 }
 
 impl DetectorConfigEffect {
-    fn assignment(self) -> Option<(&'static str, &'static str)> {
+    #[cfg_attr(not(feature = "presentation"), allow(dead_code))]
+    pub(crate) fn assignment(self) -> Option<(&'static str, &'static str)> {
         match self {
             Self::None => None,
             Self::ElkLayout => Some(("layout", "elk")),

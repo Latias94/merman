@@ -1,7 +1,6 @@
 //! Semantic-only parsing without resolving Mermaid themes or creating render state.
 
-use crate::common_db::sanitize_frontmatter_title_controlled;
-use crate::config::SiteConfigState;
+use crate::config::{ConfigResolutionMode, ConfigResolutionPipeline, SiteConfigState};
 use crate::preprocess::{preprocess_builtin_semantic_controlled, validate_grid_for_parser};
 use crate::{Error, MermaidConfig, OperationControl, OperationControlResult, Result};
 
@@ -605,35 +604,28 @@ impl SemanticParser {
         control: &OperationControl,
     ) -> OperationControlResult<Result<(SemanticMetadata, crate::PreprocessedSource<'source>)>>
     {
-        control.checkpoint()?;
-        let upstream_defaults = crate::generated::upstream_default_config();
-        let admitted_source =
-            crate::config::source_filtered_overrides(&self.site_config, &pre.config, control)?;
-        #[cfg(feature = "editor-facts")]
-        if let Some(evidence) = source_config {
-            evidence.freeze_appearance(diagram_type, &admitted_source);
-        }
-        let mut semantic_config = self.site_config.clone();
-        if !admitted_source.is_empty_object() {
-            semantic_config.deep_merge_controlled(admitted_source.as_value(), control)?;
-        }
-        crate::config::resolve_semantic_appearance(
+        let resolved = match ConfigResolutionPipeline::new(
+            &self.site,
             diagram_type,
-            &admitted_source,
-            self.site.overrides(),
-            &upstream_defaults,
-            &mut semantic_config,
+            pre.config,
+            pre.title.as_deref(),
+        )
+        .resolve_operation_config(
+            ConfigResolutionMode::SemanticOnly {
+                site_config: &self.site_config,
+            },
+            #[cfg(feature = "editor-facts")]
+            source_config,
             control,
-        )?;
-        crate::detect::builtin_config_effect(diagram_type).apply(&mut semantic_config);
-        let config = self.site.authored_source(pre.config, control)?;
-        let title =
-            sanitize_frontmatter_title_controlled(pre.title.as_deref(), &semantic_config, control)?;
+        )? {
+            Ok(resolved) => resolved,
+            Err(error) => return Ok(Err(error)),
+        };
         let metadata = SemanticMetadata {
             diagram_type: diagram_type.to_string(),
-            config,
-            semantic_config,
-            title,
+            config: resolved.authored_config,
+            semantic_config: resolved.effective_config.into_semantic(),
+            title: resolved.title,
         };
         let source = crate::preprocess::select_family_parser_source_controlled(
             input,

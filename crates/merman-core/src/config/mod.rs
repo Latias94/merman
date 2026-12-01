@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 #[cfg(feature = "presentation")]
 mod appearance;
 mod appearance_selection;
+mod resolution;
 mod site_security;
 mod site_state;
 mod source_presentation;
@@ -19,10 +20,12 @@ mod source_presentation;
 pub(crate) use appearance::{AppearanceDecision, MaterializationPlan};
 pub(crate) use appearance_selection::resolve_semantic_appearance;
 pub use appearance_selection::source_declares_theme;
+pub(crate) use resolution::{ConfigResolutionMode, ConfigResolutionPipeline};
 #[cfg(test)]
 use site_security::HARDENED_SECURE_KEYS;
 pub use site_security::lock_site_theme;
 pub(crate) use site_state::SiteConfigState;
+pub use site_state::merge_site_config_layers;
 pub(crate) use source_presentation::is_presentation_field;
 pub use source_presentation::{
     UntrustedSiteConfigError, validate_untrusted_site_config,

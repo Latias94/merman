@@ -445,10 +445,21 @@ fn mindmap_compatibility_projection_retains_the_final_layout_selection() {
     for (site, prefix, expected) in [
         (json!({}), "", json!("cose-bilkent")),
         (json!({"layout": "dagre"}), "", json!("dagre")),
+        (json!({"mindmap": {"layout": "elk"}}), "", json!("elk")),
         (
-            json!({"mindmap": {"layout": "elk"}}),
-            "",
-            json!("cose-bilkent"),
+            json!({}),
+            "---\nconfig:\n  mindmap:\n    layout: tidy-tree\n---\n",
+            json!("tidy-tree"),
+        ),
+        (
+            json!({}),
+            "%%{init: {\"mindmap\": {\"layout\": \"tidy-tree\"}}}%%\n",
+            json!("tidy-tree"),
+        ),
+        (
+            json!({"layout": "elk"}),
+            "---\nconfig:\n  mindmap:\n    layout: tidy-tree\n---\n",
+            json!("tidy-tree"),
         ),
         (
             json!({"layout": "elk"}),
@@ -461,14 +472,20 @@ fn mindmap_compatibility_projection_retains_the_final_layout_selection() {
             json!("elk"),
         ),
     ] {
-        let engine =
-            MermaidEngine::new().with_site_config(SourcePresentationConfig::from_value(site));
+        let engine = MermaidEngine::new()
+            .with_site_config(SourcePresentationConfig::from_value(site.clone()));
+        let semantic = SemanticParser::new().with_site_config(MermaidConfig::from_value(site));
         let source = format!("{prefix}mindmap\nroot\n  child");
         let parsed = engine
             .parse_diagram_sync(&source, ParseOptions::strict())
             .unwrap()
             .unwrap();
+        let semantic_parsed = semantic.parse_diagram_sync(&source).unwrap();
         assert_eq!(parsed.meta.effective_config.as_value()["layout"], expected);
         assert_eq!(parsed.model["config"]["layout"], expected);
+        assert_eq!(
+            semantic_parsed.metadata.semantic_config.as_value()["layout"],
+            expected
+        );
     }
 }

@@ -6,7 +6,7 @@ use crate::{
 use std::sync::Arc;
 
 /// Owns the configuration through detection and classic Mermaid appearance selection.
-pub(super) struct OperationConfigBuilder {
+pub(crate) struct OperationConfigBuilder {
     effective: SourcePresentationConfig,
     source: MermaidConfig,
     before_detection: Option<Arc<DetectionBaseline>>,
@@ -44,11 +44,11 @@ impl OperationConfigBuilder {
     }
 
     #[cfg(feature = "editor-facts")]
-    pub(super) const fn filtered_source(&self) -> &MermaidConfig {
+    pub(crate) const fn filtered_source(&self) -> &MermaidConfig {
         &self.source
     }
 
-    pub(super) fn finalize(
+    pub(crate) fn finalize(
         self,
         engine: &MermaidEngine,
         diagram_type: &str,
@@ -131,9 +131,10 @@ impl OperationConfigBuilder {
                 effective = projected;
             }
         }
-        // The explicit keyword is the only detector-level layout selection retained in Mermaid 12.
-        if diagram_type == "flowchart-elk" {
-            effective.set_value("layout", serde_json::Value::String("elk".to_owned()));
+        // Apply any built-in detector-level config effect (e.g. `flowchart-elk` -> `layout: "elk"`).
+        if let Some((path, value)) = crate::detect::builtin_config_effect(diagram_type).assignment()
+        {
+            effective.set_value(path, serde_json::Value::String(value.to_owned()));
         }
         Ok(Ok(effective))
     }

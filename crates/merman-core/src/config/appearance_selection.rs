@@ -18,30 +18,27 @@ pub(super) fn select_appearance_value<'a>(
     initialize: &'a MermaidConfig,
     defaults: &'a MermaidConfig,
 ) -> Option<(Cow<'a, Value>, AppearanceOrigin)> {
-    // MindmapDB asks whether user configuration supplied the root layout key before reading
-    // the effective layout. A family-only layout leaves its CoSE-Bilkent default in place.
-    if section == "mindmap"
-        && key == "layout"
-        && source.get(key).is_none()
-        && initialize.get(key).is_none()
-    {
-        return Some((
-            Cow::Owned(Value::String("cose-bilkent".to_owned())),
-            AppearanceOrigin::Default,
-        ));
-    }
-    [
+    let explicit = [
         (source, AppearanceOrigin::Source),
         (initialize, AppearanceOrigin::Initialize),
     ]
     .into_iter()
     .find_map(|(layer, origin)| {
         read_appearance(layer, section, key).map(|value| (Cow::Borrowed(value), origin))
-    })
-    .or_else(|| {
-        read_appearance(defaults, section, key)
-            .map(|value| (Cow::Borrowed(value), AppearanceOrigin::Default))
-    })
+    });
+    if explicit.is_some() {
+        return explicit;
+    }
+    // Mindmap falls back to `cose-bilkent` only when neither source nor site configuration
+    // supplies a scoped (`mindmap.layout`) or root (`layout`) override.
+    if section == "mindmap" && key == "layout" {
+        return Some((
+            Cow::Owned(Value::String("cose-bilkent".to_owned())),
+            AppearanceOrigin::Default,
+        ));
+    }
+    read_appearance(defaults, section, key)
+        .map(|value| (Cow::Borrowed(value), AppearanceOrigin::Default))
 }
 
 /// Selects the identifiers used by semantic consumers without evaluating a theme.
