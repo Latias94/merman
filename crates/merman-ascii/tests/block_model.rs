@@ -1,5 +1,3 @@
-#![cfg(feature = "diagram-block")]
-
 use merman_ascii::{
     AsciiDiagram, AsciiError, AsciiOutput, AsciiOutputOutcome, AsciiProjection, AsciiRenderOptions,
     AsciiRenderer, AsciiResourceLimitId, AsciiResourcePolicy, AsciiSourceContext,

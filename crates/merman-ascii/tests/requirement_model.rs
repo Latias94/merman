@@ -1,6 +1,4 @@
-#![cfg(feature = "diagram-requirement")]
-
-mod support;
+use crate::support;
 
 use merman_ascii::{
     AsciiColorMode, AsciiDiagram, AsciiError, AsciiGraphPresentation, AsciiOutput,

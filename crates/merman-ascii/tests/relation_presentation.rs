@@ -1,6 +1,4 @@
-#![cfg(feature = "diagram-class")]
-
-mod support;
+use crate::support;
 
 use merman_ascii::{AsciiRenderOptions, TerminalWidthProfile};
 use support::{parse_model, render_model};

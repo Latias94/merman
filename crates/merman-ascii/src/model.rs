@@ -238,6 +238,7 @@ impl<'a> AsciiDiagram<'a> {
         resources: &crate::resource::ResourceContext,
     ) -> Result<ModelComplexity> {
         use crate::resource::AsciiResourceLimitId;
+        #[allow(unused_variables)]
         let check_progress = |progress: ModelComplexity| -> Result<()> {
             resources.checkpoint()?;
             resources.check(AsciiResourceLimitId::MaxOutputBytes, progress.text_bytes)?;

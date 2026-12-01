@@ -1,5 +1,3 @@
-#![cfg(feature = "diagram-packet")]
-
 use merman_ascii::{
     AsciiColorMode, AsciiDiagram, AsciiError, AsciiOutput, AsciiOutputOutcome, AsciiProjection,
     AsciiRenderOptions, AsciiRenderer, AsciiResourceLimitId, AsciiResourcePolicy,
