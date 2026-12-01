@@ -1,4 +1,16 @@
+#[path = "../support/mod.rs"]
 mod support;
+
+mod analysis;
+mod ascii_smoke;
+mod fix;
+mod jpeg_smoke;
+mod output;
+mod pdf_smoke;
+mod png_smoke;
+#[cfg(feature = "diagram-flowchart")]
+mod static_svg;
+mod theme_v2;
 
 use assert_cmd::prelude::*;
 use serde_json::Value;

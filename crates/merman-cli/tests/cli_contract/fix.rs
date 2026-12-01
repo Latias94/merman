@@ -1,4 +1,4 @@
-mod support;
+use super::support;
 
 use assert_cmd::cargo::cargo_bin;
 use std::fs;
@@ -297,7 +297,7 @@ fn no_change_write_preserves_hard_link_identity() {
 
     assert_eq!(exit_code(output.status), 0, "stderr:\n{}", stderr(&output));
     assert!(output.stdout.is_empty());
-    assert!(same_file::is_same_file(&input, &sibling).expect("compare hard links"));
+    assert!(merman_fs_tx::same_file::is_same_file(&input, &sibling).expect("compare hard links"));
 }
 
 #[test]

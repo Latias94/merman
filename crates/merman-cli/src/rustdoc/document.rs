@@ -14,6 +14,7 @@ use merman_doc::{
     BlockKind, Embedding, Location as MarkdownFenceLocation, SvgVariants, visit_blocks,
     write_diagram_html,
 };
+use merman_fs_tx::same_file;
 #[cfg(feature = "parallel-markdown")]
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
@@ -369,9 +370,7 @@ impl GenerationState<'_> {
             || {
                 self.control
                     .checkpoint_at(merman::OperationPhase::Admission)
-                    .map_err(|cancelled| {
-                        CliError::Render(merman::RenderError::Cancelled(cancelled))
-                    })
+                    .map_err(CliError::cancelled)
             },
             |block| {
                 if let BlockKind::Invalid(error) = &block.kind {
@@ -953,15 +952,17 @@ fn include_acquisition_error(
     location: MarkdownFenceLocation,
     error: CliError,
 ) -> CliError {
-    if matches!(
-        &error,
-        CliError::Input {
-            error: InputReadError::NotFound { .. }
+    let is_content_input_error = match &error {
+        CliError::Input { error, .. } => matches!(
+            error.as_ref(),
+            InputReadError::NotFound { .. }
                 | InputReadError::LimitExceeded { .. }
-                | InputReadError::InvalidUtf8 { .. },
-            ..
-        } | CliError::InvalidInput(_)
-    ) {
+                | InputReadError::InvalidUtf8 { .. }
+        ),
+        CliError::InvalidInput(_) => true,
+        _ => false,
+    };
+    if is_content_input_error {
         CliError::rustdoc_content(
             fragment.source(),
             location.line,
@@ -979,19 +980,22 @@ fn rustdoc_render_error(
     location: MarkdownFenceLocation,
     context: String,
 ) -> CliError {
-    match error {
-        error @ CliError::Render(
+    if let CliError::Render(render) = &error
+        && matches!(
+            render.as_ref(),
             merman::RenderError::Cancelled(_)
-            | merman::RenderError::RuntimePolicy(_)
-            | merman::RenderError::ResourceLimitExceeded(_),
-        ) => error,
-        error => CliError::rustdoc_content(
-            diagnostic_path,
-            location.line,
-            location.column,
-            format!("{context}: {error}"),
-        ),
+                | merman::RenderError::RuntimePolicy(_)
+                | merman::RenderError::ResourceLimitExceeded(_)
+        )
+    {
+        return error;
     }
+    CliError::rustdoc_content(
+        diagnostic_path,
+        location.line,
+        location.column,
+        format!("{context}: {error}"),
+    )
 }
 
 struct LoadedInclude {
@@ -1206,10 +1210,7 @@ mod tests {
         let control = OperationControl::new();
         control.cancel();
         let error = generate(&config, &resources(), &control, &stderr()).unwrap_err();
-        assert!(
-            matches!(error, CliError::Render(merman::RenderError::Cancelled(_))),
-            "{error}"
-        );
+        assert!(error.as_cancelled().is_some(), "{error}");
     }
 
     #[test]
@@ -1228,11 +1229,11 @@ mod tests {
         .unwrap_err();
         assert!(
             matches!(
-                &error,
-                CliError::Render(merman::RenderError::Cancelled(merman::OperationCancelled {
+                error.as_cancelled(),
+                Some(merman::OperationCancelled {
                     phase: merman::OperationPhase::Admission,
                     reason: merman::CancelReason::Requested,
-                }))
+                })
             ),
             "{error}"
         );

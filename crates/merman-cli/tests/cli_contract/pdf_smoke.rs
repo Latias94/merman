@@ -1,16 +1,7 @@
+use super::support::repo_root;
 use assert_cmd::prelude::*;
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::Command;
-
-fn repo_root() -> PathBuf {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    manifest_dir
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("expected crates/<name> layout")
-        .to_path_buf()
-}
 
 fn large_svg_input() -> &'static str {
     r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9000 9000"><rect width="9000" height="9000" fill="black"/></svg>"#

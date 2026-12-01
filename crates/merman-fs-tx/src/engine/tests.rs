@@ -1,7 +1,75 @@
 use super::*;
 use std::io::{self, ErrorKind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering as AtomicOrdering};
+
+#[derive(Clone)]
+struct FnObserver(Arc<dyn Fn(Checkpoint) -> io::Result<()> + Send + Sync>);
+
+impl FnObserver {
+    fn new(hook: impl Fn(Checkpoint) -> io::Result<()> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(hook))
+    }
+}
+
+impl TransactionObserver for FnObserver {
+    fn on_checkpoint(&self, checkpoint: Checkpoint) -> io::Result<()> {
+        (self.0)(checkpoint)
+    }
+}
+
+#[derive(Clone, Default)]
+struct LookupCounterObserver(Arc<AtomicUsize>);
+
+impl LookupCounterObserver {
+    fn count(&self) -> usize {
+        self.0.load(AtomicOrdering::SeqCst)
+    }
+}
+
+impl TransactionObserver for LookupCounterObserver {
+    fn on_stage_lookup(&self) {
+        self.0.fetch_add(1, AtomicOrdering::SeqCst);
+    }
+}
+
+#[cfg(unix)]
+struct NoopRecorder;
+
+#[cfg(unix)]
+impl RecoveryRecorder for NoopRecorder {
+    fn record_restored_target(
+        &mut self,
+        _target: &Path,
+        _before: Option<&same_file::Handle>,
+        _restored: Option<same_file::Handle>,
+    ) {
+    }
+}
+
+fn test_plan(
+    entries: impl IntoIterator<Item = TransactionEntryPlan>,
+) -> Result<TransactionPlan, TransactionError> {
+    TransactionPlan::unpinned(GenerationOwner::test_fixture(), entries)
+}
+
+fn interrupt_after_publish<O>(ready: ReadyTransaction<O>, index: usize) {
+    let observer = FnObserver::new(move |checkpoint| {
+        assert!(
+            checkpoint != (Checkpoint::CommitAfter { index }),
+            "interrupted after publishing an entry"
+        );
+        Ok(())
+    });
+    let interruption = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ready.with_observer(observer).commit()
+    }))
+    .expect_err("publication should reach the interruption point");
+    assert_eq!(
+        interruption.downcast_ref::<&str>().copied(),
+        Some("interrupted after publishing an entry")
+    );
+}
 
 struct ScriptedReader<'a> {
     remaining: &'a [u8],
@@ -96,7 +164,7 @@ impl Targets {
     }
 
     fn standard_plan(&self) -> TransactionPlan {
-        TransactionPlan::new([
+        test_plan([
             TransactionEntryPlan::write(TransactionRole::Document, self.document.clone()),
             TransactionEntryPlan::write(TransactionRole::Artifact, self.artifact_z.clone()),
             TransactionEntryPlan::write(TransactionRole::Manifest, self.manifest.clone()),
@@ -128,7 +196,6 @@ fn existing_generation(path: &Path) -> TargetGeneration {
     }
 }
 
-#[cfg(feature = "rustdoc")]
 fn content_pinned_generation(path: &Path) -> TargetGeneration {
     use sha2::{Digest as _, Sha256};
 
@@ -143,13 +210,12 @@ fn approved_root_replacement_is_rejected_before_lock_creation() {
     let root = temp.path().join("output");
     let displaced = temp.path().join("displaced");
     std::fs::create_dir(&root).unwrap();
-    let approved = crate::output::ApprovedTransactionRoot::for_test(&root).unwrap();
+    let approved = ApprovedTransactionRoot::open_for_test(&root).unwrap();
 
     std::fs::rename(&root, &displaced).unwrap();
     std::fs::create_dir(&root).unwrap();
 
-    let error = LockedRecoveredRoot::acquire_approved(approved, &mut PublicationGuards::new(None))
-        .unwrap_err();
+    let error = LockedRecoveredRoot::acquire_approved(approved, &mut NoopRecorder).unwrap_err();
     assert!(matches!(error, TransactionError::InvalidState { .. }));
     assert!(!root.join(LOCK_FILE_NAME).exists());
     assert!(!displaced.join(LOCK_FILE_NAME).exists());
@@ -162,7 +228,7 @@ fn approved_root_handle_prevents_replacement_before_lock_creation() {
     let root = temp.path().join("output");
     let displaced = temp.path().join("displaced");
     std::fs::create_dir(&root).unwrap();
-    let approved = crate::output::ApprovedTransactionRoot::for_test(&root).unwrap();
+    let approved = ApprovedTransactionRoot::open_for_test(&root).unwrap();
 
     std::fs::rename(&root, &displaced).unwrap_err();
 
@@ -261,14 +327,13 @@ fn transaction_plan_sorts_artifacts_and_keeps_document_last() {
     assert_eq!(plan.target_indices.get(&targets.document), Some(&3));
 }
 
-#[cfg(feature = "rustdoc")]
 #[test]
 fn transaction_plan_rejects_aggregate_pinned_backups_over_budget() {
     let temp = tempfile::tempdir().unwrap();
     let targets = Targets::under(temp.path());
     std::fs::write(temp.path().join("a.svg"), [0u8; 6]).unwrap();
     std::fs::write(temp.path().join("z.svg"), [0u8; 6]).unwrap();
-    let plan = TransactionPlan::new([
+    let plan = test_plan([
         TransactionEntryPlan::write(TransactionRole::Artifact, targets.artifact_a)
             .expect_generation(content_pinned_generation(&temp.path().join("a.svg"))),
         TransactionEntryPlan::write(TransactionRole::Artifact, targets.artifact_z)
@@ -304,7 +369,7 @@ fn transaction_plan_indexes_every_target_across_representative_cardinalities() {
             relative(temp.path(), ".merman-manifest.json"),
         ));
 
-        let plan = TransactionPlan::new(entries).unwrap();
+        let plan = test_plan(entries).unwrap();
         assert_eq!(plan.entries().len(), artifact_count + 1);
         assert_eq!(plan.target_indices.len(), plan.entries().len());
         for (index, entry) in plan.entries().iter().enumerate() {
@@ -335,7 +400,7 @@ fn oversized_transaction_plan_fails_before_creating_transaction_evidence() {
         TransactionRole::Manifest,
         relative(temp.path(), ".merman-manifest.json"),
     ));
-    let plan = TransactionPlan::new(entries).unwrap();
+    let plan = test_plan(entries).unwrap();
 
     let error = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
@@ -415,16 +480,17 @@ fn stage_target_lookup_count_is_one_per_request_at_scale() {
                 TransactionEntryPlan::write(role, target.clone())
             })
             .collect::<Vec<_>>();
-        let mut staging = LockedRecoveredRoot::acquire(temp.path())
+        let observer = LookupCounterObserver::default();
+        let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), observer.clone())
             .unwrap()
-            .begin(TransactionPlan::new(entries).unwrap())
+            .begin(test_plan(entries).unwrap())
             .unwrap();
 
         for target in &targets {
             staging.stage_bytes(target, b"x").unwrap();
         }
 
-        assert_eq!(staging.target_lookup_count(), target_count);
+        assert_eq!(observer.count(), target_count);
     }
 }
 
@@ -432,7 +498,7 @@ fn stage_target_lookup_count_is_one_per_request_at_scale() {
 fn transaction_plan_rejects_duplicate_targets_before_building_the_index() {
     let temp = tempfile::tempdir().unwrap();
     let artifact = relative(temp.path(), "duplicate.svg");
-    let error = TransactionPlan::new([
+    let error = test_plan([
         TransactionEntryPlan::write(TransactionRole::Artifact, artifact.clone()),
         TransactionEntryPlan::write(TransactionRole::Artifact, artifact),
     ])
@@ -471,7 +537,7 @@ fn reserved_names_and_ascii_case_collisions_are_rejected() {
     let upper = relative(&root, "Diagram.svg");
     let lower = relative(&root, "diagram.svg");
     let manifest = relative(&root, ".merman-manifest.json");
-    let error = TransactionPlan::new([
+    let error = test_plan([
         TransactionEntryPlan::write(TransactionRole::Artifact, upper),
         TransactionEntryPlan::write(TransactionRole::Artifact, lower),
         TransactionEntryPlan::write(TransactionRole::Manifest, manifest),
@@ -482,7 +548,7 @@ fn reserved_names_and_ascii_case_collisions_are_rejected() {
     let composed = relative(&root, "\u{e9}.svg");
     let decomposed = relative(&root, "e\u{301}.svg");
     let manifest = relative(&root, ".merman-manifest.json");
-    let error = TransactionPlan::new([
+    let error = test_plan([
         TransactionEntryPlan::write(TransactionRole::Artifact, composed),
         TransactionEntryPlan::write(TransactionRole::Artifact, decomposed),
         TransactionEntryPlan::write(TransactionRole::Manifest, manifest),
@@ -573,14 +639,14 @@ fn successful_commit_is_deterministic_and_publishes_document_last() {
     seed_standard_old_generation(temp.path());
     let events = Arc::new(std::sync::Mutex::new(Vec::new()));
     let captured = Arc::clone(&events);
-    let hook = CheckpointHook::new(move |checkpoint| {
+    let hook = FnObserver::new(move |checkpoint| {
         if let Checkpoint::CommitBefore { index } = checkpoint {
             captured.lock().unwrap().push(index);
         }
         Ok(())
     });
     let targets = Targets::under(temp.path());
-    let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+    let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
         .unwrap()
         .begin(targets.standard_plan())
         .unwrap();
@@ -604,12 +670,11 @@ fn target_created_after_missing_generation_approval_is_rejected_at_begin() {
     let temp = tempfile::tempdir().unwrap();
     let manifest_path = temp.path().join(".merman-manifest.json");
     let manifest = relative(temp.path(), ".merman-manifest.json");
-    let plan =
-        TransactionPlan::new([
-            TransactionEntryPlan::write(TransactionRole::Manifest, manifest)
-                .expect_generation(TargetGeneration::Missing),
-        ])
-        .unwrap();
+    let plan = test_plan([
+        TransactionEntryPlan::write(TransactionRole::Manifest, manifest)
+            .expect_generation(TargetGeneration::Missing),
+    ])
+    .unwrap();
 
     std::fs::write(&manifest_path, b"concurrent generation").unwrap();
     let error = match LockedRecoveredRoot::acquire(temp.path())
@@ -634,11 +699,10 @@ fn target_created_after_missing_generation_approval_is_rejected_before_ready() {
     let mut staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
-                TransactionRole::Manifest,
-                manifest.clone(),
-            )
-            .expect_generation(TargetGeneration::Missing)])
+            test_plan([
+                TransactionEntryPlan::write(TransactionRole::Manifest, manifest.clone())
+                    .expect_generation(TargetGeneration::Missing),
+            ])
             .unwrap(),
         )
         .unwrap();
@@ -666,11 +730,10 @@ fn target_replaced_after_existing_generation_approval_is_rejected_before_ready()
     let mut staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
-                TransactionRole::Manifest,
-                manifest.clone(),
-            )
-            .expect_generation(approved_generation)])
+            test_plan([
+                TransactionEntryPlan::write(TransactionRole::Manifest, manifest.clone())
+                    .expect_generation(approved_generation),
+            ])
             .unwrap(),
         )
         .unwrap();
@@ -689,7 +752,6 @@ fn target_replaced_after_existing_generation_approval_is_rejected_before_ready()
     assert_eq!(read(&manifest_path), b"approved generation");
 }
 
-#[cfg(feature = "rustdoc")]
 #[test]
 fn same_inode_content_change_after_approval_is_rejected_before_backup() {
     let temp = tempfile::tempdir().unwrap();
@@ -700,11 +762,10 @@ fn same_inode_content_change_after_approval_is_rejected_before_backup() {
     let mut staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
-                TransactionRole::Manifest,
-                manifest.clone(),
-            )
-            .expect_generation(approved_generation)])
+            test_plan([
+                TransactionEntryPlan::write(TransactionRole::Manifest, manifest.clone())
+                    .expect_generation(approved_generation),
+            ])
             .unwrap(),
         )
         .unwrap();
@@ -722,7 +783,6 @@ fn same_inode_content_change_after_approval_is_rejected_before_backup() {
     assert_eq!(read(&manifest_path), b"concurrent generation");
 }
 
-#[cfg(feature = "rustdoc")]
 #[test]
 fn content_pinned_backup_never_copies_beyond_the_approved_length() {
     use std::io::Write as _;
@@ -736,11 +796,10 @@ fn content_pinned_backup_never_copies_beyond_the_approved_length() {
     let mut staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
-                TransactionRole::Manifest,
-                manifest.clone(),
-            )
-            .expect_generation(approved_generation)])
+            test_plan([
+                TransactionEntryPlan::write(TransactionRole::Manifest, manifest.clone())
+                    .expect_generation(approved_generation),
+            ])
             .unwrap(),
         )
         .unwrap();
@@ -785,7 +844,7 @@ fn rename_replacement_at_commit_boundary_is_not_published_over() {
     let hook_replacement = replacement.clone();
     let replaced = Arc::new(AtomicBool::new(false));
     let hook_replaced = Arc::clone(&replaced);
-    let hook = CheckpointHook::new(move |checkpoint| {
+    let hook = FnObserver::new(move |checkpoint| {
         if checkpoint == (Checkpoint::ReplaceBefore { index: 0 })
             && !hook_replaced.swap(true, AtomicOrdering::SeqCst)
         {
@@ -794,14 +853,13 @@ fn rename_replacement_at_commit_boundary_is_not_published_over() {
         Ok(())
     });
     let manifest = relative(temp.path(), ".merman-manifest.json");
-    let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+    let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
-                TransactionRole::Manifest,
-                manifest.clone(),
-            )
-            .expect_generation(approved_generation)])
+            test_plan([
+                TransactionEntryPlan::write(TransactionRole::Manifest, manifest.clone())
+                    .expect_generation(approved_generation),
+            ])
             .unwrap(),
         )
         .unwrap();
@@ -832,7 +890,7 @@ fn unlink_then_replace_at_delete_boundary_does_not_delete_the_replacement() {
     let hook_replacement = replacement.clone();
     let replaced = Arc::new(AtomicBool::new(false));
     let hook_replaced = Arc::clone(&replaced);
-    let hook = CheckpointHook::new(move |checkpoint| {
+    let hook = FnObserver::new(move |checkpoint| {
         if checkpoint == (Checkpoint::DeleteBefore { index: 0 })
             && !hook_replaced.swap(true, AtomicOrdering::SeqCst)
         {
@@ -843,10 +901,10 @@ fn unlink_then_replace_at_delete_boundary_does_not_delete_the_replacement() {
     });
     let artifact = relative(temp.path(), "stale.svg");
     let manifest = relative(temp.path(), ".merman-manifest.json");
-    let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+    let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
         .unwrap()
         .begin(
-            TransactionPlan::new([
+            test_plan([
                 TransactionEntryPlan::delete_artifact(artifact)
                     .expect_generation(approved_generation),
                 TransactionEntryPlan::write(TransactionRole::Manifest, manifest.clone()),
@@ -886,7 +944,7 @@ fn root_swap_at_replace_syscall_cannot_redirect_publication_outside_root() {
     let hook_outside = outside.clone();
     let swapped = Arc::new(AtomicBool::new(false));
     let hook_swapped = Arc::clone(&swapped);
-    let hook = CheckpointHook::new(move |checkpoint| {
+    let hook = FnObserver::new(move |checkpoint| {
         if checkpoint == (Checkpoint::ReplaceBoundary { index: 0 })
             && !hook_swapped.swap(true, AtomicOrdering::SeqCst)
         {
@@ -896,10 +954,10 @@ fn root_swap_at_replace_syscall_cannot_redirect_publication_outside_root() {
         Ok(())
     });
     let manifest = relative(&root, ".merman-manifest.json");
-    let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(&root, hook)
+    let mut staging = LockedRecoveredRoot::acquire_with_observer(&root, hook)
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -944,7 +1002,7 @@ fn root_swap_at_unlink_syscall_cannot_delete_outside_root() {
     let hook_outside = outside.clone();
     let swapped = Arc::new(AtomicBool::new(false));
     let hook_swapped = Arc::clone(&swapped);
-    let hook = CheckpointHook::new(move |checkpoint| {
+    let hook = FnObserver::new(move |checkpoint| {
         if checkpoint == (Checkpoint::DeleteBoundary { index: 0 })
             && !hook_swapped.swap(true, AtomicOrdering::SeqCst)
         {
@@ -955,10 +1013,10 @@ fn root_swap_at_unlink_syscall_cannot_delete_outside_root() {
     });
     let stale = relative(&root, "stale.svg");
     let manifest = relative(&root, ".merman-manifest.json");
-    let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(&root, hook)
+    let mut staging = LockedRecoveredRoot::acquire_with_observer(&root, hook)
         .unwrap()
         .begin(
-            TransactionPlan::new([
+            test_plan([
                 TransactionEntryPlan::delete_artifact(stale),
                 TransactionEntryPlan::write(TransactionRole::Manifest, manifest.clone()),
             ])
@@ -993,7 +1051,7 @@ fn publication_preserves_existing_modes_and_uses_the_process_umask_for_new_targe
     let mut staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -1018,7 +1076,7 @@ fn publication_preserves_existing_modes_and_uses_the_process_umask_for_new_targe
     let mut staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -1042,7 +1100,7 @@ fn recovery_restores_the_mode_of_a_deleted_artifact() {
     std::fs::write(temp.path().join(".merman-manifest.json"), b"old-manifest").unwrap();
     let failures = Arc::new(AtomicU8::new(0));
     let hook_failures = Arc::clone(&failures);
-    let hook = CheckpointHook::new(move |checkpoint| {
+    let hook = FnObserver::new(move |checkpoint| {
         let bit = match checkpoint {
             Checkpoint::CommitAfter { index: 0 } => 1,
             Checkpoint::RollbackBefore { index: 0 } => 2,
@@ -1055,10 +1113,10 @@ fn recovery_restores_the_mode_of_a_deleted_artifact() {
     });
     let artifact = relative(temp.path(), "stale.svg");
     let manifest = relative(temp.path(), ".merman-manifest.json");
-    let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+    let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
         .unwrap()
         .begin(
-            TransactionPlan::new([
+            test_plan([
                 TransactionEntryPlan::delete_artifact(artifact),
                 TransactionEntryPlan::write(TransactionRole::Manifest, manifest.clone()),
             ])
@@ -1095,7 +1153,7 @@ fn recovery_restores_readable_mode_changes_and_retains_unreadable_evidence() {
         let mut staging = LockedRecoveredRoot::acquire(temp.path())
             .unwrap()
             .begin(
-                TransactionPlan::new([TransactionEntryPlan::write(
+                test_plan([TransactionEntryPlan::write(
                     TransactionRole::Manifest,
                     manifest.clone(),
                 )])
@@ -1158,7 +1216,7 @@ fn zero_artifact_generations_commit_manifest_and_optional_document() {
         }
         let mut staging = LockedRecoveredRoot::acquire(temp.path())
             .unwrap()
-            .begin(TransactionPlan::new(entries).unwrap())
+            .begin(test_plan(entries).unwrap())
             .unwrap();
         staging.stage_bytes(&manifest, b"new-manifest").unwrap();
         if with_document {
@@ -1223,7 +1281,7 @@ fn stage_slot_rejects_targets_outside_the_plan() {
     let mut staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -1246,7 +1304,7 @@ fn a_stage_slot_can_only_be_issued_once() {
     let mut staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -1267,7 +1325,7 @@ fn an_unfinished_stage_slot_fails_ready_and_keeps_the_lock_until_dropped() {
     let mut staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -1295,7 +1353,7 @@ fn artifact_delete_is_backed_up_and_committed_as_an_owned_stale_entry() {
     let stale = relative(temp.path(), "stale.svg");
     let manifest = relative(temp.path(), ".merman-manifest.json");
     let document = relative(temp.path(), "document.md");
-    let plan = TransactionPlan::new([
+    let plan = test_plan([
         TransactionEntryPlan::delete_artifact(stale),
         TransactionEntryPlan::write(TransactionRole::Manifest, manifest.clone()),
         TransactionEntryPlan::write(TransactionRole::Document, document.clone()),
@@ -1365,7 +1423,7 @@ fn targets_cannot_alias_the_lock_through_hard_links() {
     let manifest = relative(temp.path(), ".merman-manifest.json");
     let error = locked
         .begin(
-            TransactionPlan::new([
+            test_plan([
                 TransactionEntryPlan::write(TransactionRole::Artifact, lock_alias),
                 TransactionEntryPlan::write(TransactionRole::Manifest, manifest),
             ])
@@ -1403,7 +1461,7 @@ fn hard_linked_targets_report_the_first_alias_in_publication_order() {
     let error = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([
+            test_plan([
                 TransactionEntryPlan::write(TransactionRole::Artifact, z),
                 TransactionEntryPlan::write(TransactionRole::Artifact, d),
                 TransactionEntryPlan::write(TransactionRole::Artifact, c),
@@ -1440,7 +1498,7 @@ fn replacement_rejects_changed_owner_before_missing_source() {
     let mut staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest,
             )])
@@ -1468,8 +1526,7 @@ fn replacement_rejects_changed_owner_before_missing_source() {
         &target,
         TargetChange::Publish(&generation),
         "publish replacement",
-        true,
-        None,
+        DirSyncMode::SyncNow,
     )
     .unwrap_err();
     assert!(matches!(actual, TransactionError::InvalidState { .. }));
@@ -1493,7 +1550,7 @@ fn unknown_bytes_with_changed_permissions_are_not_restored_over() {
     let mut staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -1525,7 +1582,7 @@ fn staging_write_failure_leaves_no_final_mutation_and_is_recoverable() {
     std::fs::write(temp.path().join(".merman-manifest.json"), b"old").unwrap();
     let failed = Arc::new(AtomicBool::new(false));
     let hook_failed = Arc::clone(&failed);
-    let hook = CheckpointHook::new(move |checkpoint| {
+    let hook = FnObserver::new(move |checkpoint| {
         if matches!(checkpoint, Checkpoint::StageBefore { .. })
             && !hook_failed.swap(true, AtomicOrdering::SeqCst)
         {
@@ -1537,10 +1594,10 @@ fn staging_write_failure_leaves_no_final_mutation_and_is_recoverable() {
         Ok(())
     });
     let manifest = relative(temp.path(), ".merman-manifest.json");
-    let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+    let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -1562,7 +1619,7 @@ fn failures_before_and_after_every_commit_action_restore_the_old_generation() {
             seed_standard_old_generation(temp.path());
             let failed = Arc::new(AtomicBool::new(false));
             let hook_failed = Arc::clone(&failed);
-            let hook = CheckpointHook::new(move |checkpoint| {
+            let hook = FnObserver::new(move |checkpoint| {
                 let selected = if after {
                     checkpoint == (Checkpoint::CommitAfter { index })
                 } else {
@@ -1574,7 +1631,7 @@ fn failures_before_and_after_every_commit_action_restore_the_old_generation() {
                 Ok(())
             });
             let targets = Targets::under(temp.path());
-            let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+            let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
                 .unwrap()
                 .begin(targets.standard_plan())
                 .unwrap();
@@ -1597,14 +1654,14 @@ fn commit_point_precondition_failure_restores_every_published_target() {
     let source = temp.path().join("source.md");
     std::fs::write(&source, b"approved source").unwrap();
     let changed_source = source.clone();
-    let hook = CheckpointHook::new(move |checkpoint| {
+    let hook = FnObserver::new(move |checkpoint| {
         if checkpoint == (Checkpoint::CommitBefore { index: 3 }) {
             std::fs::write(&changed_source, b"concurrent source").unwrap();
         }
         Ok(())
     });
     let targets = Targets::under(temp.path());
-    let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+    let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
         .unwrap()
         .begin(targets.standard_plan())
         .unwrap();
@@ -1635,7 +1692,7 @@ fn abrupt_termination_at_every_commit_boundary_recovers_by_observed_generation()
             seed_standard_old_generation(temp.path());
             let armed = Arc::new(AtomicBool::new(false));
             let hook_armed = Arc::clone(&armed);
-            let hook = CheckpointHook::new(move |checkpoint| {
+            let hook = FnObserver::new(move |checkpoint| {
                 let selected = if after {
                     checkpoint == (Checkpoint::CommitAfter { index })
                 } else {
@@ -1648,7 +1705,7 @@ fn abrupt_termination_at_every_commit_boundary_recovers_by_observed_generation()
                 Ok(())
             });
             let targets = Targets::under(temp.path());
-            let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+            let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
                 .unwrap()
                 .begin(targets.standard_plan())
                 .unwrap();
@@ -1684,7 +1741,7 @@ fn an_ambiguous_commit_point_rolls_back_an_incomplete_generation() {
     seed_standard_old_generation(temp.path());
     let armed = Arc::new(AtomicBool::new(false));
     let hook_armed = Arc::clone(&armed);
-    let hook = CheckpointHook::new(move |checkpoint| {
+    let hook = FnObserver::new(move |checkpoint| {
         assert!(
             !(checkpoint == (Checkpoint::CommitAfter { index: 0 })
                 && hook_armed.load(AtomicOrdering::SeqCst)),
@@ -1693,7 +1750,7 @@ fn an_ambiguous_commit_point_rolls_back_an_incomplete_generation() {
         Ok(())
     });
     let targets = Targets::under(temp.path());
-    let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+    let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
         .unwrap()
         .begin(targets.standard_plan())
         .unwrap();
@@ -1727,7 +1784,7 @@ fn a_generation_whose_old_and_new_bytes_are_identical_can_commit() {
     let mut staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -1760,7 +1817,7 @@ fn final_generation_is_rechecked_before_the_committed_marker() {
     let artifact = temp.path().join("a.svg");
     let tampered = Arc::new(AtomicBool::new(false));
     let hook_tampered = Arc::clone(&tampered);
-    let hook = CheckpointHook::new(move |checkpoint| {
+    let hook = FnObserver::new(move |checkpoint| {
         if checkpoint == (Checkpoint::CommitAfter { index: 3 })
             && !hook_tampered.swap(true, AtomicOrdering::SeqCst)
         {
@@ -1769,7 +1826,7 @@ fn final_generation_is_rechecked_before_the_committed_marker() {
         Ok(())
     });
     let targets = Targets::under(temp.path());
-    let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+    let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
         .unwrap()
         .begin(targets.standard_plan())
         .unwrap();
@@ -1809,15 +1866,15 @@ fn stable_publication_checks_the_full_frontier_once_before_the_final_entry() {
                 let final_index = entries.len() - 1;
                 let frontiers = Arc::new(std::sync::Mutex::new(Vec::new()));
                 let captured = Arc::clone(&frontiers);
-                let hook = CheckpointHook::new(move |checkpoint| {
+                let hook = FnObserver::new(move |checkpoint| {
                     if let Checkpoint::PublicationFrontier { next_index } = checkpoint {
                         captured.lock().unwrap().push(next_index);
                     }
                     Ok(())
                 });
-                let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+                let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
                     .unwrap()
-                    .begin(TransactionPlan::new(entries.clone()).unwrap())
+                    .begin(test_plan(entries.clone()).unwrap())
                     .unwrap();
                 let bytes = if identical { b"old" } else { b"new" };
                 for entry in &entries {
@@ -1848,7 +1905,7 @@ fn persistent_prefix_conflicts_withhold_the_document_and_preserve_unknown_target
         let document_attempted = Arc::new(AtomicBool::new(false));
         let hook_document_attempted = Arc::clone(&document_attempted);
         let hook_artifact = artifact.clone();
-        let hook = CheckpointHook::new(move |checkpoint| {
+        let hook = FnObserver::new(move |checkpoint| {
             if let Checkpoint::CommitBefore { index } = checkpoint {
                 hook_entered.fetch_or(1 << index, AtomicOrdering::SeqCst);
             }
@@ -1861,7 +1918,7 @@ fn persistent_prefix_conflicts_withhold_the_document_and_preserve_unknown_target
             Ok(())
         });
         let targets = Targets::under(temp.path());
-        let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+        let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
             .unwrap()
             .begin(targets.standard_plan())
             .unwrap();
@@ -1916,15 +1973,15 @@ fn final_callback_prefix_changes_are_checked_before_document_or_manifest_publica
         let final_identity = same_file::Handle::from_path(&final_target).unwrap();
         let final_attempted = Arc::new(AtomicBool::new(false));
         let hook_final_attempted = Arc::clone(&final_attempted);
-        let hook = CheckpointHook::new(move |checkpoint| {
+        let hook = FnObserver::new(move |checkpoint| {
             if checkpoint == (Checkpoint::ReplaceBefore { index: final_index }) {
                 hook_final_attempted.store(true, AtomicOrdering::SeqCst);
             }
             Ok(())
         });
-        let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+        let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
             .unwrap()
-            .begin(TransactionPlan::new(entries).unwrap())
+            .begin(test_plan(entries).unwrap())
             .unwrap();
         staging.stage_bytes(&targets.artifact_a, b"new-a").unwrap();
         staging.stage_bytes(&targets.artifact_z, b"new-z").unwrap();
@@ -1967,7 +2024,7 @@ fn a_transient_prefix_conflict_repaired_before_the_final_observation_can_commit(
     let artifact = temp.path().join("a.svg");
     let passed_intermediate = Arc::new(AtomicBool::new(false));
     let hook_passed_intermediate = Arc::clone(&passed_intermediate);
-    let hook = CheckpointHook::new(move |checkpoint| {
+    let hook = FnObserver::new(move |checkpoint| {
         match checkpoint {
             Checkpoint::CommitAfter { index: 0 } => std::fs::write(&artifact, b"alien")?,
             Checkpoint::CommitAfter { index: 1 } => {
@@ -1980,7 +2037,7 @@ fn a_transient_prefix_conflict_repaired_before_the_final_observation_can_commit(
         Ok(())
     });
     let targets = Targets::under(temp.path());
-    let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+    let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
         .unwrap()
         .begin(targets.standard_plan())
         .unwrap();
@@ -2005,7 +2062,7 @@ fn future_and_current_same_inode_writes_fail_when_the_entry_is_processed() {
             let entered = Arc::new(AtomicU8::new(0));
             let hook_entered = Arc::clone(&entered);
             let hook_target = target.clone();
-            let hook = CheckpointHook::new(move |checkpoint| {
+            let hook = FnObserver::new(move |checkpoint| {
                 if let Checkpoint::CommitBefore { index } = checkpoint {
                     hook_entered.fetch_or(1 << index, AtomicOrdering::SeqCst);
                     if index == mutation_index {
@@ -2019,7 +2076,7 @@ fn future_and_current_same_inode_writes_fail_when_the_entry_is_processed() {
                 Ok(())
             });
             let targets = Targets::under(temp.path());
-            let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+            let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
                 .unwrap()
                 .begin(targets.standard_plan())
                 .unwrap();
@@ -2058,7 +2115,7 @@ fn forward_replace_and_delete_recheck_old_bytes_after_the_boundary_hook() {
         let changed = Arc::new(AtomicBool::new(false));
         let hook_changed = Arc::clone(&changed);
         let hook_artifact = artifact.clone();
-        let hook = CheckpointHook::new(move |checkpoint| {
+        let hook = FnObserver::new(move |checkpoint| {
             let boundary = if deleting {
                 Checkpoint::DeleteBefore { index: 0 }
             } else {
@@ -2075,10 +2132,10 @@ fn forward_replace_and_delete_recheck_old_bytes_after_the_boundary_hook() {
         } else {
             TransactionEntryPlan::write(TransactionRole::Artifact, targets.artifact_a.clone())
         };
-        let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+        let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
             .unwrap()
             .begin(
-                TransactionPlan::new([
+                test_plan([
                     artifact_entry,
                     TransactionEntryPlan::write(
                         TransactionRole::Manifest,
@@ -2135,14 +2192,14 @@ fn byte_identical_inode_replacement_is_rejected_before_old_or_both_publication()
         let replacement_identity = same_file::Handle::from_path(&replacement).unwrap();
         assert_ne!(original_identity, replacement_identity);
         let hook_artifact = artifact.clone();
-        let hook = CheckpointHook::new(move |checkpoint| {
+        let hook = FnObserver::new(move |checkpoint| {
             if checkpoint == (Checkpoint::CommitBefore { index: 0 }) {
                 std::fs::rename(&replacement, &hook_artifact)?;
             }
             Ok(())
         });
         let targets = Targets::under(temp.path());
-        let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+        let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
             .unwrap()
             .begin(targets.standard_plan())
             .unwrap();
@@ -2185,7 +2242,7 @@ fn a_both_commit_point_rechecks_identity_after_the_final_callback() {
     let mut staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -2228,7 +2285,7 @@ fn current_stage_and_backup_are_validated_before_a_both_noop() {
         let hook_evidence = evidence.clone();
         let completed_first = Arc::new(AtomicBool::new(false));
         let hook_completed_first = Arc::clone(&completed_first);
-        let hook = CheckpointHook::new(move |checkpoint| {
+        let hook = FnObserver::new(move |checkpoint| {
             if checkpoint == (Checkpoint::CommitBefore { index: 0 }) {
                 std::fs::remove_file(&hook_evidence)?;
                 std::fs::create_dir(&hook_evidence)?;
@@ -2239,7 +2296,7 @@ fn current_stage_and_backup_are_validated_before_a_both_noop() {
             Ok(())
         });
         let targets = Targets::under(temp.path());
-        let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+        let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
             .unwrap()
             .begin(targets.standard_plan())
             .unwrap();
@@ -2281,7 +2338,7 @@ fn private_source_modes_and_link_counts_are_checked_before_a_both_noop() {
             let neighbor = temp.path().join("external-link");
             let hook_evidence = evidence.clone();
             let hook_neighbor = neighbor.clone();
-            let hook = CheckpointHook::new(move |checkpoint| {
+            let hook = FnObserver::new(move |checkpoint| {
                 if checkpoint == (Checkpoint::CommitBefore { index: 0 }) {
                     if hard_link {
                         std::fs::hard_link(&hook_evidence, &hook_neighbor)?;
@@ -2295,7 +2352,7 @@ fn private_source_modes_and_link_counts_are_checked_before_a_both_noop() {
                 Ok(())
             });
             let targets = Targets::under(temp.path());
-            let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+            let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
                 .unwrap()
                 .begin(targets.standard_plan())
                 .unwrap();
@@ -2333,7 +2390,7 @@ fn forward_boundaries_reject_changed_modes_and_rollback_keeps_its_original_accep
         let changed = Arc::new(AtomicBool::new(false));
         let hook_changed = Arc::clone(&changed);
         let hook_artifact = artifact.clone();
-        let hook = CheckpointHook::new(move |checkpoint| {
+        let hook = FnObserver::new(move |checkpoint| {
             let boundary = if deleting {
                 Checkpoint::DeleteBefore { index: 0 }
             } else {
@@ -2351,10 +2408,10 @@ fn forward_boundaries_reject_changed_modes_and_rollback_keeps_its_original_accep
         } else {
             TransactionEntryPlan::write(TransactionRole::Artifact, artifact_target.clone())
         };
-        let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+        let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
             .unwrap()
             .begin(
-                TransactionPlan::new([
+                test_plan([
                     artifact_entry,
                     TransactionEntryPlan::write(TransactionRole::Manifest, manifest.clone()),
                 ])
@@ -2382,7 +2439,7 @@ fn rollback_failure_retains_evidence_and_next_acquire_recovers() {
     seed_standard_old_generation(temp.path());
     let failures = Arc::new(AtomicU8::new(0));
     let hook_failures = Arc::clone(&failures);
-    let hook = CheckpointHook::new(move |checkpoint| {
+    let hook = FnObserver::new(move |checkpoint| {
         let bit = match checkpoint {
             Checkpoint::CommitAfter { index: 0 } => 1,
             Checkpoint::RollbackBefore { index: 0 } => 2,
@@ -2397,7 +2454,7 @@ fn rollback_failure_retains_evidence_and_next_acquire_recovers() {
         Ok(())
     });
     let targets = Targets::under(temp.path());
-    let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+    let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
         .unwrap()
         .begin(targets.standard_plan())
         .unwrap();
@@ -2424,7 +2481,7 @@ fn rollback_retries_after_windows_read_handles_are_released_separately() {
         .map(|index| relative(root, format!("artifact-{index}.svg")))
         .collect::<Vec<_>>();
     let manifest = relative(root, ".merman-manifest.json");
-    let plan = TransactionPlan::new(
+    let plan = test_plan(
         artifacts
             .iter()
             .cloned()
@@ -2442,7 +2499,7 @@ fn rollback_retries_after_windows_read_handles_are_released_separately() {
     for target in artifacts.iter().chain([&manifest]) {
         staging.stage_bytes(target, b"new").unwrap();
     }
-    staging.ready().unwrap().interrupt_after_publish(3);
+    interrupt_after_publish(staging.ready().unwrap(), 3);
 
     let open_without_delete_sharing = |index: usize| {
         OpenOptions::new()
@@ -2481,7 +2538,7 @@ fn rollback_retries_after_windows_read_handles_are_released_separately() {
     );
     let mut staging = recovered
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -2505,15 +2562,15 @@ fn recovery_accepts_a_legacy_rollback_cursor_in_a_pending_or_promoted_slot() {
             .begin(targets.standard_plan())
             .unwrap();
         stage_standard_new_generation(&mut staging, &targets);
-        staging.ready().unwrap().interrupt_after_publish(1);
+        interrupt_after_publish(staging.ready().unwrap(), 1);
 
-        let hook = CheckpointHook::new(|checkpoint| {
+        let hook = FnObserver::new(|checkpoint| {
             if checkpoint == (Checkpoint::RollbackBefore { index: 1 }) {
                 return Err(std::io::Error::other("leave a higher index pending"));
             }
             Ok(())
         });
-        assert!(LockedRecoveredRoot::acquire_with_checkpoint(root, hook).is_err());
+        assert!(LockedRecoveredRoot::acquire_with_observer(root, hook).is_err());
         let transaction = root.join(TRANSACTION_DIR_NAME);
         let (mut state, slot) = load_journal_slots(&transaction).unwrap();
         assert_eq!(
@@ -2551,13 +2608,13 @@ fn rollback_rejects_same_byte_file_replacements_at_its_mutation_boundary() {
             .begin(targets.standard_plan())
             .unwrap();
         stage_standard_new_generation(&mut staging, &targets);
-        staging.ready().unwrap().interrupt_after_publish(0);
+        interrupt_after_publish(staging.ready().unwrap(), 0);
 
         let replacement = root.join("external.svg");
         std::fs::write(&replacement, b"new-a").unwrap();
         let replacement_identity = same_file::Handle::from_path(&replacement).unwrap();
         let hook_target = artifact.clone();
-        let hook = CheckpointHook::new(move |checkpoint| {
+        let hook = FnObserver::new(move |checkpoint| {
             let boundary = if replacing {
                 Checkpoint::ReplaceBefore { index: 0 }
             } else {
@@ -2568,7 +2625,7 @@ fn rollback_rejects_same_byte_file_replacements_at_its_mutation_boundary() {
             }
             Ok(())
         });
-        let error = LockedRecoveredRoot::acquire_with_checkpoint(root, hook).unwrap_err();
+        let error = LockedRecoveredRoot::acquire_with_observer(root, hook).unwrap_err();
         assert!(error.to_string().contains("rollback boundary"), "{error}");
         assert!(root.join(TRANSACTION_DIR_NAME).is_dir());
         assert_eq!(read(&artifact), b"new-a");
@@ -2595,7 +2652,7 @@ fn committed_cleanup_is_idempotent_across_every_file_boundary() {
             std::fs::write(temp.path().join(".merman-manifest.json"), b"old").unwrap();
             let failed = Arc::new(AtomicBool::new(false));
             let hook_failed = Arc::clone(&failed);
-            let hook = CheckpointHook::new(move |checkpoint| {
+            let hook = FnObserver::new(move |checkpoint| {
                 let selected = if after {
                     checkpoint == (Checkpoint::CleanupFileAfter { ordinal })
                 } else {
@@ -2607,10 +2664,10 @@ fn committed_cleanup_is_idempotent_across_every_file_boundary() {
                 Ok(())
             });
             let manifest = relative(temp.path(), ".merman-manifest.json");
-            let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+            let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
                 .unwrap()
                 .begin(
-                    TransactionPlan::new([TransactionEntryPlan::write(
+                    test_plan([TransactionEntryPlan::write(
                         TransactionRole::Manifest,
                         manifest.clone(),
                     )])
@@ -2652,7 +2709,7 @@ fn root_swap_during_cleanup_cannot_remove_outside_transaction_files() {
     let hook_outside = outside.clone();
     let swapped = Arc::new(AtomicBool::new(false));
     let hook_swapped = Arc::clone(&swapped);
-    let hook = CheckpointHook::new(move |checkpoint| {
+    let hook = FnObserver::new(move |checkpoint| {
         if checkpoint == (Checkpoint::CleanupFileBefore { ordinal: 0 })
             && !hook_swapped.swap(true, AtomicOrdering::SeqCst)
         {
@@ -2662,10 +2719,10 @@ fn root_swap_during_cleanup_cannot_remove_outside_transaction_files() {
         Ok(())
     });
     let manifest = relative(&root, ".merman-manifest.json");
-    let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(&root, hook)
+    let mut staging = LockedRecoveredRoot::acquire_with_observer(&root, hook)
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -2693,7 +2750,7 @@ fn rolled_back_cleanup_is_idempotent_across_every_file_boundary() {
             std::fs::write(temp.path().join(".merman-manifest.json"), b"old").unwrap();
             let failures = Arc::new(AtomicU8::new(0));
             let hook_failures = Arc::clone(&failures);
-            let hook = CheckpointHook::new(move |checkpoint| {
+            let hook = FnObserver::new(move |checkpoint| {
                 if checkpoint == (Checkpoint::CommitAfter { index: 0 })
                     && hook_failures.fetch_or(1, AtomicOrdering::SeqCst) & 1 == 0
                 {
@@ -2710,10 +2767,10 @@ fn rolled_back_cleanup_is_idempotent_across_every_file_boundary() {
                 Ok(())
             });
             let manifest = relative(temp.path(), ".merman-manifest.json");
-            let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+            let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
                 .unwrap()
                 .begin(
-                    TransactionPlan::new([TransactionEntryPlan::write(
+                    test_plan([TransactionEntryPlan::write(
                         TransactionRole::Manifest,
                         manifest.clone(),
                     )])
@@ -2768,7 +2825,7 @@ fn semantically_invalid_second_slot_fails_closed_even_with_one_valid_slot() {
     let staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest,
             )])
@@ -2792,7 +2849,7 @@ fn complete_pending_successor_is_promoted_before_recovery() {
     let failed = Arc::new(AtomicBool::new(false));
     let hook_armed = Arc::clone(&armed);
     let hook_failed = Arc::clone(&failed);
-    let hook = CheckpointHook::new(move |checkpoint| {
+    let hook = FnObserver::new(move |checkpoint| {
         if matches!(checkpoint, Checkpoint::PersistPrepared { .. })
             && hook_armed.load(AtomicOrdering::SeqCst)
             && !hook_failed.swap(true, AtomicOrdering::SeqCst)
@@ -2802,10 +2859,10 @@ fn complete_pending_successor_is_promoted_before_recovery() {
         Ok(())
     });
     let manifest = relative(temp.path(), ".merman-manifest.json");
-    let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+    let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -2850,7 +2907,7 @@ fn prepared_publishing_cursors_and_committed_marker_recover_mixed_operations() {
             let prepared_count = Arc::new(AtomicU8::new(0));
             let hook_armed = Arc::clone(&armed);
             let hook_count = Arc::clone(&prepared_count);
-            let hook = CheckpointHook::new(move |checkpoint| {
+            let hook = FnObserver::new(move |checkpoint| {
                 if matches!(checkpoint, Checkpoint::PersistPrepared { .. })
                     && hook_armed.load(AtomicOrdering::SeqCst)
                     && usize::from(hook_count.fetch_add(1, AtomicOrdering::SeqCst)) + 1
@@ -2860,9 +2917,9 @@ fn prepared_publishing_cursors_and_committed_marker_recover_mixed_operations() {
                 }
                 Ok(())
             });
-            let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+            let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
                 .unwrap()
-                .begin(TransactionPlan::new(entries).unwrap())
+                .begin(test_plan(entries).unwrap())
                 .unwrap();
             staging.stage_bytes(&targets.artifact_a, b"new-a").unwrap();
             staging
@@ -2949,7 +3006,7 @@ fn prepared_publishing_cursors_and_committed_marker_recover_mixed_operations() {
             let promotion_seen = Arc::new(AtomicBool::new(false));
             let hook_seen = Arc::clone(&promotion_seen);
             let recovery_directory = transaction.clone();
-            let recovery_hook = CheckpointHook::new(move |checkpoint| {
+            let recovery_hook = FnObserver::new(move |checkpoint| {
                 if matches!(
                     checkpoint,
                     Checkpoint::PersistBefore { .. } | Checkpoint::CleanupBefore
@@ -2966,7 +3023,7 @@ fn prepared_publishing_cursors_and_committed_marker_recover_mixed_operations() {
                 }
                 Ok(())
             });
-            drop(LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), recovery_hook).unwrap());
+            drop(LockedRecoveredRoot::acquire_with_observer(temp.path(), recovery_hook).unwrap());
             assert!(promotion_seen.load(AtomicOrdering::SeqCst));
 
             if expect_new {
@@ -3042,7 +3099,7 @@ fn prepared_publishing_cursor_with_a_both_commit_point_uses_actual_generations()
             let prepared_count = Arc::new(AtomicU8::new(0));
             let hook_armed = Arc::clone(&armed);
             let hook_count = Arc::clone(&prepared_count);
-            let hook = CheckpointHook::new(move |checkpoint| {
+            let hook = FnObserver::new(move |checkpoint| {
                 if !hook_armed.load(AtomicOrdering::SeqCst) {
                     return Ok(());
                 }
@@ -3057,9 +3114,9 @@ fn prepared_publishing_cursor_with_a_both_commit_point_uses_actual_generations()
                 }
                 Ok(())
             });
-            let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+            let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
                 .unwrap()
-                .begin(TransactionPlan::new(entries).unwrap())
+                .begin(test_plan(entries).unwrap())
                 .unwrap();
             staging.stage_bytes(&targets.artifact_a, b"new-a").unwrap();
             staging
@@ -3261,7 +3318,7 @@ fn unknown_transaction_file_is_preserved_and_blocks_recovery() {
     let staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest,
             )])
@@ -3288,7 +3345,7 @@ fn deterministic_put_files_are_known_recovery_evidence() {
     let mut staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -3318,7 +3375,7 @@ fn transaction_stage_symlink_substitution_is_rejected_without_following_it() {
     let mut staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -3344,7 +3401,7 @@ fn recover_staging_state() {
     let mut staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -3365,7 +3422,7 @@ fn recover_staging_from_a_truncated_pending_write() {
     let mut staging = LockedRecoveredRoot::acquire(temp.path())
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -3390,7 +3447,7 @@ fn recover_publishing_state() {
     seed_standard_old_generation(temp.path());
     let failures = Arc::new(AtomicU8::new(0));
     let hook_failures = Arc::clone(&failures);
-    let hook = CheckpointHook::new(move |checkpoint| {
+    let hook = FnObserver::new(move |checkpoint| {
         let bit = match checkpoint {
             Checkpoint::CommitAfter { index: 0 } => 1,
             Checkpoint::RollbackBefore { index: 0 } => 2,
@@ -3402,7 +3459,7 @@ fn recover_publishing_state() {
         Ok(())
     });
     let targets = Targets::under(temp.path());
-    let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+    let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
         .unwrap()
         .begin(targets.standard_plan())
         .unwrap();
@@ -3424,7 +3481,7 @@ fn recover_committed_state() {
     std::fs::write(temp.path().join(".merman-manifest.json"), b"old").unwrap();
     let failed = Arc::new(AtomicBool::new(false));
     let hook_failed = Arc::clone(&failed);
-    let hook = CheckpointHook::new(move |checkpoint| {
+    let hook = FnObserver::new(move |checkpoint| {
         if checkpoint == Checkpoint::CleanupBefore
             && !hook_failed.swap(true, AtomicOrdering::SeqCst)
         {
@@ -3433,10 +3490,10 @@ fn recover_committed_state() {
         Ok(())
     });
     let manifest = relative(temp.path(), ".merman-manifest.json");
-    let mut staging = LockedRecoveredRoot::acquire_with_checkpoint(temp.path(), hook)
+    let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
         .unwrap()
         .begin(
-            TransactionPlan::new([TransactionEntryPlan::write(
+            test_plan([TransactionEntryPlan::write(
                 TransactionRole::Manifest,
                 manifest.clone(),
             )])
@@ -3483,8 +3540,8 @@ fn write_forged_state(path: &Path, state: ForgedState) {
         ForgedState::Traversal => {
             let mut value = valid_staging_value();
             value["entries"][0]["target"] = serde_json::json!([
-                format::encode_component(std::ffi::OsStr::new("..")).unwrap(),
-                format::encode_component(std::ffi::OsStr::new("escaped.txt")).unwrap(),
+                crate::journal::encode_component(std::ffi::OsStr::new("..")).unwrap(),
+                crate::journal::encode_component(std::ffi::OsStr::new("escaped.txt")).unwrap(),
             ]);
             serde_json::to_vec(&value).unwrap()
         }
@@ -3541,7 +3598,10 @@ fn relative(root: &Path, name: impl AsRef<Path>) -> RelativeTarget {
     RelativeTarget::from_absolute(&root, root.join(name)).unwrap()
 }
 
-fn stage_standard_new_generation(staging: &mut StagingTransaction, targets: &Targets) {
+fn stage_standard_new_generation<O: TransactionObserver + Clone>(
+    staging: &mut StagingTransaction<O>,
+    targets: &Targets,
+) {
     staging.stage_bytes(&targets.artifact_z, b"new-z").unwrap();
     staging
         .stage_bytes(&targets.document, b"new-document")

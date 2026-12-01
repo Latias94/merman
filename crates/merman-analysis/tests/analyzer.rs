@@ -1234,6 +1234,7 @@ fn class_ignored_statement_encloses_an_internal_comment_in_markdown() {
             AnalysisRuleConfig::default().with_profile(AnalysisRuleProfile::Recommended),
         );
     let start = document.find(statement).unwrap();
+    #[cfg_attr(not(feature = "compat-json"), allow(clippy::single_element_loop))]
     for analyzer in [
         Analyzer::with_options(options.clone()),
         #[cfg(feature = "compat-json")]

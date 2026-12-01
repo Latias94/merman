@@ -1,4 +1,4 @@
-mod support;
+use super::support;
 
 use serde_json::Value;
 use std::process::{Command, Stdio};

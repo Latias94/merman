@@ -4,8 +4,8 @@ use crate::error::CliError;
 use crate::markdown::{MarkdownChart, MarkdownImage};
 use crate::resources::CheckedBytes;
 use crate::runtime::SharedWriter;
-use crate::transaction::StageSlot;
 use merman::OperationControl;
+use merman_fs_tx::engine::StageSlot;
 #[cfg(feature = "parallel-markdown")]
 use rayon::prelude::*;
 use std::sync::Mutex;
@@ -139,7 +139,7 @@ mod tests {
     use crate::render::admission::BackendAdmission;
     use crate::render::prepare::{PreparedGraphicalOutput, PreparedGraphicalSource};
     use crate::resources::{ByteLedgerKind, ResolvedResourcePolicy};
-    use crate::transaction::{
+    use merman_fs_tx::engine::{
         ArtifactNamespace, GenerationDialect, GenerationOwner, LockedRecoveredRoot, RelativeTarget,
         TargetGeneration, TransactionEntryPlan, TransactionPlan, TransactionRole,
     };

@@ -76,6 +76,8 @@ DUAL_LICENSE_CRATE_ROOTS = (
     "crates/merman-editor-core",
     "crates/merman-export",
     "crates/merman-ffi",
+    "crates/merman-fs-tx",
+    "crates/merman-icon-fetch",
     "crates/merman-layout-elk",
     "crates/merman-layout-shoal",
     "crates/merman-lsp",

@@ -2,11 +2,6 @@
 //!
 //! Rust integrations use the `merman` crate.
 
-#![allow(
-    clippy::result_large_err,
-    reason = "CliError preserves the facade's rich render diagnostics for command-line callers."
-)]
-
 mod app;
 #[cfg(feature = "markdown")]
 mod batch;
@@ -16,15 +11,11 @@ mod commands;
 mod config;
 mod diagnostics;
 mod error;
-#[cfg(feature = "fixes")]
-mod fix;
 mod input;
 mod invocation;
 mod io;
 #[cfg(feature = "markdown")]
 mod markdown;
-#[cfg(feature = "network-icons")]
-mod network;
 #[cfg(any(feature = "svg", feature = "ascii"))]
 mod operation;
 mod output;
@@ -36,8 +27,6 @@ mod runtime;
 mod rustdoc;
 #[cfg(any(feature = "svg", feature = "ascii"))]
 mod theme;
-#[cfg(feature = "markdown")]
-mod transaction;
 
 #[doc(hidden)]
-pub use app::run_system;
+pub use app::{CLI_MANPAGE_DATE, run_system};

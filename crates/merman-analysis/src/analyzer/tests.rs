@@ -244,6 +244,10 @@ fn semantic_analyzer_derivations_preserve_identity_scope_and_replace_site_config
     let snapshot_facts = snapshot.analyze_facts(source);
     assert!(snapshot_facts.valid);
     assert_eq!(snapshot_facts, Analyzer::new().analyze_facts(source));
+    #[cfg_attr(
+        not(feature = "compat-json"),
+        allow(clippy::infallible_destructuring_match)
+    )]
     let parser = match &snapshot.backend {
         super::AnalysisBackend::Semantic(parser) => parser,
         #[cfg(feature = "compat-json")]

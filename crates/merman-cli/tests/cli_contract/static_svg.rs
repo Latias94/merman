@@ -1,6 +1,4 @@
-#![cfg(all(feature = "svg", feature = "diagram-flowchart"))]
-
-mod support;
+use super::support;
 
 use std::process::Output;
 use support::run_with_stdin;
