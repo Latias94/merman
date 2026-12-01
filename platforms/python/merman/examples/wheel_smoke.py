@@ -140,6 +140,7 @@ def assert_theme_v2(api) -> None:
     from importlib.resources import files
     from merman.theme import export_theme_preset, resolve_theme
 
+    require(files("merman").joinpath("py.typed").is_file(), "package typing marker is missing")
     require(files("merman.theme").joinpath("py.typed").is_file(), "theme typing marker is missing")
     engine = merman.MermanEngine('{"theme":"studio"}', None)
     try:

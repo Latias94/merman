@@ -217,6 +217,48 @@ class EngineShimTests(unittest.TestCase):
             "document": {"schema_version": 2}, "auto_fix_contrast": True,
         })
 
+    def test_resolve_theme_normalizes_nested_mappings_rejects_nan_and_forwards_control(self):
+        engine = self.sdk.MermanEngine()
+        control = types.SimpleNamespace(timeout_ms=250)
+        nested = types.MappingProxyType({
+            "schema_version": 2,
+            "extends": "studio",
+            "seed": types.MappingProxyType({"canvas": "#ffffff"}),
+            "overrides": (types.MappingProxyType({"family": "flowchart"}),),
+        })
+        response = {"ok": True, "resolved": {"appearance": "light"}, "notices": []}
+        engine.execute.return_value = types.SimpleNamespace(data=json.dumps(response).encode())
+
+        self.assertEqual(self.theme.resolve_theme(engine, nested, control=control), response)
+        request = engine.execute.call_args.args[0]
+        self.assertIs(request.control, control)
+        self.assertEqual(json.loads(request.source), {
+            "document": {
+                "schema_version": 2,
+                "extends": "studio",
+                "seed": {"canvas": "#ffffff"},
+                "overrides": [{"family": "flowchart"}],
+            }
+        })
+
+        with self.assertRaises(ValueError):
+            self.theme.resolve_theme(engine, {"schema_version": 2, "form": {"radius": float("nan")}})
+        with self.assertRaises(ValueError):
+            self.theme.resolve_theme(engine, {"schema_version": 2, "form": {"radius": float("inf")}})
+
+        engine.execute.reset_mock()
+        preset_doc = {"schema_version": 2, "id": "studio", "appearances": {"light": {}, "dark": {}}}
+        engine.execute.return_value = types.SimpleNamespace(data=json.dumps(preset_doc).encode())
+        self.assertEqual(self.theme.export_theme_preset(engine, "studio", control=control), preset_doc)
+        self.assertIs(engine.execute.call_args.args[0].control, control)
+
+    def test_pyproject_packages_pep561_typing_markers(self):
+        pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('"py.typed"', pyproject)
+        self.assertIn('"merman.theme" = ["py.typed"]', pyproject)
+        self.assertTrue((Path(__file__).resolve().parents[1] / "src/merman/py.typed").is_file())
+        self.assertTrue((Path(__file__).resolve().parents[1] / "src/merman/theme/py.typed").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
