@@ -365,6 +365,12 @@ impl Canvas {
         self.index(x, y).and_then(|index| self.cells[index].style())
     }
 
+    #[cfg(feature = "diagram-xychart")]
+    pub(crate) fn surface_row(&self, y: usize) -> Option<(&[TerminalCell], &GlyphArena)> {
+        let start = self.index(0, y)?;
+        Some((&self.cells[start..start + self.width], &self.arena))
+    }
+
     #[cfg(test)]
     pub(crate) fn visit_plain_row_display_range(
         &self,

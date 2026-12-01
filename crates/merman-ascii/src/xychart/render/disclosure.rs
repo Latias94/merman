@@ -1,58 +1,73 @@
-use super::{ChartDocument, ChartDocumentPlan, ChartLine, new_chart_line};
+use super::{ChartDocument, ChartLine};
 use crate::color::AsciiColorRole;
-use crate::options::TerminalWidthProfile;
 use crate::resource::ResourceContext;
 use crate::safe_text::visit_quoted_terminal_text;
-use crate::text::display_width_with_profile;
 use crate::xychart::XyChartView;
 use crate::xychart::plot::{
     ChartChars, LinearDomainPlan, SeriesPlan, TerminalChartPlan, TerminalDisclosurePlan,
     format_data_number, plot_type_name,
 };
-use crate::{AsciiError, AsciiRenderOptions, Result};
+use crate::{AsciiError, Result};
 
-pub(super) fn push_value_disclosure_lines(
-    out: &mut ChartDocument,
+pub(super) fn disclosure_row_count(
     model: &XyChartView<'_>,
     plan: &TerminalChartPlan<'_>,
     chars: ChartChars,
     disclosure: TerminalDisclosurePlan,
-    options: &AsciiRenderOptions,
-    resources: &mut ResourceContext,
-) -> Result<()> {
-    if disclosure.band_domain {
-        let line = band_domain_disclosure_line(model, plan, options, resources)?;
-        out.push(line, resources)?;
+    resources: &ResourceContext,
+) -> Result<usize> {
+    let mut count = usize::from(disclosure.band_domain)
+        + usize::from(disclosure.x_linear_domain)
+        + usize::from(disclosure.y_linear_domain);
+    if disclosure.values {
+        for series in &plan.series {
+            let values = ValueDisclosure::new(model, series, plan, chars)?;
+            let rows = values
+                .rows()
+                .size_hint()
+                .1
+                .ok_or_else(|| resources.grid_overflow())?;
+            count = resources.checked_grid_add(count, rows)?;
+        }
     }
-    if disclosure.x_linear_domain
-        && let Some(domain) = plan.x_linear_domain
-    {
-        let line =
-            linear_domain_disclosure_line(domain, LinearDomainOwner::XAxis, options, resources)?;
-        out.push(line, resources)?;
+    Ok(count)
+}
+
+pub(super) fn push_value_disclosure_lines(
+    out: &mut ChartDocument<'_>,
+    model: &XyChartView<'_>,
+    plan: &TerminalChartPlan<'_>,
+    chars: ChartChars,
+    disclosure: TerminalDisclosurePlan,
+) -> Result<()> {
+    let resources = out.emit.clone();
+    if disclosure.band_domain {
+        push_record(out, |line| {
+            write_band_domain_disclosure_line(line, model, plan, &resources)
+        })?;
+    }
+    if disclosure.x_linear_domain {
+        let domain = plan.x_linear_domain.ok_or_else(invalid_disclosure_plan)?;
+        push_record(out, |line| {
+            write_linear_domain_disclosure_line(line, domain, LinearDomainOwner::XAxis, &resources)
+        })?;
     }
     if disclosure.y_linear_domain {
-        let line = linear_domain_disclosure_line(
-            plan.y_linear_domain,
-            LinearDomainOwner::YAxis,
-            options,
-            resources,
-        )?;
-        out.push(line, resources)?;
+        push_record(out, |line| {
+            write_linear_domain_disclosure_line(
+                line,
+                plan.y_linear_domain,
+                LinearDomainOwner::YAxis,
+                &resources,
+            )
+        })?;
     }
-    if !disclosure.values {
-        return Ok(());
-    }
-    for series in &plan.series {
-        let disclosure = ValueDisclosure::new(model, series, plan, chars)?;
-        for row in disclosure.rows() {
-            let mut line = new_chart_line(options, resources);
-            disclosure.write_row(
-                &mut StyledDisclosureLine { line: &mut line },
-                row,
-                resources,
-            )?;
-            out.push(line, resources)?;
+    if disclosure.values {
+        for series in &plan.series {
+            let values = ValueDisclosure::new(model, series, plan, chars)?;
+            for row in values.rows() {
+                push_record(out, |line| values.write_row(line, row, &resources))?;
+            }
         }
     }
     Ok(())
@@ -77,100 +92,15 @@ impl TitleOwner {
 }
 
 pub(super) fn push_title_display_line(
-    out: &mut ChartDocument,
+    out: &mut ChartDocument<'_>,
     owner: TitleOwner,
     value: &str,
-    options: &AsciiRenderOptions,
-    resources: &mut ResourceContext,
 ) -> Result<()> {
-    let mut line = new_chart_line(options, resources);
-    write_title_display_line(
-        &mut StyledDisclosureLine { line: &mut line },
-        owner,
-        value,
-        resources,
-    )?;
-    out.push(line, resources)
-}
-
-pub(super) fn title_display_line_width(
-    owner: TitleOwner,
-    value: &str,
-    options: &AsciiRenderOptions,
-    resources: &ResourceContext,
-) -> Result<usize> {
-    let mut line = MeasuredDisclosureLine {
-        width: 0,
-        width_profile: options.terminal_width_profile,
-    };
-    write_title_display_line(&mut line, owner, value, resources)?;
-    Ok(line.width)
-}
-
-fn write_title_display_line(
-    line: &mut impl DisclosureLine,
-    owner: TitleOwner,
-    value: &str,
-    resources: &ResourceContext,
-) -> Result<()> {
-    line.push_text("titleDisplay: ", AsciiColorRole::Text, resources)?;
-    push_disclosure_field(line, owner.as_str(), value, resources)
-}
-
-pub(super) fn measure_value_disclosure(
-    document: &mut ChartDocumentPlan,
-    model: &XyChartView<'_>,
-    series: &SeriesPlan<'_>,
-    plan: &TerminalChartPlan<'_>,
-    chars: ChartChars,
-    options: &AsciiRenderOptions,
-    resources: &mut ResourceContext,
-) -> Result<()> {
-    let disclosure = ValueDisclosure::new(model, series, plan, chars)?;
-    for row in disclosure.rows() {
-        let mut line = MeasuredDisclosureLine {
-            width: 0,
-            width_profile: options.terminal_width_profile,
-        };
-        disclosure.write_row(&mut line, row, resources)?;
-        document.include_line(line.width, resources)?;
-    }
-    Ok(())
-}
-
-pub(super) fn band_domain_disclosure_line_width(
-    model: &XyChartView<'_>,
-    plan: &TerminalChartPlan<'_>,
-    disclosure: TerminalDisclosurePlan,
-    options: &AsciiRenderOptions,
-    resources: &mut ResourceContext,
-) -> Result<Option<usize>> {
-    if !disclosure.band_domain {
-        return Ok(None);
-    }
-
-    let mut line = MeasuredDisclosureLine {
-        width: 0,
-        width_profile: options.terminal_width_profile,
-    };
-    write_band_domain_disclosure_line(&mut line, model, plan, resources)?;
-    Ok(Some(line.width))
-}
-
-fn band_domain_disclosure_line(
-    model: &XyChartView<'_>,
-    plan: &TerminalChartPlan<'_>,
-    options: &AsciiRenderOptions,
-    resources: &mut ResourceContext,
-) -> Result<ChartLine> {
-    let mut line = new_chart_line(options, resources);
-    write_band_domain_disclosure_line(
-        &mut StyledDisclosureLine { line: &mut line },
-        model,
-        plan,
-        resources,
-    )?;
-    Ok(line)
+    let resources = out.emit.clone();
+    push_record(out, |line| {
+        line.push_text("titleDisplay: ", AsciiColorRole::Text, &resources)?;
+        push_disclosure_field(line, owner.as_str(), value, &resources)
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,71 +118,11 @@ impl LinearDomainOwner {
     }
 }
 
-pub(super) fn linear_domain_disclosure_line_widths(
-    plan: &TerminalChartPlan<'_>,
-    disclosure: TerminalDisclosurePlan,
-    options: &AsciiRenderOptions,
-    resources: &mut ResourceContext,
-) -> Result<(Option<usize>, Option<usize>)> {
-    let x_width = if disclosure.x_linear_domain {
-        let domain = plan.x_linear_domain.ok_or_else(invalid_disclosure_plan)?;
-        Some(measure_linear_domain_disclosure_line(
-            domain,
-            LinearDomainOwner::XAxis,
-            options,
-            resources,
-        )?)
-    } else {
-        None
-    };
-    let y_width = if disclosure.y_linear_domain {
-        Some(measure_linear_domain_disclosure_line(
-            plan.y_linear_domain,
-            LinearDomainOwner::YAxis,
-            options,
-            resources,
-        )?)
-    } else {
-        None
-    };
-    Ok((x_width, y_width))
-}
-
-fn measure_linear_domain_disclosure_line(
-    domain: LinearDomainPlan,
-    owner: LinearDomainOwner,
-    options: &AsciiRenderOptions,
-    resources: &mut ResourceContext,
-) -> Result<usize> {
-    let mut line = MeasuredDisclosureLine {
-        width: 0,
-        width_profile: options.terminal_width_profile,
-    };
-    write_linear_domain_disclosure_line(&mut line, domain, owner, resources)?;
-    Ok(line.width)
-}
-
-fn linear_domain_disclosure_line(
-    domain: LinearDomainPlan,
-    owner: LinearDomainOwner,
-    options: &AsciiRenderOptions,
-    resources: &mut ResourceContext,
-) -> Result<ChartLine> {
-    let mut line = new_chart_line(options, resources);
-    write_linear_domain_disclosure_line(
-        &mut StyledDisclosureLine { line: &mut line },
-        domain,
-        owner,
-        resources,
-    )?;
-    Ok(line)
-}
-
 fn write_linear_domain_disclosure_line(
-    line: &mut impl DisclosureLine,
+    line: &mut DisclosureLine<'_, '_>,
     domain: LinearDomainPlan,
     owner: LinearDomainOwner,
-    resources: &mut ResourceContext,
+    resources: &ResourceContext,
 ) -> Result<()> {
     line.push_text(owner.prefix(), AsciiColorRole::Text, resources)?;
     push_optional_data_number(line, domain.authored_min, resources)?;
@@ -274,7 +144,7 @@ fn write_linear_domain_disclosure_line(
 }
 
 fn push_optional_data_number(
-    line: &mut impl DisclosureLine,
+    line: &mut DisclosureLine<'_, '_>,
     value: Option<f64>,
     resources: &ResourceContext,
 ) -> Result<()> {
@@ -285,10 +155,10 @@ fn push_optional_data_number(
 }
 
 fn write_band_domain_disclosure_line(
-    line: &mut impl DisclosureLine,
+    line: &mut DisclosureLine<'_, '_>,
     model: &XyChartView<'_>,
     plan: &TerminalChartPlan<'_>,
-    resources: &mut ResourceContext,
+    resources: &ResourceContext,
 ) -> Result<()> {
     let crate::xychart::plot::AxisPlan::Band { .. } = &plan.x_axis else {
         return Ok(());
@@ -313,13 +183,32 @@ fn write_band_domain_disclosure_line(
     line.push_char(']', AsciiColorRole::Text, resources)
 }
 
-trait DisclosureLine {
+fn push_record(
+    out: &mut ChartDocument<'_>,
+    write: impl FnOnce(&mut DisclosureLine<'_, '_>) -> Result<()>,
+) -> Result<()> {
+    let mut record = DisclosureLine {
+        line: out.line(),
+        document: out,
+    };
+    write(&mut record)?;
+    out.push(record.line)
+}
+
+struct DisclosureLine<'row, 'document> {
+    line: ChartLine,
+    document: &'row ChartDocument<'document>,
+}
+
+impl DisclosureLine<'_, '_> {
     fn push_text(
         &mut self,
         text: &str,
         role: AsciiColorRole,
-        resources: &ResourceContext,
-    ) -> Result<()>;
+        _resources: &ResourceContext,
+    ) -> Result<()> {
+        self.document.write_text(&mut self.line, text, role)
+    }
 
     fn push_char(
         &mut self,
@@ -327,8 +216,7 @@ trait DisclosureLine {
         role: AsciiColorRole,
         resources: &ResourceContext,
     ) -> Result<()> {
-        let mut buffer = [0u8; 4];
-        self.push_text(ch.encode_utf8(&mut buffer), role, resources)
+        self.push_text(ch.encode_utf8(&mut [0; 4]), role, resources)
     }
 
     fn push_quoted(
@@ -343,52 +231,7 @@ trait DisclosureLine {
     }
 }
 
-struct StyledDisclosureLine<'a> {
-    line: &'a mut ChartLine,
-}
-
-impl DisclosureLine for StyledDisclosureLine<'_> {
-    fn push_text(
-        &mut self,
-        text: &str,
-        role: AsciiColorRole,
-        _resources: &ResourceContext,
-    ) -> Result<()> {
-        self.line.try_push_role_text(text, role)
-    }
-
-    fn push_quoted(
-        &mut self,
-        value: &str,
-        role: AsciiColorRole,
-        _resources: &ResourceContext,
-    ) -> Result<()> {
-        self.line.try_push_role_quoted_text(value, role)
-    }
-}
-
-struct MeasuredDisclosureLine {
-    width: usize,
-    width_profile: TerminalWidthProfile,
-}
-
-impl DisclosureLine for MeasuredDisclosureLine {
-    fn push_text(
-        &mut self,
-        text: &str,
-        _role: AsciiColorRole,
-        resources: &ResourceContext,
-    ) -> Result<()> {
-        self.width = resources.checked_grid_add(
-            self.width,
-            display_width_with_profile(text, self.width_profile),
-        )?;
-        Ok(())
-    }
-}
-
 /// A row is a complete renderer-owned record; authored text cannot introduce another row.
-/// Measuring and painting replay this same borrowed plan without retaining a wide intermediate.
 enum ValueDisclosureRow {
     Header,
     Sample(usize),
@@ -434,9 +277,9 @@ impl<'plan, 'model> ValueDisclosure<'plan, 'model> {
 
     fn write_row(
         &self,
-        line: &mut impl DisclosureLine,
+        line: &mut DisclosureLine<'_, '_>,
         row: ValueDisclosureRow,
-        resources: &mut ResourceContext,
+        resources: &ResourceContext,
     ) -> Result<()> {
         resources.charge_layout_work(1)?;
         line.push_text("values: ", AsciiColorRole::Text, resources)?;
@@ -464,7 +307,7 @@ impl<'plan, 'model> ValueDisclosure<'plan, 'model> {
 
     fn write_header(
         &self,
-        line: &mut impl DisclosureLine,
+        line: &mut DisclosureLine<'_, '_>,
         resources: &ResourceContext,
     ) -> Result<()> {
         let series = self.series;
@@ -493,7 +336,7 @@ impl<'plan, 'model> ValueDisclosure<'plan, 'model> {
 
     fn write_sample(
         &self,
-        line: &mut impl DisclosureLine,
+        line: &mut DisclosureLine<'_, '_>,
         index: usize,
         resources: &ResourceContext,
     ) -> Result<()> {
@@ -546,7 +389,7 @@ fn invalid_disclosure_plan() -> AsciiError {
 }
 
 fn push_disclosure_usize(
-    line: &mut impl DisclosureLine,
+    line: &mut DisclosureLine<'_, '_>,
     value: usize,
     resources: &ResourceContext,
 ) -> Result<()> {
@@ -554,7 +397,7 @@ fn push_disclosure_usize(
 }
 
 fn push_disclosure_field(
-    line: &mut impl DisclosureLine,
+    line: &mut DisclosureLine<'_, '_>,
     key: &str,
     value: &str,
     resources: &ResourceContext,
@@ -567,7 +410,7 @@ fn push_disclosure_field(
 }
 
 fn push_disclosure_value(
-    line: &mut impl DisclosureLine,
+    line: &mut DisclosureLine<'_, '_>,
     value: &str,
     resources: &ResourceContext,
 ) -> Result<()> {

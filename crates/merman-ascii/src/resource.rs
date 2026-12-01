@@ -588,6 +588,18 @@ impl ResourceContext {
         self.inner.policy
     }
 
+    /// Gives a padded row a private storage allowance. The caller admits its grid
+    /// extent before writing and charges its trimmed cells to the document ledger.
+    #[cfg(feature = "diagram-xychart")]
+    pub(crate) fn scoped_for_grid_row(&self) -> Self {
+        let mut row = self.scoped();
+        let inner = Rc::make_mut(&mut row.inner);
+        inner.policy.explicit_overrides[AsciiResourceLimitId::MaxDocumentCells.index()] =
+            inner.policy.value(AsciiResourceLimitId::MaxGridCells);
+        inner.retained_document_cells = 0;
+        row
+    }
+
     pub(crate) fn remaining_output_bytes_ceiling(&self) -> Option<usize> {
         self.inner
             .policy
