@@ -1,6 +1,8 @@
 use crate::error::CliError;
 use crate::input::{InputLimit, InputReadError, read_utf8, read_utf8_controlled};
 use crate::runtime::SharedWriter;
+#[cfg(feature = "fixes")]
+use merman_fs_tx::same_file;
 use std::fs::File;
 use std::io::Read;
 #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]

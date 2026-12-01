@@ -1,17 +1,46 @@
-mod format;
+//! Crash-recoverable multi-file publication transaction engine.
 
-use crate::error::CliError;
-use crate::output::PublicationGuards;
+use crate::IO_CHUNK_BYTES;
+use crate::identity::ApprovedTransactionRoot;
 
-pub(crate) use format::{
+pub use crate::journal::{
     ArtifactNamespace, GenerationDialect, GenerationManifest, GenerationOwner, RelativeTarget,
     TransactionOperation, TransactionRole,
 };
 
-use format::{
+use crate::journal::{
     JournalEntry, JournalPhase, JournalState, MAX_STATE_BYTES, PriorState, read_at_most,
     validate_entries,
 };
+
+/// Records target identities installed when an interrupted transaction rolls back.
+pub trait RecoveryRecorder {
+    fn record_restored_target(
+        &mut self,
+        target: &Path,
+        before: Option<&same_file::Handle>,
+        restored: Option<same_file::Handle>,
+    );
+}
+
+/// Lifecycle observer invoked at deterministic transaction checkpoints.
+///
+/// Production callers use the zero-sized [`NoopObserver`]; tests can inject
+/// fault-injection or instrumentation observers without `#[cfg(test)]` fields
+/// inside production structs.
+pub trait TransactionObserver: Send + Sync {
+    fn on_checkpoint(&self, _checkpoint: Checkpoint) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn on_stage_lookup(&self) {}
+}
+
+/// Zero-sized default observer that performs no work.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoopObserver;
+
+impl TransactionObserver for NoopObserver {}
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{File, OpenOptions, TryLockError};
@@ -28,7 +57,7 @@ const STATE_B_NAME: &str = "state-b.json";
 const STATE_PENDING_NAME: &str = "state-pending.json";
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum TransactionError {
+pub enum TransactionError {
     #[error("another Merman publication holds transaction lock {lock_path:?}")]
     Contended { lock_path: PathBuf },
     #[error("invalid transaction state retained at {evidence:?}: {reason}")]
@@ -51,8 +80,7 @@ pub(crate) enum TransactionError {
 }
 
 impl TransactionError {
-    #[cfg(test)]
-    pub(crate) fn evidence_path(&self) -> Option<&Path> {
+    pub fn evidence_path(&self) -> Option<&Path> {
         match self {
             Self::Contended { lock_path } => Some(lock_path),
             Self::InvalidState { evidence, .. }
@@ -63,31 +91,29 @@ impl TransactionError {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_partial_publication(&self) -> bool {
+    pub fn is_partial_publication(&self) -> bool {
         matches!(self, Self::PartialPublication { .. })
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_contention(&self) -> bool {
+    pub fn is_contention(&self) -> bool {
         matches!(self, Self::Contended { .. })
     }
 
-    fn invalid_state(evidence: impl AsRef<Path>, reason: impl Into<String>) -> Self {
+    pub(crate) fn invalid_state(evidence: impl AsRef<Path>, reason: impl Into<String>) -> Self {
         Self::InvalidState {
             evidence: evidence.as_ref().to_path_buf(),
             reason: reason.into(),
         }
     }
 
-    fn recovery(evidence: impl AsRef<Path>, reason: impl Into<String>) -> Self {
+    pub(crate) fn recovery(evidence: impl AsRef<Path>, reason: impl Into<String>) -> Self {
         Self::Recovery {
             evidence: evidence.as_ref().to_path_buf(),
             reason: reason.into(),
         }
     }
 
-    fn operational(
+    pub(crate) fn operational(
         operation: &'static str,
         path: impl AsRef<Path>,
         source: std::io::Error,
@@ -101,7 +127,7 @@ impl TransactionError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TargetGeneration {
+pub enum TargetGeneration {
     Missing,
     Existing {
         identity: Arc<same_file::Handle>,
@@ -110,13 +136,13 @@ pub(crate) enum TargetGeneration {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TargetContentGeneration {
+pub struct TargetContentGeneration {
     length: u64,
     sha256: [u8; 32],
 }
 
 impl TargetGeneration {
-    pub(crate) fn from_preflight_identity(identity: Option<Arc<same_file::Handle>>) -> Self {
+    pub fn from_preflight_identity(identity: Option<Arc<same_file::Handle>>) -> Self {
         identity.map_or(Self::Missing, |identity| Self::Existing {
             identity,
             content: None,
@@ -130,15 +156,14 @@ impl TargetGeneration {
         })
     }
 
-    #[cfg(feature = "rustdoc")]
-    pub(crate) fn pin_content(mut self, length: u64, sha256: [u8; 32]) -> Self {
+    pub fn pin_content(mut self, length: u64, sha256: [u8; 32]) -> Self {
         if let Self::Existing { content, .. } = &mut self {
             *content = Some(TargetContentGeneration { length, sha256 });
         }
         self
     }
 
-    pub(crate) fn matches_identity(&self, current: Option<&same_file::Handle>) -> bool {
+    pub fn matches_identity(&self, current: Option<&same_file::Handle>) -> bool {
         match (self, current) {
             (Self::Missing, None) => true,
             (Self::Existing { identity, .. }, Some(current)) => identity.as_ref() == current,
@@ -162,7 +187,7 @@ impl TargetGeneration {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TransactionEntryPlan {
+pub struct TransactionEntryPlan {
     role: TransactionRole,
     operation: TransactionOperation,
     target: RelativeTarget,
@@ -170,7 +195,7 @@ pub(crate) struct TransactionEntryPlan {
 }
 
 impl TransactionEntryPlan {
-    pub(crate) fn write(role: TransactionRole, target: RelativeTarget) -> Self {
+    pub fn write(role: TransactionRole, target: RelativeTarget) -> Self {
         Self {
             role,
             operation: TransactionOperation::Write,
@@ -179,7 +204,7 @@ impl TransactionEntryPlan {
         }
     }
 
-    pub(crate) fn delete_artifact(target: RelativeTarget) -> Self {
+    pub fn delete_artifact(target: RelativeTarget) -> Self {
         Self {
             role: TransactionRole::Artifact,
             operation: TransactionOperation::Delete,
@@ -188,35 +213,33 @@ impl TransactionEntryPlan {
         }
     }
 
-    pub(crate) fn expect_generation(mut self, generation: TargetGeneration) -> Self {
+    pub fn expect_generation(mut self, generation: TargetGeneration) -> Self {
         self.expected_generation = Some(generation);
         self
     }
 
-    #[cfg(test)]
-    pub(crate) fn target(&self) -> &RelativeTarget {
+    pub fn target(&self) -> &RelativeTarget {
         &self.target
     }
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct TransactionPlan {
+pub struct TransactionPlan {
     owner: GenerationOwner,
     entries: Vec<TransactionEntryPlan>,
     target_indices: HashMap<RelativeTarget, usize>,
 }
 
 impl TransactionPlan {
-    #[cfg(test)]
-    pub(crate) fn new(
+    pub fn unpinned(
+        owner: GenerationOwner,
         entries: impl IntoIterator<Item = TransactionEntryPlan>,
     ) -> Result<Self, TransactionError> {
-        let owner = GenerationOwner::test_fixture();
         owner.validate(Path::new(TRANSACTION_DIR_NAME))?;
         Self::normalize(owner, entries.into_iter().collect())
     }
 
-    pub(crate) fn for_generation(
+    pub fn for_generation(
         owner: GenerationOwner,
         entries: impl IntoIterator<Item = TransactionEntryPlan>,
     ) -> Result<Self, TransactionError> {
@@ -282,11 +305,7 @@ impl TransactionPlan {
         })
     }
 
-    #[cfg(feature = "rustdoc")]
-    pub(crate) fn validate_pinned_backup_bytes(
-        &self,
-        max: Option<u64>,
-    ) -> Result<(), TransactionError> {
+    pub fn validate_pinned_backup_bytes(&self, max: Option<u64>) -> Result<(), TransactionError> {
         let mut total = 0u64;
         for entry in &self.entries {
             match entry.expected_generation.as_ref() {
@@ -329,17 +348,16 @@ impl TransactionPlan {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn entries(&self) -> &[TransactionEntryPlan] {
+    pub fn entries(&self) -> &[TransactionEntryPlan] {
         &self.entries
     }
 }
 
-pub(crate) struct LockedRecoveredRoot {
-    context: RootContext,
+pub struct LockedRecoveredRoot<O = NoopObserver> {
+    context: RootContext<O>,
 }
 
-impl std::fmt::Debug for LockedRecoveredRoot {
+impl<O> std::fmt::Debug for LockedRecoveredRoot<O> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("LockedRecoveredRoot")
@@ -348,10 +366,24 @@ impl std::fmt::Debug for LockedRecoveredRoot {
     }
 }
 
-impl LockedRecoveredRoot {
-    pub(crate) fn acquire_approved(
-        approved: crate::output::ApprovedTransactionRoot,
-        publications: &mut PublicationGuards,
+impl LockedRecoveredRoot<NoopObserver> {
+    pub fn acquire_approved(
+        approved: ApprovedTransactionRoot,
+        recorder: &mut dyn RecoveryRecorder,
+    ) -> Result<Self, TransactionError> {
+        Self::acquire_approved_with_observer(approved, Some(recorder), NoopObserver)
+    }
+
+    pub fn acquire(root: impl AsRef<Path>) -> Result<Self, TransactionError> {
+        Self::acquire_with_observer(root, NoopObserver)
+    }
+}
+
+impl<O: TransactionObserver + Clone> LockedRecoveredRoot<O> {
+    pub fn acquire_approved_with_observer(
+        approved: ApprovedTransactionRoot,
+        recorder: Option<&mut dyn RecoveryRecorder>,
+        observer: O,
     ) -> Result<Self, TransactionError> {
         approved.verify().map_err(|error| {
             TransactionError::invalid_state(
@@ -360,30 +392,21 @@ impl LockedRecoveredRoot {
             )
         })?;
         let root = approved.path().to_path_buf();
-        let context = RootContext::acquire_approved(&root, approved, CheckpointHook::inactive())?;
-        let context = recover_existing_transaction(context, Some(publications))?;
+        let context = RootContext::acquire_approved(&root, approved, observer)?;
+        let context = recover_existing_transaction(context, recorder)?;
         Ok(Self { context })
     }
 
-    #[cfg(test)]
-    pub(crate) fn acquire(root: impl AsRef<Path>) -> Result<Self, TransactionError> {
-        Self::acquire_with_checkpoint(root, CheckpointHook::inactive())
-    }
-
-    #[cfg(test)]
-    fn acquire_with_checkpoint(
+    pub fn acquire_with_observer(
         root: impl AsRef<Path>,
-        checkpoint: CheckpointHook,
+        observer: O,
     ) -> Result<Self, TransactionError> {
-        let context = RootContext::acquire(root.as_ref(), checkpoint)?;
+        let context = RootContext::acquire(root.as_ref(), observer)?;
         let context = recover_existing_transaction(context, None)?;
         Ok(Self { context })
     }
 
-    pub(crate) fn begin(
-        self,
-        plan: TransactionPlan,
-    ) -> Result<StagingTransaction, TransactionError> {
+    pub fn begin(self, plan: TransactionPlan) -> Result<StagingTransaction<O>, TransactionError> {
         self.context.verify_root_and_lock()?;
         let transaction_dir = self.context.root.join(TRANSACTION_DIR_NAME);
         match std::fs::symlink_metadata(&transaction_dir) {
@@ -470,8 +493,6 @@ impl LockedRecoveredRoot {
             target_indices,
             issued,
             outstanding_slots: Arc::new(AtomicUsize::new(0)),
-            #[cfg(test)]
-            target_lookup_count: 0,
         })
     }
 }
@@ -509,27 +530,19 @@ fn maximize_prior_encoding(entry: &mut JournalEntry) {
     }
 }
 
-pub(crate) struct StagingTransaction {
-    working: WorkingTransaction,
+pub struct StagingTransaction<O = NoopObserver> {
+    working: WorkingTransaction<O>,
     target_indices: HashMap<RelativeTarget, usize>,
     issued: Vec<bool>,
     outstanding_slots: Arc<AtomicUsize>,
-    #[cfg(test)]
-    target_lookup_count: usize,
 }
 
-impl StagingTransaction {
-    pub(crate) fn transaction_id(&self) -> &str {
+impl<O: TransactionObserver + Clone> StagingTransaction<O> {
+    pub fn transaction_id(&self) -> &str {
         &self.working.state.id
     }
 
-    #[cfg(test)]
-    pub(crate) fn target_lookup_count(&self) -> usize {
-        self.target_lookup_count
-    }
-
-    #[cfg(test)]
-    pub(crate) fn stage_bytes(
+    pub fn stage_bytes(
         &mut self,
         target: &RelativeTarget,
         bytes: &[u8],
@@ -537,14 +550,11 @@ impl StagingTransaction {
         self.stage_slot(target)?.write_bytes(bytes)
     }
 
-    pub(crate) fn stage_slot(
+    pub fn stage_slot(
         &mut self,
         target: &RelativeTarget,
-    ) -> Result<StageSlot, TransactionError> {
-        #[cfg(test)]
-        {
-            self.target_lookup_count += 1;
-        }
+    ) -> Result<StageSlot<O>, TransactionError> {
+        self.working.context.observer.on_stage_lookup();
         let index = self.target_indices.get(target).copied().ok_or_else(|| {
             TransactionError::invalid_state(
                 &self.working.transaction_dir,
@@ -575,13 +585,13 @@ impl StagingTransaction {
             transaction_dir: self.working.transaction_dir.clone(),
             transaction_identity: Arc::clone(&self.working.transaction_identity),
             _lock_file: Arc::clone(&self.working.context._lock_file),
-            checkpoint: self.working.context.checkpoint.clone(),
+            observer: self.working.context.observer.clone(),
             outstanding_slots: Arc::clone(&self.outstanding_slots),
             stage_digests: Arc::clone(&self.working.stage_digests),
         })
     }
 
-    pub(crate) fn ready(mut self) -> Result<ReadyTransaction, TransactionError> {
+    pub fn ready(mut self) -> Result<ReadyTransaction<O>, TransactionError> {
         self.verify_no_outstanding_slots()?;
         self.working.verify_owned_state()?;
         for (index, entry) in self.working.state.entries.iter().enumerate() {
@@ -668,7 +678,7 @@ impl StagingTransaction {
         })
     }
 
-    pub(crate) fn abort(self) -> Result<LockedRecoveredRoot, TransactionError> {
+    pub fn abort(self) -> Result<LockedRecoveredRoot<O>, TransactionError> {
         self.verify_no_outstanding_slots()?;
         let mut working = self.working;
         working.validate_recovery_files(false)?;
@@ -692,42 +702,27 @@ impl StagingTransaction {
     }
 }
 
-pub(crate) struct StageSlot {
+pub struct StageSlot<O = NoopObserver> {
     index: usize,
     path: PathBuf,
     transaction_dir: PathBuf,
     transaction_identity: Arc<same_file::Handle>,
     _lock_file: Arc<File>,
-    checkpoint: CheckpointHook,
+    observer: O,
     outstanding_slots: Arc<AtomicUsize>,
     stage_digests: Arc<Vec<OnceLock<CachedFileDigest>>>,
 }
 
-impl StageSlot {
-    #[cfg(test)]
-    pub(crate) fn write_bytes(self, bytes: &[u8]) -> Result<(), TransactionError> {
-        match self.write_bytes_inner(bytes, || Ok::<(), std::convert::Infallible>(())) {
+impl<O: TransactionObserver> StageSlot<O> {
+    pub fn write_bytes(self, bytes: &[u8]) -> Result<(), TransactionError> {
+        match self.write_bytes_with_checkpoint(bytes, || Ok::<(), std::convert::Infallible>(())) {
             Ok(()) => Ok(()),
             Err(StageWriteError::Transaction(error)) => Err(error),
             Err(StageWriteError::Control(error)) => match error {},
         }
     }
 
-    pub(crate) fn write_bytes_controlled(
-        self,
-        bytes: &[u8],
-        control: &merman::OperationControl,
-    ) -> Result<(), CliError> {
-        self.write_bytes_inner(bytes, || {
-            crate::operation::checkpoint(control, merman::OperationPhase::Emit)
-        })
-        .map_err(|error| match error {
-            StageWriteError::Transaction(error) => CliError::from(error),
-            StageWriteError::Control(error) => error,
-        })
-    }
-
-    fn write_bytes_inner<E>(
+    pub fn write_bytes_with_checkpoint<E>(
         self,
         bytes: &[u8],
         mut checkpoint: impl FnMut() -> Result<(), E>,
@@ -735,7 +730,7 @@ impl StageSlot {
         verify_private_directory(&self.transaction_dir, &self.transaction_identity)?;
         let mut file = create_private_file(&self.path)?;
         let mut hasher = Sha256::new();
-        for chunk in bytes.chunks(crate::input::IO_CHUNK_BYTES) {
+        for chunk in bytes.chunks(IO_CHUNK_BYTES) {
             checkpoint().map_err(StageWriteError::Control)?;
             file.write_all(chunk).map_err(|source| {
                 StageWriteError::Transaction(TransactionError::operational(
@@ -767,8 +762,8 @@ impl StageSlot {
             len: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
             sha256,
         });
-        self.checkpoint
-            .run(Checkpoint::StageAfter { index: self.index })
+        self.observer
+            .on_checkpoint(Checkpoint::StageAfter { index: self.index })
             .map_err(|source| {
                 StageWriteError::Transaction(TransactionError::operational(
                     "run transaction checkpoint",
@@ -780,7 +775,8 @@ impl StageSlot {
     }
 }
 
-enum StageWriteError<E> {
+#[derive(Debug)]
+pub enum StageWriteError<E> {
     Transaction(TransactionError),
     Control(E),
 }
@@ -791,41 +787,36 @@ impl<E> From<TransactionError> for StageWriteError<E> {
     }
 }
 
-impl Drop for StageSlot {
+impl<O> Drop for StageSlot<O> {
     fn drop(&mut self) {
         let previous = self.outstanding_slots.fetch_sub(1, Ordering::Release);
         debug_assert!(previous > 0, "stage slot accounting underflow");
     }
 }
 
-pub(crate) struct ReadyTransaction {
-    working: WorkingTransaction,
+pub struct ReadyTransaction<O = NoopObserver> {
+    working: WorkingTransaction<O>,
     prior_generations: Vec<TargetGeneration>,
 }
 
-impl ReadyTransaction {
-    #[cfg(test)]
-    pub(crate) fn interrupt_after_publish(mut self, index: usize) {
-        self.working.context.checkpoint = CheckpointHook::new(move |checkpoint| {
-            assert!(
-                checkpoint != (Checkpoint::CommitAfter { index }),
-                "interrupted after publishing an entry"
-            );
-            Ok(())
-        });
-        let interruption = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.commit()))
-            .expect_err("publication should reach the interruption point");
-        assert_eq!(
-            interruption.downcast_ref::<&str>().copied(),
-            Some("interrupted after publishing an entry")
-        );
+impl<O> ReadyTransaction<O> {
+    pub fn with_observer<O2: TransactionObserver + Clone>(
+        self,
+        observer: O2,
+    ) -> ReadyTransaction<O2> {
+        ReadyTransaction {
+            working: self.working.with_observer(observer),
+            prior_generations: self.prior_generations,
+        }
     }
+}
 
-    pub(crate) fn commit(self) -> Result<(), TransactionError> {
+impl<O: TransactionObserver + Clone> ReadyTransaction<O> {
+    pub fn commit(self) -> Result<(), TransactionError> {
         self.commit_with_precommit_validation(&mut || Ok(()))
     }
 
-    pub(crate) fn commit_with_precommit_validation(
+    pub fn commit_with_precommit_validation(
         mut self,
         validate: &mut dyn FnMut() -> std::result::Result<(), String>,
     ) -> Result<(), TransactionError> {
@@ -994,7 +985,7 @@ impl ReadyTransaction {
     }
 }
 
-struct RootContext {
+struct RootContext<O = NoopObserver> {
     root: PathBuf,
     root_identity: same_file::Handle,
     #[cfg(unix)]
@@ -1004,28 +995,45 @@ struct RootContext {
     _lock_file: Arc<File>,
     #[cfg(unix)]
     root_device: u64,
-    approved_root: Option<crate::output::ApprovedTransactionRoot>,
-    checkpoint: CheckpointHook,
+    approved_root: Option<ApprovedTransactionRoot>,
+    observer: O,
 }
 
-impl RootContext {
-    #[cfg(test)]
-    fn acquire(root: &Path, checkpoint: CheckpointHook) -> Result<Self, TransactionError> {
-        Self::acquire_inner(root, None, checkpoint)
+impl<O> RootContext<O> {
+    fn with_observer<O2: TransactionObserver + Clone>(self, observer: O2) -> RootContext<O2> {
+        RootContext {
+            root: self.root,
+            root_identity: self.root_identity,
+            #[cfg(unix)]
+            root_directory: self.root_directory,
+            lock_path: self.lock_path,
+            lock_identity: self.lock_identity,
+            _lock_file: self._lock_file,
+            #[cfg(unix)]
+            root_device: self.root_device,
+            approved_root: self.approved_root,
+            observer,
+        }
+    }
+}
+
+impl<O: TransactionObserver + Clone> RootContext<O> {
+    fn acquire(root: &Path, observer: O) -> Result<Self, TransactionError> {
+        Self::acquire_inner(root, None, observer)
     }
 
     fn acquire_approved(
         root: &Path,
-        approved_root: crate::output::ApprovedTransactionRoot,
-        checkpoint: CheckpointHook,
+        approved_root: ApprovedTransactionRoot,
+        observer: O,
     ) -> Result<Self, TransactionError> {
-        Self::acquire_inner(root, Some(approved_root), checkpoint)
+        Self::acquire_inner(root, Some(approved_root), observer)
     }
 
     fn acquire_inner(
         root: &Path,
-        approved_root: Option<crate::output::ApprovedTransactionRoot>,
-        checkpoint: CheckpointHook,
+        approved_root: Option<ApprovedTransactionRoot>,
+        observer: O,
     ) -> Result<Self, TransactionError> {
         let root = std::fs::canonicalize(root).map_err(|source| {
             TransactionError::operational("canonicalize transaction root", root, source)
@@ -1106,7 +1114,7 @@ impl RootContext {
                 root_metadata.dev()
             },
             approved_root,
-            checkpoint,
+            observer,
         };
         context.verify_root_and_lock()?;
         Ok(context)
@@ -1455,7 +1463,7 @@ impl RootContext {
     }
 
     fn checkpoint(&self, checkpoint: Checkpoint) -> Result<(), TransactionError> {
-        self.checkpoint.run(checkpoint).map_err(|source| {
+        self.observer.on_checkpoint(checkpoint).map_err(|source| {
             TransactionError::operational("run transaction checkpoint", &self.root, source)
         })
     }
@@ -1468,8 +1476,8 @@ struct CachedFileDigest {
     sha256: [u8; 32],
 }
 
-struct WorkingTransaction {
-    context: RootContext,
+struct WorkingTransaction<O = NoopObserver> {
+    context: RootContext<O>,
     transaction_dir: PathBuf,
     transaction_identity: Arc<same_file::Handle>,
     state: JournalState,
@@ -1479,7 +1487,25 @@ struct WorkingTransaction {
     backup_digests: Vec<Option<CachedFileDigest>>,
 }
 
-impl WorkingTransaction {
+impl<O> WorkingTransaction<O> {
+    fn with_observer<O2: TransactionObserver + Clone>(
+        self,
+        observer: O2,
+    ) -> WorkingTransaction<O2> {
+        WorkingTransaction {
+            context: self.context.with_observer(observer),
+            transaction_dir: self.transaction_dir,
+            transaction_identity: self.transaction_identity,
+            state: self.state,
+            active_slot: self.active_slot,
+            expected_generations: self.expected_generations,
+            stage_digests: self.stage_digests,
+            backup_digests: self.backup_digests,
+        }
+    }
+}
+
+impl<O: TransactionObserver + Clone> WorkingTransaction<O> {
     fn checkpoint(&self, checkpoint: Checkpoint) -> Result<(), TransactionError> {
         self.context.checkpoint(checkpoint)
     }
@@ -1801,7 +1827,6 @@ impl WorkingTransaction {
     }
 
     fn verify_publication_frontier(&self, next_index: usize) -> Result<(), TransactionError> {
-        #[cfg(test)]
         self.checkpoint(Checkpoint::PublicationFrontier { next_index })?;
         let generations = self.classify_all()?;
         let valid = generations.iter().enumerate().all(|(index, generation)| {
@@ -2052,10 +2077,10 @@ impl WorkingTransaction {
         Ok(())
     }
 
-    fn rollback_entry(
+    fn rollback_entry<'r>(
         &mut self,
         index: usize,
-        publications: Option<&mut PublicationGuards>,
+        recorder: Option<&mut (dyn RecoveryRecorder + 'r)>,
     ) -> Result<(), TransactionError> {
         let target = self.target_path(index)?;
         let before =
@@ -2097,7 +2122,7 @@ impl WorkingTransaction {
                 format!("rolled-back target does not match retained prior bytes: {target:?}"),
             ));
         }
-        if let Some(publications) = publications {
+        if let Some(recorder) = recorder {
             let restored = restored
                 .map(same_file::Handle::from_file)
                 .transpose()
@@ -2108,14 +2133,14 @@ impl WorkingTransaction {
                         source,
                     )
                 })?;
-            publications.record_restored_transaction_target(&target, before.identity(), restored);
+            recorder.record_restored_target(&target, before.identity(), restored);
         }
         Ok(())
     }
 
     fn rollback_all_best_effort(
         &mut self,
-        mut publications: Option<&mut PublicationGuards>,
+        mut recorder: Option<&mut dyn RecoveryRecorder>,
     ) -> Vec<String> {
         let generations = match self.classify_all() {
             Ok(generations) => generations,
@@ -2135,7 +2160,7 @@ impl WorkingTransaction {
                 errors.push(source.to_string());
                 continue;
             }
-            if let Err(source) = self.rollback_entry(index, publications.as_deref_mut()) {
+            if let Err(source) = self.rollback_entry(index, recorder.as_deref_mut()) {
                 errors.push(source.to_string());
                 continue;
             }
@@ -2299,10 +2324,10 @@ impl WorkingTransaction {
     }
 }
 
-fn recover_existing_transaction(
-    context: RootContext,
-    publications: Option<&mut PublicationGuards>,
-) -> Result<RootContext, TransactionError> {
+fn recover_existing_transaction<O: TransactionObserver + Clone>(
+    context: RootContext<O>,
+    recorder: Option<&mut dyn RecoveryRecorder>,
+) -> Result<RootContext<O>, TransactionError> {
     context.verify_root_and_lock()?;
     let transaction_dir = context.root.join(TRANSACTION_DIR_NAME);
     match std::fs::symlink_metadata(&transaction_dir) {
@@ -2388,8 +2413,8 @@ fn recover_existing_transaction(
 
     let recovery_result = match working.state.phase {
         JournalPhase::Staging | JournalPhase::BackingUp => working.cleanup(),
-        JournalPhase::Publishing => recover_publishing(&mut working, publications),
-        JournalPhase::RollingBack => recover_rolling_back(&mut working, publications),
+        JournalPhase::Publishing => recover_publishing(&mut working, recorder),
+        JournalPhase::RollingBack => recover_rolling_back(&mut working, recorder),
         JournalPhase::RolledBack => recover_rolled_back(&mut working),
         JournalPhase::Committed => recover_committed(&mut working),
     };
@@ -2406,9 +2431,9 @@ fn recover_existing_transaction(
     Ok(working.context)
 }
 
-fn recover_publishing(
-    working: &mut WorkingTransaction,
-    publications: Option<&mut PublicationGuards>,
+fn recover_publishing<O: TransactionObserver + Clone>(
+    working: &mut WorkingTransaction<O>,
+    recorder: Option<&mut dyn RecoveryRecorder>,
 ) -> Result<(), TransactionError> {
     let generations = working.classify_all()?;
     if generations.contains(&GenerationMatch::Unknown) {
@@ -2435,15 +2460,15 @@ fn recover_publishing(
     } else {
         working.state.phase = JournalPhase::RollingBack;
         working.persist()?;
-        recover_rolling_back(working, publications)
+        recover_rolling_back(working, recorder)
     }
 }
 
-fn recover_rolling_back(
-    working: &mut WorkingTransaction,
-    publications: Option<&mut PublicationGuards>,
+fn recover_rolling_back<O: TransactionObserver + Clone>(
+    working: &mut WorkingTransaction<O>,
+    recorder: Option<&mut dyn RecoveryRecorder>,
 ) -> Result<(), TransactionError> {
-    let errors = working.rollback_all_best_effort(publications);
+    let errors = working.rollback_all_best_effort(recorder);
     let reason = if errors.is_empty() {
         "interrupted rollback did not restore a complete generation".to_owned()
     } else {
@@ -2475,16 +2500,20 @@ fn recover_rolling_back(
     working.cleanup()
 }
 
-fn recover_rolled_back(working: &mut WorkingTransaction) -> Result<(), TransactionError> {
+fn recover_rolled_back<O: TransactionObserver + Clone>(
+    working: &mut WorkingTransaction<O>,
+) -> Result<(), TransactionError> {
     working.cleanup()
 }
 
-fn recover_committed(working: &mut WorkingTransaction) -> Result<(), TransactionError> {
+fn recover_committed<O: TransactionObserver + Clone>(
+    working: &mut WorkingTransaction<O>,
+) -> Result<(), TransactionError> {
     working.cleanup()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum StateSlot {
+pub enum StateSlot {
     A,
     B,
 }
@@ -2984,8 +3013,8 @@ fn promote_pending_journal(
     sync_directory(transaction_dir)
 }
 
-fn copy_regular_to_private(
-    working: &WorkingTransaction,
+fn copy_regular_to_private<O: TransactionObserver + Clone>(
+    working: &WorkingTransaction<O>,
     source: &Path,
     destination: &Path,
     expected: Option<&TargetGeneration>,
@@ -3094,7 +3123,6 @@ fn copy_and_hash(
     Ok((total, hasher.finalize().into()))
 }
 
-#[cfg(feature = "rustdoc")]
 fn copy_content_pinned(
     source: &mut File,
     destination: &mut File,
@@ -3164,21 +3192,6 @@ fn copy_content_pinned(
     Ok(())
 }
 
-#[cfg(not(feature = "rustdoc"))]
-fn copy_content_pinned(
-    _source: &mut File,
-    _destination: &mut File,
-    _expected: TargetContentGeneration,
-    evidence: &Path,
-    _source_path: &Path,
-    _destination_path: &Path,
-) -> Result<(), TransactionError> {
-    Err(TransactionError::invalid_state(
-        evidence,
-        "content-pinned target generation requires the rustdoc feature",
-    ))
-}
-
 #[derive(Clone, Copy)]
 enum TargetChange<'a> {
     Publish(&'a TargetGeneration),
@@ -3200,8 +3213,8 @@ enum DirSyncMode<'a> {
     Deferred(&'a mut BTreeSet<PathBuf>),
 }
 
-fn deterministic_replace_from(
-    working: &WorkingTransaction,
+fn deterministic_replace_from<O: TransactionObserver + Clone>(
+    working: &WorkingTransaction<O>,
     index: usize,
     source: &Path,
     target: &Path,
@@ -3301,8 +3314,8 @@ fn deterministic_replace_from(
     Ok(destination)
 }
 
-fn remove_regular_if_present(
-    working: &WorkingTransaction,
+fn remove_regular_if_present<O: TransactionObserver + Clone>(
+    working: &WorkingTransaction<O>,
     index: usize,
     path: &Path,
     change: TargetChange<'_>,
@@ -3491,12 +3504,11 @@ fn files_equal(left: &Path, right: &Path, evidence: &Path) -> Result<bool, Trans
     opened_files_equal(&mut left, &mut right, evidence)
 }
 
-#[cfg(feature = "rustdoc")]
-fn target_matches_content(
+fn target_matches_content<O: TransactionObserver + Clone>(
     target: &Path,
     expected_identity: Option<&same_file::Handle>,
     expected: TargetContentGeneration,
-    working: &WorkingTransaction,
+    working: &WorkingTransaction<O>,
 ) -> Result<bool, TransactionError> {
     let expected_identity = expected_identity.ok_or_else(|| {
         TransactionError::invalid_state(
@@ -3568,19 +3580,6 @@ fn target_matches_content(
     }
     let actual: [u8; 32] = hasher.finalize().into();
     Ok(actual == expected.sha256)
-}
-
-#[cfg(not(feature = "rustdoc"))]
-fn target_matches_content(
-    _target: &Path,
-    _expected_identity: Option<&same_file::Handle>,
-    _expected: TargetContentGeneration,
-    working: &WorkingTransaction,
-) -> Result<bool, TransactionError> {
-    Err(TransactionError::invalid_state(
-        &working.transaction_dir,
-        "content-pinned target generation requires the rustdoc feature",
-    ))
 }
 
 fn opened_files_equal(
@@ -3781,99 +3780,27 @@ fn sync_directory(_path: &Path) -> Result<(), TransactionError> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Checkpoint {
-    StageBefore {
-        index: usize,
-    },
-    StageAfter {
-        index: usize,
-    },
-    PersistBefore {
-        slot: StateSlot,
-    },
-    PersistPrepared {
-        slot: StateSlot,
-    },
-    PersistAfter {
-        slot: StateSlot,
-    },
-    CommitBefore {
-        index: usize,
-    },
-    #[cfg(test)]
-    PublicationFrontier {
-        next_index: usize,
-    },
-    ReplaceBefore {
-        index: usize,
-    },
-    ReplaceBoundary {
-        index: usize,
-    },
-    DeleteBefore {
-        index: usize,
-    },
-    DeleteBoundary {
-        index: usize,
-    },
-    CommitAfter {
-        index: usize,
-    },
-    RollbackBefore {
-        index: usize,
-    },
-    RollbackAfter {
-        index: usize,
-    },
+pub enum Checkpoint {
+    StageBefore { index: usize },
+    StageAfter { index: usize },
+    PersistBefore { slot: StateSlot },
+    PersistPrepared { slot: StateSlot },
+    PersistAfter { slot: StateSlot },
+    CommitBefore { index: usize },
+    PublicationFrontier { next_index: usize },
+    ReplaceBefore { index: usize },
+    ReplaceBoundary { index: usize },
+    DeleteBefore { index: usize },
+    DeleteBoundary { index: usize },
+    CommitAfter { index: usize },
+    RollbackBefore { index: usize },
+    RollbackAfter { index: usize },
     RecoveryBefore,
     RecoveryAfter,
     CleanupBefore,
-    CleanupFileBefore {
-        ordinal: usize,
-    },
-    CleanupFileAfter {
-        ordinal: usize,
-    },
+    CleanupFileBefore { ordinal: usize },
+    CleanupFileAfter { ordinal: usize },
     CleanupAfter,
-}
-
-#[cfg(test)]
-#[derive(Clone, Default)]
-struct CheckpointHook(
-    Option<std::sync::Arc<dyn Fn(Checkpoint) -> std::io::Result<()> + Send + Sync>>,
-);
-
-#[cfg(test)]
-impl CheckpointHook {
-    fn inactive() -> Self {
-        Self::default()
-    }
-
-    fn new(hook: impl Fn(Checkpoint) -> std::io::Result<()> + Send + Sync + 'static) -> Self {
-        Self(Some(std::sync::Arc::new(hook)))
-    }
-
-    fn run(&self, checkpoint: Checkpoint) -> std::io::Result<()> {
-        match &self.0 {
-            Some(hook) => hook(checkpoint),
-            None => Ok(()),
-        }
-    }
-}
-
-#[cfg(not(test))]
-#[derive(Clone, Default)]
-struct CheckpointHook;
-
-#[cfg(not(test))]
-impl CheckpointHook {
-    fn inactive() -> Self {
-        Self
-    }
-
-    fn run(&self, _checkpoint: Checkpoint) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 #[cfg(test)]

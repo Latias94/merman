@@ -1,0 +1,377 @@
+//! Verified directory identities and race-checked directory creation.
+
+#[cfg(feature = "journal")]
+use std::ffi::OsString;
+#[cfg(any(unix, all(windows, feature = "journal")))]
+use std::fs::File;
+use std::io;
+use std::path::Path;
+#[cfg(feature = "journal")]
+use std::path::PathBuf;
+#[cfg(feature = "journal")]
+use std::sync::Arc;
+
+#[derive(Debug)]
+pub struct DirectoryIdentity {
+    handle: same_file::Handle,
+    #[cfg(feature = "journal")]
+    filesystem: FileSystemIdentity,
+    #[cfg_attr(all(windows, feature = "journal"), allow(dead_code))]
+    #[cfg(all(feature = "journal", any(unix, windows)))]
+    // Keep the directory handle alive on Windows so the identity cannot be replaced mid-check.
+    directory_handle: File,
+}
+
+#[cfg(feature = "journal")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileSystemIdentity(u64);
+
+impl DirectoryIdentity {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            const FILE_SHARE_READ: u32 = 0x0000_0001;
+            const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+            let guard = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)?;
+            #[cfg(feature = "journal")]
+            let filesystem = windows_filesystem_identity(&guard)?;
+            let handle = same_file::Handle::from_file(guard.try_clone()?)?;
+            Ok(Self {
+                handle,
+                #[cfg(feature = "journal")]
+                filesystem,
+                #[cfg(feature = "journal")]
+                directory_handle: guard,
+            })
+        }
+
+        #[cfg(unix)]
+        {
+            Self::from_unix_file(File::open(path)?)
+        }
+
+        #[cfg(not(any(unix, windows)))]
+        {
+            Ok(Self {
+                handle: same_file::Handle::from_path(path)?,
+                #[cfg(feature = "journal")]
+                filesystem: FileSystemIdentity(0),
+            })
+        }
+    }
+
+    #[cfg(unix)]
+    pub fn from_unix_file(directory_handle: File) -> io::Result<Self> {
+        #[cfg(feature = "journal")]
+        use std::os::unix::fs::MetadataExt;
+
+        #[cfg(feature = "journal")]
+        let metadata = directory_handle.metadata()?;
+        let handle = same_file::Handle::from_file(directory_handle.try_clone()?)?;
+        Ok(Self {
+            handle,
+            #[cfg(feature = "journal")]
+            filesystem: FileSystemIdentity(metadata.dev()),
+            #[cfg(feature = "journal")]
+            directory_handle,
+        })
+    }
+
+    pub fn handle(&self) -> &same_file::Handle {
+        &self.handle
+    }
+
+    pub fn same_file(&self, other: &Self) -> bool {
+        self.handle == other.handle
+    }
+
+    #[cfg(feature = "journal")]
+    pub fn same_filesystem(&self, other: &Self) -> bool {
+        self.filesystem == other.filesystem
+    }
+
+    #[cfg(all(feature = "journal", unix))]
+    pub fn directory_handle(&self) -> &File {
+        &self.directory_handle
+    }
+}
+
+#[cfg(all(windows, feature = "journal"))]
+fn windows_filesystem_identity(file: &File) -> io::Result<FileSystemIdentity> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    // The handle remains owned by `file`; Windows writes only the fixed-size output structure.
+    let succeeded =
+        unsafe { GetFileInformationByHandle(file.as_raw_handle().cast(), &mut information) };
+    if succeeded == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(FileSystemIdentity(u64::from(
+        information.dwVolumeSerialNumber,
+    )))
+}
+
+#[cfg(feature = "journal")]
+#[derive(Debug, thiserror::Error)]
+pub enum RootVerificationError {
+    #[error("failed to verify transaction root {path:?}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("transaction root directory identity changed after local preflight: {path:?}")]
+    IdentityChanged { path: PathBuf },
+    #[error("transaction path {path:?} is on a different filesystem than root {root:?}")]
+    DifferentFilesystem { path: PathBuf, root: PathBuf },
+}
+
+#[cfg(feature = "journal")]
+#[derive(Debug, Clone)]
+pub struct ApprovedTransactionRoot {
+    path: PathBuf,
+    identity: Arc<DirectoryIdentity>,
+}
+
+#[cfg(feature = "journal")]
+impl ApprovedTransactionRoot {
+    pub fn new(path: PathBuf, identity: Arc<DirectoryIdentity>) -> Self {
+        Self { path, identity }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn identity(&self) -> &Arc<DirectoryIdentity> {
+        &self.identity
+    }
+
+    pub fn verify(&self) -> Result<(), RootVerificationError> {
+        let canonical =
+            std::fs::canonicalize(&self.path).map_err(|source| RootVerificationError::Io {
+                path: self.path.clone(),
+                source,
+            })?;
+        if canonical != self.path {
+            return Err(RootVerificationError::IdentityChanged {
+                path: self.path.clone(),
+            });
+        }
+        let current =
+            DirectoryIdentity::open(&self.path).map_err(|source| RootVerificationError::Io {
+                path: self.path.clone(),
+                source,
+            })?;
+        if !current.same_file(&self.identity) {
+            return Err(RootVerificationError::IdentityChanged {
+                path: self.path.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn verify_same_filesystem(&self, path: &Path) -> Result<(), RootVerificationError> {
+        let current =
+            DirectoryIdentity::open(path).map_err(|source| RootVerificationError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        if !current.same_filesystem(&self.identity) {
+            return Err(RootVerificationError::DifferentFilesystem {
+                path: path.to_path_buf(),
+                root: self.path.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn open_for_test(path: &Path) -> io::Result<Self> {
+        let path = std::fs::canonicalize(path)?;
+        let identity = Arc::new(DirectoryIdentity::open(&path)?);
+        Ok(Self { path, identity })
+    }
+}
+
+#[cfg(feature = "journal")]
+#[derive(Debug, thiserror::Error)]
+pub enum ProjectedDirectoryError {
+    #[error("failed to create directory {path:?}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("output directory identity changed while creating {path:?}")]
+    IdentityChanged { path: PathBuf },
+    #[error("creating missing output directory {path:?} is not supported on this target")]
+    UnsupportedTarget { path: PathBuf },
+    #[error("projected output directory {path:?} requires at least one relative component")]
+    EmptyComponents { path: PathBuf },
+}
+
+#[cfg(all(
+    feature = "journal",
+    unix,
+    not(any(target_os = "espidf", target_os = "horizon", target_os = "redox"))
+))]
+pub fn create_projected_directory(
+    anchor_path: &Path,
+    anchor_identity: &DirectoryIdentity,
+    expected: &Path,
+    components: &[OsString],
+) -> Result<Arc<DirectoryIdentity>, ProjectedDirectoryError> {
+    use rustix::fs::{Mode, OFlags, mkdirat, openat};
+
+    if components.is_empty() {
+        return Err(ProjectedDirectoryError::EmptyComponents {
+            path: expected.to_path_buf(),
+        });
+    }
+    let mut current_path = anchor_path.to_path_buf();
+    let mut current = anchor_identity
+        .directory_handle()
+        .try_clone()
+        .map_err(|source| ProjectedDirectoryError::Io {
+            path: anchor_path.to_path_buf(),
+            source,
+        })?;
+
+    for component in components {
+        current_path.push(component);
+        match mkdirat(&current, component, Mode::from_bits_truncate(0o777)) {
+            Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+            Err(source) => {
+                return Err(ProjectedDirectoryError::Io {
+                    path: current_path,
+                    source: io::Error::from(source),
+                });
+            }
+        }
+
+        let child = openat(
+            &current,
+            component,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|source| ProjectedDirectoryError::Io {
+            path: current_path.clone(),
+            source: io::Error::from(source),
+        })?;
+        current = File::from(child);
+    }
+
+    DirectoryIdentity::from_unix_file(current)
+        .map(Arc::new)
+        .map_err(|source| ProjectedDirectoryError::Io {
+            path: expected.to_path_buf(),
+            source,
+        })
+}
+
+#[cfg(all(feature = "journal", windows))]
+pub fn create_projected_directory(
+    anchor_path: &Path,
+    _anchor_identity: &DirectoryIdentity,
+    expected: &Path,
+    components: &[OsString],
+) -> Result<Arc<DirectoryIdentity>, ProjectedDirectoryError> {
+    if components.is_empty() {
+        return Err(ProjectedDirectoryError::EmptyComponents {
+            path: expected.to_path_buf(),
+        });
+    }
+    let mut current_path = anchor_path.to_path_buf();
+    let mut ancestors = Vec::with_capacity(components.len());
+
+    for component in components {
+        current_path.push(component);
+        match std::fs::create_dir(&current_path) {
+            Ok(()) => {}
+            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(source) => {
+                return Err(ProjectedDirectoryError::Io {
+                    path: current_path,
+                    source,
+                });
+            }
+        }
+
+        let metadata = std::fs::symlink_metadata(&current_path).map_err(|source| {
+            ProjectedDirectoryError::Io {
+                path: current_path.clone(),
+                source,
+            }
+        })?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(ProjectedDirectoryError::Io {
+                path: current_path,
+                source: io::Error::other(
+                    "output directory component became a link or non-directory",
+                ),
+            });
+        }
+
+        let identity = Arc::new(DirectoryIdentity::open(&current_path).map_err(|source| {
+            ProjectedDirectoryError::Io {
+                path: current_path.clone(),
+                source,
+            }
+        })?);
+        let canonical =
+            std::fs::canonicalize(&current_path).map_err(|source| ProjectedDirectoryError::Io {
+                path: current_path.clone(),
+                source,
+            })?;
+        let current_identity = DirectoryIdentity::open(&current_path).map_err(|source| {
+            ProjectedDirectoryError::Io {
+                path: current_path.clone(),
+                source,
+            }
+        })?;
+        if canonical != current_path || !current_identity.same_file(&identity) {
+            return Err(ProjectedDirectoryError::IdentityChanged { path: current_path });
+        }
+        ancestors.push(identity);
+    }
+
+    ancestors
+        .pop()
+        .ok_or_else(|| ProjectedDirectoryError::EmptyComponents {
+            path: expected.to_path_buf(),
+        })
+}
+
+#[cfg(all(
+    feature = "journal",
+    not(any(
+        windows,
+        all(
+            unix,
+            not(any(target_os = "espidf", target_os = "horizon", target_os = "redox"))
+        )
+    ))
+))]
+pub fn create_projected_directory(
+    _anchor_path: &Path,
+    _anchor_identity: &DirectoryIdentity,
+    expected: &Path,
+    _components: &[OsString],
+) -> Result<Arc<DirectoryIdentity>, ProjectedDirectoryError> {
+    Err(ProjectedDirectoryError::UnsupportedTarget {
+        path: expected.to_path_buf(),
+    })
+}

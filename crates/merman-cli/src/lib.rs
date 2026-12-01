@@ -16,8 +16,6 @@ mod invocation;
 mod io;
 #[cfg(feature = "markdown")]
 mod markdown;
-#[cfg(feature = "network-icons")]
-mod network;
 #[cfg(any(feature = "svg", feature = "ascii"))]
 mod operation;
 mod output;
@@ -29,8 +27,6 @@ mod runtime;
 mod rustdoc;
 #[cfg(any(feature = "svg", feature = "ascii"))]
 mod theme;
-#[cfg(feature = "markdown")]
-mod transaction;
 
 #[doc(hidden)]
 pub use app::run_system;

@@ -68,7 +68,7 @@ bin-dir = "{ bin }{ binary-ext }"
 artifact-profile-required = true
 
 [features]
-fixes = ["analysis", "dep:atomic-write-file", "dep:same-file", "dep:sha2", "dep:similar", "merman-analysis/fixes"]
+fixes = ["analysis", "dep:merman-fs-tx", "merman-fs-tx/atomic", "dep:sha2", "dep:similar", "merman-analysis/fixes"]
 # Diagram selection is independent of output formats and optional layout engines.
 all-diagrams = [
     "diagram-agentflow",
@@ -271,9 +271,9 @@ default = [
 # absence claims belong to a `default-features = false` artifact profile.
 analysis = ["dep:merman-analysis"]
 svg = [
-    "dep:atomic-write-file",
     "dep:ctrlc",
-    "dep:same-file",
+    "dep:merman-fs-tx",
+    "merman-fs-tx/atomic",
     "merman/svg",
 ]
 native-fonts = ["svg", "merman/native-fonts"]
@@ -284,7 +284,7 @@ platform-system-font-default = ["platform-system-font-query"]
 experimental-system-font-query = ["platform-system-font-default"]
 # Keep the Windows-only opt-in available to existing source builds.
 windows-platform-font-default = ["platform-system-font-query"]
-ascii = ["dep:atomic-write-file", "dep:ctrlc", "dep:same-file", "merman/ascii"]
+ascii = ["dep:ctrlc", "dep:merman-fs-tx", "merman-fs-tx/atomic", "merman/ascii"]
 # Native CLI codecs retain host font discovery; library codecs do not select it.
 png = ["svg", "merman/png", "system-fonts"]
 jpeg = ["svg", "merman/jpeg", "system-fonts"]
@@ -306,13 +306,10 @@ icons = ["svg", "dep:url"]
 markdown = [
     "dep:sha2",
     "svg",
-    "dep:atomic-write-file",
-    "dep:rustix",
-    "dep:same-file",
-    "dep:unicode-normalization",
-    "dep:windows-sys",
+    "dep:merman-fs-tx",
+    "merman-fs-tx/journal",
 ]
-network-icons = ["icons", "dep:hickory-resolver", "dep:reqwest", "dep:tokio"]
+network-icons = ["icons", "dep:merman-icon-fetch"]
 parallel-markdown = ["markdown", "dep:rayon"]
 rustdoc = [
     "dep:merman-doc",
@@ -320,34 +317,29 @@ rustdoc = [
     "layout-cytoscape",
     "dep:sha2",
     "dep:toml",
+    "dep:unicode-normalization",
 ]
 shell-completions = ["dep:clap_complete"]
 
 
 [dependencies]
-atomic-write-file = { workspace = true, optional = true }
 clap.workspace = true
 clap_complete = { workspace = true, optional = true }
 ctrlc = { workspace = true, optional = true }
-hickory-resolver = { workspace = true, optional = true }
 merman = { workspace = true, default-features = false, features = ["compat-json"] }
 merman-analysis = { workspace = true, optional = true, default-features = false }
 merman-doc = { workspace = true, optional = true }
+merman-fs-tx = { workspace = true, optional = true }
+merman-icon-fetch = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }
-reqwest = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-same-file = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 similar = { workspace = true, optional = true }
 thiserror.workspace = true
-tokio = { workspace = true, optional = true, features = ["rt", "time"] }
 toml = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 unicode-normalization = { workspace = true, optional = true }
-
-[target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, optional = true }
 
 [dev-dependencies]
 assert_cmd = "2.2.2"
@@ -363,9 +355,6 @@ libc.workspace = true
 
 [target.'cfg(any(windows, target_os = "linux"))'.dev-dependencies]
 write-fonts = { version = "0.48.1", features = ["read"] }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, optional = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [[test]]
 name = "cli_native_contract"

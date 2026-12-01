@@ -14,6 +14,7 @@ use merman_doc::{
     BlockKind, Embedding, Location as MarkdownFenceLocation, SvgVariants, visit_blocks,
     write_diagram_html,
 };
+use merman_fs_tx::same_file;
 #[cfg(feature = "parallel-markdown")]
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};

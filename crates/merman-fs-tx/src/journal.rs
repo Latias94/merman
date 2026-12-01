@@ -1,4 +1,4 @@
-use super::TransactionError;
+use crate::engine::TransactionError;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -7,11 +7,11 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
-pub(super) const JOURNAL_SCHEMA: &str = "merman-transaction";
-pub(super) const JOURNAL_VERSION: u32 = 2;
+pub(crate) const JOURNAL_SCHEMA: &str = "merman-transaction";
+pub(crate) const JOURNAL_VERSION: u32 = 2;
 const MANIFEST_SCHEMA: &str = "merman-generation";
 const MANIFEST_VERSION: u32 = 2;
-pub(super) const MAX_STATE_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_STATE_BYTES: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 65_536;
 const MAX_MANIFEST_ARTIFACTS: usize = MAX_ENTRIES - 1;
 const MAX_COMPONENTS: usize = 1_024;
@@ -19,12 +19,12 @@ const MAX_ENCODED_COMPONENT_BYTES: usize = 8_192;
 const RESERVED_COMPONENTS: [&str; 2] = [".merman.lock", ".merman.transaction"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct RelativeTarget {
+pub struct RelativeTarget {
     components: Vec<OsString>,
 }
 
 impl RelativeTarget {
-    pub(crate) fn from_absolute(
+    pub fn from_absolute(
         root: impl AsRef<Path>,
         target: impl AsRef<Path>,
     ) -> Result<Self, TransactionError> {
@@ -51,7 +51,7 @@ impl RelativeTarget {
         Self::from_relative_path(relative, &root)
     }
 
-    pub(crate) fn to_path(&self, root: impl AsRef<Path>) -> Result<PathBuf, TransactionError> {
+    pub fn to_path(&self, root: impl AsRef<Path>) -> Result<PathBuf, TransactionError> {
         self.validate()?;
         let mut result = root.as_ref().to_path_buf();
         for component in &self.components {
@@ -61,12 +61,12 @@ impl RelativeTarget {
     }
 
     #[cfg(test)]
-    pub(crate) fn components(&self) -> impl ExactSizeIterator<Item = &OsStr> {
+    pub fn components(&self) -> impl ExactSizeIterator<Item = &OsStr> {
         self.components.iter().map(OsString::as_os_str)
     }
 
     #[cfg(test)]
-    pub(crate) fn order(&self) -> &[OsString] {
+    pub fn order(&self) -> &[OsString] {
         &self.components
     }
 
@@ -84,7 +84,7 @@ impl RelativeTarget {
         Self::from_components(components, evidence)
     }
 
-    pub(super) fn from_components(
+    pub(crate) fn from_components(
         components: Vec<OsString>,
         _evidence: &Path,
     ) -> Result<Self, TransactionError> {
@@ -93,7 +93,7 @@ impl RelativeTarget {
         Ok(result)
     }
 
-    pub(super) fn from_encoded(
+    pub(crate) fn from_encoded(
         components: Vec<String>,
         encoding: PathEncoding,
         evidence: &Path,
@@ -125,7 +125,7 @@ impl RelativeTarget {
         Ok(result)
     }
 
-    pub(super) fn encoded(&self) -> Result<Vec<String>, TransactionError> {
+    pub(crate) fn encoded(&self) -> Result<Vec<String>, TransactionError> {
         self.validate()?;
         self.components
             .iter()
@@ -167,21 +167,21 @@ impl RelativeTarget {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum GenerationDialect {
+pub enum GenerationDialect {
     NativeBatchV1,
     Mmdc11_16_0,
     RustdocV1,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ArtifactNamespace {
+pub struct ArtifactNamespace {
     directory: Vec<OsString>,
     stem: OsString,
     extension: OsString,
 }
 
 impl ArtifactNamespace {
-    pub(crate) fn from_absolute(
+    pub fn from_absolute(
         root: impl AsRef<Path>,
         directory: impl AsRef<Path>,
         stem: impl AsRef<OsStr>,
@@ -226,7 +226,7 @@ impl ArtifactNamespace {
         Ok(namespace)
     }
 
-    pub(crate) fn target(&self, index: usize) -> Result<RelativeTarget, TransactionError> {
+    pub fn target(&self, index: usize) -> Result<RelativeTarget, TransactionError> {
         if index == 0 {
             return Err(TransactionError::invalid_state(
                 Path::new(".merman-manifest.json"),
@@ -238,7 +238,7 @@ impl ArtifactNamespace {
         RelativeTarget::from_components(components, Path::new(".merman-manifest.json"))
     }
 
-    pub(super) fn validate(&self, evidence: &Path) -> Result<(), TransactionError> {
+    pub(crate) fn validate(&self, evidence: &Path) -> Result<(), TransactionError> {
         if self.directory.len() >= MAX_COMPONENTS
             || self.stem.is_empty()
             || self.extension.is_empty()
@@ -279,11 +279,11 @@ impl ArtifactNamespace {
         Ok(())
     }
 
-    pub(crate) fn has_same_series_as(&self, other: &Self) -> bool {
+    pub fn has_same_series_as(&self, other: &Self) -> bool {
         self.directory == other.directory && self.stem == other.stem
     }
 
-    pub(crate) fn extension(&self) -> &OsStr {
+    pub fn extension(&self) -> &OsStr {
         &self.extension
     }
 
@@ -325,14 +325,14 @@ impl ArtifactNamespace {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct GenerationOwner {
+pub struct GenerationOwner {
     dialect: GenerationDialect,
     owner: RelativeTarget,
     namespace: Option<ArtifactNamespace>,
 }
 
 impl GenerationOwner {
-    pub(crate) fn new(
+    pub fn new(
         dialect: GenerationDialect,
         owner: RelativeTarget,
         namespace: ArtifactNamespace,
@@ -346,8 +346,7 @@ impl GenerationOwner {
         })
     }
 
-    #[cfg(feature = "rustdoc")]
-    pub(crate) fn rustdoc(owner: RelativeTarget) -> Result<Self, TransactionError> {
+    pub fn rustdoc(owner: RelativeTarget) -> Result<Self, TransactionError> {
         owner.validate()?;
         Ok(Self {
             dialect: GenerationDialect::RustdocV1,
@@ -356,19 +355,19 @@ impl GenerationOwner {
         })
     }
 
-    pub(crate) fn namespace(&self) -> Option<&ArtifactNamespace> {
+    pub fn namespace(&self) -> Option<&ArtifactNamespace> {
         self.namespace.as_ref()
     }
 
-    pub(crate) fn dialect(&self) -> GenerationDialect {
+    pub fn dialect(&self) -> GenerationDialect {
         self.dialect
     }
 
-    pub(crate) fn has_same_subject_as(&self, other: &Self) -> bool {
+    pub fn has_same_subject_as(&self, other: &Self) -> bool {
         self.dialect == other.dialect && self.owner == other.owner
     }
 
-    pub(super) fn validate(&self, evidence: &Path) -> Result<(), TransactionError> {
+    pub(crate) fn validate(&self, evidence: &Path) -> Result<(), TransactionError> {
         self.owner.validate()?;
         match (self.dialect, &self.namespace) {
             (GenerationDialect::RustdocV1, None) => Ok(()),
@@ -421,7 +420,7 @@ impl GenerationOwner {
     }
 
     #[cfg(test)]
-    pub(super) fn test_fixture() -> Self {
+    pub(crate) fn test_fixture() -> Self {
         Self::new(
             GenerationDialect::NativeBatchV1,
             RelativeTarget::from_components(
@@ -440,7 +439,7 @@ impl GenerationOwner {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) enum PathEncoding {
+pub(crate) enum PathEncoding {
     #[serde(rename = "unix-bytes-hex")]
     UnixBytes,
     #[serde(rename = "windows-utf16-hex")]
@@ -450,7 +449,7 @@ pub(super) enum PathEncoding {
 }
 
 impl PathEncoding {
-    pub(super) const fn native() -> Self {
+    pub(crate) const fn native() -> Self {
         #[cfg(unix)]
         {
             Self::UnixBytes
@@ -468,7 +467,7 @@ impl PathEncoding {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum TransactionRole {
+pub enum TransactionRole {
     Artifact,
     Manifest,
     Document,
@@ -476,14 +475,14 @@ pub(crate) enum TransactionRole {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum TransactionOperation {
+pub enum TransactionOperation {
     Write,
     Delete,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum PriorState {
+pub(crate) enum PriorState {
     Unknown,
     Missing,
     Present,
@@ -491,7 +490,7 @@ pub(super) enum PriorState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum JournalPhase {
+pub(crate) enum JournalPhase {
     Staging,
     BackingUp,
     Publishing,
@@ -501,26 +500,26 @@ pub(super) enum JournalPhase {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct JournalEntry {
-    pub(super) role: TransactionRole,
-    pub(super) operation: TransactionOperation,
-    pub(super) target: RelativeTarget,
-    pub(super) prior: PriorState,
-    pub(super) prior_mode: Option<u32>,
+pub(crate) struct JournalEntry {
+    pub(crate) role: TransactionRole,
+    pub(crate) operation: TransactionOperation,
+    pub(crate) target: RelativeTarget,
+    pub(crate) prior: PriorState,
+    pub(crate) prior_mode: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct JournalState {
-    pub(super) id: String,
-    pub(super) owner: GenerationOwner,
-    pub(super) sequence: u64,
-    pub(super) phase: JournalPhase,
-    pub(super) next_index: usize,
-    pub(super) entries: Vec<JournalEntry>,
+pub(crate) struct JournalState {
+    pub(crate) id: String,
+    pub(crate) owner: GenerationOwner,
+    pub(crate) sequence: u64,
+    pub(crate) phase: JournalPhase,
+    pub(crate) next_index: usize,
+    pub(crate) entries: Vec<JournalEntry>,
 }
 
 impl JournalState {
-    pub(super) fn encode(&self, evidence: &Path) -> Result<Vec<u8>, TransactionError> {
+    pub(crate) fn encode(&self, evidence: &Path) -> Result<Vec<u8>, TransactionError> {
         self.validate(evidence)?;
         let wire = JournalWire {
             schema: JOURNAL_SCHEMA.to_owned(),
@@ -553,7 +552,7 @@ impl JournalState {
         })
     }
 
-    pub(super) fn decode_json_value(
+    pub(crate) fn decode_json_value(
         value: serde_json::Value,
         evidence: &Path,
     ) -> Result<Self, TransactionError> {
@@ -613,7 +612,7 @@ impl JournalState {
         Ok(state)
     }
 
-    pub(super) fn validate(&self, evidence: &Path) -> Result<(), TransactionError> {
+    pub(crate) fn validate(&self, evidence: &Path) -> Result<(), TransactionError> {
         validate_identifier(&self.id, evidence, "transaction")?;
         self.owner.validate(evidence)?;
         validate_entries(&self.entries, evidence)?;
@@ -674,7 +673,7 @@ impl JournalState {
         Ok(())
     }
 
-    pub(super) fn compatible_with(
+    pub(crate) fn compatible_with(
         &self,
         other: &Self,
         evidence: &Path,
@@ -708,7 +707,7 @@ impl JournalState {
         Ok(())
     }
 
-    pub(super) fn validate_successor(
+    pub(crate) fn validate_successor(
         &self,
         newer: &Self,
         evidence: &Path,
@@ -794,7 +793,7 @@ struct JournalEntryWire {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct GenerationManifest {
+pub struct GenerationManifest {
     generation_id: String,
     owner: GenerationOwner,
     document: Option<RelativeTarget>,
@@ -802,7 +801,7 @@ pub(crate) struct GenerationManifest {
 }
 
 impl GenerationManifest {
-    pub(crate) fn new(
+    pub fn new(
         generation_id: impl Into<String>,
         owner: GenerationOwner,
         document: Option<RelativeTarget>,
@@ -869,23 +868,23 @@ impl GenerationManifest {
     }
 
     #[cfg(test)]
-    pub(crate) fn generation_id(&self) -> &str {
+    pub fn generation_id(&self) -> &str {
         &self.generation_id
     }
 
-    pub(crate) fn owner(&self) -> &GenerationOwner {
+    pub fn owner(&self) -> &GenerationOwner {
         &self.owner
     }
 
-    pub(crate) fn document(&self) -> Option<&RelativeTarget> {
+    pub fn document(&self) -> Option<&RelativeTarget> {
         self.document.as_ref()
     }
 
-    pub(crate) fn artifacts(&self) -> &[RelativeTarget] {
+    pub fn artifacts(&self) -> &[RelativeTarget] {
         &self.artifacts
     }
 
-    pub(crate) fn encode(&self) -> Result<Vec<u8>, TransactionError> {
+    pub fn encode(&self) -> Result<Vec<u8>, TransactionError> {
         let wire = ManifestWire {
             schema: MANIFEST_SCHEMA.to_owned(),
             version: MANIFEST_VERSION,
@@ -918,10 +917,7 @@ impl GenerationManifest {
         Ok(bytes)
     }
 
-    pub(crate) fn decode_bounded(
-        bytes: &[u8],
-        root: impl AsRef<Path>,
-    ) -> Result<Self, TransactionError> {
+    pub fn decode_bounded(bytes: &[u8], root: impl AsRef<Path>) -> Result<Self, TransactionError> {
         let root = root.as_ref();
         if bytes.len() as u64 > MAX_STATE_BYTES {
             return Err(TransactionError::invalid_state(
@@ -979,7 +975,7 @@ impl GenerationManifest {
         Ok(manifest)
     }
 
-    pub(crate) fn read_bounded(
+    pub fn read_bounded(
         path: impl AsRef<Path>,
         root: impl AsRef<Path>,
     ) -> Result<Self, TransactionError> {
@@ -1002,7 +998,7 @@ struct ManifestWire {
     artifacts: Vec<Vec<String>>,
 }
 
-pub(super) fn validate_entries(
+pub(crate) fn validate_entries(
     entries: &[JournalEntry],
     evidence: &Path,
 ) -> Result<(), TransactionError> {
@@ -1125,7 +1121,7 @@ fn validate_prior_mode(entry: &JournalEntry, evidence: &Path) -> Result<(), Tran
     }
 }
 
-pub(super) fn validate_identifier(
+pub(crate) fn validate_identifier(
     value: &str,
     evidence: &Path,
     kind: &str,
@@ -1143,7 +1139,7 @@ pub(super) fn validate_identifier(
     Ok(())
 }
 
-pub(super) fn read_at_most(
+pub(crate) fn read_at_most(
     file: &mut File,
     limit: u64,
     path: &Path,
@@ -1261,20 +1257,8 @@ fn validate_windows_component(component: &OsStr) -> Result<(), TransactionError>
             format!("transaction target contains an unsafe Windows component: {component:?}"),
         ));
     }
-    let uppercase = component.to_string_lossy().to_ascii_uppercase();
-    let stem = uppercase.split('.').next().unwrap_or_default();
-    let numbered_device = ["COM", "LPT"].iter().any(|prefix| {
-        stem.strip_prefix(prefix).is_some_and(|suffix| {
-            matches!(
-                suffix,
-                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        })
-    });
-    let reserved = matches!(
-        stem,
-        "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
-    ) || numbered_device;
+    let component_text = component.to_string_lossy();
+    let reserved = crate::is_windows_reserved_device_name(&component_text);
     if reserved {
         return Err(TransactionError::invalid_state(
             Path::new(".merman.transaction"),
@@ -1284,7 +1268,7 @@ fn validate_windows_component(component: &OsStr) -> Result<(), TransactionError>
     Ok(())
 }
 
-pub(super) fn encode_component(component: &OsStr) -> Result<String, TransactionError> {
+pub(crate) fn encode_component(component: &OsStr) -> Result<String, TransactionError> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;

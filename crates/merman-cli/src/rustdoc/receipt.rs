@@ -5,6 +5,7 @@ use crate::error::{CliError, safe_path};
 use crate::input::IO_CHUNK_BYTES;
 use crate::resources::{ByteLedgerKind, ResolvedResourcePolicy};
 use crate::runtime::SharedWriter;
+use merman_fs_tx::same_file;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Read;

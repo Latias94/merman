@@ -240,13 +240,13 @@ pub(crate) enum CliError {
     AsciiReportRequiresPlain,
     #[cfg(feature = "network-icons")]
     #[error("{0}")]
-    Network(Box<crate::network::NetworkError>),
+    Network(Box<merman_icon_fetch::NetworkError>),
     #[cfg(any(test, feature = "svg", feature = "ascii"))]
     #[error("{0}")]
     Resource(Box<crate::resources::ResourceLedgerError>),
     #[cfg(feature = "markdown")]
     #[error("{0}")]
-    Transaction(Box<crate::transaction::TransactionError>),
+    Transaction(Box<merman_fs_tx::engine::TransactionError>),
     #[error("stdout closed before output finished")]
     BrokenStdoutPipe,
     #[error("JSON error: {0}")]
@@ -340,8 +340,8 @@ impl From<merman::Error> for CliError {
 }
 
 #[cfg(feature = "network-icons")]
-impl From<crate::network::NetworkError> for CliError {
-    fn from(error: crate::network::NetworkError) -> Self {
+impl From<merman_icon_fetch::NetworkError> for CliError {
+    fn from(error: merman_icon_fetch::NetworkError) -> Self {
         Self::Network(Box::new(error))
     }
 }
@@ -354,9 +354,32 @@ impl From<crate::resources::ResourceLedgerError> for CliError {
 }
 
 #[cfg(feature = "markdown")]
-impl From<crate::transaction::TransactionError> for CliError {
-    fn from(error: crate::transaction::TransactionError) -> Self {
+impl From<merman_fs_tx::engine::TransactionError> for CliError {
+    fn from(error: merman_fs_tx::engine::TransactionError) -> Self {
         Self::Transaction(Box::new(error))
+    }
+}
+
+#[cfg(feature = "markdown")]
+impl From<merman_fs_tx::identity::RootVerificationError> for CliError {
+    fn from(error: merman_fs_tx::identity::RootVerificationError) -> Self {
+        match error {
+            merman_fs_tx::identity::RootVerificationError::Io { path, source } => {
+                Self::file(FileOperation::VerifyPublication, path, source)
+            }
+            merman_fs_tx::identity::RootVerificationError::IdentityChanged { path } => Self::file(
+                FileOperation::VerifyPublication,
+                path,
+                std::io::Error::other("output directory identity changed after local preflight"),
+            ),
+            merman_fs_tx::identity::RootVerificationError::DifferentFilesystem { path, root } => {
+                Self::InvalidOutput(format!(
+                    "transaction path {} is on a different filesystem than root {}",
+                    safe_path(&path),
+                    safe_path(&root)
+                ))
+            }
+        }
     }
 }
 

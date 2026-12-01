@@ -1,6 +1,7 @@
 use crate::error::{CliError, FileOperation, safe_path};
 use crate::input::{InputLimit, InputReadError, ObservedSize, read_utf8_controlled};
 use crate::resources::{ByteLedgerKind, CliResourceLimitId, ResolvedResourcePolicy};
+use merman_fs_tx::same_file;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;

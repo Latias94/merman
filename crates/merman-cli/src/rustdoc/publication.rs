@@ -7,10 +7,11 @@ use crate::error::{CliError, safe_path};
 use crate::output::{AcquiredTransaction, PublicationGuards};
 use crate::resources::{ByteLedgerKind, CliResourceLimitId, ResolvedResourcePolicy};
 use crate::runtime::RunContext;
-use crate::transaction::{
+use merman_fs_tx::engine::{
     GenerationOwner, RelativeTarget, TargetGeneration, TransactionEntryPlan, TransactionPlan,
     TransactionRole,
 };
+use merman_fs_tx::same_file;
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -139,14 +140,16 @@ pub(crate) fn build(
         for fragment in &approved_fragments {
             let bytes = expected.generated().fragments()[fragment.index].bytes();
             charge(&mut staged_bytes, bytes.len())?;
-            staging
-                .stage_slot(&fragment.target)?
-                .write_bytes_controlled(bytes, control)?;
+            let slot = staging.stage_slot(&fragment.target)?;
+            crate::output::write_stage_slot_controlled(slot, bytes, control)?;
         }
         charge(&mut staged_bytes, expected.receipt_bytes().len())?;
-        staging
-            .stage_slot(&approved_receipt.target)?
-            .write_bytes_controlled(expected.receipt_bytes(), control)?;
+        let receipt_slot = staging.stage_slot(&approved_receipt.target)?;
+        crate::output::write_stage_slot_controlled(
+            receipt_slot,
+            expected.receipt_bytes(),
+            control,
+        )?;
         Ok::<(), CliError>(())
     })();
     if let Err(error) = stage_result {

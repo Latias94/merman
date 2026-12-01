@@ -1177,7 +1177,11 @@ fn explicit_font_directories_reject_external_hard_link_outputs() {
                 original
             );
             assert!(
-                same_file::is_same_file(&font_path, temp.path().join("font-alias.svg")).unwrap()
+                merman_fs_tx::same_file::is_same_file(
+                    &font_path,
+                    temp.path().join("font-alias.svg")
+                )
+                .unwrap()
             );
             assert_eq!(
                 std::fs::read_to_string(temp.path().join("unrelated-alias.svg")).unwrap(),

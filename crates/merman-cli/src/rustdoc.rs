@@ -11,7 +11,7 @@ pub(crate) use publication::build;
 pub(crate) use receipt::check;
 
 fn operational_error(path: impl AsRef<std::path::Path>, reason: impl Into<String>) -> CliError {
-    crate::transaction::TransactionError::InvalidState {
+    merman_fs_tx::engine::TransactionError::InvalidState {
         evidence: path.as_ref().to_path_buf(),
         reason: reason.into(),
     }

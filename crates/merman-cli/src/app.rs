@@ -849,10 +849,34 @@ mod tests {
 
         fn commit_transaction(
             &mut self,
-            ready: crate::transaction::ReadyTransaction,
+            ready: merman_fs_tx::engine::ReadyTransaction,
         ) -> Result<(), CliError> {
+            #[derive(Clone, Copy)]
+            struct InterruptAfterPublish(usize);
+
+            impl merman_fs_tx::engine::TransactionObserver for InterruptAfterPublish {
+                fn on_checkpoint(
+                    &self,
+                    checkpoint: merman_fs_tx::engine::Checkpoint,
+                ) -> std::io::Result<()> {
+                    assert!(
+                        checkpoint
+                            != (merman_fs_tx::engine::Checkpoint::CommitAfter { index: self.0 }),
+                        "interrupted after publishing an entry"
+                    );
+                    Ok(())
+                }
+            }
+
             self.commits.fetch_add(1, Ordering::SeqCst);
-            ready.interrupt_after_publish(0);
+            let interruption = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ready.with_observer(InterruptAfterPublish(0)).commit()
+            }))
+            .expect_err("publication should reach the interruption point");
+            assert_eq!(
+                interruption.downcast_ref::<&str>().copied(),
+                Some("interrupted after publishing an entry")
+            );
             Err(CliError::Io(io::Error::other(
                 "injected transaction commit failure",
             )))
@@ -866,13 +890,13 @@ mod tests {
     }
 
     #[cfg(feature = "network-icons")]
-    impl crate::network::NetworkAcquirer for FixtureNetwork {
+    impl merman_icon_fetch::NetworkAcquirer for FixtureNetwork {
         fn fetch(
             &mut self,
             _raw_url: &str,
-            _policy: crate::network::NetworkPolicy,
+            _policy: merman_icon_fetch::NetworkPolicy,
             control: &merman::OperationControl,
-        ) -> Result<Vec<u8>, crate::network::NetworkError> {
+        ) -> Result<Vec<u8>, merman_icon_fetch::NetworkError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             match self.cancel {
                 Some(merman::CancelReason::Requested) => control.cancel(),

@@ -2,11 +2,11 @@ use crate::error::CliError;
 use crate::input::InputLimit;
 use crate::invocation::ResolvedIconSources;
 use crate::io::read_named_bytes_file_controlled;
-#[cfg(feature = "network-icons")]
-use crate::network::{NetworkAuthorization, NetworkError, NetworkPolicy, SanitizedEndpoint};
 use crate::resources::{ByteLedgerKind, CheckedBytes, CountLedgerKind, ResolvedResourcePolicy};
 use crate::runtime::NetworkService;
 use merman::svg::{IconPack, IconRegistry, IconRegistryBuilder, IconRegistryResourceLimitId};
+#[cfg(feature = "network-icons")]
+use merman_icon_fetch::{NetworkAuthorization, NetworkError, NetworkPolicy, SanitizedEndpoint};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy)]
@@ -340,7 +340,7 @@ fn icon_pack_source_from_cli(source: &str, cwd: &Path) -> Result<IconPackSource,
 
 #[cfg(feature = "network-icons")]
 fn remote_source(source: &str) -> Result<IconPackSource, CliError> {
-    let url = url::Url::parse(source).map_err(|_| crate::network::NetworkError::InvalidUrl)?;
+    let url = url::Url::parse(source).map_err(|_| merman_icon_fetch::NetworkError::InvalidUrl)?;
     let endpoint = SanitizedEndpoint::from_url(&url)?;
     Ok(IconPackSource::RemoteUrl {
         url: source.to_string(),

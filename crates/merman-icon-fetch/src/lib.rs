@@ -1,7 +1,11 @@
+//! SSRF-hardened remote icon pack fetcher, DNS/IP scope validator, and
+//! cancellation-aware HTTP transport pool.
+
+pub use url::Url;
+
 use hickory_resolver::TokioResolver;
 use hickory_resolver::config::{LookupIpStrategy, ResolverOpts};
-use merman::{OperationCancelled, OperationControl, OperationPhase};
-use reqwest::Url;
+use merman_model::operation::{OperationCancelled, OperationControl, OperationPhase};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
@@ -15,28 +19,28 @@ const CANCELLATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const BODY_READ_BYTES: usize = 8 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum NetworkAuthorization {
+pub enum NetworkAuthorization {
     Denied,
     PublicOnly,
     PrivateAllowed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct NetworkPolicy {
-    pub(crate) authorization: NetworkAuthorization,
-    pub(crate) max_redirects: usize,
-    pub(crate) connect_timeout: Duration,
-    pub(crate) per_hop_timeout: Duration,
-    pub(crate) workflow_timeout: Duration,
-    pub(crate) max_body_bytes: Option<usize>,
-    pub(crate) max_body_limit_id: &'static str,
+pub struct NetworkPolicy {
+    pub authorization: NetworkAuthorization,
+    pub max_redirects: usize,
+    pub connect_timeout: Duration,
+    pub per_hop_timeout: Duration,
+    pub workflow_timeout: Duration,
+    pub max_body_bytes: Option<usize>,
+    pub max_body_limit_id: &'static str,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct SanitizedEndpoint(String);
+pub struct SanitizedEndpoint(String);
 
 impl SanitizedEndpoint {
-    pub(crate) fn from_url(url: &Url) -> Result<Self, NetworkError> {
+    pub fn from_url(url: &Url) -> Result<Self, NetworkError> {
         let host = normalized_host(url).ok_or(NetworkError::MissingHost)?;
         let host = match host.parse::<IpAddr>() {
             Ok(IpAddr::V6(address)) => format!("[{address}]"),
@@ -49,7 +53,7 @@ impl SanitizedEndpoint {
         Ok(Self(format!("{}://{host}{port}", url.scheme())))
     }
 
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -61,7 +65,7 @@ impl fmt::Display for SanitizedEndpoint {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum AddressScope {
+pub enum AddressScope {
     Public,
     Unspecified,
     ThisNetwork,
@@ -137,7 +141,7 @@ impl AddressScope {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum NetworkError {
+pub enum NetworkError {
     #[error(transparent)]
     Cancelled(#[from] OperationCancelled),
     #[error("network access is disabled")]
@@ -222,7 +226,7 @@ pub(crate) enum NetworkError {
 }
 
 impl NetworkError {
-    pub(crate) const fn is_operational(&self) -> bool {
+    pub const fn is_operational(&self) -> bool {
         matches!(
             self,
             Self::DeadlineExceeded { .. }
@@ -657,7 +661,7 @@ impl HopGuard {
     }
 }
 
-pub(crate) trait NetworkAcquirer {
+pub trait NetworkAcquirer {
     fn fetch(
         &mut self,
         raw_url: &str,
@@ -667,7 +671,7 @@ pub(crate) trait NetworkAcquirer {
 }
 
 #[derive(Default)]
-pub(crate) struct SystemNetworkAcquirer {
+pub struct SystemNetworkAcquirer {
     runtime: Option<tokio::runtime::Runtime>,
     resolver: SystemResolver,
     transport: ReqwestTransport,
@@ -1096,7 +1100,7 @@ fn is_public_ietf_protocol_assignment(value: u128, segments: [u16; 8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use merman::CancelReason;
+    use merman_model::operation::CancelReason;
     use std::cell::Cell;
     use std::collections::{HashMap, VecDeque};
     use std::convert::Infallible;

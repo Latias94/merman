@@ -14,17 +14,20 @@ use crate::io::anchored_absolute;
 use crate::io::is_native_markdown_path;
 #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
 use crate::io::lexical_absolute;
+#[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
+use merman_fs_tx::atomic::{AtomicBackend, SystemAtomicBackend};
+#[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
+use merman_fs_tx::identity::DirectoryIdentity;
+#[cfg(feature = "markdown")]
+use merman_fs_tx::identity::{ApprovedTransactionRoot, ProjectedDirectoryError};
+#[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
+use merman_fs_tx::same_file;
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "markdown")]
 use std::collections::HashMap;
 #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
 use std::ffi::{OsStr, OsString};
-#[cfg(all(
-    any(feature = "fixes", feature = "svg", feature = "ascii"),
-    any(unix, all(windows, feature = "markdown"))
-))]
-use std::fs::File;
 #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
 use std::io::Write;
 #[cfg(feature = "markdown")]
@@ -91,76 +94,22 @@ pub(crate) struct PublicationGuards {
 
 #[cfg(feature = "markdown")]
 #[derive(Debug, Clone)]
-pub(crate) struct ApprovedTransactionRoot {
-    path: PathBuf,
-    identity: Arc<DirectoryIdentity>,
-}
-
-#[cfg(feature = "markdown")]
-#[derive(Debug, Clone)]
 pub(crate) struct ApprovedTransactionTarget {
     path: PathBuf,
-    generation: crate::transaction::TargetGeneration,
+    generation: merman_fs_tx::engine::TargetGeneration,
 }
 
 #[cfg(feature = "markdown")]
 #[derive(Debug, Clone)]
 struct RestoredTransactionTarget {
-    generation: crate::transaction::TargetGeneration,
+    generation: merman_fs_tx::engine::TargetGeneration,
     replaces_preflight: bool,
 }
 
 #[cfg(feature = "markdown")]
 impl ApprovedTransactionTarget {
-    pub(crate) fn into_parts(self) -> (PathBuf, crate::transaction::TargetGeneration) {
+    pub(crate) fn into_parts(self) -> (PathBuf, merman_fs_tx::engine::TargetGeneration) {
         (self.path, self.generation)
-    }
-}
-
-#[cfg(feature = "markdown")]
-impl ApprovedTransactionRoot {
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub(crate) fn verify(&self) -> Result<(), CliError> {
-        let canonical = std::fs::canonicalize(&self.path).map_err(|source| {
-            CliError::file(FileOperation::VerifyPublication, &self.path, source)
-        })?;
-        if canonical != self.path {
-            return Err(publication_identity_changed(&self.path));
-        }
-        let current = DirectoryIdentity::open(&self.path).map_err(|source| {
-            CliError::file(FileOperation::VerifyPublication, &self.path, source)
-        })?;
-        if !current.same_file(&self.identity) {
-            return Err(publication_identity_changed(&self.path));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn verify_same_filesystem(&self, path: &Path) -> Result<(), CliError> {
-        let current = DirectoryIdentity::open(path)
-            .map_err(|source| CliError::file(FileOperation::VerifyPublication, path, source))?;
-        if !current.same_filesystem(&self.identity) {
-            return Err(CliError::InvalidOutput(format!(
-                "transaction path {} is on a different filesystem than root {}",
-                safe_path(path),
-                safe_path(&self.path)
-            )));
-        }
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_test(path: &Path) -> Result<Self, CliError> {
-        let path = std::fs::canonicalize(path)
-            .map_err(|source| CliError::file(FileOperation::Canonicalize, path, source))?;
-        let identity =
-            Arc::new(DirectoryIdentity::open(&path).map_err(|source| {
-                CliError::file(FileOperation::VerifyPublication, &path, source)
-            })?);
-        Ok(Self { path, identity })
     }
 }
 
@@ -330,10 +279,7 @@ impl PublicationGuards {
         guard.verify_anchor()?;
         let directory = &guard.expected;
         let identity = guard.create_and_seal()?;
-        Ok(ApprovedTransactionRoot {
-            path: directory.clone(),
-            identity,
-        })
+        Ok(ApprovedTransactionRoot::new(directory.clone(), identity))
     }
 
     #[cfg(feature = "markdown")]
@@ -347,10 +293,7 @@ impl PublicationGuards {
         for scope in matching.iter().skip(1) {
             scope.parent.seal_as(&identity)?;
         }
-        Ok(ApprovedTransactionRoot {
-            path: directory.clone(),
-            identity,
-        })
+        Ok(ApprovedTransactionRoot::new(directory.clone(), identity))
     }
 
     #[cfg(feature = "markdown")]
@@ -394,7 +337,7 @@ impl PublicationGuards {
             .filter(|restored| restored.replaces_preflight)
             .map(|restored| restored.generation.clone())
             .unwrap_or_else(|| {
-                crate::transaction::TargetGeneration::from_preflight_identity(
+                merman_fs_tx::engine::TargetGeneration::from_preflight_identity(
                     scope.matcher.target_identity(file_name),
                 )
             });
@@ -422,14 +365,43 @@ impl PublicationGuards {
         self.recovered_generations.insert(
             target.to_path_buf(),
             RestoredTransactionTarget {
-                generation: crate::transaction::TargetGeneration::from_preflight_identity(
+                generation: merman_fs_tx::engine::TargetGeneration::from_preflight_identity(
                     restored.map(Arc::new),
                 ),
                 replaces_preflight,
             },
         );
     }
+}
 
+#[cfg(feature = "markdown")]
+impl merman_fs_tx::engine::RecoveryRecorder for PublicationGuards {
+    fn record_restored_target(
+        &mut self,
+        target: &Path,
+        before: Option<&same_file::Handle>,
+        restored: Option<same_file::Handle>,
+    ) {
+        self.record_restored_transaction_target(target, before, restored);
+    }
+}
+
+#[cfg(feature = "markdown")]
+pub(crate) fn write_stage_slot_controlled(
+    slot: merman_fs_tx::engine::StageSlot,
+    bytes: &[u8],
+    control: &merman::OperationControl,
+) -> Result<(), CliError> {
+    slot.write_bytes_with_checkpoint(bytes, || {
+        crate::operation::checkpoint(control, merman::OperationPhase::Emit)
+    })
+    .map_err(|error| match error {
+        merman_fs_tx::engine::StageWriteError::Transaction(error) => CliError::from(error),
+        merman_fs_tx::engine::StageWriteError::Control(error) => error,
+    })
+}
+
+impl PublicationGuards {
     #[cfg(feature = "markdown")]
     fn approved_directory_scopes(
         &self,
@@ -1230,111 +1202,6 @@ struct ApprovedPublication {
 
 #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
 #[derive(Debug)]
-struct DirectoryIdentity {
-    handle: same_file::Handle,
-    #[cfg(feature = "markdown")]
-    filesystem: FileSystemIdentity,
-    #[cfg_attr(all(windows, feature = "markdown"), allow(dead_code))]
-    #[cfg(all(feature = "markdown", any(unix, windows)))]
-    // Keep the directory handle alive on Windows so the identity cannot be replaced mid-check.
-    directory_handle: File,
-}
-
-#[cfg(feature = "markdown")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileSystemIdentity(u64);
-
-#[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
-impl DirectoryIdentity {
-    fn open(path: &Path) -> std::io::Result<Self> {
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-
-            const FILE_SHARE_READ: u32 = 0x0000_0001;
-            const FILE_SHARE_WRITE: u32 = 0x0000_0002;
-            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-
-            let guard = std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-                .open(path)?;
-            #[cfg(feature = "markdown")]
-            let filesystem = windows_filesystem_identity(&guard)?;
-            let handle = same_file::Handle::from_file(guard.try_clone()?)?;
-            Ok(Self {
-                handle,
-                #[cfg(feature = "markdown")]
-                filesystem,
-                #[cfg(feature = "markdown")]
-                directory_handle: guard,
-            })
-        }
-
-        #[cfg(unix)]
-        {
-            Self::from_unix_file(File::open(path)?)
-        }
-
-        #[cfg(not(any(unix, windows)))]
-        {
-            Ok(Self {
-                handle: same_file::Handle::from_path(path)?,
-                #[cfg(feature = "markdown")]
-                filesystem: FileSystemIdentity(0),
-            })
-        }
-    }
-
-    #[cfg(unix)]
-    fn from_unix_file(directory_handle: File) -> std::io::Result<Self> {
-        #[cfg(feature = "markdown")]
-        use std::os::unix::fs::MetadataExt;
-
-        #[cfg(feature = "markdown")]
-        let metadata = directory_handle.metadata()?;
-        let handle = same_file::Handle::from_file(directory_handle.try_clone()?)?;
-        Ok(Self {
-            handle,
-            #[cfg(feature = "markdown")]
-            filesystem: FileSystemIdentity(metadata.dev()),
-            #[cfg(feature = "markdown")]
-            directory_handle,
-        })
-    }
-
-    fn same_file(&self, other: &Self) -> bool {
-        self.handle == other.handle
-    }
-
-    #[cfg(feature = "markdown")]
-    fn same_filesystem(&self, other: &Self) -> bool {
-        self.filesystem == other.filesystem
-    }
-}
-
-#[cfg(all(windows, feature = "markdown"))]
-fn windows_filesystem_identity(file: &File) -> std::io::Result<FileSystemIdentity> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-    };
-
-    let mut information = BY_HANDLE_FILE_INFORMATION::default();
-    // The handle remains owned by `file`; Windows writes only the fixed-size output structure.
-    let succeeded =
-        unsafe { GetFileInformationByHandle(file.as_raw_handle().cast(), &mut information) };
-    if succeeded == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(FileSystemIdentity(u64::from(
-        information.dwVolumeSerialNumber,
-    )))
-}
-
-#[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
-#[derive(Debug)]
 struct CanonicalDirectory {
     path: PathBuf,
     identity: Arc<DirectoryIdentity>,
@@ -1485,124 +1352,26 @@ impl DirectoryGuard {
     }
 }
 
-#[cfg(all(
-    feature = "markdown",
-    unix,
-    not(any(target_os = "espidf", target_os = "horizon", target_os = "redox"))
-))]
-fn create_projected_directory(guard: &DirectoryGuard) -> Result<Arc<DirectoryIdentity>, CliError> {
-    use rustix::fs::{Mode, OFlags, mkdirat, openat};
-
-    let components = projected_directory_components(guard)?;
-    let mut current_path = guard.anchor_path.clone();
-    let mut current = guard
-        .anchor_identity
-        .directory_handle
-        .try_clone()
-        .map_err(|source| {
-            CliError::file(FileOperation::CreateDirectory, &guard.anchor_path, source)
-        })?;
-
-    for component in components {
-        current_path.push(&component);
-        match mkdirat(&current, &component, Mode::from_bits_truncate(0o777)) {
-            Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-            Err(source) => {
-                return Err(CliError::file(
-                    FileOperation::CreateDirectory,
-                    &current_path,
-                    std::io::Error::from(source),
-                ));
-            }
-        }
-
-        let child = openat(
-            &current,
-            &component,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|source| {
-            CliError::file(
-                FileOperation::CreateDirectory,
-                &current_path,
-                std::io::Error::from(source),
-            )
-        })?;
-        current = File::from(child);
-    }
-
-    DirectoryIdentity::from_unix_file(current)
-        .map(Arc::new)
-        .map_err(|source| CliError::file(FileOperation::CreateDirectory, &guard.expected, source))
-}
-
-#[cfg(all(feature = "markdown", windows))]
+#[cfg(feature = "markdown")]
 fn create_projected_directory(guard: &DirectoryGuard) -> Result<Arc<DirectoryIdentity>, CliError> {
     let components = projected_directory_components(guard)?;
-    let mut current_path = guard.anchor_path.clone();
-    let mut ancestors = Vec::with_capacity(components.len());
-
-    for component in components {
-        current_path.push(component);
-        match std::fs::create_dir(&current_path) {
-            Ok(()) => {}
-            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(source) => {
-                return Err(CliError::file(
-                    FileOperation::CreateDirectory,
-                    &current_path,
-                    source,
-                ));
-            }
+    merman_fs_tx::identity::create_projected_directory(
+        &guard.anchor_path,
+        &guard.anchor_identity,
+        &guard.expected,
+        &components,
+    )
+    .map_err(|error| match error {
+        ProjectedDirectoryError::Io { path, source } => {
+            CliError::file(FileOperation::CreateDirectory, path, source)
         }
-
-        let metadata = std::fs::symlink_metadata(&current_path).map_err(|source| {
-            CliError::file(FileOperation::CreateDirectory, &current_path, source)
-        })?;
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err(CliError::file(
-                FileOperation::CreateDirectory,
-                &current_path,
-                std::io::Error::other("output directory component became a link or non-directory"),
-            ));
-        }
-
-        let identity = Arc::new(DirectoryIdentity::open(&current_path).map_err(|source| {
-            CliError::file(FileOperation::CreateDirectory, &current_path, source)
-        })?);
-        let canonical = std::fs::canonicalize(&current_path).map_err(|source| {
-            CliError::file(FileOperation::CreateDirectory, &current_path, source)
-        })?;
-        let current_identity = DirectoryIdentity::open(&current_path).map_err(|source| {
-            CliError::file(FileOperation::CreateDirectory, &current_path, source)
-        })?;
-        if canonical != current_path || !current_identity.same_file(&identity) {
-            return Err(publication_identity_changed(&current_path));
-        }
-        ancestors.push(identity);
-    }
-
-    ancestors
-        .pop()
-        .ok_or_else(|| invalid_projected_directory(guard))
-}
-
-#[cfg(all(
-    feature = "markdown",
-    not(any(
-        windows,
-        all(
-            unix,
-            not(any(target_os = "espidf", target_os = "horizon", target_os = "redox"))
-        )
-    ))
-))]
-fn create_projected_directory(guard: &DirectoryGuard) -> Result<Arc<DirectoryIdentity>, CliError> {
-    Err(CliError::InvalidOutput(format!(
-        "creating missing output directory {} is not supported on this target",
-        safe_path(&guard.expected)
-    )))
+        ProjectedDirectoryError::IdentityChanged { path } => publication_identity_changed(&path),
+        ProjectedDirectoryError::UnsupportedTarget { path } => CliError::InvalidOutput(format!(
+            "creating missing output directory {} is not supported on this target",
+            safe_path(&path)
+        )),
+        ProjectedDirectoryError::EmptyComponents { .. } => invalid_projected_directory(guard),
+    })
 }
 
 #[cfg(feature = "markdown")]
@@ -2222,8 +1991,8 @@ pub(crate) trait PublicationBackend {
     fn begin_transaction(
         &mut self,
         acquired: AcquiredTransaction,
-        plan: crate::transaction::TransactionPlan,
-    ) -> Result<crate::transaction::StagingTransaction, CliError> {
+        plan: merman_fs_tx::engine::TransactionPlan,
+    ) -> Result<merman_fs_tx::engine::StagingTransaction, CliError> {
         let (_, locked) = acquired.into_parts();
         locked.begin(plan).map_err(Into::into)
     }
@@ -2231,15 +2000,15 @@ pub(crate) trait PublicationBackend {
     #[cfg(feature = "markdown")]
     fn ready_transaction(
         &mut self,
-        staging: crate::transaction::StagingTransaction,
-    ) -> Result<crate::transaction::ReadyTransaction, CliError> {
+        staging: merman_fs_tx::engine::StagingTransaction,
+    ) -> Result<merman_fs_tx::engine::ReadyTransaction, CliError> {
         staging.ready().map_err(Into::into)
     }
 
     #[cfg(feature = "markdown")]
     fn commit_transaction(
         &mut self,
-        ready: crate::transaction::ReadyTransaction,
+        ready: merman_fs_tx::engine::ReadyTransaction,
     ) -> Result<(), CliError> {
         ready.commit().map_err(Into::into)
     }
@@ -2247,7 +2016,7 @@ pub(crate) trait PublicationBackend {
     #[cfg(feature = "rustdoc")]
     fn commit_transaction_verified(
         &mut self,
-        ready: crate::transaction::ReadyTransaction,
+        ready: merman_fs_tx::engine::ReadyTransaction,
         verify: &mut dyn FnMut() -> Result<(), CliError>,
     ) -> Result<(), CliError> {
         ready
@@ -2258,7 +2027,7 @@ pub(crate) trait PublicationBackend {
     #[cfg(feature = "markdown")]
     fn abort_transaction(
         &mut self,
-        staging: crate::transaction::StagingTransaction,
+        staging: merman_fs_tx::engine::StagingTransaction,
     ) -> Result<(), CliError> {
         staging.abort()?;
         Ok(())
@@ -2271,7 +2040,7 @@ pub(crate) struct SystemPublicationBackend;
 #[cfg(feature = "markdown")]
 pub(crate) struct AcquiredTransaction {
     root: PathBuf,
-    locked: crate::transaction::LockedRecoveredRoot,
+    locked: merman_fs_tx::engine::LockedRecoveredRoot,
 }
 
 #[cfg(feature = "markdown")]
@@ -2283,7 +2052,7 @@ impl AcquiredTransaction {
     pub(crate) fn approve_stale_artifact(
         &self,
         publications: &PublicationGuards,
-        target: &crate::transaction::RelativeTarget,
+        target: &merman_fs_tx::engine::RelativeTarget,
     ) -> Result<ApprovedTransactionTarget, CliError> {
         publications.verify()?;
         let root_guard = publications.transaction_root.as_ref().ok_or_else(|| {
@@ -2346,13 +2115,13 @@ impl AcquiredTransaction {
         }
         Ok(ApprovedTransactionTarget {
             path,
-            generation: crate::transaction::TargetGeneration::from_preflight_identity(
+            generation: merman_fs_tx::engine::TargetGeneration::from_preflight_identity(
                 inspected.identity,
             ),
         })
     }
 
-    pub(crate) fn into_parts(self) -> (PathBuf, crate::transaction::LockedRecoveredRoot) {
+    pub(crate) fn into_parts(self) -> (PathBuf, merman_fs_tx::engine::LockedRecoveredRoot) {
         (self.root, self.locked)
     }
 }
@@ -2400,7 +2169,7 @@ impl PublicationBackend for SystemPublicationBackend {
             bytes,
             publications,
             control,
-            &SystemAtomicBackend::PreviewFrame,
+            &SystemAtomicBackend::PrivateMode,
         )
     }
 
@@ -2412,7 +2181,7 @@ impl PublicationBackend for SystemPublicationBackend {
         let approved = publications.prepare_transaction_root()?;
         let root = approved.path().to_path_buf();
         let locked =
-            crate::transaction::LockedRecoveredRoot::acquire_approved(approved, publications)?;
+            merman_fs_tx::engine::LockedRecoveredRoot::acquire_approved(approved, publications)?;
         Ok(AcquiredTransaction { root, locked })
     }
 }
@@ -2450,59 +2219,6 @@ fn publish_atomic_file_controlled(
         |_| crate::operation::checkpoint(control, merman::OperationPhase::Emit),
         || crate::operation::checkpoint(control, merman::OperationPhase::Emit),
     )
-}
-
-#[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
-trait AtomicBackend {
-    type Stage: Write;
-
-    fn open(&self, path: &Path) -> std::io::Result<Self::Stage>;
-    fn verify_parent(
-        &self,
-        stage: &Self::Stage,
-        path: &Path,
-        expected: &DirectoryIdentity,
-    ) -> std::io::Result<()>;
-    fn commit(&self, stage: Self::Stage) -> std::io::Result<()>;
-}
-
-#[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
-enum SystemAtomicBackend {
-    Normal,
-    #[cfg(feature = "layout-shoal")]
-    PreviewFrame,
-}
-
-#[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
-impl AtomicBackend for SystemAtomicBackend {
-    type Stage = atomic_write_file::AtomicWriteFile;
-
-    fn open(&self, path: &Path) -> std::io::Result<Self::Stage> {
-        #[cfg(all(unix, feature = "layout-shoal"))]
-        if matches!(self, Self::PreviewFrame) {
-            use atomic_write_file::unix::OpenOptionsExt as _;
-            use std::os::unix::fs::OpenOptionsExt as _;
-
-            return atomic_write_file::OpenOptions::new()
-                .preserve_mode(false)
-                .mode(0o600)
-                .open(path);
-        }
-        atomic_write_file::AtomicWriteFile::open(path)
-    }
-
-    fn verify_parent(
-        &self,
-        stage: &Self::Stage,
-        path: &Path,
-        expected: &DirectoryIdentity,
-    ) -> std::io::Result<()> {
-        verify_atomic_parent(stage, path, expected)
-    }
-
-    fn commit(&self, stage: Self::Stage) -> std::io::Result<()> {
-        stage.commit()
-    }
 }
 
 #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
@@ -2631,54 +2347,6 @@ fn publication_target_changed(path: &Path) -> CliError {
         path,
         std::io::Error::other("output target identity changed after local preflight"),
     )
-}
-
-#[cfg(all(any(feature = "fixes", feature = "svg", feature = "ascii"), unix))]
-fn verify_atomic_parent(
-    stage: &atomic_write_file::AtomicWriteFile,
-    path: &Path,
-    expected: &DirectoryIdentity,
-) -> std::io::Result<()> {
-    use std::os::fd::AsFd;
-
-    let directory = stage.directory().ok_or_else(|| {
-        std::io::Error::other("atomic staging did not expose its parent directory handle")
-    })?;
-    let owned = directory.as_fd().try_clone_to_owned()?;
-    let actual = same_file::Handle::from_file(File::from(owned))?;
-    if actual != expected.handle {
-        return Err(std::io::Error::other(
-            "atomic staging opened a different parent directory than local preflight",
-        ));
-    }
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("output target has no parent directory"))?;
-    let current = DirectoryIdentity::open(parent)?;
-    if !current.same_file(expected) {
-        return Err(std::io::Error::other(
-            "output parent directory changed after atomic staging opened",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(all(any(feature = "fixes", feature = "svg", feature = "ascii"), not(unix)))]
-fn verify_atomic_parent(
-    _stage: &atomic_write_file::AtomicWriteFile,
-    path: &Path,
-    expected: &DirectoryIdentity,
-) -> std::io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("output target has no parent directory"))?;
-    let actual = DirectoryIdentity::open(parent)?;
-    if !actual.same_file(expected) {
-        return Err(std::io::Error::other(
-            "atomic staging opened a different parent directory than local preflight",
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(all(test, any(feature = "fixes", feature = "svg", feature = "ascii")))]
@@ -2863,7 +2531,7 @@ mod tests {
         assert_eq!(approved, numbered);
         assert_eq!(
             generation,
-            crate::transaction::TargetGeneration::Existing {
+            merman_fs_tx::engine::TargetGeneration::Existing {
                 identity: Arc::new(same_file::Handle::from_path(&numbered).unwrap()),
                 content: None,
             }
@@ -2873,10 +2541,24 @@ mod tests {
     #[cfg(feature = "markdown")]
     #[test]
     fn stale_artifact_approval_preserves_the_identity_installed_by_recovery() {
-        use crate::transaction::{
-            LockedRecoveredRoot, RelativeTarget, TransactionEntryPlan, TransactionPlan,
+        use merman_fs_tx::engine::{
+            ArtifactNamespace, Checkpoint, GenerationDialect, GenerationOwner, LockedRecoveredRoot,
+            RelativeTarget, TransactionEntryPlan, TransactionObserver, TransactionPlan,
             TransactionRole,
         };
+
+        #[derive(Clone, Copy)]
+        struct InterruptAfterPublish(usize);
+
+        impl TransactionObserver for InterruptAfterPublish {
+            fn on_checkpoint(&self, checkpoint: Checkpoint) -> std::io::Result<()> {
+                assert!(
+                    checkpoint != (Checkpoint::CommitAfter { index: self.0 }),
+                    "interrupted after publishing an entry"
+                );
+                Ok(())
+            }
+        }
 
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
@@ -2885,10 +2567,19 @@ mod tests {
         let artifact = RelativeTarget::from_absolute(&root, &path).unwrap();
         let manifest =
             RelativeTarget::from_absolute(&root, root.join(".merman-manifest.json")).unwrap();
-        let plan = TransactionPlan::new([
-            TransactionEntryPlan::write(TransactionRole::Artifact, artifact.clone()),
-            TransactionEntryPlan::write(TransactionRole::Manifest, manifest.clone()),
-        ])
+        let owner = GenerationOwner::new(
+            GenerationDialect::NativeBatchV1,
+            RelativeTarget::from_absolute(&root, root.join("input.md")).unwrap(),
+            ArtifactNamespace::from_absolute(&root, &root, "stale", "svg").unwrap(),
+        )
+        .unwrap();
+        let plan = TransactionPlan::unpinned(
+            owner,
+            [
+                TransactionEntryPlan::write(TransactionRole::Artifact, artifact.clone()),
+                TransactionEntryPlan::write(TransactionRole::Manifest, manifest.clone()),
+            ],
+        )
         .unwrap();
         let mut staging = LockedRecoveredRoot::acquire(&root)
             .unwrap()
@@ -2896,7 +2587,15 @@ mod tests {
             .unwrap();
         staging.stage_bytes(&artifact, b"interrupted").unwrap();
         staging.stage_bytes(&manifest, b"new manifest").unwrap();
-        staging.ready().unwrap().interrupt_after_publish(0);
+        let ready = staging.ready().unwrap();
+        let interruption = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ready.with_observer(InterruptAfterPublish(0)).commit()
+        }))
+        .expect_err("publication should reach the interruption point");
+        assert_eq!(
+            interruption.downcast_ref::<&str>().copied(),
+            Some("interrupted after publishing an entry")
+        );
 
         let mut guards = PublicationGuards::new(Some(&root));
         guards
@@ -3108,7 +2807,7 @@ mod tests {
     struct TargetSwapDuringWriteBackend;
 
     struct TargetSwapStage {
-        stage: atomic_write_file::AtomicWriteFile,
+        stage: merman_fs_tx::atomic::AtomicWriteFile,
         target: PathBuf,
         swapped: bool,
     }
@@ -3133,7 +2832,7 @@ mod tests {
 
         fn open(&self, path: &Path) -> std::io::Result<Self::Stage> {
             Ok(TargetSwapStage {
-                stage: atomic_write_file::AtomicWriteFile::open(path)?,
+                stage: merman_fs_tx::atomic::AtomicWriteFile::open(path)?,
                 target: path.to_path_buf(),
                 swapped: false,
             })
@@ -3145,7 +2844,7 @@ mod tests {
             path: &Path,
             expected: &DirectoryIdentity,
         ) -> std::io::Result<()> {
-            verify_atomic_parent(&stage.stage, path, expected)
+            merman_fs_tx::atomic::verify_atomic_parent(&stage.stage, path, expected)
         }
 
         fn commit(&self, stage: Self::Stage) -> std::io::Result<()> {
@@ -3160,10 +2859,10 @@ mod tests {
 
     #[cfg(unix)]
     impl AtomicBackend for RedirectedStageBackend {
-        type Stage = atomic_write_file::AtomicWriteFile;
+        type Stage = merman_fs_tx::atomic::AtomicWriteFile;
 
         fn open(&self, _path: &Path) -> std::io::Result<Self::Stage> {
-            atomic_write_file::AtomicWriteFile::open(&self.redirected)
+            merman_fs_tx::atomic::AtomicWriteFile::open(&self.redirected)
         }
 
         fn verify_parent(
@@ -3172,7 +2871,7 @@ mod tests {
             path: &Path,
             expected: &DirectoryIdentity,
         ) -> std::io::Result<()> {
-            verify_atomic_parent(stage, path, expected)
+            merman_fs_tx::atomic::verify_atomic_parent(stage, path, expected)
         }
 
         fn commit(&self, stage: Self::Stage) -> std::io::Result<()> {
@@ -3189,12 +2888,12 @@ mod tests {
 
     #[cfg(unix)]
     impl AtomicBackend for ParentSwapAfterOpenBackend {
-        type Stage = atomic_write_file::AtomicWriteFile;
+        type Stage = merman_fs_tx::atomic::AtomicWriteFile;
 
         fn open(&self, path: &Path) -> std::io::Result<Self::Stage> {
             use std::os::unix::fs::symlink;
 
-            let stage = atomic_write_file::AtomicWriteFile::open(path)?;
+            let stage = merman_fs_tx::atomic::AtomicWriteFile::open(path)?;
             std::fs::rename(&self.output_directory, &self.displaced_directory)?;
             symlink(&self.redirect_directory, &self.output_directory)?;
             Ok(stage)
@@ -3206,7 +2905,7 @@ mod tests {
             path: &Path,
             expected: &DirectoryIdentity,
         ) -> std::io::Result<()> {
-            verify_atomic_parent(stage, path, expected)
+            merman_fs_tx::atomic::verify_atomic_parent(stage, path, expected)
         }
 
         fn commit(&self, stage: Self::Stage) -> std::io::Result<()> {

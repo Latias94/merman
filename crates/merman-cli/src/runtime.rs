@@ -36,26 +36,26 @@ impl SharedWriter {
 /// Network acquisition service adapter (zero-sized no-op stub when `network-icons` is disabled).
 pub(crate) struct NetworkService {
     #[cfg(feature = "network-icons")]
-    inner: Box<dyn crate::network::NetworkAcquirer>,
+    inner: Box<dyn merman_icon_fetch::NetworkAcquirer>,
 }
 
 impl NetworkService {
     pub(crate) fn system() -> Self {
         Self {
             #[cfg(feature = "network-icons")]
-            inner: Box::new(crate::network::SystemNetworkAcquirer::default()),
+            inner: Box::new(merman_icon_fetch::SystemNetworkAcquirer::default()),
         }
     }
 
     #[cfg(all(test, feature = "network-icons"))]
-    pub(crate) fn custom(acquirer: Box<dyn crate::network::NetworkAcquirer>) -> Self {
+    pub(crate) fn custom(acquirer: Box<dyn merman_icon_fetch::NetworkAcquirer>) -> Self {
         Self { inner: acquirer }
     }
 }
 
 #[cfg(feature = "network-icons")]
 impl std::ops::Deref for NetworkService {
-    type Target = dyn crate::network::NetworkAcquirer;
+    type Target = dyn merman_icon_fetch::NetworkAcquirer;
 
     fn deref(&self) -> &Self::Target {
         self.inner.as_ref()
@@ -290,7 +290,7 @@ impl RunContext {
     #[cfg(all(test, feature = "network-icons"))]
     pub(crate) fn with_network(
         mut self,
-        network: Box<dyn crate::network::NetworkAcquirer>,
+        network: Box<dyn merman_icon_fetch::NetworkAcquirer>,
     ) -> Self {
         self.network = NetworkService::custom(network);
         self

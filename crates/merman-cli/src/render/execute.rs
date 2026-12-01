@@ -759,7 +759,7 @@ impl ExecutedArtifact {
     #[cfg(feature = "markdown")]
     pub(crate) fn stage_into(
         self,
-        slot: crate::transaction::StageSlot,
+        slot: merman_fs_tx::engine::StageSlot,
         staged_bytes: &std::sync::Mutex<CheckedBytes>,
         control: &merman::OperationControl,
     ) -> Result<ExecutedMetadata, CliError> {
@@ -780,7 +780,7 @@ impl ExecutedArtifact {
             .try_add(bytes)?;
         // Release the compute admission permit before staging I/O begins.
         drop(_permit);
-        slot.write_bytes_controlled(payload.as_bytes(), control)?;
+        crate::output::write_stage_slot_controlled(slot, payload.as_bytes(), control)?;
         Ok(ExecutedMetadata { title, desc })
     }
 }
