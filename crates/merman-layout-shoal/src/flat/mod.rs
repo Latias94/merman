@@ -3,14 +3,17 @@
 mod acyclic;
 mod bus;
 mod component_cache;
+mod corridor;
 mod crossings;
 mod expand;
 mod extras;
 mod fan;
 mod hub;
 pub(crate) mod lanes;
-pub(crate) use extras::{BoundaryRoutes, NO_CORRIDOR};
+pub(crate) use corridor::{NO_CORRIDOR, route_corridor as corridor};
+pub(crate) use extras::BoundaryRoutes;
 mod label_place;
+mod loops;
 mod order;
 pub(crate) use order::FlatOrder;
 pub(crate) use order::cache::LevelOrder;
@@ -29,8 +32,6 @@ use crate::{
     Axis, Direction, Graph, LayoutError, NodeSpec, Options, RankConstraint, Size, WorkError,
 };
 use std::borrow::Cow;
-
-pub(crate) use extras::route_corridor as corridor;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BoundaryRank {

@@ -1,15 +1,19 @@
 //! Shared face-port spans, marker-aware port spreading, PAVA projection, spine centering,
 //! exterior side-port docking, and parallel-pair balancing.
 
+use super::corridor::{PRECISION, RouteWalls, advance, finite, norm_bits};
+use super::route_scene::{blocks_ortho, edge_nodes, point};
 use super::{
-    Component, Csr, Expanded, Kind, acyclic::Orientation, diamond_offset, position,
+    Component, Csr, Drawing, Expanded, Kind, acyclic::Orientation, diamond_offset, position,
     to_canonical_port,
 };
+use crate::geom::Bounds;
 use crate::scratch::{capacity_bytes, clear_reserve};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
-    Axis, Direction, Graph, LayoutError, MIN_MARKER_LEAD as LEAD, NodeSpec, Options, PortSideHint,
-    Rect, ShapeContourHint, Side, Spacing, WorkError,
+    Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, MIN_MARKER_LEAD as LEAD,
+    MarkerMetrics, NodeSpec, Options, Point, PortSideHint, Rect, ShapeContourHint, Side, Spacing,
+    WorkError,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -1174,10 +1178,771 @@ pub(super) fn balance_parallel_ports(
     Ok(direct)
 }
 
+// ---------------------------------------------------------------------------
+// Explicit face-port resolution and anchor-aware side-port spreading
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Port {
+    pub(super) at: Point,
+    pub(super) side: Side,
+}
+
+impl Port {
+    pub(super) fn marker(self, m: MarkerMetrics) -> LayoutResult<Bounds> {
+        let b = Bounds::marker(self.at, self.side, m);
+        if !b.finite() {
+            return Err(WorkError::ArithmeticOverflow.into());
+        }
+        let collapsed = match self.side.axis() {
+            Axis::Horizontal => {
+                (m.length > 0.0 && b.x[0] >= b.x[1]) || (m.width > 0.0 && b.y[0] >= b.y[1])
+            }
+            Axis::Vertical => {
+                (m.length > 0.0 && b.y[0] >= b.y[1]) || (m.width > 0.0 && b.x[0] >= b.x[1])
+            }
+        };
+        if collapsed {
+            return Err(PRECISION);
+        }
+        Ok(b)
+    }
+
+    pub(super) fn stub(
+        self,
+        marker: MarkerMetrics,
+        gap: f64,
+        walls: &RouteWalls,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Point> {
+        let desired = finite(marker.length + gap)?;
+        let mut tip = advance(self.at, self.side, desired)?;
+        for &b in &walls.0 {
+            work.visit(1)?;
+            if blocks_ortho(b, self.at, tip) {
+                match self.side {
+                    Side::Right => tip.x = b.x[0].max(self.at.x),
+                    Side::Left => tip.x = b.x[1].min(self.at.x),
+                    Side::Bottom => tip.y = b.y[0].max(self.at.y),
+                    Side::Top => tip.y = b.y[1].min(self.at.y),
+                }
+            }
+        }
+        let room = (tip.x - self.at.x).abs() + (tip.y - self.at.y).abs();
+        let tol = f64::EPSILON * (1.0 + self.at.x.abs() + self.at.y.abs()) * 4.0;
+        if (room < marker.length && marker.length - room > tol) || (desired > 0.0 && room == 0.0) {
+            return Err(LayoutError::InvalidInput(
+                "requested port has no room for its marker shaft",
+            ));
+        }
+        Ok(tip)
+    }
+}
+
+pub(super) fn old_ports(edge: &EdgeGeometry) -> LayoutResult<[Port; 2]> {
+    let first = edge
+        .points
+        .first()
+        .ok_or(LayoutError::InvalidInput("missing source contact"))?;
+    let last = edge
+        .points
+        .last()
+        .ok_or(LayoutError::InvalidInput("missing target contact"))?;
+    Ok([
+        Port {
+            at: point(*first),
+            side: edge.ports.0,
+        },
+        Port {
+            at: point(*last),
+            side: edge.ports.1,
+        },
+    ])
+}
+
+pub(super) fn face_anchor_offset(node: &NodeSpec, side: Side, dir: Direction) -> Option<f64> {
+    let offset = node.anchor_y? - node.size.height / 2.0;
+    [Side::Left, Side::Right].into_iter().find_map(|s| {
+        match to_canonical_port(dir, PortSideHint::FixedOffset { side: s, offset }) {
+            PortSideHint::FixedOffset { side: face, offset } if face == side => Some(offset),
+            _ => None,
+        }
+    })
+}
+
+pub(super) fn resolve(
+    old: Port,
+    hint: PortSideHint,
+    node: &NodeSpec,
+    rect: Rect,
+    dir: Direction,
+) -> LayoutResult<Port> {
+    let (side, mut offset) = match to_canonical_port(dir, hint) {
+        PortSideHint::Auto => (old.side, None),
+        PortSideHint::Side(s) => (s, None),
+        PortSideHint::FixedOffset { side, offset } => (side, Some(offset)),
+    };
+    if offset.is_none() {
+        offset = face_anchor_offset(node, side, dir);
+    }
+    if side == old.side && offset.is_none() {
+        return Ok(old);
+    }
+    on_face(rect, side, offset.unwrap_or_default())
+}
+
+pub(super) fn on_face(rect: Rect, side: Side, off: f64) -> LayoutResult<Port> {
+    let c = rect.center();
+    let at = match side {
+        Side::Left => Point {
+            x: rect.x,
+            y: finite(c.y + off)?,
+        },
+        Side::Right => Point {
+            x: finite(rect.x + rect.width)?,
+            y: finite(c.y + off)?,
+        },
+        Side::Top => Point {
+            x: finite(c.x + off)?,
+            y: rect.y,
+        },
+        Side::Bottom => Point {
+            x: finite(c.x + off)?,
+            y: finite(rect.y + rect.height)?,
+        },
+    };
+    Ok(Port { at, side })
+}
+
+pub(super) fn ports_for(
+    edge: &EdgeGeometry,
+    spec: &EdgeSpec,
+    index: usize,
+    c: &Component,
+    nodes: &[Rect],
+    dir: Direction,
+) -> LayoutResult<[Port; 2]> {
+    let old = old_ports(edge)?;
+    let [a, b] = edge_nodes(c, index);
+    let port = |old: Port, hint, node| {
+        let canonical = to_canonical_port(dir, hint);
+        if index >= c.links.len()
+            && (canonical == PortSideHint::Auto || canonical == PortSideHint::Side(old.side))
+        {
+            Ok(old)
+        } else {
+            resolve(old, hint, &c.nodes[node], nodes[node], dir)
+        }
+    };
+    Ok([
+        port(old[0], spec.source_port, a)?,
+        port(old[1], spec.target_port, b)?,
+    ])
+}
+
+#[derive(Clone, Copy)]
+struct SidePortItem {
+    node: usize,
+    side: Side,
+    other_cross: f64,
+    other_node: usize,
+    same_side: bool,
+    edge_id: u32,
+    edge_idx: usize,
+    end: usize,
+    marker_width: f64,
+    moved: bool,
+}
+
+impl SidePortItem {
+    fn tie_edge_id(self) -> u32 {
+        if self.same_side && self.node > self.other_node {
+            u32::MAX - self.edge_id
+        } else {
+            self.edge_id
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FixedPortItem {
+    node: usize,
+    side: Side,
+    offset: f64,
+    marker_width: f64,
+}
+
+fn face_offset(rect: Rect, side: Side, at: Point) -> f64 {
+    let center = rect.center();
+    let offset = if side.axis() == Axis::Horizontal {
+        at.y - center.y
+    } else {
+        at.x - center.x
+    };
+    if offset == 0.0 { 0.0 } else { offset }
+}
+
+fn slot_bounds(
+    slot: usize,
+    anchors: &[FixedPortItem],
+    half_bound: f64,
+    first_mw: f64,
+    last_mw: f64,
+    scale: f64,
+    pair_step: impl Fn(f64, f64) -> f64,
+) -> (f64, f64) {
+    let lo = if slot == 0 {
+        -half_bound
+    } else {
+        let a = anchors[slot - 1];
+        let step = pair_step(a.marker_width, first_mw) * scale;
+        let shifted = if step > 0.0 {
+            a.offset + step
+        } else {
+            a.offset.next_up()
+        };
+        shifted.max(-half_bound)
+    };
+    let hi = if slot == anchors.len() {
+        half_bound
+    } else {
+        let a = anchors[slot];
+        let step = pair_step(last_mw, a.marker_width) * scale;
+        let shifted = if step > 0.0 {
+            a.offset - step
+        } else {
+            a.offset.next_down()
+        };
+        shifted.min(half_bound)
+    };
+    (lo, hi)
+}
+
+fn can_pack_around_anchors(
+    group: &[SidePortItem],
+    anchors: &[FixedPortItem],
+    half_bound: f64,
+    scale: f64,
+    pair_step: &impl Fn(f64, f64) -> f64,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    let num_slots = anchors.len() + 1;
+    let mut slot = 0usize;
+    let mut in_slot = false;
+    let mut prev_pos = 0.0_f64;
+    for (i, item) in group.iter().enumerate() {
+        work.visit(1)?;
+        let placed = loop {
+            if slot >= num_slots {
+                break false;
+            }
+            let (lo, hi) = slot_bounds(
+                slot,
+                anchors,
+                half_bound,
+                item.marker_width,
+                item.marker_width,
+                scale,
+                pair_step,
+            );
+            let pos = if in_slot {
+                let step = pair_step(group[i - 1].marker_width, item.marker_width) * scale;
+                if step > 0.0 {
+                    prev_pos + step
+                } else {
+                    prev_pos.next_up()
+                }
+            } else {
+                lo
+            };
+            if pos <= hi && pos.is_finite() {
+                prev_pos = pos;
+                in_slot = true;
+                break true;
+            }
+            work.visit(1)?;
+            slot += 1;
+            in_slot = false;
+        };
+        if !placed {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_around_anchors(
+    group: &[SidePortItem],
+    anchors: &[FixedPortItem],
+    half_bound: f64,
+    face_center: f64,
+    pair_step: &impl Fn(f64, f64) -> f64,
+    out: &mut Vec<f64>,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    let scale = if can_pack_around_anchors(group, anchors, half_bound, 1.0, pair_step, work)? {
+        1.0
+    } else if !can_pack_around_anchors(group, anchors, half_bound, 0.0, pair_step, work)? {
+        return Ok(false);
+    } else {
+        let iter_units = group
+            .len()
+            .checked_add(anchors.len())
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+        for _ in 0..28 {
+            work.charge(iter_units)?;
+            let mid = lo.midpoint(hi);
+            if can_pack_around_anchors(group, anchors, half_bound, mid, pair_step, work)? {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    };
+
+    let k = group.len();
+    let num_slots = anchors.len() + 1;
+    work.charge(k.saturating_mul(4))?;
+    let mut latest_slot = filled(k, 0usize)?;
+    let mut latest_pos = filled(k, 0.0_f64)?;
+    // Right-to-left greedy pack gives each item its rightmost feasible slot and offset.
+    let mut slot = num_slots - 1;
+    let mut in_slot = false;
+    let mut next_pos = 0.0_f64;
+    for i in (0..k).rev() {
+        work.visit(1)?;
+        let item = group[i];
+        loop {
+            let (lo, hi) = slot_bounds(
+                slot,
+                anchors,
+                half_bound,
+                item.marker_width,
+                item.marker_width,
+                scale,
+                pair_step,
+            );
+            let pos = if in_slot {
+                let step = pair_step(item.marker_width, group[i + 1].marker_width) * scale;
+                let shifted = if step > 0.0 {
+                    next_pos - step
+                } else {
+                    next_pos.next_down()
+                };
+                shifted.min(hi)
+            } else {
+                hi
+            };
+            if pos >= lo {
+                latest_slot[i] = slot;
+                latest_pos[i] = pos;
+                next_pos = pos;
+                in_slot = true;
+                break;
+            }
+            if slot == 0 {
+                return Ok(false);
+            }
+            work.visit(1)?;
+            slot -= 1;
+            in_slot = false;
+        }
+    }
+
+    // Left-to-right assignment picks the feasible slot closest to each item's desired offset.
+    let mut chosen_slot = filled(k, 0usize)?;
+    let mut cur_slot = 0usize;
+    let mut has_prev = false;
+    let mut prev_min = 0.0_f64;
+    for (i, item) in group.iter().enumerate() {
+        work.visit(1)?;
+        let want = (item.other_cross - face_center).clamp(-half_bound, half_bound);
+        let max_slot = latest_slot[i];
+        let mut best: Option<(f64, usize, f64)> = None;
+        for s in cur_slot..=max_slot {
+            work.visit(1)?;
+            let (lo, hi) = slot_bounds(
+                s,
+                anchors,
+                half_bound,
+                item.marker_width,
+                item.marker_width,
+                scale,
+                pair_step,
+            );
+            let min_pos = if has_prev && s == cur_slot {
+                let step = pair_step(group[i - 1].marker_width, item.marker_width) * scale;
+                if step > 0.0 {
+                    prev_min + step
+                } else {
+                    prev_min.next_up()
+                }
+            } else {
+                lo
+            };
+            let max_pos = if s == max_slot {
+                latest_pos[i].min(hi)
+            } else {
+                hi
+            };
+            if min_pos > max_pos {
+                continue;
+            }
+            let dist = if want < min_pos {
+                min_pos - want
+            } else if want > max_pos {
+                want - max_pos
+            } else {
+                0.0
+            };
+            if best.is_none_or(|(old_dist, _, _)| dist < old_dist) {
+                best = Some((dist, s, min_pos));
+            }
+        }
+        let Some((_, s, min_pos)) = best else {
+            return Ok(false);
+        };
+        chosen_slot[i] = s;
+        cur_slot = s;
+        prev_min = min_pos;
+        has_prev = true;
+    }
+
+    // Place each slot's assigned run cleanly around its mean desired offset within [lo, hi].
+    out.clear();
+    out.try_reserve(k)
+        .map_err(|_| LayoutError::AllocationLimit)?;
+    let mut start = 0usize;
+    while start < k {
+        let s = chosen_slot[start];
+        let mut end = start + 1;
+        while end < k && chosen_slot[end] == s {
+            end += 1;
+        }
+        let run = &group[start..end];
+        let (lo, hi) = slot_bounds(
+            s,
+            anchors,
+            half_bound,
+            run[0].marker_width,
+            run[run.len() - 1].marker_width,
+            scale,
+            pair_step,
+        );
+        let mut total_span = 0.0_f64;
+        for pair in run.windows(2) {
+            total_span += pair_step(pair[0].marker_width, pair[1].marker_width) * scale;
+        }
+        let mean_want = run
+            .iter()
+            .map(|item| (item.other_cross - face_center).clamp(-half_bound, half_bound))
+            .sum::<f64>()
+            / run.len() as f64;
+        let max_origin = (hi - total_span).max(lo);
+        let mut cursor = (mean_want - total_span * 0.5).clamp(lo, max_origin);
+        for (idx, item) in run.iter().enumerate() {
+            work.visit(1)?;
+            if idx > 0 {
+                let step = pair_step(run[idx - 1].marker_width, item.marker_width) * scale;
+                cursor = if step > 0.0 {
+                    (cursor + step).min(hi)
+                } else {
+                    cursor.next_up().min(hi)
+                };
+            }
+            out.push(cursor);
+        }
+        start = end;
+    }
+    Ok(true)
+}
+
+pub(super) fn spread_side_ports(
+    drawing: &Drawing,
+    g: &Expanded,
+    c: &Component,
+    graph: &Graph,
+    options: &Options,
+    ports: &mut [([Port; 2], bool)],
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    let mut items = Vec::<SidePortItem>::new();
+    let mut fixed = Vec::<FixedPortItem>::new();
+    for i in 0..c.links.len() {
+        work.visit(1)?;
+        let (id, edge) = &drawing.edges[i];
+        let spec = &graph.edges[*id as usize];
+        let old = old_ports(edge)?;
+        let ends = edge_nodes(c, i);
+        let pair = ports[i].0;
+        let same_side = pair[0].side == pair[1].side;
+        let direct = g.direct.get(i).copied().unwrap_or(false);
+        for (end, hint, marker_width) in [
+            (0usize, spec.source_port, spec.start_marker.width),
+            (1usize, spec.target_port, spec.end_marker.width),
+        ] {
+            let node = ends[end];
+            if let PortSideHint::Side(side) = to_canonical_port(graph.direction, hint)
+                && face_anchor_offset(&c.nodes[node], side, graph.direction).is_none()
+            {
+                let other = pair[1 - end].at;
+                let other_cross = if side.axis() == Axis::Horizontal {
+                    other.y
+                } else {
+                    other.x
+                };
+                push(
+                    &mut items,
+                    SidePortItem {
+                        node,
+                        side,
+                        other_cross,
+                        other_node: ends[1 - end],
+                        same_side,
+                        edge_id: *id,
+                        edge_idx: i,
+                        end,
+                        marker_width,
+                        moved: side != old[end].side || direct,
+                    },
+                )?;
+            } else {
+                let port = pair[end];
+                push(
+                    &mut fixed,
+                    FixedPortItem {
+                        node,
+                        side: port.side,
+                        offset: face_offset(drawing.nodes[node], port.side, port.at),
+                        marker_width,
+                    },
+                )?;
+            }
+        }
+    }
+    if items.is_empty() {
+        return Ok(());
+    }
+    for (k, l) in c.loops.iter().enumerate() {
+        work.visit(1)?;
+        let i = c.links.len() + k;
+        let node = l.node as usize;
+        let rect = drawing.nodes[node];
+        let pair = ports[i].0;
+        let spec = &graph.edges[l.edge as usize];
+        if pair[0] == pair[1] {
+            push(
+                &mut fixed,
+                FixedPortItem {
+                    node,
+                    side: pair[0].side,
+                    offset: face_offset(rect, pair[0].side, pair[0].at),
+                    marker_width: spec.start_marker.width.max(spec.end_marker.width),
+                },
+            )?;
+        } else {
+            for (port, mw) in [
+                (pair[0], spec.start_marker.width),
+                (pair[1], spec.end_marker.width),
+            ] {
+                push(
+                    &mut fixed,
+                    FixedPortItem {
+                        node,
+                        side: port.side,
+                        offset: face_offset(rect, port.side, port.at),
+                        marker_width: mw,
+                    },
+                )?;
+            }
+        }
+    }
+    work.charge_sort(items.len())?;
+    items.sort_unstable_by(|a, b| {
+        a.node
+            .cmp(&b.node)
+            .then_with(|| (a.side as usize).cmp(&(b.side as usize)))
+            .then_with(|| a.other_cross.total_cmp(&b.other_cross))
+            .then_with(|| a.other_node.cmp(&b.other_node))
+            .then_with(|| a.tie_edge_id().cmp(&b.tie_edge_id()))
+            .then_with(|| a.end.cmp(&b.end))
+    });
+    if !fixed.is_empty() {
+        work.charge_sort(fixed.len())?;
+        fixed.sort_unstable_by(|a, b| {
+            a.node
+                .cmp(&b.node)
+                .then_with(|| (a.side as usize).cmp(&(b.side as usize)))
+                .then_with(|| a.offset.total_cmp(&b.offset))
+        });
+        let mut write = 0usize;
+        for read in 0..fixed.len() {
+            work.visit(1)?;
+            let item = fixed[read];
+            if write > 0
+                && fixed[write - 1].node == item.node
+                && fixed[write - 1].side == item.side
+                && norm_bits(fixed[write - 1].offset) == norm_bits(item.offset)
+            {
+                fixed[write - 1].marker_width =
+                    fixed[write - 1].marker_width.max(item.marker_width);
+            } else {
+                fixed[write] = item;
+                write += 1;
+            }
+        }
+        fixed.truncate(write);
+    }
+    let base_pitch = options
+        .spacing
+        .port_pitch
+        .max(options.spacing.min_port_pitch);
+    let pair_step = |a: f64, b: f64| base_pitch.max(marker_pair_clearance(a, b));
+    let mut placed_offsets = Vec::<f64>::new();
+    for group in items.chunk_by(|a, b| a.node == b.node && a.side == b.side) {
+        work.visit(group.len())?;
+        let (node, side) = (group[0].node, group[0].side);
+        let key = (node, side as usize);
+        if !fixed.is_empty() {
+            work.visit(2 * (fixed.len().ilog2() as usize + 1))?;
+        }
+        let first_fixed = fixed.partition_point(|f| (f.node, f.side as usize) < key);
+        let end_fixed = first_fixed
+            + fixed[first_fixed..].partition_point(|f| (f.node, f.side as usize) == key);
+        let anchors = &fixed[first_fixed..end_fixed];
+        let rect = drawing.nodes[node];
+        let face_len = if side.axis() == Axis::Horizontal {
+            rect.height
+        } else {
+            rect.width
+        };
+        let contour_half = measured_face_span(&c.nodes[node], side.axis())
+            .unwrap_or(face_len)
+            .min(face_len)
+            * 0.5;
+        let inset = options.spacing.corner_clearance.min(face_len * 0.25);
+        let max_marker_half = group
+            .iter()
+            .map(|i| i.marker_width * 0.5)
+            .fold(0.0_f64, f64::max);
+        let half_bound = contour_half.min((face_len * 0.5 - max_marker_half - inset).max(0.0));
+        let usable = 2.0 * half_bound;
+        if !(usable > 0.0 && usable.is_finite()) {
+            continue;
+        }
+        if anchors.is_empty() {
+            if group.len() < 2 || !group.iter().any(|item| item.moved) {
+                continue;
+            }
+            let desired: f64 = group
+                .windows(2)
+                .map(|p| pair_step(p[0].marker_width, p[1].marker_width))
+                .sum();
+            let uniform = usable / (group.len() - 1) as f64;
+            let use_uniform = !(desired > 0.0 && desired.is_finite());
+            let scale = if use_uniform || desired <= usable {
+                1.0
+            } else {
+                usable / desired
+            };
+            let mut cursor = -(if use_uniform { usable } else { desired * scale }) * 0.5;
+            for (idx, item) in group.iter().enumerate() {
+                work.visit(1)?;
+                if idx > 0 {
+                    cursor += if use_uniform {
+                        uniform
+                    } else {
+                        pair_step(group[idx - 1].marker_width, item.marker_width) * scale
+                    };
+                }
+                ports[item.edge_idx].0[item.end] = on_face(rect, side, cursor)?;
+                let old = old_ports(&drawing.edges[item.edge_idx].1)?;
+                ports[item.edge_idx].1 |= old != ports[item.edge_idx].0;
+            }
+            continue;
+        }
+        let any_moved = group.iter().any(|item| item.moved);
+        let mut collides = false;
+        if !any_moved {
+            for (idx, item) in group.iter().enumerate() {
+                work.visit(1)?;
+                let off = face_offset(rect, side, ports[item.edge_idx].0[item.end].at);
+                for anchor in anchors {
+                    work.visit(1)?;
+                    let min_sep = pair_step(item.marker_width, anchor.marker_width);
+                    if (off - anchor.offset).abs() + 1e-9 < min_sep {
+                        collides = true;
+                        break;
+                    }
+                }
+                if collides {
+                    break;
+                }
+                for other in &group[idx + 1..] {
+                    work.visit(1)?;
+                    let other_off = face_offset(rect, side, ports[other.edge_idx].0[other.end].at);
+                    let min_sep = pair_step(item.marker_width, other.marker_width);
+                    if (off - other_off).abs() + 1e-9 < min_sep {
+                        collides = true;
+                        break;
+                    }
+                }
+                if collides {
+                    break;
+                }
+            }
+            if !collides {
+                continue;
+            }
+        }
+        let face_center = if side.axis() == Axis::Horizontal {
+            rect.center().y
+        } else {
+            rect.center().x
+        };
+        if place_around_anchors(
+            group,
+            anchors,
+            half_bound,
+            face_center,
+            &pair_step,
+            &mut placed_offsets,
+            work,
+        )? {
+            for (item, &offset) in group.iter().zip(&placed_offsets) {
+                work.visit(1)?;
+                ports[item.edge_idx].0[item.end] = on_face(rect, side, offset)?;
+                let old = old_ports(&drawing.edges[item.edge_idx].1)?;
+                ports[item.edge_idx].1 |= old != ports[item.edge_idx].0;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::NoopWorkControl;
+    use crate::{NodeId, NoopWorkControl, RoutePoint, Size, WorkControl};
+
+    struct Budget {
+        left: usize,
+        used: usize,
+    }
+
+    impl WorkControl for Budget {
+        fn check(&mut self) -> Result<(), WorkError> {
+            Ok(())
+        }
+        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            self.left = self.left.checked_sub(units).ok_or(WorkError::Interrupted)?;
+            self.used += units;
+            Ok(())
+        }
+    }
 
     #[test]
     fn narrow_face_centers_only_with_a_confirmed_side_terminal() {
@@ -1232,5 +1997,202 @@ mod tests {
                 assert_eq!(offsets, [-14.0, 0.0, 14.0]);
             }
         }
+    }
+
+    #[test]
+    fn place_around_anchors_and_spread_side_ports_respect_tight_work_budgets() {
+        // 1. Binary search in `place_around_anchors` charges `group.len() + anchors.len()` per
+        //    iteration and visits each anchor advance, so a tight budget interrupts promptly.
+        let group: Vec<SidePortItem> = (0..4)
+            .map(|i| SidePortItem {
+                node: 0,
+                side: Side::Right,
+                other_cross: i as f64 * 10.0,
+                other_node: i + 1,
+                same_side: false,
+                edge_id: i as u32,
+                edge_idx: i,
+                end: 0,
+                marker_width: 0.0,
+                moved: true,
+            })
+            .collect();
+        let anchors: Vec<FixedPortItem> = (0..80)
+            .map(|i| FixedPortItem {
+                node: 0,
+                side: Side::Right,
+                offset: -400.0 + i as f64 * 10.0,
+                marker_width: 0.0,
+            })
+            .collect();
+        let pair_step = |_: f64, _: f64| 12.0;
+        let mut out = Vec::new();
+        let mut full = Budget {
+            left: usize::MAX,
+            used: 0,
+        };
+        {
+            let mut work = Work::new(&mut full);
+            assert!(
+                place_around_anchors(
+                    &group, &anchors, 410.0, 0.0, &pair_step, &mut out, &mut work
+                )
+                .unwrap()
+            );
+            work.finish().unwrap();
+        }
+        // 28 binary-search iterations over 80 anchors must charge substantially more than O(group).
+        assert!(
+            full.used >= 28 * (group.len() + anchors.len()),
+            "expected binary search metering >= {}, got {}",
+            28 * (group.len() + anchors.len()),
+            full.used
+        );
+        let mut tight = Budget {
+            left: full.used / 4,
+            used: 0,
+        };
+        let mut work = Work::new(&mut tight);
+        let interrupted = place_around_anchors(
+            &group, &anchors, 410.0, 0.0, &pair_step, &mut out, &mut work,
+        );
+        assert_eq!(interrupted, Err(LayoutError::Work(WorkError::Interrupted)));
+
+        // 2. Quadratic non-moved pair scan in `spread_side_ports` visits every `(idx, other)` pair
+        //    and interrupts when the budget falls below the quadratic pair count.
+        let count = 64usize;
+        let rect0 = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 2000.0,
+            height: 40.0,
+        };
+        let mut nodes = vec![rect0];
+        let mut graph = Graph::default();
+        graph.nodes.push(NodeSpec::new(
+            Size {
+                width: rect0.width,
+                height: rect0.height,
+            },
+            0,
+        ));
+        let mut c = Component::default();
+        c.ids.push(0);
+        c.nodes.push(graph.nodes[0]);
+        let mut edges = Vec::new();
+        let mut ports = Vec::new();
+        // One fixed anchor on Bottom plus `count` already-spaced non-moved `Side(Bottom)` ports.
+        for i in 0..=count {
+            let x = 20.0 + i as f64 * 25.0;
+            let dst = Rect {
+                x,
+                y: 120.0,
+                width: 20.0,
+                height: 20.0,
+            };
+            nodes.push(dst);
+            let dst_spec = NodeSpec::new(
+                Size {
+                    width: dst.width,
+                    height: dst.height,
+                },
+                (i + 1) as u32,
+            );
+            graph.nodes.push(dst_spec);
+            c.ids.push((i + 1) as u32);
+            c.nodes.push(dst_spec);
+            let mut spec = EdgeSpec::new(NodeId(0).into(), NodeId((i + 1) as u32).into());
+            spec.source_port = if i == 0 {
+                PortSideHint::FixedOffset {
+                    side: Side::Bottom,
+                    offset: x - rect0.center().x,
+                }
+            } else {
+                PortSideHint::Side(Side::Bottom)
+            };
+            graph.edges.push(spec);
+            c.links.push(super::super::Link {
+                from: 0,
+                to: (i + 1) as u32,
+                edge: i as u32,
+                span: 1,
+                weight: 1.0,
+            });
+            let src_pt = Point {
+                x,
+                y: rect0.y + rect0.height,
+            };
+            let dst_pt = Point {
+                x: dst.center().x,
+                y: dst.y,
+            };
+            edges.push((
+                i as u32,
+                EdgeGeometry {
+                    points: vec![
+                        RoutePoint::new(src_pt.x, src_pt.y, Axis::Vertical),
+                        RoutePoint::new(dst_pt.x, dst_pt.y, Axis::Vertical),
+                    ],
+                    ports: (Side::Bottom, Side::Top),
+                    label_center: None,
+                    start_label_center: None,
+                    end_label_center: None,
+                    shared_bus: false,
+                    corridor_clearance: 0.0,
+                    reversed_for_ranking: false,
+                },
+            ));
+            ports.push((
+                [
+                    Port {
+                        at: src_pt,
+                        side: Side::Bottom,
+                    },
+                    Port {
+                        at: dst_pt,
+                        side: Side::Top,
+                    },
+                ],
+                false,
+            ));
+        }
+        let drawing = Drawing { nodes, edges };
+        let mut g = Expanded::default();
+        g.direct.resize(c.links.len(), false);
+        let options = Options::default();
+
+        let mut full_spread = Budget {
+            left: usize::MAX,
+            used: 0,
+        };
+        let mut ports_full = ports.clone();
+        {
+            let mut work = Work::new(&mut full_spread);
+            spread_side_ports(
+                &drawing,
+                &g,
+                &c,
+                &graph,
+                &options,
+                &mut ports_full,
+                &mut work,
+            )
+            .unwrap();
+            work.finish().unwrap();
+        }
+        let pair_checks = count * (count - 1) / 2;
+        assert!(
+            full_spread.used >= pair_checks,
+            "expected quadratic pair scan metering >= {pair_checks}, got {}",
+            full_spread.used
+        );
+        let mut tight_spread = Budget {
+            left: pair_checks / 2,
+            used: 0,
+        };
+        let mut work = Work::new(&mut tight_spread);
+        let res = spread_side_ports(&drawing, &g, &c, &graph, &options, &mut ports, &mut work)
+            .and_then(|()| work.finish());
+        assert_eq!(res, Err(LayoutError::Work(WorkError::Interrupted)));
     }
 }

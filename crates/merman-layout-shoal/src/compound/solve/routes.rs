@@ -381,6 +381,7 @@ fn connect(
         Option<Rect>,
     ),
     (inner, outer, markers): (Contact, Contact, [f64; 2]),
+    max_ortho_grid_nodes: usize,
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<Point>> {
     let run = |walls: LegWalls<'_>, work: &mut Work<'_>| -> LayoutResult<Vec<Point>> {
@@ -528,7 +529,7 @@ fn connect(
             }
         }
         let all = walls.collect(work)?;
-        for p in flat::corridor(start, end, &[], &all, gap, work)? {
+        for p in flat::corridor(start, end, &[], &all, gap, max_ortho_grid_nodes, work)? {
             work.visit(1)?;
             push_knot(
                 &mut pts,
@@ -919,6 +920,7 @@ fn boundary_leg(
                 prev_legs,
                 (gap, min_sep, protected_title, raw_title, None),
                 (dummy, outer, [0.0, markers[border]]),
+                options.caps.max_ortho_grid_nodes,
                 work,
             )?;
             let mut ext = to_knots(path, border == 0, side.axis(), work)?;
@@ -971,6 +973,7 @@ fn boundary_leg(
             Some(nodes[slot]),
         ),
         (inner, outer, [markers[member], markers[border]]),
+        options.caps.max_ortho_grid_nodes,
         work,
     )?;
     let dir = if border == 0 {
@@ -1571,4 +1574,167 @@ pub(super) fn finish(
         }
     }
     Ok(legs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::NoopWorkControl;
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn path_len(points: &[RoutePoint]) -> f64 {
+        points
+            .windows(2)
+            .map(|s| (s[1].x - s[0].x).abs() + (s[1].y - s[0].y).abs())
+            .sum()
+    }
+
+    #[test]
+    fn boundary_leg_honors_options_max_ortho_grid_nodes_cap() {
+        // Place `nodes[0]` inside an upward-opening pocket and the Right border port inside a
+        // downward-opening pocket, framed by outer baffles well inside the shell.
+        // With a generous `max_ortho_grid_nodes`, `flat::corridor` uses `OrthoRouter` to thread
+        // directly between the pockets; with `max_ortho_grid_nodes = 0`, `OrthoRouter` is capped
+        // out and `flat::corridor` falls back to the longer outer perimeter corridor.
+        let nodes = vec![
+            rect(70.0, 90.0, 20.0, 12.0), // slot 0: member node; Top contact at (80, 90)
+            rect(54.0, 70.0, 12.0, 32.0), // left pocket wall around start
+            rect(94.0, 70.0, 12.0, 32.0), // right pocket wall around start
+            rect(144.0, 68.0, 12.0, 24.0), // left pocket wall blocking end from left (open below y=92)
+            rect(144.0, 18.0, 72.0, 50.0), // tall upper wall blocking end from above (forces S-corridor below y=92)
+            rect(20.0, 18.0, 180.0, 10.0), // upper baffle inside shell
+            rect(20.0, 140.0, 180.0, 10.0), // lower baffle inside shell
+        ];
+        let run_with_cap = |cap: usize| -> EdgeGeometry {
+            let mut options = Options::default();
+            options.spacing.edge = 4.0;
+            options.caps.max_ortho_grid_nodes = cap;
+            let mut control = NoopWorkControl;
+            let mut work = Work::new(&mut control);
+            let fit = fit_title::Fit::new(
+                None,
+                Size {
+                    width: 220.0,
+                    height: 170.0,
+                },
+                &nodes,
+                &[],
+                0.0,
+                &options,
+                &mut work,
+            )
+            .unwrap();
+            let inner = Contact {
+                at: Point { x: 80.0, y: 90.0 },
+                side: Side::Top,
+            };
+            let outer_border = Contact {
+                at: Point {
+                    x: fit.size.width,
+                    y: 80.0,
+                },
+                side: Side::Right,
+            };
+            let mut wire = Wire {
+                ends: [
+                    End::Item {
+                        slot: 0,
+                        hint: PortSideHint::Auto,
+                        child: None,
+                    },
+                    End::Border {
+                        slot: 0,
+                        side: Side::Right,
+                        flat: None,
+                        hint: PortSideHint::Auto,
+                    },
+                ],
+                spec: EdgeSpec::new(NodeId(0).into(), NodeId(1).into()),
+                route: None,
+                contacts: [Some(inner), Some(outer_border)],
+            };
+            let mut walls =
+                RouteWalls::new(&nodes, std::slice::from_ref(&wire), None, &mut work).unwrap();
+            boundary_leg(
+                0,
+                &mut wire,
+                &nodes,
+                &mut walls,
+                &[],
+                (&fit, &options),
+                &mut work,
+            )
+            .unwrap()
+        };
+
+        let ortho_leg = run_with_cap(Options::default().caps.max_ortho_grid_nodes);
+        let capped_leg = run_with_cap(0);
+
+        // Both routes must connect the exact endpoints and avoid every interior obstacle.
+        for (name, leg) in [("ortho", &ortho_leg), ("capped", &capped_leg)] {
+            assert_eq!(point(leg.points[0]), Point { x: 80.0, y: 90.0 });
+            assert_eq!(
+                point(*leg.points.last().unwrap()).y,
+                80.0,
+                "{name} route must end at border contact"
+            );
+            for seg in leg.points.windows(2) {
+                let (a, b) = (point(seg[0]), point(seg[1]));
+                assert!(
+                    a.x == b.x || a.y == b.y,
+                    "{name} non-orthogonal segment {seg:?}"
+                );
+                for &wall in &nodes {
+                    assert!(
+                        !Bounds::of(wall).overlaps_strictly(Bounds::between(a, b)),
+                        "{name} segment {seg:?} intersected obstacle {wall:?}"
+                    );
+                }
+            }
+        }
+        // OrthoRouter threads through the open interior gap (`y` in [50, 140] with every interior
+        // knot strictly inside `x < fit.size.width`); with cap = 0 `flat::corridor` must detour
+        // via `perimeter_fallback` (hitting the right perimeter rail / outer corridor) with a
+        // strictly longer path.
+        fn interior(leg: &EdgeGeometry) -> &[RoutePoint] {
+            &leg.points[1..leg.points.len() - 1]
+        }
+        let ortho_min_y = ortho_leg
+            .points
+            .iter()
+            .map(|p| p.y)
+            .fold(f64::INFINITY, f64::min);
+        let ortho_max_y = ortho_leg
+            .points
+            .iter()
+            .map(|p| p.y)
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            ortho_min_y > 50.0
+                && ortho_max_y < 140.0
+                && interior(&ortho_leg).iter().all(|p| p.x < 220.0),
+            "expected interior OrthoRouter corridor, got {:?}",
+            ortho_leg.points
+        );
+        assert!(
+            capped_leg.points != ortho_leg.points
+                && path_len(&ortho_leg.points) < path_len(&capped_leg.points)
+                && interior(&capped_leg)
+                    .iter()
+                    .any(|p| p.x >= 220.0 || p.y < 50.0 || p.y > 140.0),
+            "expected max_ortho_grid_nodes=0 to fall back to outer perimeter corridor: ortho={:?} ({}) vs capped={:?} ({})",
+            ortho_leg.points,
+            path_len(&ortho_leg.points),
+            capped_leg.points,
+            path_len(&capped_leg.points)
+        );
+    }
 }
