@@ -18,6 +18,13 @@ use std::collections::HashMap;
 
 const FAMILY: &str = "agentflow";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpatialEligibility {
+    SpatialOnly,
+    SpatialWithRecords,
+    RecordsOnly,
+}
+
 pub(crate) fn render(
     model: &AgentflowDiagramModel,
     options: &AsciiRenderOptions,
@@ -26,62 +33,109 @@ pub(crate) fn render(
     execution: AsciiExecution<'_>,
 ) -> Result<crate::output::RenderedPrimary> {
     let resources = execution.new_resource_context(OperationPhase::Semantic);
-    if source.title.is_some() || !spatially_eligible(model, &resources)? {
-        return crate::output::render_reading_primary(
+    let eligibility = spatial_eligibility(model, source.title.is_some(), &resources)?;
+    match eligibility {
+        SpatialEligibility::RecordsOnly => crate::output::render_reading_primary(
             &AsciiDiagram::Agentflow(model),
             source,
             options,
             execution,
             None,
         )
-        .map(|text| {
-            crate::output::RenderedPrimary::records(text, AsciiProjection::StructuredText)
-        });
-    }
-    resources
-        .transaction(|resources| {
-            let result = resources.transaction_preserving_layout_work(|resources| {
-                let graph = project(model, options.terminal_width_profile, resources)?;
-                let mut layout_resources =
-                    execution.resource_context(resources, OperationPhase::Layout);
-                crate::graph::render_graph_with_resolved_policy_and_execution(
-                    &graph,
-                    options,
-                    policy,
-                    &mut layout_resources,
-                    execution,
-                )
-            });
-            match result {
-                Err(error)
-                    if execution
-                        .preserves_graph_work_on_error(&error, options.graph_presentation) =>
-                {
-                    Ok(Err(error))
+        .map(|text| crate::output::RenderedPrimary::records(text, AsciiProjection::StructuredText)),
+        SpatialEligibility::SpatialWithRecords => {
+            let topology = resources.transaction(|resources| {
+                let result = resources.transaction_preserving_layout_work(|resources| {
+                    let scene_resources = resources.scoped();
+                    let scene_execution = execution
+                        .with_render_ledger(&scene_resources)
+                        .with_trimmed_canvas()
+                        .with_viewport(crate::AsciiViewportPolicy::unrestricted());
+                    let graph = project(model, options.terminal_width_profile, &scene_resources)?;
+                    let mut layout_resources =
+                        scene_execution.resource_context(&scene_resources, OperationPhase::Layout);
+                    crate::graph::render_graph_with_resolved_policy_and_execution(
+                        &graph,
+                        options,
+                        policy,
+                        &mut layout_resources,
+                        scene_execution,
+                    )
+                });
+                match result {
+                    Err(error)
+                        if execution
+                            .preserves_graph_work_on_error(&error, options.graph_presentation) =>
+                    {
+                        Ok(Err(error))
+                    }
+                    Ok(text) => Ok(Ok(text)),
+                    Err(error) => Err(error),
                 }
-                Ok(text) => Ok(Ok(text)),
-                Err(error) => Err(error),
-            }
-        })?
-        .map(|text| crate::output::RenderedPrimary::new(text, AsciiProjection::Diagrammatic))
+            })??;
+            crate::output::render_reading_primary_encoded_topology(
+                &AsciiDiagram::Agentflow(model),
+                source,
+                options,
+                execution,
+                Some(&topology),
+            )
+            .map(|text| {
+                crate::output::RenderedPrimary::records(text, AsciiProjection::Diagrammatic)
+            })
+        }
+        SpatialEligibility::SpatialOnly => resources
+            .transaction(|resources| {
+                let result = resources.transaction_preserving_layout_work(|resources| {
+                    let graph = project(model, options.terminal_width_profile, resources)?;
+                    let mut layout_resources =
+                        execution.resource_context(resources, OperationPhase::Layout);
+                    crate::graph::render_graph_with_resolved_policy_and_execution(
+                        &graph,
+                        options,
+                        policy,
+                        &mut layout_resources,
+                        execution,
+                    )
+                });
+                match result {
+                    Err(error)
+                        if execution
+                            .preserves_graph_work_on_error(&error, options.graph_presentation) =>
+                    {
+                        Ok(Err(error))
+                    }
+                    Ok(text) => Ok(Ok(text)),
+                    Err(error) => Err(error),
+                }
+            })?
+            .map(|text| crate::output::RenderedPrimary::new(text, AsciiProjection::Diagrammatic)),
+    }
 }
 
 /// Admit only scenes whose visible geometry can carry their domain facts. Rich metadata and
 /// collapsed/ambiguous containment remain explicit reading records, not a Flowchart conversion.
-fn spatially_eligible(model: &AgentflowDiagramModel, resources: &ResourceContext) -> Result<bool> {
+/// Scenes with valid geometry plus non-spatial titles or style/link records render spatially with
+/// appended complete records so neither geometry nor authored metadata is lost.
+fn spatial_eligibility(
+    model: &AgentflowDiagramModel,
+    has_source_title: bool,
+    resources: &ResourceContext,
+) -> Result<SpatialEligibility> {
     resources.checkpoint()?;
     if direction(&model.direction).is_none()
         || !model.diagnostics.is_empty()
         || !model.warning_facts.is_empty()
+    {
+        return Ok(SpatialEligibility::RecordsOnly);
+    }
+    let mut needs_records = has_source_title
         || model.title.is_some()
         || model.acc_title.is_some()
         || model.acc_descr.is_some()
         || !model.authored.class_defs.is_empty()
         || model.authored.edge_defaults.is_some()
-        || !model.authored.tooltips.is_empty()
-    {
-        return Ok(false);
-    }
+        || !model.authored.tooltips.is_empty();
     let count = resources.checked_work_add(model.vertices.len(), model.connectors.len())?;
     let count = resources.checked_work_add(count, model.sub_graphs.len())?;
     resources.charge_layout_work_product(count, 4)?;
@@ -97,14 +151,14 @@ fn spatially_eligible(model: &AgentflowDiagramModel, resources: &ResourceContext
                 .is_some_and(|shape| !shape_matches_role(shape, node.vertex_kind))
             || rich_metadata(&node.metadata, resources)?
         {
-            return Ok(false);
+            return Ok(SpatialEligibility::RecordsOnly);
         }
     }
     for connector in &model.connectors {
         resources.checkpoint()?;
         resources.charge_layout_work(connector.id.len().max(1))?;
         if ids.insert(connector.id.as_str(), false).is_some() || !connector.metadata.is_empty() {
-            return Ok(false);
+            return Ok(SpatialEligibility::RecordsOnly);
         }
     }
     for group in &model.sub_graphs {
@@ -118,7 +172,7 @@ fn spatially_eligible(model: &AgentflowDiagramModel, resources: &ResourceContext
                 .as_deref()
                 .is_some_and(|value| direction(value).is_none())
         {
-            return Ok(false);
+            return Ok(SpatialEligibility::RecordsOnly);
         }
     }
     let mut parents = HashMap::new();
@@ -132,7 +186,7 @@ fn spatially_eligible(model: &AgentflowDiagramModel, resources: &ResourceContext
             if !ids.contains_key(member.as_str())
                 || parents.insert(member.as_str(), group.id.as_str()).is_some()
             {
-                return Ok(false);
+                return Ok(SpatialEligibility::RecordsOnly);
             }
         }
     }
@@ -145,7 +199,7 @@ fn spatially_eligible(model: &AgentflowDiagramModel, resources: &ResourceContext
             depth += 1;
             resources.check_nesting_depth(depth)?;
             if depth > model.sub_graphs.len() {
-                return Ok(false);
+                return Ok(SpatialEligibility::RecordsOnly);
             }
             current = parent;
         }
@@ -154,7 +208,7 @@ fn spatially_eligible(model: &AgentflowDiagramModel, resources: &ResourceContext
         resources.checkpoint()?;
         resources.charge_layout_work(node.id.len().max(1))?;
         if node.parent_id.as_deref() != parents.get(node.id.as_str()).copied() {
-            return Ok(false);
+            return Ok(SpatialEligibility::RecordsOnly);
         }
     }
     for edge in &model.edges {
@@ -175,49 +229,55 @@ fn spatially_eligible(model: &AgentflowDiagramModel, resources: &ResourceContext
                     | (AgentflowEdgeSemantic::Failure, "arrow_cross", "normal")
             )
         {
-            return Ok(false);
+            return Ok(SpatialEligibility::RecordsOnly);
         }
     }
     // The canonical authored maps are hash-backed. Visit every entry before deciding so their
     // iteration order cannot change the charged work or a resource-limit outcome.
-    let mut authored_details = false;
+    let mut non_spatial_label_types = false;
     for attributes in model.authored.nodes.values() {
         resources.checkpoint()?;
         resources.charge_layout_work(1)?;
-        authored_details |= !attributes.styles.is_empty()
+        needs_records |= !attributes.styles.is_empty()
             || !attributes.classes.is_empty()
             || attributes.link.is_some()
             || attributes.link_target.is_some()
-            || attributes.have_callback
-            || attributes
-                .label_type
-                .as_deref()
-                .is_some_and(|kind| !matches!(kind, "text" | "string"));
+            || attributes.have_callback;
+        non_spatial_label_types |= attributes
+            .label_type
+            .as_deref()
+            .is_some_and(|kind| !matches!(kind, "text" | "string"));
     }
     for attributes in model.authored.edges.values() {
         resources.checkpoint()?;
         resources.charge_layout_work(1)?;
-        authored_details |= !attributes.styles.is_empty()
+        needs_records |= !attributes.styles.is_empty()
             || !attributes.classes.is_empty()
             || attributes.animate.is_some()
             || attributes.animation.is_some()
-            || attributes.interpolate.is_some()
-            || attributes
-                .label_type
-                .as_deref()
-                .is_some_and(|kind| !matches!(kind, "text" | "string"));
+            || attributes.interpolate.is_some();
+        non_spatial_label_types |= attributes
+            .label_type
+            .as_deref()
+            .is_some_and(|kind| !matches!(kind, "text" | "string"));
     }
     for classes in model.authored.subgraph_classes.values() {
         resources.checkpoint()?;
         resources.charge_layout_work(1)?;
-        authored_details |= !classes.is_empty();
+        needs_records |= !classes.is_empty();
     }
     for kind in model.authored.subgraph_label_types.values() {
         resources.checkpoint()?;
         resources.charge_layout_work(1)?;
-        authored_details |= !matches!(kind.as_str(), "text" | "string");
+        non_spatial_label_types |= !matches!(kind.as_str(), "text" | "string");
     }
-    Ok(!authored_details)
+    if non_spatial_label_types {
+        Ok(SpatialEligibility::RecordsOnly)
+    } else if needs_records {
+        Ok(SpatialEligibility::SpatialWithRecords)
+    } else {
+        Ok(SpatialEligibility::SpatialOnly)
+    }
 }
 
 fn rich_metadata(
@@ -486,7 +546,10 @@ mod tests {
                 panic!("expected Agentflow")
             };
             let resources = ResourceContext::new(AsciiResourcePolicy::unbounded());
-            assert!(!spatially_eligible(model, &resources).unwrap());
+            assert_eq!(
+                spatial_eligibility(model, false, &resources).unwrap(),
+                SpatialEligibility::SpatialWithRecords
+            );
             let work = resources.layout_work_used();
             assert_eq!(*expected.get_or_insert(work), work);
             for (limit, admitted) in [(work, true), (work - 1, false)] {
@@ -495,7 +558,10 @@ mod tests {
                         .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, limit)
                         .unwrap(),
                 );
-                assert_eq!(spatially_eligible(model, &resources).is_ok(), admitted);
+                assert_eq!(
+                    spatial_eligibility(model, false, &resources).is_ok(),
+                    admitted
+                );
             }
         }
     }

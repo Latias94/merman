@@ -42,6 +42,38 @@ const EMPTY_DEFAULT_PACKAGES: &[&str] = &[
     "merman-wasi",
     "merman-wasm",
 ];
+const ASCII_DIAGRAMS_PACKAGES: &[&str] = &[
+    "merman",
+    "merman-ascii",
+    "merman-bindings-core",
+    "merman-core",
+    "merman-wasm",
+];
+const ASCII_DIAGRAMS_MEMBERS: &[&str] = &[
+    "diagram-agentflow",
+    "diagram-architecture",
+    "diagram-block",
+    "diagram-c4",
+    "diagram-class",
+    "diagram-er",
+    "diagram-flowchart",
+    "diagram-gantt",
+    "diagram-git-graph",
+    "diagram-journey",
+    "diagram-kanban",
+    "diagram-mindmap",
+    "diagram-packet",
+    "diagram-pie",
+    "diagram-requirement",
+    "diagram-sequence",
+    "diagram-state",
+    "diagram-swimlane",
+    "diagram-timeline",
+    "diagram-tree-view",
+    "diagram-usecase",
+    "diagram-xychart",
+    "diagram-zenuml",
+];
 const FACADE_CARGO_AGGREGATES: &[(&str, &[&str])] = &[
     (
         "core-diagrams",
@@ -69,6 +101,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
     (
         "merman",
         &[
+            "ascii-diagrams",
             "benchmark-stages",
             "dhat-heap",
             "complete-svg",
@@ -83,10 +116,16 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
     ),
     ("merman-analysis", &["compat-json", "fixes"]),
     ("merman-android-jni", &["native-runtime", "system-fonts"]),
-    ("merman-ascii", &[]),
+    ("merman-ascii", &["ascii-diagrams"]),
     (
         "merman-bindings-core",
-        &["export-resource-metadata", "native-runtime", "system-fonts"],
+        &[
+            "ascii-diagrams",
+            "compat-json",
+            "export-resource-metadata",
+            "native-runtime",
+            "system-fonts",
+        ],
     ),
     (
         "merman-cli",
@@ -101,6 +140,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
     (
         "merman-core",
         &[
+            "ascii-diagrams",
             "benchmark-stages",
             "compat-json",
             "editor-facts",
@@ -149,7 +189,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
         &["binding-generation", "native-runtime", "system-fonts"],
     ),
     ("merman-wasi", &["bundled-fonts"]),
-    ("merman-wasm", &[]),
+    ("merman-wasm", &["ascii-diagrams", "compat-json"]),
     ("roughr-merman", &["host-random", "legacy-compat"]),
 ];
 const SVG_ENGINE_FEATURES: &[&str] = &[
@@ -445,7 +485,7 @@ const DEPENDENCY_FEATURE_CONTRACTS: &[DependencyFeatureContract] = &[
     DependencyFeatureContract {
         package: "merman-bindings-core",
         dependency: "merman",
-        expected_features: &["compat-json"],
+        expected_features: &[],
         expected_uses_default_features: Some(false),
     },
     DependencyFeatureContract {
@@ -841,6 +881,23 @@ impl FeatureGraph {
                     "{}: `{feature}` must contain only {expected:?}; found {actual:?}",
                     facade.manifest_path.display()
                 )));
+            }
+        }
+        let expected_ascii = ASCII_DIAGRAMS_MEMBERS
+            .iter()
+            .map(|member| (*member).to_string())
+            .collect::<BTreeSet<_>>();
+        for package_name in ASCII_DIAGRAMS_PACKAGES {
+            if let Some(package) = self.packages.get(*package_name)
+                && package.features.contains_key("ascii-diagrams")
+            {
+                let actual = direct_feature_members(package, "ascii-diagrams")?;
+                if actual != expected_ascii {
+                    return Err(matrix_error(format!(
+                        "{}: `ascii-diagrams` must contain only {expected_ascii:?}; found {actual:?}",
+                        package.manifest_path.display()
+                    )));
+                }
             }
         }
         Ok(())

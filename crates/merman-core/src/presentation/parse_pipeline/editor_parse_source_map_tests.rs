@@ -281,7 +281,9 @@ fn disjoint_source_spacing_reuses_the_site_palette_and_keeps_its_assignment() {
             &decision,
             &overrides,
             crate::MermaidThemeId::ReduxColor,
+            &OperationControl::new(),
         )
+        .unwrap()
         .unwrap();
         decision.apply_to_presentation(&mut reference);
         assert_eq!(

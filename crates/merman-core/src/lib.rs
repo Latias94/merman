@@ -51,6 +51,8 @@ mod common_db;
 mod config;
 #[doc(hidden)]
 pub use config::lock_site_theme;
+#[doc(hidden)]
+pub use config::merge_site_config_layers;
 pub use config::source_declares_theme;
 pub use config::{
     UntrustedSiteConfigError, validate_untrusted_site_config,

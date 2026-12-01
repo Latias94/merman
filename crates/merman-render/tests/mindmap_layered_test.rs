@@ -13,11 +13,16 @@ fn mindmap_layered_honors_the_root_layout_key_and_preserves_axis_routes() {
         RenderCapability::LayoutDagre
     };
     for (site, frontmatter, backend) in [
-        (json!({"mindmap":{"layout":"layered"}}), "", default_backend),
+        (json!({}), "", default_backend),
+        (
+            json!({"mindmap":{"layout":"layered"}}),
+            "",
+            RenderCapability::LayoutLayered,
+        ),
         (
             json!({}),
             "---\nconfig:\n  mindmap:\n    layout: layered\n---\n",
-            default_backend,
+            RenderCapability::LayoutLayered,
         ),
         (
             json!({"layout":"layered"}),

@@ -7,7 +7,7 @@ use super::plot::{
     TerminalChartCardinality, TerminalChartPlan, ValueRange, VerticalPlotAdmissionPlan,
     XyChartCheckpointCursor, XyChartPlotArea, apply_vertical_bar_data_labels,
     build_horizontal_plot_rows, build_vertical_plot, checked_grid_sub, format_data_number,
-    format_tick_number, horizontal_bar_width, plan_horizontal_plot_admission,
+    format_tick_number, horizontal_bar_span, plan_horizontal_plot_admission,
     plan_vertical_plot_admission,
 };
 use crate::canvas::finish_styled_lines_with_resources_with_execution;
@@ -378,7 +378,7 @@ fn render_vertical(
         let tick_labels = vertical_tick_labels(y_range, plot_area, resources)?;
         let min_label = Some(format_tick_number(
             y_range.min,
-            y_range.span() / plot_area.vertical_height as f64,
+            y_range.step_for(plot_area.vertical_height),
         ));
         let gutter = label_gutter(
             min_label
@@ -1187,7 +1187,7 @@ fn horizontal_plot_document_metrics(
         };
         let label = format_data_number(value);
         let label_width = display_width_with_profile(&label, plot_area.width_profile);
-        let bar_width = horizontal_bar_width(value, plan.y_range, plot_area);
+        let bar_width = horizontal_bar_span(value, plan.y_range, plot_area).len();
         let fits_inside = !model.display.show_data_label_outside_bar
             && bar_width > 0
             && label_width > 0
@@ -1665,13 +1665,14 @@ fn write_horizontal_inside_data_label(
     resources: &mut ResourceContext,
 ) -> Result<bool> {
     charge_text_layout(resources, label)?;
-    let bar_width = horizontal_bar_width(value, y_range, plot_area);
+    let bar_span = horizontal_bar_span(value, y_range, plot_area);
+    let bar_width = bar_span.len();
     let label_width = display_width_with_profile(label, plot_area.width_profile);
     if bar_width == 0 || label_width == 0 || label_width > bar_width {
         return Ok(false);
     }
 
-    let bar_end = resources.checked_grid_add(plot_prefix_width, bar_width)?;
+    let bar_end = resources.checked_grid_add(plot_prefix_width, bar_span.end)?;
     let start = checked_grid_sub(resources, bar_end, label_width)?;
     resources.charge_layout_work(label_width)?;
     line.try_write_text_role(start, label, AsciiColorRole::Text)?;
@@ -1779,10 +1780,10 @@ fn vertical_tick_labels(
     labels
         .try_reserve_exact(plot_area.vertical_height)
         .map_err(|_| allocation_failed(AsciiResourceLimitPhase::LayoutWork))?;
-    let step = y_range.span() / plot_area.vertical_height as f64;
+    let step = y_range.step_for(plot_area.vertical_height);
     for level in (1..=plot_area.vertical_height).rev() {
         resources.charge_layout_work(1)?;
-        let value = y_range.min + step * level as f64;
+        let value = y_range.interpolate(level, plot_area.vertical_height);
         labels.push(format_tick_number(value, step));
     }
     Ok(labels)
@@ -1793,7 +1794,7 @@ fn horizontal_tick_label_line(
     plot_area: XyChartPlotArea,
     resources: &mut ResourceContext,
 ) -> Result<ChartLine> {
-    let step = y_range.span();
+    let step = y_range.step_for(1);
     let min = format_tick_number(y_range.min, step);
     let max = format_tick_number(y_range.max, step);
     horizontal_tick_label_line_for_labels(
@@ -3008,8 +3009,8 @@ mod tests {
         };
         model.y_axis = XyChartAxisModel::Linear {
             title: String::new(),
-            min: Some(-100.0),
-            max: Some(100.0),
+            min: Some(0.0),
+            max: Some(20.0),
         };
         model.plots[0].values.clear();
         model.plots[0].data = vec![("A".to_string(), Some(10.0)), ("A".to_string(), Some(9.0))];

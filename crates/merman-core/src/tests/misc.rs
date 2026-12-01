@@ -1016,7 +1016,7 @@ fn remaining_retained_semantic_config_handles_deep_public_config_with_small_stac
 #[test]
 fn init_directive_config_sanitizes_deep_values_with_small_stack() {
     const DEPTH: usize = 32;
-    let source = deep_init_directive_source("sequence", DEPTH, "<blocked>");
+    let source = deep_array_init_directive_source("flowchart", "htmlLabels", DEPTH, "<blocked>");
 
     let handle = std::thread::Builder::new()
         .name("merman-core-deep-init-config".to_string())
@@ -1026,13 +1026,18 @@ fn init_directive_config_sanitizes_deep_values_with_small_stack() {
                 .parse_metadata_sync(&source)
                 .expect("parse succeeds");
             assert_eq!(
-                deep_repeated_config_leaf(meta.config.as_value(), "sequence", DEPTH)
+                deep_array_config_leaf(meta.config.as_value(), "flowchart", "htmlLabels", DEPTH)
                     .and_then(Value::as_str),
                 Some("<blocked>")
             );
             assert!(
-                deep_repeated_config_leaf(meta.effective_config.as_value(), "sequence", DEPTH)
-                    .is_none()
+                deep_array_config_leaf(
+                    meta.effective_config.as_value(),
+                    "flowchart",
+                    "htmlLabels",
+                    DEPTH,
+                )
+                .is_none()
             );
         })
         .expect("spawn deep init config test");
@@ -1057,7 +1062,7 @@ fn default_engine_construction_uses_bounded_stack() {
 #[test]
 fn frontmatter_config_deep_merge_handles_deep_values_with_small_stack() {
     const DEPTH: usize = 32;
-    let source = deep_frontmatter_config_source("sequence", DEPTH, "#334455");
+    let source = deep_frontmatter_config_source("themeVariables", DEPTH, "#334455");
 
     let handle = std::thread::Builder::new()
         .name("merman-core-deep-frontmatter-config".to_string())
@@ -1067,7 +1072,8 @@ fn frontmatter_config_deep_merge_handles_deep_values_with_small_stack() {
                 .parse_metadata_sync(&source)
                 .expect("parse succeeds");
             assert_eq!(
-                deep_config_leaf(meta.config.as_value(), "sequence", DEPTH).and_then(Value::as_str),
+                deep_config_leaf(meta.config.as_value(), "themeVariables", DEPTH)
+                    .and_then(Value::as_str),
                 Some("#334455")
             );
         })
@@ -2010,16 +2016,35 @@ fn deep_config_leaf<'a>(mut value: &'a Value, root_key: &str, depth: usize) -> O
     Some(value)
 }
 
-fn deep_repeated_config_leaf<'a>(
+fn deep_array_config_leaf<'a>(
     mut value: &'a Value,
-    key: &str,
+    root_key: &str,
+    leaf_key: &str,
     depth: usize,
 ) -> Option<&'a Value> {
-    value = value.as_object()?.get(key)?;
+    value = value.as_object()?.get(root_key)?;
     for _ in 0..depth {
-        value = value.as_object()?.get(key)?;
+        value = value.as_array()?.first()?;
     }
-    Some(value)
+    value.as_object()?.get(leaf_key)
+}
+
+fn deep_array_init_directive_source(
+    root_key: &str,
+    leaf_key: &str,
+    depth: usize,
+    leaf: &str,
+) -> String {
+    let mut source = format!(r#"%%{{init: {{"{root_key}": "#);
+    for _ in 0..depth {
+        source.push('[');
+    }
+    write!(&mut source, r#"{{"{leaf_key}":{leaf:?}}}"#).expect("write init leaf");
+    for _ in 0..depth {
+        source.push(']');
+    }
+    source.push_str("}}%%\nsequenceDiagram\nAlice->Bob: Hi\n");
+    source
 }
 
 fn deep_init_directive_source(root_key: &str, depth: usize, leaf: &str) -> String {

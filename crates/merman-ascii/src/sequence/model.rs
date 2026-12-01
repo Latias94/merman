@@ -725,6 +725,7 @@ fn try_clone_projection_string(value: &str, execution: AsciiExecution<'_>) -> Re
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct AutonumberState {
+    active: bool,
     visible: bool,
     next: f64,
     step: f64,
@@ -733,6 +734,7 @@ struct AutonumberState {
 impl Default for AutonumberState {
     fn default() -> Self {
         Self {
+            active: false,
             visible: false,
             next: 1.0,
             step: 1.0,
@@ -743,10 +745,19 @@ impl Default for AutonumberState {
 impl AutonumberState {
     fn label(&mut self, text: &str, execution: AsciiExecution<'_>) -> Result<String> {
         execution.checkpoint(OperationPhase::Semantic)?;
+        if !self.active {
+            return try_clone_projection_string(text, execution);
+        }
         let next = self.next;
-        self.next = round_sequence_number(next + self.step);
+        self.next = advance_sequence_number(next, self.step);
 
         if self.visible {
+            if !next.is_finite() {
+                return Err(AsciiError::UnsupportedFeature {
+                    diagram_type: "sequence",
+                    feature: "autonumber values",
+                });
+            }
             let number = format_sequence_number(next);
             let label = if text.is_empty() {
                 number
@@ -771,12 +782,43 @@ impl AutonumberState {
     }
 }
 
-fn round_sequence_number(value: f64) -> f64 {
-    (value * 100.0).round() / 100.0
+fn decimal_scale_for_step(step: f64) -> f64 {
+    let abs_step = step.abs();
+    let mut scale = 100.0;
+    if abs_step == 0.0 || !abs_step.is_finite() {
+        return scale;
+    }
+    for _ in 0..8 {
+        let scaled = abs_step * scale;
+        if (scaled - scaled.round()).abs() <= 1e-9 {
+            return scale;
+        }
+        scale *= 10.0;
+    }
+    scale
+}
+
+fn advance_sequence_number(current: f64, step: f64) -> f64 {
+    let raw = current + step;
+    if !raw.is_finite() {
+        return raw;
+    }
+    let scale = decimal_scale_for_step(step);
+    let scaled = raw * scale;
+    // Only round away binary floating-point drift when the scaled value fits comfortably in
+    // exact f64 integer range (<= 2^53), preventing overflow to infinity on large counters.
+    if scaled.is_finite() && scaled.abs() < 9.007_199_254_740_992e15 {
+        let rounded = scaled.round() / scale;
+        if rounded == 0.0 { 0.0 } else { rounded }
+    } else {
+        raw
+    }
 }
 
 fn format_sequence_number(value: f64) -> String {
-    if value.is_finite() {
+    if value == 0.0 {
+        "0".to_string()
+    } else if value.is_finite() {
         value.to_string()
     } else {
         String::new()
@@ -797,6 +839,9 @@ fn consume_autonumber(message: &CoreSequenceMessage, state: &mut AutonumberState
     }
     if let Some(step) = autonumber.step {
         state.step = step;
+    }
+    if autonumber.visible || autonumber.start.is_some() || autonumber.step.is_some() {
+        state.active = true;
     }
     state.visible = autonumber.visible;
     true

@@ -4,7 +4,9 @@ use crate::Result;
 use crate::error::AsciiError;
 use crate::options::TerminalWidthProfile;
 use crate::resource::{AsciiResourceLimitId, AsciiResourceLimitPhase, ResourceContext};
-use merman_model::text::{DecodedHtmlFragment, visit_decoded_html_entity_fragments};
+use merman_model::text::{
+    DecodedHtmlFragment, visit_decoded_html_entity_fragments_with_checkpoints,
+};
 use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -340,15 +342,19 @@ impl<'a> ComposedTextPlan<'a> {
             let scan_work = input.len().max(1);
             let mut fragment_count = 0usize;
             let mut materialized_bytes = 0usize;
-            visit_decoded_html_entity_fragments(input, |fragment| {
-                let bytes = decoded_html_fragment_len(fragment);
-                if bytes == 0 {
-                    return Ok::<(), AsciiError>(());
-                }
-                fragment_count = checked_work_add(resources, fragment_count, 1)?;
-                materialized_bytes = checked_output_add(resources, materialized_bytes, bytes)?;
-                Ok::<(), AsciiError>(())
-            })?;
+            visit_decoded_html_entity_fragments_with_checkpoints(
+                input,
+                || resources.checkpoint(),
+                |fragment| {
+                    let bytes = decoded_html_fragment_len(fragment);
+                    if bytes == 0 {
+                        return Ok::<(), AsciiError>(());
+                    }
+                    fragment_count = checked_work_add(resources, fragment_count, 1)?;
+                    materialized_bytes = checked_output_add(resources, materialized_bytes, bytes)?;
+                    Ok::<(), AsciiError>(())
+                },
+            )?;
             resources.check(AsciiResourceLimitId::MaxOutputBytes, materialized_bytes)?;
             let producer_work = resources.checked_work_mul(scan_work, 2)?;
             let fragment_work = resources.checked_work_mul(fragment_count, 3)?;
@@ -368,16 +374,20 @@ impl<'a> ComposedTextPlan<'a> {
                 .try_reserve_exact(fragment_count)
                 .map_err(|_| layout_allocation_failed())?;
             let mut collected_bytes = 0usize;
-            visit_decoded_html_entity_fragments(input, |fragment| {
-                let bytes = decoded_html_fragment_len(fragment);
-                if bytes == 0 {
-                    return Ok::<(), AsciiError>(());
-                }
-                let start = collected_bytes;
-                collected_bytes = checked_output_add(resources, collected_bytes, bytes)?;
-                fragments.push(decoded_html_replay_fragment(fragment, start));
-                Ok::<(), AsciiError>(())
-            })?;
+            visit_decoded_html_entity_fragments_with_checkpoints(
+                input,
+                || resources.checkpoint(),
+                |fragment| {
+                    let bytes = decoded_html_fragment_len(fragment);
+                    if bytes == 0 {
+                        return Ok::<(), AsciiError>(());
+                    }
+                    let start = collected_bytes;
+                    collected_bytes = checked_output_add(resources, collected_bytes, bytes)?;
+                    fragments.push(decoded_html_replay_fragment(fragment, start));
+                    Ok::<(), AsciiError>(())
+                },
+            )?;
             if fragments.len() != fragment_count || collected_bytes != materialized_bytes {
                 return Err(invalid_composed_text_plan());
             }

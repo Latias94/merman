@@ -71,20 +71,20 @@ fn sequence_notes_render_from_typed_model() {
     .expect("single-line sequence notes should render");
 
     assert!(
-        rendered.contains("│ right │"),
-        "right-of note should render as a note box:\n{rendered}"
+        rendered.contains("│ ┌───────┐ │") && rendered.contains("│ │ right │ │"),
+        "right-of note should sit cleanly between neighbor lifelines:\n{rendered}"
     );
     assert!(
-        rendered.contains("│ left │"),
-        "left-of note should render as a note box:\n{rendered}"
+        rendered.contains("│ ┌──────┐  │") && rendered.contains("│ │ left │  │"),
+        "left-of note should sit cleanly between neighbor lifelines:\n{rendered}"
     );
     assert!(
-        rendered.contains("│ over both │"),
-        "over note should render as a note box:\n{rendered}"
+        rendered.contains("│  over both  │"),
+        "over note should render as a note box spanning the widened lifelines:\n{rendered}"
     );
     assert!(
-        rendered.contains("├────────►│"),
-        "normal messages around notes should keep rendering:\n{rendered}"
+        rendered.contains("├──────────►│"),
+        "normal messages around notes should keep rendering across the widened gap:\n{rendered}"
     );
 }
 
@@ -652,4 +652,159 @@ fn sequence_actor_lifecycle_accepts_consecutive_same_kind_declarations() {
             "the consuming lifecycle signal must remain visible:\n{rendered}"
         );
     }
+}
+
+#[test]
+fn sequence_autonumber_preserves_initial_off_state_fine_decimals_and_overflow_guard() {
+    // Signals before the first `autonumber` must NOT receive numbers or increment state.
+    let before = render_sequence(
+        "sequenceDiagram\nA->>B: Plain\nautonumber 1 5\nA->>B: First\nB-->>A: Second\n",
+        &AsciiRenderOptions::ascii(),
+    )
+    .expect("initial off-state autonumber should render");
+    assert!(
+        before.contains("Plain")
+            && !before.contains("1. Plain")
+            && before.contains("1. First")
+            && before.contains("6. Second"),
+        "expected unnumbered initial message before autonumber activation:\n{before}"
+    );
+
+    // High-precision decimal steps (>2 decimal places) must not truncate to 2 decimals.
+    let mut decimal_model = basic_sequence_model();
+    add_sequence_participant(&mut decimal_model, "B");
+    decimal_model.messages.push(SequenceMessage {
+        from: None,
+        to: None,
+        message: SequenceMessagePayload::Autonumber(SequenceAutonumber {
+            start: Some(1.0),
+            step: Some(0.005),
+            visible: true,
+        }),
+        message_type: LINETYPE_AUTONUMBER,
+        activate: false,
+        wrap: false,
+        id: String::new(),
+        placement: None,
+        central_connection: 0,
+    });
+    decimal_model.messages.push(SequenceMessage {
+        from: Some("A".to_string()),
+        to: Some("B".to_string()),
+        message: SequenceMessagePayload::Text("First".to_string()),
+        message_type: 0,
+        activate: false,
+        wrap: false,
+        id: String::new(),
+        placement: None,
+        central_connection: 0,
+    });
+    decimal_model.messages.push(SequenceMessage {
+        from: Some("B".to_string()),
+        to: Some("A".to_string()),
+        message: SequenceMessagePayload::Text("Second".to_string()),
+        message_type: 1,
+        activate: false,
+        wrap: false,
+        id: String::new(),
+        placement: None,
+        central_connection: 0,
+    });
+    let decimal_rendered = render_sequence_model(&decimal_model, &AsciiRenderOptions::ascii())
+        .expect("3-decimal step autonumber should render");
+    assert!(
+        decimal_rendered.contains("1. First") && decimal_rendered.contains("1.005. Second"),
+        "expected 3-decimal autonumber step without truncation:\n{decimal_rendered}"
+    );
+
+    // Overflowing autonumber must return an explicit UnsupportedFeature error instead of NaN/inf.
+    let mut overflow_model = basic_sequence_model();
+    add_sequence_participant(&mut overflow_model, "B");
+    overflow_model.messages.push(SequenceMessage {
+        from: None,
+        to: None,
+        message: SequenceMessagePayload::Autonumber(SequenceAutonumber {
+            start: Some(1e308),
+            step: Some(1e308),
+            visible: true,
+        }),
+        message_type: LINETYPE_AUTONUMBER,
+        activate: false,
+        wrap: false,
+        id: String::new(),
+        placement: None,
+        central_connection: 0,
+    });
+    overflow_model.messages.push(SequenceMessage {
+        from: Some("A".to_string()),
+        to: Some("B".to_string()),
+        message: SequenceMessagePayload::Text("One".to_string()),
+        message_type: 0,
+        activate: false,
+        wrap: false,
+        id: String::new(),
+        placement: None,
+        central_connection: 0,
+    });
+    overflow_model.messages.push(SequenceMessage {
+        from: Some("B".to_string()),
+        to: Some("A".to_string()),
+        message: SequenceMessagePayload::Text("Two".to_string()),
+        message_type: 1,
+        activate: false,
+        wrap: false,
+        id: String::new(),
+        placement: None,
+        central_connection: 0,
+    });
+    let overflow = render_sequence_model(&overflow_model, &AsciiRenderOptions::ascii());
+    assert!(
+        matches!(
+            overflow,
+            Err(AsciiError::UnsupportedFeature {
+                diagram_type: "sequence",
+                feature: "autonumber values",
+            })
+        ),
+        "expected explicit overflow rejection, got: {overflow:?}"
+    );
+}
+
+#[test]
+fn sequence_note_over_reversed_actors_spans_both_lifelines() {
+    let rendered = render_sequence(
+        "sequenceDiagram\nparticipant Alice\nparticipant Bob\nNote over Bob,Alice: Shared\nAlice->>Bob: Hi\n",
+        &AsciiRenderOptions::unicode(),
+    )
+    .expect("reversed Note over Bob,Alice should render cleanly");
+    assert!(
+        rendered.contains("Shared"),
+        "reversed over-note label must remain visible:\n{rendered}"
+    );
+    let note_row = rendered
+        .lines()
+        .find(|line| line.contains("Shared"))
+        .expect("note row should exist");
+    let tee_row = rendered
+        .lines()
+        .find(|line| line.contains('┬'))
+        .expect("lifeline tee row should exist");
+    let lifelines: Vec<usize> = tee_row
+        .chars()
+        .enumerate()
+        .filter_map(|(col, ch)| (ch == '┬').then_some(col))
+        .collect();
+    assert_eq!(lifelines.len(), 2, "expected 2 lifelines:\n{rendered}");
+    let box_left = note_row.chars().position(|ch| ch == '│').unwrap();
+    let box_right = note_row
+        .chars()
+        .enumerate()
+        .filter_map(|(col, ch)| (ch == '│').then_some(col))
+        .last()
+        .unwrap();
+    assert!(
+        box_left <= lifelines[0] && box_right >= lifelines[1],
+        "reversed Note over Bob,Alice must span both lifelines ({:?}), got {box_left}..={box_right}:\n{rendered}",
+        lifelines
+    );
 }

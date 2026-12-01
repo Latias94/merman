@@ -498,7 +498,7 @@ impl MeasuredOutput {
         if trim == AsciiTrimPolicy::Preserve {
             return Ok((self, false));
         }
-        let trimmed = trim_text(&self.text, trim);
+        let trimmed = trim_text(&self.text, trim)?;
         if trimmed == self.text {
             return Ok((self, false));
         }
@@ -592,13 +592,13 @@ fn measure_text(
             AsciiColorMode::Ansi16
             | AsciiColorMode::Ansi256
             | AsciiColorMode::TrueColor
-            | AsciiColorMode::Html => std::borrow::Cow::Owned(strip_encoding(line, color_mode)),
+            | AsciiColorMode::Html => std::borrow::Cow::Owned(strip_encoding(line, color_mode)?),
         };
         let mut line_width = 0usize;
         let mut line_grapheme_count = 0usize;
         for (grapheme_index, grapheme) in visible.graphemes(true).enumerate() {
             execution.checkpoint_loop(OperationPhase::Emit, grapheme_index)?;
-            let width = display_width_with_profile(grapheme, profile);
+            let width = single_grapheme_terminal_width(grapheme, profile);
             line_width = line_width
                 .checked_add(width)
                 .ok_or_else(|| resources.overflow(AsciiResourceLimitId::MaxDocumentCells))?;
@@ -631,6 +631,28 @@ fn measure_text(
         grapheme_bytes,
         encoded_bytes: text.len(),
     })
+}
+
+fn single_grapheme_terminal_width(grapheme: &str, profile: TerminalWidthProfile) -> usize {
+    if !merman_model::text::terminal::terminal_grapheme_requires_normalization(grapheme) {
+        return crate::safe_text::grapheme_display_width(grapheme, profile);
+    }
+    if grapheme == "\r\n" || grapheme == "\n" {
+        return merman_model::text::terminal::visible_escape_len('\n');
+    }
+    grapheme
+        .chars()
+        .map(|ch| {
+            if merman_model::text::terminal::scalar_requires_visible_escape(ch)
+                || unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) == 0
+            {
+                merman_model::text::terminal::visible_escape_len(ch)
+            } else {
+                let mut buffer = [0u8; 4];
+                crate::safe_text::grapheme_display_width(ch.encode_utf8(&mut buffer), profile)
+            }
+        })
+        .sum()
 }
 
 impl AsciiOutput {
@@ -1143,6 +1165,8 @@ fn build_semantic_document(
     feature = "diagram-git-graph"
 ))]
 pub(crate) use retained::render_primary as render_reading_primary;
+#[cfg(any(feature = "diagram-agentflow", feature = "diagram-requirement"))]
+pub(crate) use retained::render_primary_encoded_topology as render_reading_primary_encoded_topology;
 
 /// Admits authored model and source-config depth before streaming their borrowed fields.
 pub(crate) fn preflight_semantic_model(
@@ -1153,7 +1177,14 @@ pub(crate) fn preflight_semantic_model(
     execution.checkpoint(OperationPhase::Semantic)?;
     let resources = execution.new_resource_context(OperationPhase::Semantic);
     let complexity = model.complexity(&resources)?;
-    let config = merman_model::resources::ModelComplexity::from_json(source.config.as_value());
+    let config = merman_model::resources::ModelComplexity::try_from_json_with_checkpoint(
+        source.config.as_value(),
+        |progress| {
+            resources.checkpoint()?;
+            resources.check(AsciiResourceLimitId::MaxOutputBytes, progress.text_bytes)?;
+            resources.check_usage(progress.items, 0)
+        },
+    )?;
     resources.check_nesting_depth(complexity.nesting_depth)?;
     resources.check_nesting_depth(config.nesting_depth)?;
     resources.check(AsciiResourceLimitId::MaxOutputBytes, complexity.text_bytes)?;
@@ -1385,24 +1416,47 @@ impl<'a> SemanticFallbackWriter<'a> {
         self.finish_line()
     }
 
+    fn push_path_parts(&mut self, parts: &[&str]) -> Result<()> {
+        let (mut width, mut has_content) = self.begin_line()?;
+        let mut emit_resources = self.emit_resources.clone();
+        for part in parts {
+            crate::safe_text::visit_safe_line_fragments(
+                &mut emit_resources,
+                part,
+                self.profile,
+                |fragment, fragment_width, fragment_grapheme_bytes| {
+                    self.push_wrapped_fragment(
+                        fragment,
+                        fragment_width,
+                        fragment_grapheme_bytes,
+                        &mut width,
+                        &mut has_content,
+                    )
+                },
+            )?;
+        }
+        self.finish_line()
+    }
+
     fn push_quoted(&mut self, path: &str, value: &str) -> Result<()> {
         let (mut width, mut has_content) = self.begin_line()?;
-        let prefix = format!("{path}: ");
         let mut prefix_resources = self.emit_resources.clone();
-        crate::safe_text::visit_safe_line_fragments(
-            &mut prefix_resources,
-            &prefix,
-            self.profile,
-            |fragment, fragment_width, fragment_grapheme_bytes| {
-                self.push_wrapped_fragment(
-                    fragment,
-                    fragment_width,
-                    fragment_grapheme_bytes,
-                    &mut width,
-                    &mut has_content,
-                )
-            },
-        )?;
+        for part in [path, ": "] {
+            crate::safe_text::visit_safe_line_fragments(
+                &mut prefix_resources,
+                part,
+                self.profile,
+                |fragment, fragment_width, fragment_grapheme_bytes| {
+                    self.push_wrapped_fragment(
+                        fragment,
+                        fragment_width,
+                        fragment_grapheme_bytes,
+                        &mut width,
+                        &mut has_content,
+                    )
+                },
+            )?;
+        }
 
         let quoted_resources = self.emit_resources.clone();
         crate::safe_text::visit_quoted_terminal_text(value, &quoted_resources, |fragment| {
@@ -1519,6 +1573,106 @@ impl<'a> SemanticFallbackWriter<'a> {
     }
 }
 
+struct BoundedPathBuffer {
+    buffer: String,
+}
+
+impl BoundedPathBuffer {
+    fn try_new(root: &str, resources: &ResourceContext) -> Result<Self> {
+        resources.check(AsciiResourceLimitId::MaxOutputBytes, root.len())?;
+        let mut buffer = String::new();
+        buffer
+            .try_reserve(root.len())
+            .map_err(|_| AsciiError::allocation_failed("ascii_semantic_fallback"))?;
+        buffer.push_str(root);
+        Ok(Self { buffer })
+    }
+
+    fn as_str(&self) -> &str {
+        &self.buffer
+    }
+
+    fn truncate(&mut self, saved_len: usize) {
+        self.buffer.truncate(saved_len);
+    }
+
+    fn reserve_additional(&mut self, additional: usize, resources: &ResourceContext) -> Result<()> {
+        let next_len = self
+            .buffer
+            .len()
+            .checked_add(additional)
+            .ok_or_else(|| resources.overflow(AsciiResourceLimitId::MaxOutputBytes))?;
+        resources.check(AsciiResourceLimitId::MaxOutputBytes, next_len)?;
+        self.buffer
+            .try_reserve(additional)
+            .map_err(|_| AsciiError::allocation_failed("ascii_semantic_fallback"))
+    }
+
+    fn push_key(&mut self, key: &str, resources: &ResourceContext) -> Result<usize> {
+        let saved_len = self.buffer.len();
+        if key.is_empty()
+            || key.chars().any(|character| {
+                character.is_control()
+                    || character.is_whitespace()
+                    || matches!(character, '.' | '[' | ']' | ':' | '\\' | '"')
+            })
+        {
+            use std::fmt::Write;
+            let additional = formatted_byte_len(format_args!("[{key:?}]"))?;
+            self.reserve_additional(additional, resources)?;
+            let _ = write!(&mut self.buffer, "[{key:?}]");
+        } else {
+            let additional = key
+                .len()
+                .checked_add(1)
+                .ok_or_else(|| resources.overflow(AsciiResourceLimitId::MaxOutputBytes))?;
+            self.reserve_additional(additional, resources)?;
+            self.buffer.push('.');
+            self.buffer.push_str(key);
+        }
+        Ok(saved_len)
+    }
+
+    fn push_index(&mut self, index: usize, resources: &ResourceContext) -> Result<usize> {
+        use std::fmt::Write;
+        let saved_len = self.buffer.len();
+        let additional = formatted_byte_len(format_args!("[{index}]"))?;
+        self.reserve_additional(additional, resources)?;
+        let _ = write!(&mut self.buffer, "[{index}]");
+        Ok(saved_len)
+    }
+}
+
+fn formatted_byte_len(args: std::fmt::Arguments<'_>) -> Result<usize> {
+    struct ByteCounter {
+        len: usize,
+        overflowed: bool,
+    }
+    impl std::fmt::Write for ByteCounter {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            match self.len.checked_add(s.len()) {
+                Some(next) => {
+                    self.len = next;
+                    Ok(())
+                }
+                None => {
+                    self.overflowed = true;
+                    Err(std::fmt::Error)
+                }
+            }
+        }
+    }
+    let mut counter = ByteCounter {
+        len: 0,
+        overflowed: false,
+    };
+    let _ = std::fmt::Write::write_fmt(&mut counter, args);
+    if counter.overflowed {
+        return Err(AsciiError::allocation_failed("ascii_semantic_fallback"));
+    }
+    Ok(counter.len)
+}
+
 #[cfg(test)]
 fn flatten_json_value(
     path: &str,
@@ -1526,7 +1680,7 @@ fn flatten_json_value(
     lines: &mut SemanticFallbackWriter<'_>,
 ) -> Result<()> {
     fn visit(
-        path: &str,
+        path: &mut BoundedPathBuffer,
         value: &Value,
         lines: &mut SemanticFallbackWriter<'_>,
         depth: usize,
@@ -1537,30 +1691,42 @@ fn flatten_json_value(
                 let mut keys = object.keys().collect::<Vec<_>>();
                 keys.sort();
                 for key in keys {
-                    let child_path = append_path_key(path, key);
-                    visit(&child_path, &object[key], lines, depth + 1)?;
+                    let saved = path.push_key(key, &lines.semantic_resources)?;
+                    let result = visit(path, &object[key], lines, depth + 1);
+                    path.truncate(saved);
+                    result?;
                 }
                 if object.is_empty() {
-                    lines.push(format!("{path}: {{}}"))?;
+                    lines.push_path_parts(&[path.as_str(), ": {}"])?;
                 }
             }
             Value::Array(values) => {
                 for (index, value) in values.iter().enumerate() {
-                    visit(&format!("{path}[{index}]"), value, lines, depth + 1)?;
+                    let saved = path.push_index(index, &lines.semantic_resources)?;
+                    let result = visit(path, value, lines, depth + 1);
+                    path.truncate(saved);
+                    result?;
                 }
                 if values.is_empty() {
-                    lines.push(format!("{path}: []"))?;
+                    lines.push_path_parts(&[path.as_str(), ": []"])?;
                 }
             }
-            Value::String(value) => lines.push_quoted(path, value)?,
-            Value::Number(value) => lines.push(format!("{path}: {value}"))?,
-            Value::Bool(value) => lines.push(format!("{path}: {value}"))?,
-            Value::Null => lines.push(format!("{path}: null"))?,
+            Value::String(value) => lines.push_quoted(path.as_str(), value)?,
+            Value::Number(value) => {
+                let rendered = value.to_string();
+                lines.push_path_parts(&[path.as_str(), ": ", &rendered])?;
+            }
+            Value::Bool(value) => {
+                lines
+                    .push_path_parts(&[path.as_str(), if *value { ": true" } else { ": false" }])?;
+            }
+            Value::Null => lines.push_path_parts(&[path.as_str(), ": null"])?,
         }
         Ok(())
     }
 
-    visit(path, value, lines, 0)
+    let mut path_buf = BoundedPathBuffer::try_new(path, &lines.semantic_resources)?;
+    visit(&mut path_buf, value, lines, 0)
 }
 
 /// Flattens a bounded serialized projection while borrowing every nested value from the one
@@ -1578,7 +1744,7 @@ fn flatten_serialized_json(
         })?;
 
     fn visit(
-        path: &str,
+        path: &mut BoundedPathBuffer,
         raw: &RawValue,
         lines: &mut SemanticFallbackWriter<'_>,
         depth: usize,
@@ -1595,11 +1761,13 @@ fn flatten_serialized_json(
                         }
                     })?;
                 if object.is_empty() {
-                    lines.push(format!("{path}: {{}}"))?;
+                    lines.push_path_parts(&[path.as_str(), ": {}"])?;
                 } else {
                     for (key, child) in object {
-                        let child_path = append_path_key(path, &key);
-                        visit(&child_path, child, lines, depth + 1)?;
+                        let saved = path.push_key(&key, &lines.semantic_resources)?;
+                        let result = visit(path, child, lines, depth + 1);
+                        path.truncate(saved);
+                        result?;
                     }
                 }
             }
@@ -1611,10 +1779,13 @@ fn flatten_serialized_json(
                     }
                 })?;
                 for (index, child) in values.iter().enumerate() {
-                    visit(&format!("{path}[{index}]"), child, lines, depth + 1)?;
+                    let saved = path.push_index(index, &lines.semantic_resources)?;
+                    let result = visit(path, child, lines, depth + 1);
+                    path.truncate(saved);
+                    result?;
                 }
                 if values.is_empty() {
-                    lines.push(format!("{path}: []"))?;
+                    lines.push_path_parts(&[path.as_str(), ": []"])?;
                 }
             }
             Some(b'"') => {
@@ -1624,7 +1795,7 @@ fn flatten_serialized_json(
                         feature: "invalid serialized semantic string",
                     }
                 })?;
-                lines.push_quoted(path, &value)?;
+                lines.push_quoted(path.as_str(), &value)?;
             }
             Some(b't' | b'f') => {
                 let value = serde_json::from_str::<bool>(json).map_err(|_| {
@@ -1633,7 +1804,8 @@ fn flatten_serialized_json(
                         feature: "invalid serialized semantic boolean",
                     }
                 })?;
-                lines.push(format!("{path}: {value}"))?;
+                lines
+                    .push_path_parts(&[path.as_str(), if value { ": true" } else { ": false" }])?;
             }
             Some(b'n') => {
                 if json != "null" {
@@ -1642,7 +1814,7 @@ fn flatten_serialized_json(
                         feature: "invalid serialized semantic null",
                     });
                 }
-                lines.push(format!("{path}: null"))?;
+                lines.push_path_parts(&[path.as_str(), ": null"])?;
             }
             Some(_) => {
                 let value = serde_json::from_str::<serde_json::Number>(json).map_err(|_| {
@@ -1651,7 +1823,8 @@ fn flatten_serialized_json(
                         feature: "invalid serialized semantic number",
                     }
                 })?;
-                lines.push(format!("{path}: {value}"))?;
+                let rendered = value.to_string();
+                lines.push_path_parts(&[path.as_str(), ": ", &rendered])?;
             }
             None => {
                 return Err(AsciiError::UnsupportedFeature {
@@ -1663,35 +1836,32 @@ fn flatten_serialized_json(
         Ok(())
     }
 
-    visit(path, raw, lines, 0)
+    let mut path_buf = BoundedPathBuffer::try_new(path, &lines.semantic_resources)?;
+    visit(&mut path_buf, raw, lines, 0)
 }
 
-fn append_path_key(path: &str, key: &str) -> String {
-    if key.is_empty()
-        || key.chars().any(|character| {
-            character.is_control()
-                || character.is_whitespace()
-                || matches!(character, '.' | '[' | ']' | ':' | '\\' | '"')
-        })
-    {
-        format!("{path}[{key:?}]")
-    } else {
-        format!("{path}.{key}")
-    }
-}
-
-fn trim_text(text: &str, trim: AsciiTrimPolicy) -> String {
+fn trim_text(text: &str, trim: AsciiTrimPolicy) -> Result<String> {
     match trim {
-        AsciiTrimPolicy::Preserve => text.to_string(),
+        AsciiTrimPolicy::Preserve => {
+            let mut output = String::new();
+            output
+                .try_reserve(text.len())
+                .map_err(|_| AsciiError::allocation_failed("emit"))?;
+            output.push_str(text);
+            Ok(output)
+        }
         AsciiTrimPolicy::TrimTrailingSpaces => {
-            let mut output = String::with_capacity(text.len());
+            let mut output = String::new();
+            output
+                .try_reserve(text.len())
+                .map_err(|_| AsciiError::allocation_failed("emit"))?;
             for (index, line) in text.split('\n').enumerate() {
                 if index > 0 {
                     output.push('\n');
                 }
                 output.push_str(line.trim_end_matches([' ', '\t']));
             }
-            output
+            Ok(output)
         }
     }
 }
@@ -1762,9 +1932,16 @@ where
     Ok(output)
 }
 
-fn strip_encoding(text: &str, color_mode: AsciiColorMode) -> String {
+fn strip_encoding(text: &str, color_mode: AsciiColorMode) -> Result<String> {
     match color_mode {
-        AsciiColorMode::Plain => text.to_string(),
+        AsciiColorMode::Plain => {
+            let mut output = String::new();
+            output
+                .try_reserve(text.len())
+                .map_err(|_| AsciiError::allocation_failed("emit"))?;
+            output.push_str(text);
+            Ok(output)
+        }
         AsciiColorMode::Ansi16 | AsciiColorMode::Ansi256 | AsciiColorMode::TrueColor => {
             strip_ansi(text)
         }
@@ -1772,8 +1949,11 @@ fn strip_encoding(text: &str, color_mode: AsciiColorMode) -> String {
     }
 }
 
-fn strip_ansi(text: &str) -> String {
-    let mut output = String::with_capacity(text.len());
+fn strip_ansi(text: &str) -> Result<String> {
+    let mut output = String::new();
+    output
+        .try_reserve(text.len())
+        .map_err(|_| AsciiError::allocation_failed("emit"))?;
     let mut chars = text.chars();
     while let Some(ch) = chars.next() {
         if ch != '\u{1b}' {
@@ -1783,17 +1963,21 @@ fn strip_ansi(text: &str) -> String {
         if chars.next() != Some('[') {
             continue;
         }
+        // ECMA-48 CSI final bytes occupy 0x40..=0x7E ('@'..='~').
         for code in chars.by_ref() {
-            if code.is_ascii_alphabetic() {
+            if ('\u{40}'..='\u{7e}').contains(&code) {
                 break;
             }
         }
     }
-    output
+    Ok(output)
 }
 
-fn strip_html(text: &str) -> String {
-    let mut output = String::with_capacity(text.len());
+fn strip_html(text: &str) -> Result<String> {
+    let mut output = String::new();
+    output
+        .try_reserve(text.len())
+        .map_err(|_| AsciiError::allocation_failed("emit"))?;
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
         if ch == '<' {
@@ -1805,15 +1989,22 @@ fn strip_html(text: &str) -> String {
             continue;
         }
         if ch == '&' {
-            let mut entity = String::new();
+            let mut entity_buf = [0u8; 64];
+            let mut entity_len = 0usize;
             while let Some(&next) = chars.peek() {
-                entity.push(next);
+                let char_len = next.len_utf8();
+                if entity_len + char_len > 16 {
+                    break;
+                }
+                next.encode_utf8(&mut entity_buf[entity_len..]);
+                entity_len += char_len;
                 chars.next();
-                if next == ';' || entity.len() >= 16 {
+                if next == ';' {
                     break;
                 }
             }
-            match entity.as_str() {
+            let entity = std::str::from_utf8(&entity_buf[..entity_len]).unwrap_or("");
+            match entity {
                 "amp;" => output.push('&'),
                 "lt;" => output.push('<'),
                 "gt;" => output.push('>'),
@@ -1821,14 +2012,14 @@ fn strip_html(text: &str) -> String {
                 "#39;" => output.push('\''),
                 _ => {
                     output.push('&');
-                    output.push_str(&entity);
+                    output.push_str(entity);
                 }
             }
             continue;
         }
         output.push(ch);
     }
-    output
+    Ok(output)
 }
 
 #[cfg(all(test, feature = "diagram-timeline", feature = "diagram-git-graph"))]
@@ -2006,12 +2197,22 @@ mod tests {
     #[test]
     fn trim_policy_preserves_newlines_and_only_removes_row_suffixes() {
         assert_eq!(
-            trim_text("a  \n\n b\t", AsciiTrimPolicy::TrimTrailingSpaces),
+            trim_text("a  \n\n b\t", AsciiTrimPolicy::TrimTrailingSpaces)
+                .expect("trim should succeed"),
             "a\n\n b"
         );
         assert_eq!(
-            trim_text("a  \n\n b\t", AsciiTrimPolicy::Preserve),
+            trim_text("a  \n\n b\t", AsciiTrimPolicy::Preserve).expect("preserve should succeed"),
             "a  \n\n b\t"
+        );
+    }
+
+    #[test]
+    fn strip_ansi_terminates_on_full_ecma48_csi_final_byte_range() {
+        assert_eq!(
+            strip_ansi("\u{1b}[1@hello\u{1b}[3~world\u{1b}[10`!")
+                .expect("strip_ansi should succeed"),
+            "helloworld!"
         );
     }
 

@@ -750,7 +750,7 @@ mod tests {
             serde_json::json!({ "value": "\u{a0}42" })
         );
         let source = concat!(
-            "---\nconfig:\n  flowchart:\n    authored:\n",
+            "---\nconfig:\n  themeVariables:\n    authored:\n",
             "      quoted_true: 'true'\n",
             "      quoted_null: 'null'\n",
             "      quoted_number: '001'\n",
@@ -763,7 +763,7 @@ mod tests {
         );
         let source_map = SourceMap::new(source);
         let config = serde_json::json!({
-            "flowchart": { "authored": {
+            "themeVariables": { "authored": {
                 "quoted_true": "true",
                 "quoted_null": "null",
                 "quoted_number": "001",
@@ -1012,10 +1012,10 @@ mod tests {
         let notes = format!("notes: {}0{}", "[".repeat(depth), "]".repeat(depth));
         for (existing, init, slot, value) in [
             (
-                "flowchart-v2: {wrappingWidth: [{width: 10, height: 20}]}",
+                "flowchart-v2: {subGraphTitleMargin: [{top: 10, bottom: 20}]}",
                 "{theme: 'dark'}",
-                "/flowchart/wrappingWidth",
-                serde_json::json!([{"width": 10, "height": 20}]),
+                "/flowchart/subGraphTitleMargin",
+                serde_json::json!([{"top": 10, "bottom": 20}]),
             ),
             (
                 "displayMode: compact",
@@ -1064,8 +1064,8 @@ mod tests {
         let depth = MAX_FRONTMATTER_MIGRATION_NESTING_DEPTH + 1;
         let deep = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
         let source = format!(
-            "---\nflowchart-v2: {{themeVariables: {{fontSize: {deep}}}}}\n---\n\
-             %%{{ init: {{flowchart: {{themeVariables: {{fontSize: 12}}}}}} }}%%\nflowchart TD\nA-->B\n"
+            "---\nflowchart-v2: {{subGraphTitleMargin: {{top: {deep}}}}}\n---\n\
+             %%{{ init: {{flowchart: {{subGraphTitleMargin: {{top: 12}}}}}} }}%%\nflowchart TD\nA-->B\n"
         );
         let original =
             crate::test_support::capture_source_metadata(&source).expect("original source");
@@ -1073,7 +1073,7 @@ mod tests {
             original
                 .config
                 .as_value()
-                .pointer("/flowchart/themeVariables/fontSize"),
+                .pointer("/flowchart/subGraphTitleMargin/top"),
             Some(&serde_json::json!(12)),
         );
         let source_map = SourceMap::new(source.as_str());
@@ -1218,7 +1218,7 @@ mod tests {
         assert!(edited.contains("  flowchart:\n    nodeSpacing: 9\n    curve: basis\n"));
 
         for header in [
-            "flowchart-v2: {wrappingWidth: [{width: 10, height: 20}]}",
+            "flowchart-v2: {subGraphTitleMargin: [{top: 10, bottom: 20}]}",
             "displayMode: compact",
         ] {
             let source = format!(
@@ -1233,10 +1233,10 @@ mod tests {
     fn init_directive_migration_preserves_effective_diagram_config() {
         let source = concat!(
             "---\nconfig:\n  flowchart:\n    curve: basis\n    diagramPadding: 8\n",
-            "    wrappingWidth:\n      - 1\n      - width: 10\n        height: 20\n  look: classic\n",
+            "    subGraphTitleMargin:\n      - 1\n      - top: 10\n        bottom: 20\n  look: classic\n",
             "custom:\n  - zebra: true\n    alpha: null\n---\n",
             "%%{ initialize: {\"theme\":\"dark\",\"flowchart\":{\"htmlLabels\":false,\"curve\":\"linear\",",
-            "\"wrappingWidth\":[1,2,{\"height\":20,\"width\":10}]}} }%%\n",
+            "\"subGraphTitleMargin\":[1,2,{\"bottom\":20,\"top\":10}]}} }%%\n",
             "%%{ init: {\"fontSize\":16,\"flowchart\":{\"nodeSpacing\":20,\"htmlLabels\":true}} }%%\n",
             "flowchart TD\nA-->B\n",
         );
@@ -1254,17 +1254,15 @@ mod tests {
             migrated
                 .config
                 .as_value()
-                .pointer("/flowchart/wrappingWidth"),
-            Some(
-                &serde_json::json!([1, {"width": 10, "height": 20}, 2, {"height": 20, "width": 10}])
-            )
+                .pointer("/flowchart/subGraphTitleMargin"),
+            Some(&serde_json::json!([1, {"top": 10, "bottom": 20}, 2, {"bottom": 20, "top": 10}]))
         );
         assert!(!edited.contains("%%{"));
         let ordered_keys = [
             "flowchart:",
             "curve:",
             "diagramPadding:",
-            "wrappingWidth:",
+            "subGraphTitleMargin:",
             "htmlLabels:",
             "nodeSpacing:",
             "look:",
@@ -1279,13 +1277,13 @@ mod tests {
             positions.windows(2).all(|pair| pair[0] < pair[1]),
             "{edited}"
         );
-        let widths: Vec<_> = edited.match_indices("width:").map(|(pos, _)| pos).collect();
-        let heights: Vec<_> = edited
-            .match_indices("height:")
+        let tops: Vec<_> = edited.match_indices("top:").map(|(pos, _)| pos).collect();
+        let bottoms: Vec<_> = edited
+            .match_indices("bottom:")
             .map(|(pos, _)| pos)
             .collect();
         assert!(
-            matches!((widths.as_slice(), heights.as_slice()), ([w1, w2], [h1, h2]) if w1 < h1 && h1 < h2 && h2 < w2),
+            matches!((tops.as_slice(), bottoms.as_slice()), ([t1, t2], [b1, b2]) if t1 < b1 && b1 < b2 && b2 < t2),
             "{edited}"
         );
     }

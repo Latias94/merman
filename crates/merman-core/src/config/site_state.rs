@@ -31,7 +31,7 @@ impl SiteConfigState {
         state
     }
 
-    #[cfg(feature = "compat-json")]
+    #[cfg(all(feature = "presentation", feature = "compat-json"))]
     pub(crate) fn upstream_compat(layer: MermaidConfig) -> Self {
         let mut state = Self {
             policy: SiteSecurityPolicy::UpstreamCompat,
@@ -48,6 +48,10 @@ impl SiteConfigState {
 
     pub(crate) fn overrides(&self) -> &MermaidConfig {
         &self.overrides
+    }
+
+    pub(crate) fn into_overrides(self) -> MermaidConfig {
+        self.overrides
     }
 
     pub(crate) fn authored_source(
@@ -86,4 +90,15 @@ impl SiteConfigState {
             record(&["secure"]);
         }
     }
+}
+
+/// Merges two host `site_config` layers using the exact same [`SiteConfigState`] policy
+/// applied by `with_site_config` (Mermaid `assignWithDepth(2)` merge, per-layer legacy
+/// `fontFamily` mirroring, unknown theme fallback, and hardened `secure` union).
+#[doc(hidden)]
+pub fn merge_site_config_layers(base: MermaidConfig, overlay: MermaidConfig) -> MermaidConfig {
+    let mut state = SiteConfigState::default();
+    state.append(base);
+    state.append(overlay);
+    state.into_overrides()
 }

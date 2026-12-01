@@ -64,26 +64,31 @@ impl DetectorEntry {
         builtin_text: &str,
         custom_text: &str,
         state: &mut State,
-        config: impl FnOnce(&mut State) -> &mut SourcePresentationConfig,
-    ) -> bool {
+        config: impl for<'a> FnOnce(
+            &'a mut State,
+            &OperationControl,
+        ) -> OperationControlResult<&'a mut SourcePresentationConfig>,
+        control: &OperationControl,
+    ) -> OperationControlResult<bool> {
         match self {
             Self::Builtin(fact) => {
                 if !(fact.detector)(builtin_text) {
-                    return false;
+                    return Ok(false);
                 }
                 if let Some((path, value)) = fact.config_effect.assignment() {
                     // Keep the explicit layout when the diagram selects a different palette.
-                    config(state).set_value(path, serde_json::Value::String(value.to_string()));
+                    config(state, control)?
+                        .set_value(path, serde_json::Value::String(value.to_string()));
                 }
-                true
+                Ok(true)
             }
-            Self::Custom(detector) => (detector.detector)(custom_text, config(state)),
-            Self::Scoped { detector, .. } => detector(
+            Self::Custom(detector) => Ok((detector.detector)(custom_text, config(state, control)?)),
+            Self::Scoped { detector, .. } => Ok(detector(
                 custom_text,
                 &mut DetectorConfig {
-                    config: config(state),
+                    config: config(state, control)?,
                 },
-            ),
+            )),
         }
     }
 }
@@ -153,7 +158,7 @@ impl DetectorRegistry {
             source.as_ref(),
             custom.as_deref(),
             config,
-            |config| config,
+            |config, _| Ok(config),
             control,
         )
     }
@@ -176,14 +181,22 @@ impl DetectorRegistry {
         config: &mut SourcePresentationConfig,
         control: &OperationControl,
     ) -> OperationControlResult<Result<&'static str>> {
-        self.detect_type_precleaned_with_config_controlled(text, config, |config| config, control)
+        self.detect_type_precleaned_with_config_controlled(
+            text,
+            config,
+            |config, _| Ok(config),
+            control,
+        )
     }
 
     pub(crate) fn detect_type_precleaned_with_config_controlled<State>(
         &self,
         text: &str,
         state: &mut State,
-        config: impl FnMut(&mut State) -> &mut SourcePresentationConfig,
+        config: impl for<'a> FnMut(
+            &'a mut State,
+            &OperationControl,
+        ) -> OperationControlResult<&'a mut SourcePresentationConfig>,
         control: &OperationControl,
     ) -> OperationControlResult<Result<&'static str>> {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -195,7 +208,11 @@ impl DetectorRegistry {
         text: &str,
         custom_text: Option<&str>,
         state: &mut State,
-        mut config: impl FnMut(&mut State) -> &mut SourcePresentationConfig,
+        mut config: impl for<'a> FnMut(
+            &'a mut State,
+            &OperationControl,
+        )
+            -> OperationControlResult<&'a mut SourcePresentationConfig>,
         control: &OperationControl,
     ) -> OperationControlResult<Result<&'static str>> {
         let builtin = strip_detection_comments_controlled(text, control)?;
@@ -203,12 +220,13 @@ impl DetectorRegistry {
         Ok(detect_precleaned_controlled(
             diagnostic_text,
             self.detectors.as_slice(),
-            |detector, _| {
+            |detector, _, control| {
                 detector.matches(
                     builtin.as_ref(),
                     custom_text.unwrap_or(text),
                     state,
                     &mut config,
+                    control,
                 )
             },
             control,

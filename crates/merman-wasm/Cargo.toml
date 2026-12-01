@@ -66,6 +66,31 @@ all-diagrams = [
     "diagram-xychart",
     "diagram-zenuml",
 ]
+ascii-diagrams = [
+    "diagram-agentflow",
+    "diagram-architecture",
+    "diagram-block",
+    "diagram-c4",
+    "diagram-class",
+    "diagram-er",
+    "diagram-flowchart",
+    "diagram-gantt",
+    "diagram-git-graph",
+    "diagram-journey",
+    "diagram-kanban",
+    "diagram-mindmap",
+    "diagram-packet",
+    "diagram-pie",
+    "diagram-requirement",
+    "diagram-sequence",
+    "diagram-state",
+    "diagram-swimlane",
+    "diagram-timeline",
+    "diagram-tree-view",
+    "diagram-usecase",
+    "diagram-xychart",
+    "diagram-zenuml",
+]
 diagram-architecture = [
     "merman-analysis?/diagram-architecture",
     "merman-bindings-core/diagram-architecture",
@@ -273,7 +298,8 @@ diagram-zenuml = [
 default = []
 analysis = ["merman-bindings-core/analysis"]
 ascii = ["merman-bindings-core/ascii"]
-svg = ["dep:js-sys", "merman-bindings-core/svg"]
+compat-json = ["merman-bindings-core/compat-json", "merman-core/compat-json"]
+svg = ["dep:js-sys", "compat-json", "merman-bindings-core/svg", "merman-core/presentation"]
 layout-cytoscape = ["svg", "merman-bindings-core/layout-cytoscape"]
 layout-dagre = ["svg", "merman-bindings-core/layout-dagre"]
 layout-elk = ["svg", "merman-bindings-core/layout-elk"]
@@ -292,7 +318,7 @@ math = ["svg", "merman-bindings-core/math"]
 console_error_panic_hook.workspace = true
 merman-analysis = { workspace = true, optional = true }
 merman-bindings-core.workspace = true
-merman-core = { workspace = true, features = ["operation-deadlines", "presentation", "compat-json"] }
+merman-core = { workspace = true, features = ["operation-deadlines"] }
 merman-editor-core = { workspace = true, optional = true }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
