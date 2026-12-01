@@ -384,6 +384,14 @@ impl RenderSession {
             .or_else(|| self.native_theme()?.background())
     }
 
+    #[allow(
+        dead_code,
+        reason = "Used by enabled diagram families with translucent fills."
+    )]
+    pub(crate) fn export_backdrop(&self) -> Option<crate::theme::Color> {
+        self.native_theme()?.export_backdrop()
+    }
+
     pub fn text_measurer(&self, default_phase: TextMeasurementPhase) -> RoutedTextMeasurer<'_> {
         self.routed_text_measurer(default_phase, None)
     }

@@ -1,18 +1,17 @@
 use std::borrow::Cow;
 
 use merman_model::presentation::PresentationConfig;
-use merman_theme_contract::v2::{Color, DataPalette, FamilyTheme};
+use merman_theme_contract::v2::{Color, DataPalette, FamilyTheme, Paint};
 
 use super::JourneyMouthKind;
 
 #[derive(Debug)]
 pub(crate) struct JourneyNativeStyle {
     palette: DataPalette,
+    canvas: Paint,
+    export_fill_inks: Option<Vec<Color>>,
     pub(super) section_fills_owned: bool,
     pub(super) actor_colors_owned: bool,
-    fill_types: Vec<Option<String>>,
-    actor_colors: Vec<Option<String>>,
-    face_override: Option<String>,
     scores: [Color; 3],
     pub(crate) section_colors_owned: bool,
     pub(crate) text: String,
@@ -30,97 +29,76 @@ pub(crate) struct JourneyNativeStyle {
 impl JourneyNativeStyle {
     pub(super) fn new(theme: &FamilyTheme, config: &PresentationConfig) -> Self {
         let roles = &theme.roles;
-        let source = |path: &str| {
-            config
-                .get_str(path)
-                .filter(|_| config.explicit_config_owns_path(path))
-                .map(str::to_owned)
-        };
-        let text = source("themeVariables.textColor");
-        let connector = text
-            .clone()
-            .or_else(|| source("themeVariables.lineColor"))
-            .unwrap_or_else(|| roles.stroke_guide.to_string());
-        let has_theme_variables = config.explicit_config_owns_path("themeVariables");
-        let source_colors = |prefix: &str, count| {
-            let mut colors = Vec::new();
-            if has_theme_variables {
-                for index in 0..count {
-                    if let Some(color) = source(&format!("{prefix}{index}")) {
-                        colors.resize_with(index, || None);
-                        colors.push(Some(color));
-                    }
-                }
-            }
-            colors
-        };
+        let connector = roles.stroke_guide.to_string();
         Self {
             palette: theme.data.clone(),
+            canvas: roles.canvas.clone(),
+            export_fill_inks: None,
             section_fills_owned: config.explicit_config_owns_path("journey.sectionFills"),
             actor_colors_owned: config.explicit_config_owns_path("journey.actorColours"),
             section_colors_owned: config.explicit_config_owns_path("journey.sectionColours"),
-            fill_types: source_colors("themeVariables.fillType", 8),
-            actor_colors: source_colors("themeVariables.actor", 6),
-            face_override: source("themeVariables.faceColor"),
             scores: [roles.status_danger, roles.status_warn, roles.status_success],
-            text: text.unwrap_or_else(|| roles.text_primary.to_string()),
-            arrow: source("themeVariables.arrowheadColor").unwrap_or_else(|| connector.clone()),
+            text: roles.text_primary.to_string(),
+            arrow: connector.clone(),
             connector,
-            border: source("themeVariables.nodeBorder")
-                .unwrap_or_else(|| roles.stroke_border.to_string()),
+            border: roles.stroke_border.to_string(),
             border_width: theme.form.stroke_width,
             radius: theme.form.radius,
             container_radius: theme.form.container_radius,
             label_weight: theme.typography.label_weight,
             title_weight: theme.typography.title_weight,
-            task_fill: source("themeVariables.mainBkg")
-                .unwrap_or_else(|| roles.surface_node.to_string()),
+            task_fill: roles.surface_node.to_string(),
         }
     }
 
     pub(super) fn actor_fill(&self, index: usize, source: &str) -> String {
-        self.actor_colors
-            .get(index)
-            .and_then(Option::as_deref)
-            .or(self.actor_colors_owned.then_some(source))
-            .map_or_else(|| self.palette.ink(index).to_string(), str::to_owned)
+        if self.actor_colors_owned {
+            source.to_owned()
+        } else {
+            self.palette.ink(index).to_string()
+        }
     }
 
-    pub(super) fn section_fill(&self, ordinal: usize, slot: usize, source: &str) -> String {
-        self.section_override(slot, source, true)
-            .map_or_else(|| self.palette.fill(ordinal).to_string(), str::to_owned)
+    pub(super) fn section_fill(&self, ordinal: usize, source: &str) -> String {
+        if self.section_fills_owned {
+            source.to_owned()
+        } else {
+            self.palette.fill(ordinal).to_string()
+        }
     }
 
-    pub(super) fn task_fill(&self, slot: usize, source: &str, has_section: bool) -> String {
-        self.section_override(slot, source, has_section)
-            .unwrap_or(&self.task_fill)
-            .to_owned()
+    pub(super) fn task_fill(&self, source: &str, has_section: bool) -> String {
+        if has_section && self.section_fills_owned {
+            source.to_owned()
+        } else {
+            self.task_fill.clone()
+        }
     }
 
-    fn section_override<'a>(
-        &'a self,
-        slot: usize,
-        source: &'a str,
-        has_section: bool,
-    ) -> Option<&'a str> {
-        self.fill_types
-            .get(slot)
-            .and_then(Option::as_deref)
-            .or((has_section && self.section_fills_owned).then_some(source))
+    pub(super) fn apply_export_backdrop(
+        &mut self,
+        canvas: Option<Color>,
+        export_backdrop: Option<Color>,
+    ) {
+        self.export_fill_inks = export_backdrop.and_then(|backdrop| {
+            let host_canvas = canvas.map(Paint::Solid);
+            let effective_canvas = host_canvas.as_ref().unwrap_or(&self.canvas);
+            self.palette
+                .fill_inks_for_export(effective_canvas, 1.0, backdrop)
+        });
     }
 
-    pub(crate) fn section_ink(&self, ordinal: usize, slot: usize) -> Cow<'_, str> {
-        if self.section_fills_owned || self.fill_types.get(slot).is_some_and(Option::is_some) {
+    pub(crate) fn section_ink(&self, ordinal: usize) -> Cow<'_, str> {
+        if self.section_fills_owned {
             Cow::Borrowed(&self.text)
+        } else if let Some(inks) = &self.export_fill_inks {
+            Cow::Owned(inks[ordinal % inks.len()].to_string())
         } else {
             Cow::Owned(self.palette.fill_ink(ordinal).to_string())
         }
     }
 
     pub(crate) fn face_paint(&self, mouth: &JourneyMouthKind) -> (Cow<'_, str>, &'static str) {
-        if let Some(fill) = self.face_override.as_deref() {
-            return (Cow::Borrowed(fill), "#666");
-        }
         let color = self.scores[match mouth {
             JourneyMouthKind::Sad => 0,
             JourneyMouthKind::Ambivalent => 1,

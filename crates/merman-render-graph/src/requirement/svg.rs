@@ -1438,7 +1438,7 @@ pub fn render_requirement_diagram_svg_model(
             if visual.source_owns_fill {
                 return None;
             }
-            let fill = native.emphasis.as_deref()?;
+            let fill = native.emphasis.as_str();
             let height = rendered_node.divider_y_offset?.clamp(0.0, n.height);
             (height > 0.0).then_some((fill, height))
         });
@@ -1569,12 +1569,12 @@ pub fn render_requirement_diagram_svg_model(
                 .filter(|_| source_text_color.is_none())
                 .and_then(|native| {
                     if line.keep_centered && heading.is_some() {
-                        return native.emphasis_ink.as_deref();
+                        return Some(native.emphasis_ink.as_str());
                     }
                     if line.source_index == 4 {
                         let req = source_requirement?;
                         if !req.risk.trim().is_empty() {
-                            return native.risk_ink(&req.risk);
+                            return Some(native.risk_ink(&req.risk));
                         }
                     }
                     None

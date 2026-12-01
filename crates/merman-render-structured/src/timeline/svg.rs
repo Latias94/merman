@@ -276,8 +276,7 @@ pub fn render_timeline_svg(
             }
         };
 
-        let native_paint =
-            native.map(|style| style.card_paint(&n.section_class, ordinal, is_event));
+        let native_paint = native.map(|style| style.card_paint(ordinal, is_event));
         let look_attr = if is_neo { r#" data-look="neo""# } else { "" };
 
         let _ = write!(
@@ -296,13 +295,6 @@ pub fn render_timeline_svg(
                 style.radius
             };
             let radius = radius.min(w / 2.0).min(h / 2.0);
-            let gradient;
-            let stroke = if style.gradient_stops.is_some() {
-                gradient = scoped_svg_url(diagram_id, "gradient").to_string();
-                gradient.as_str()
-            } else {
-                &style.border
-            };
             let _ = write!(
                 out,
                 r#"<rect id="{node_id}" class="node-bkg node-undefined" width="{w}" height="{h}" rx="{radius}" fill="{fill}" stroke="{stroke}" stroke-width="{stroke_width}"/>"#,
@@ -311,7 +303,7 @@ pub fn render_timeline_svg(
                 h = fmt(h),
                 radius = fmt(radius),
                 fill = escape_attr(fill),
-                stroke = escape_attr(stroke),
+                stroke = escape_attr(&style.border),
                 stroke_width = escape_attr(&style.border_width),
             );
             out.checkpoint()?;

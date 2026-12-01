@@ -731,12 +731,18 @@ pub fn render_block_diagram_svg_model_with_theme(
     if let Some(style) = native
         && !matches!(style.elevation, merman_theme_contract::v2::Elevation::Flat)
     {
+        let mut depth_filters = merman_render_core::theme_svg::elevation::DepthFilters::default();
         for (index, geometry) in layout.shape_geometries.iter().enumerate() {
             options.checkpoint_emit()?;
             let id = format!("{diagram_id}-block-depth-{index}");
-            if let Some(bounds) =
-                super::native::write_node_depth(&mut out, style, &id, geometry, options)?
-            {
+            if let Some(bounds) = super::native::write_node_depth(
+                &mut out,
+                &mut depth_filters,
+                style,
+                &id,
+                geometry,
+                options,
+            )? {
                 union_block_bounds(
                     &mut content_bounds,
                     (bounds.x0, bounds.y0, bounds.x1, bounds.y1),

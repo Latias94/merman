@@ -27,9 +27,7 @@ impl ClassNativeStyle {
     ) -> Self {
         let typography = &theme.typography;
         let roles = &theme.roles;
-        let has_configured_family = ["fontFamily", "themeVariables.fontFamily"]
-            .into_iter()
-            .any(|path| config.explicit_config_owns_path(path));
+        let has_configured_family = config.explicit_config_owns_path("fontFamily");
         Self {
             code_style: TextStyle {
                 font_family: Some(font_family_css(typography.stack(typography.code_family))),

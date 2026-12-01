@@ -33,14 +33,14 @@ pub(super) fn render_state_node_shadows(
                 .unwrap_or(ctx.style_plan.compatibility().rect_radius);
             let outline = RoundedRect::from_rect(bounds, radius).to_path(0.1);
             let depth_bounds = elevation_svg::bounds(elevation, bounds);
-            effect_outsets.include(EffectOutsets {
-                top: bounds.y0 - depth_bounds.y0,
-                right: depth_bounds.x1 - bounds.x1,
-                bottom: depth_bounds.y1 - bounds.y1,
-                left: bounds.x0 - depth_bounds.x0,
-            });
+            effect_outsets.include(
+                bounds.y0 - depth_bounds.y0,
+                depth_bounds.x1 - bounds.x1,
+                depth_bounds.y1 - bounds.y1,
+                bounds.x0 - depth_bounds.x0,
+            );
             let shadow_id = format!("{}-state-{index}", ctx.diagram_id);
-            let _ = elevation_svg::write_depth(
+            let _ = effect_outsets.filters.write_depth(
                 out,
                 elevation,
                 &shadow_id,
@@ -60,13 +60,14 @@ pub(super) struct EffectOutsets {
     pub(super) right: f64,
     pub(super) bottom: f64,
     pub(super) left: f64,
+    pub(super) filters: elevation_svg::DepthFilters,
 }
 
 impl EffectOutsets {
-    fn include(&mut self, other: Self) {
-        self.top = self.top.max(other.top);
-        self.right = self.right.max(other.right);
-        self.bottom = self.bottom.max(other.bottom);
-        self.left = self.left.max(other.left);
+    fn include(&mut self, top: f64, right: f64, bottom: f64, left: f64) {
+        self.top = self.top.max(top);
+        self.right = self.right.max(right);
+        self.bottom = self.bottom.max(bottom);
+        self.left = self.left.max(left);
     }
 }

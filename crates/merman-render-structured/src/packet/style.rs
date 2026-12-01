@@ -47,91 +47,27 @@ impl PacketStyle {
         let Some(theme) = native else { return plan };
         let roles = &theme.roles;
         let css = &mut plan.css_binding;
-        let owns_style =
-            |key, path| config.explicit_config_owns_path(path) && packet.style_value(key).is_some();
-        for (target, key, path, color) in [
-            (
-                &mut css.block_fill_color,
-                "blockFillColor",
-                "themeVariables.packet.blockFillColor",
-                roles.surface_node,
-            ),
-            (
-                &mut css.block_stroke_color,
-                "blockStrokeColor",
-                "themeVariables.packet.blockStrokeColor",
-                roles.stroke_border,
-            ),
-            (
-                &mut css.start_byte_color,
-                "startByteColor",
-                "themeVariables.packet.startByteColor",
-                roles.text_muted,
-            ),
-            (
-                &mut css.end_byte_color,
-                "endByteColor",
-                "themeVariables.packet.endByteColor",
-                roles.text_muted,
-            ),
-            (
-                &mut css.label_color,
-                "labelColor",
-                "themeVariables.packet.labelColor",
-                roles.text_primary,
-            ),
-            (
-                &mut css.title_color,
-                "titleColor",
-                "themeVariables.packet.titleColor",
-                roles.text_title,
-            ),
-        ] {
-            if !owns_style(key, path) {
-                *target = color.to_string().into();
-            }
-        }
+        css.block_fill_color = roles.surface_node.to_string().into();
+        css.block_stroke_color = roles.stroke_border.to_string().into();
+        css.start_byte_color = roles.text_muted.to_string().into();
+        css.end_byte_color = roles.text_muted.to_string().into();
+        css.label_color = roles.text_primary.to_string().into();
+        css.title_color = roles.text_title.to_string().into();
 
         let typography = &theme.typography;
         let base_size = typography.base_size_px;
-        for (target, key, path, size) in [
-            (
-                &mut css.byte_font_size,
-                "byteFontSize",
-                "themeVariables.packet.byteFontSize",
-                base_size * 10.0 / 14.0,
-            ),
-            (
-                &mut css.label_font_size,
-                "labelFontSize",
-                "themeVariables.packet.labelFontSize",
-                base_size * 12.0 / 14.0,
-            ),
-            (
-                &mut css.title_font_size,
-                "titleFontSize",
-                "themeVariables.packet.titleFontSize",
-                base_size,
-            ),
-        ] {
-            if !owns_style(key, path) {
-                *target = format!("{size:.3}px").into();
-            }
-        }
-        if !owns_style("blockStrokeWidth", "themeVariables.packet.blockStrokeWidth") {
-            css.block_stroke_width = theme.form.stroke_width.to_string().into();
-        }
+        css.byte_font_size = format!("{:.3}px", base_size * 10.0 / 14.0).into();
+        css.label_font_size = format!("{:.3}px", base_size * 12.0 / 14.0).into();
+        css.title_font_size = format!("{base_size:.3}px").into();
+        css.block_stroke_width = theme.form.stroke_width.to_string().into();
         plan.root_font_size_px = config::configured_theme_font_size_css_or_root_number_px(config)
             .filter(|(_, path)| config.explicit_config_owns_path(path))
             .map_or(base_size, |(size, _)| size);
-        let explicit_font = ["themeVariables.fontFamily", "fontFamily"]
-            .into_iter()
-            .filter(|path| config.explicit_config_owns_path(path))
-            .find_map(|path| {
-                config
-                    .get_str(path)
-                    .and_then(config::normalized_config_font_family)
-            });
+        let explicit_font = config
+            .explicit_config_owns_path("fontFamily")
+            .then(|| config.get_str("fontFamily"))
+            .flatten()
+            .and_then(config::normalized_config_font_family);
         let has_explicit_font = explicit_font.is_some();
         plan.font_family_css = explicit_font
             .unwrap_or_else(|| font_family_css(typography.stack(typography.body_family)))

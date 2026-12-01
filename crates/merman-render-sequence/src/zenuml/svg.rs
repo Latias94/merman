@@ -203,6 +203,7 @@ pub fn render_zenuml_diagram_svg_model(
     if let Some(native) = native
         && !matches!(native.elevation, Elevation::Flat)
     {
+        let mut depth_filters = elevation_svg::DepthFilters::default();
         for (index, participant) in layout
             .participants
             .iter()
@@ -216,14 +217,15 @@ pub fn render_zenuml_diagram_svg_model(
             .enumerate()
         {
             let surface = participant_rect(participant);
-            let silhouette = surface.to_rounded_rect(native.form.radius).to_path(0.1);
+            let local = Rect::from_origin_size((0.0, 0.0), surface.size());
+            let silhouette = local.to_rounded_rect(native.form.radius).to_path(0.1);
             let scope = format!("{}-participant-{index}", diagram_id.semantic_str());
-            let _ = elevation_svg::write_depth(
+            let _ = depth_filters.write_depth(
                 &mut out,
                 &native.elevation,
                 &scope,
                 &silhouette,
-                (0.0, 0.0),
+                (surface.x0, surface.y0),
             );
             out.checkpoint()?;
         }

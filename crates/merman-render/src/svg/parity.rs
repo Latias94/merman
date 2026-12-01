@@ -1160,6 +1160,8 @@ fn render_builtin_family_artifact_raw(
                 viewport: options.root_viewport(crate::DiagramFamilyId::XY_CHART, diagram_id),
                 work_meter: options.work_meter(),
                 native_theme: options.native_family_theme(),
+                canvas_background: options.family.session().canvas_background(),
+                export_backdrop: options.family.session().export_backdrop(),
             };
             render_xychart_svg_with_measurer(
                 artifact.pair().layout(),
