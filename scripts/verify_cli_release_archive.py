@@ -514,13 +514,13 @@ def _cli_release_commands(runtime_ids: list[str]) -> list[str]:
     enabled = set(runtime_ids)
     commands = {"capabilities", "detect", "parse"}
     if enabled.intersection({"ascii", "svg"}):
-        commands.add("render")
+        commands.update(("render", "theme"))
     for capability, gated_commands in (
         ("analysis", ("fix", "lint", "lint-rules")),
         ("markdown", ("batch",)),
         ("rustdoc", ("rustdoc",)),
         ("shell-completions", ("completion",)),
-        ("svg", ("layout", "mmdc", "theme")),
+        ("svg", ("layout", "mmdc")),
     ):
         if capability in enabled:
             commands.update(gated_commands)
