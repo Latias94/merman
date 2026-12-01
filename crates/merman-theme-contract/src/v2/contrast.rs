@@ -1,11 +1,15 @@
-#[cfg(feature = "compile")]
-use super::ResolvedThemeV2;
 use super::color::{
     dot, luminance_gradient, luminance_ratio, normalize_channel, relative_luminance,
 };
 use super::{Appearance, Color, GradientStop, Paint};
+#[cfg(feature = "compile")]
+use super::{
+    FamilyTheme, PIE_FAMILY_ID, ResolvedThemeV2, ThemeNotice, family_fill_contrast_context,
+};
 
 pub(super) const TEXT_CONTRAST: f64 = 4.5;
+#[cfg(feature = "compile")]
+const AAA_TEXT_CONTRAST: f64 = 7.0;
 pub(super) const DARK_INK: Color = Color::rgb(15, 23, 42);
 pub(super) const BLACK: Color = Color::rgb(0, 0, 0);
 const LIGHT_INK: Color = Color::rgb(248, 250, 252);
@@ -17,6 +21,21 @@ const MAX_SUBDIVISIONS_PER_CELL: usize = 64;
 const LUMINANCE_EPSILON: f64 = 1e-8;
 
 type Rgb = [f64; 3];
+
+/// Summary WCAG contrast grade for a compiled theme.
+#[cfg(feature = "compile")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum ContrastGrade {
+    /// At least one checked pair missed WCAG AA.
+    #[serde(rename = "warning")]
+    Warning,
+    /// All checked pairs passed WCAG AA, and at least one text pair is below AAA (7:1).
+    #[serde(rename = "AA")]
+    Aa,
+    /// All checked pairs passed WCAG AA and every checked text pair meets AAA (7:1).
+    #[serde(rename = "AAA")]
+    Aaa,
+}
 
 /// A measured foreground/background pair in a theme's authoring report.
 #[cfg(feature = "compile")]
@@ -33,6 +52,101 @@ pub struct ContrastRow {
 
 #[cfg(feature = "compile")]
 impl ResolvedThemeV2 {
+    /// Classifies the resolved theme's overall contrast grade using the same compositor
+    /// and gradient lower-bound solver as compilation notices.
+    pub fn contrast_grade(&self) -> ContrastGrade {
+        if self
+            .notices()
+            .iter()
+            .any(|notice| matches!(notice, ThemeNotice::LowContrast { .. }))
+        {
+            return ContrastGrade::Warning;
+        }
+        let mode_backdrop = backdrop(self.appearance());
+        let family_meets_aaa = |family_id: Option<&str>, family: &FamilyTheme| -> bool {
+            let roles = &family.roles;
+            let text_ok =
+                contrast_over_paint(roles.text_primary, &roles.canvas, 1.0, mode_backdrop)
+                    >= AAA_TEXT_CONTRAST
+                    && contrast_over_surface(
+                        roles.text_primary,
+                        roles.surface_node,
+                        1.0,
+                        &roles.canvas,
+                        mode_backdrop,
+                    ) >= AAA_TEXT_CONTRAST
+                    && contrast_over_surface(
+                        roles.text_primary,
+                        roles.surface_container,
+                        1.0,
+                        &roles.canvas,
+                        mode_backdrop,
+                    ) >= AAA_TEXT_CONTRAST
+                    && contrast_over_paint(roles.text_muted, &roles.canvas, 1.0, mode_backdrop)
+                        >= AAA_TEXT_CONTRAST
+                    && contrast_over_surface(
+                        roles.text_muted,
+                        roles.surface_node,
+                        1.0,
+                        &roles.canvas,
+                        mode_backdrop,
+                    ) >= AAA_TEXT_CONTRAST
+                    && contrast_over_paint(roles.text_title, &roles.canvas, 1.0, mode_backdrop)
+                        >= AAA_TEXT_CONTRAST
+                    && contrast_over_surface(
+                        roles.text_title,
+                        roles.surface_container,
+                        1.0,
+                        &roles.canvas,
+                        mode_backdrop,
+                    ) >= AAA_TEXT_CONTRAST
+                    && contrast_over_surface(
+                        roles.text_callout,
+                        roles.surface_callout,
+                        1.0,
+                        &roles.canvas,
+                        mode_backdrop,
+                    ) >= AAA_TEXT_CONTRAST
+                    && contrast_over_surface(
+                        roles.text_on_emphasis,
+                        roles.surface_emphasis,
+                        1.0,
+                        &roles.canvas,
+                        mode_backdrop,
+                    ) >= AAA_TEXT_CONTRAST;
+            if !text_ok {
+                return false;
+            }
+            let (fill_opacity, _) = family_fill_contrast_context(family_id, &family.form);
+            let fills_at = |opacity: f64| {
+                family.data.fill.iter().enumerate().all(|(index, &fill)| {
+                    contrast_over_surface(
+                        family.data.fill_ink(index),
+                        fill,
+                        opacity,
+                        &roles.canvas,
+                        mode_backdrop,
+                    ) >= AAA_TEXT_CONTRAST
+                })
+            };
+            fills_at(fill_opacity)
+                && (family_id.is_some()
+                    || self.family_overrides.contains_key(PIE_FAMILY_ID)
+                    || fills_at(family.form.chart.pie_opacity))
+        };
+
+        let all_aaa = family_meets_aaa(None, &self.base)
+            && self
+                .family_overrides
+                .iter()
+                .all(|(id, family)| family_meets_aaa(Some(id.as_str()), family));
+        if all_aaa {
+            ContrastGrade::Aaa
+        } else {
+            ContrastGrade::Aa
+        }
+    }
+
     /// Measures the authoring report's ordered shared roles and the first data slot.
     ///
     /// The final row uses Pie's actual fill, opacity, and canvas. [`Self::notices`]
@@ -40,7 +154,7 @@ impl ResolvedThemeV2 {
     pub fn contrast_rows(&self) -> [ContrastRow; 13] {
         let roles = self.roles();
         let appearance = self.appearance();
-        let pie = self.family("pie");
+        let pie = self.family(PIE_FAMILY_ID);
         let mode_backdrop = backdrop(appearance);
         let on_canvas = |foreground, color| ContrastRow {
             foreground,

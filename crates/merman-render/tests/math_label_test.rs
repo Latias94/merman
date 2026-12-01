@@ -348,7 +348,8 @@ fn class_math_roles_share_the_native_export_contract() {
 mod class {
     use super::*;
     use merman_render::environment::RenderSession;
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
     use merman_theme_contract::v2::{Appearance, BuiltinPreset};
 
     const TERMINALS: &str = "classDiagram\nA \"$$x$$\" --> \"$$x^2$$\" B\n";
@@ -553,7 +554,8 @@ mod class {
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
 #[test]
 fn shoal_formula_uses_the_same_ink_as_the_node_surface_labels() {
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
     use merman_theme_contract::v2::{Appearance, BuiltinPreset};
 
     for (preset, styles, expected) in [

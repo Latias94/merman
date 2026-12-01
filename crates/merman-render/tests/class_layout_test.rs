@@ -171,7 +171,8 @@ fn shoal_class_namespace_id_stays_unique_when_it_matches_a_class_dom_id() {
 
 #[cfg(feature = "layout-shoal")]
 fn namespace_inheritance_stress_layout() -> ClassDiagramLayout {
-    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let parsed = parse_class(include_str!(
         "../../../fixtures/_verification/shoal-stress/mmd/S97_class_massive_inheritance_generics_handdrawn.mmd"
@@ -402,8 +403,9 @@ classDiagram
 #[test]
 fn shoal_class_multiplicity_stays_with_its_own_arrow_on_a_busy_face() {
     use kurbo::{Line, ParamCurveNearest, Point, Rect};
-    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, NativeTheme};
     use merman_render_graph::class::class_canonical_marker;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let source = r#"---
 config:
@@ -510,7 +512,8 @@ Gateway ..> PostgresRepo : healthcheck
 #[test]
 fn shoal_class_keeps_six_parallel_cardinalities_near_their_ports() {
     use kurbo::{Point, Rect};
-    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let parsed = parse_class(
         r#"---

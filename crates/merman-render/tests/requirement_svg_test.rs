@@ -1247,7 +1247,8 @@ requirement "W<br/>WW WW" {
 #[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_dagre_native_theme_markers_keep_overflow_visible_and_clean_filled_arrow() {
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let source = r#"---
 config:

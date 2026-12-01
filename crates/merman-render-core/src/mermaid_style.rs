@@ -1046,7 +1046,7 @@ pub fn is_supported_css_font_style_value(value: &str) -> bool {
 }
 
 pub fn is_supported_css_color_value(value: &str) -> bool {
-    merman_markup::theme_color::ThemeColor::parse(value.trim()).is_ok()
+    merman_model::css_color::parse(value.trim()).is_some()
 }
 
 pub fn is_safe_browser_css_color_value(value: &str) -> bool {

@@ -9,7 +9,8 @@ use merman_render::model::GitGraphDiagramLayout;
 use merman_render::svg::{
     SvgDebugOptions, SvgOutputPolicy, SvgPipeline, SvgPipelinePreset, SvgRenderOptions,
 };
-use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Appearance, NativeTheme};
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 use serde_json::{Value, json};
 
 fn inspect(source: &str) -> (GitGraphDiagramModel, GitGraphDiagramLayout, String) {

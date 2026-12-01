@@ -4,8 +4,9 @@ use kurbo::{BezPath, ParamCurve, PathEl, Point, Shape};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
-use merman_render::theme::{Appearance, BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Appearance, Color, NativeTheme};
 use merman_render::{LayoutOptions, family};
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 use roxmltree::Document;
 
 fn render_shoal_state(source: &str, appearance: Appearance, canvas: Option<Color>) -> String {

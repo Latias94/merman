@@ -37,8 +37,6 @@ pub(super) fn write_class_rough_hatch(
     backing_stroke: Option<&str>,
     fill_opacity: Option<&str>,
 ) {
-    use merman_markup::theme_color::{ColorChannel, ThemeColor};
-
     let Some(stroke) = backing_stroke else {
         let _ = write!(
             out,
@@ -51,7 +49,7 @@ pub(super) fn write_class_rough_hatch(
     if d.is_empty() || fill.trim().eq_ignore_ascii_case("none") {
         return;
     }
-    let alpha = ThemeColor::parse(fill).map_or(1.0, |color| color.channel(ColorChannel::Alpha));
+    let alpha = merman_model::css_color::parse(fill).map_or(1.0, |color| color.rgba.alpha);
     let opacity = fill_opacity
         .and_then(|opacity| {
             let opacity = opacity.trim();

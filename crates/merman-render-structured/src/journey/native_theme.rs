@@ -104,12 +104,13 @@ impl JourneyNativeStyle {
             JourneyMouthKind::Ambivalent => 1,
             JourneyMouthKind::Smile => 2,
         }];
-        let ink =
-            if Color::rgb(0, 0, 0).contrast(color) >= Color::rgb(255, 255, 255).contrast(color) {
-                "#000"
-            } else {
-                "#FFF"
-            };
+        let ink = if merman_render_core::theme_svg::best_ink(color, None, &[], 4.5)
+            == Color::rgb(0, 0, 0)
+        {
+            "#000"
+        } else {
+            "#FFF"
+        };
         (Cow::Owned(color.to_string()), ink)
     }
 }

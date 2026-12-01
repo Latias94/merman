@@ -9,8 +9,9 @@
 
 use merman_core::{MermaidEngine, ParseOptions, presentation::SourcePresentationConfig};
 use merman_render::environment::RenderEnvironment;
-use merman_render::theme::{Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Color, NativeTheme};
 use merman_render::{LayoutOptions, family};
+use merman_theme_contract::v2::ThemeCompiler;
 use roxmltree::{Document, Node};
 use serde_json::{Value, json};
 

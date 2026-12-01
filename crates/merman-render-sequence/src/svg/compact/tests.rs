@@ -774,7 +774,7 @@ fn compact_frames_keep_parity_geometry_paint_and_host_probe_order() {
                 .filter(|node| node.attribute("data-et") == Some("control-structure"))
                 .collect::<Vec<_>>();
             let compat = request.prepared.typography().compat_binding();
-            let rgba = |color: &str| ThemeColor::parse(color).unwrap().rgba_channels();
+            let rgba = |color: &str| merman_model::css_color::parse(color).unwrap().rgba;
             for (frame, parity_frame, keyword, separators) in [
                 (overlays[0], parity_frames[0], "alt", 2),
                 (overlays[2], parity_frames[1], "loop", 0),

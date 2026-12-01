@@ -1258,7 +1258,8 @@ fn upstream_swimlane_ddlt_corpus_has_finite_orthogonal_layouts() {
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn swimlane_shoal_studio_has_no_sub_2px_micro_arcs() {
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
     let source = format!(
         "---\nconfig:\n  layout: shoal\n---\n{}",
         include_str!("../../merman/benches/fixtures/swimlane_medium.mmd")
@@ -1299,7 +1300,8 @@ fn swimlane_shoal_studio_has_no_sub_2px_micro_arcs() {
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn swimlane_shoal_long_headers_wrap_without_clipping_and_keep_header_body_gap() {
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
     let render_studio = |source: &str| {
         let with_cfg = format!("---\nconfig:\n  layout: shoal\n---\n{source}");
         let parsed = MermaidEngine::new()

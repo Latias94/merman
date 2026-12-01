@@ -8,11 +8,12 @@ use merman_render::environment::{RenderEnvironment, TextMeasurementPolicy};
 use merman_render::family;
 use merman_render::model::PieDiagramLayout;
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
-use merman_render::theme::{BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Color, NativeTheme};
 use merman_render::{
     Error, LayoutOptions, RenderResourcePolicy, ResourceLimitCause, ResourceLimitId,
     ResourceLimitPhase,
 };
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
 fn layout_pie_from_text(text: &str) -> PieDiagramLayout {
     let engine = legacy_init_theme_compat_engine();

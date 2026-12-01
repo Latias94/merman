@@ -5,6 +5,7 @@ use merman_model::presentation::PresentationConfig;
 
 use merman_render_core::mermaid_style::font_family_css;
 use merman_render_core::text::TextStyle;
+use merman_render_core::theme_svg::{best_ink, parse_css_to_color};
 use merman_theme_contract::v2::{Color, FamilyTheme};
 
 use super::task_bar::GanttTaskBarState;
@@ -12,21 +13,16 @@ use super::task_bar::GanttTaskBarState;
 const WIREFRAME_OPACITY: f64 = 0.28;
 
 pub(super) fn literal_color(paint: &str) -> Option<Color> {
-    let [red, green, blue, alpha] = merman_model::css_color::parse(paint.trim())?
-        .rgba
-        .to_rgba8();
-    Some(Color::rgba(red, green, blue, alpha))
+    parse_css_to_color(paint)
 }
 
 fn contrasting_ink(preferred: Color, alternative: Color, backdrop: Color) -> Color {
-    let ratio = |ink: Color| ink.composite(backdrop, 1.0).contrast(backdrop);
-    if ratio(preferred) >= 4.5 {
-        return preferred;
-    }
-    [alternative, Color::rgb(0, 0, 0), Color::rgb(255, 255, 255)]
-        .into_iter()
-        .max_by(|left, right| ratio(*left).total_cmp(&ratio(*right)))
-        .unwrap_or(preferred)
+    best_ink(
+        backdrop,
+        Some(preferred),
+        &[alternative, Color::rgb(0, 0, 0), Color::rgb(255, 255, 255)],
+        4.5,
+    )
 }
 
 #[derive(Debug)]

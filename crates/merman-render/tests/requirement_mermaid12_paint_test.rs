@@ -8,7 +8,8 @@ use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 #[test]
 fn requirement_shoal_dark_edge_labels_and_look_definitions_survive_rebasing() {
     use merman_render::svg::rebase_svg_ids;
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let source = r#"requirementDiagram
 direction LR
@@ -112,7 +113,8 @@ gradient - satisfies -> drop-shadow
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn requirement_shoal_paints_sketch_edges_and_native_arrowheads() {
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync(

@@ -49,8 +49,10 @@ export interface MermanBindingOptions {
   };
   /** A supplied selection replaces the constructor theme. Use `null` or `"none"` to clear it. */
   theme?: DiagramThemeSelection | null;
-  /** Overrides the SVG canvas base with a hex color or `"transparent"`. */
+  /** Overrides the SVG canvas base with a solid CSS color or `"transparent"`. */
   background?: string;
+  /** Opaque solid CSS color composited behind translucent canvas/fills during PNG, JPEG, or PDF export. */
+  export_matte?: string;
   ascii?: MermanAsciiRenderOptions;
   [key: string]: unknown;
 }
@@ -305,10 +307,20 @@ export interface ThemeOutcome {
   readonly notices: readonly (ThemeNotice | string)[];
 }
 
+export type ThemeContrastGrade = "warning" | "AA" | "AAA";
+
+export interface ThemeContrastRow {
+  readonly foreground: string;
+  readonly background: string;
+  readonly ratio: number;
+}
+
 export interface ThemeResolveOptions extends Pick<RenderSvgOptions, "signal" | "timeoutMs"> {
   readonly appearance?: ThemeAppearance;
-  /** Adjust foreground colors in the resolved preview. */
+  /** Adjust foreground colors in the resolved preview and emit `fixed_document` when it fits. */
   readonly auto_fix_contrast?: boolean;
+  /** Inline `extends` into a standalone authoring document in `expanded_document`. */
+  readonly expand?: boolean;
 }
 
 export interface ThemeResolveError {
@@ -321,7 +333,15 @@ export interface ThemeResolveError {
 }
 
 export type ThemeResolution =
-  | { readonly ok: true; readonly resolved: ResolvedThemeV2; readonly notices: readonly ThemeNotice[] }
+  | {
+      readonly ok: true;
+      readonly resolved: ResolvedThemeV2;
+      readonly notices: readonly ThemeNotice[];
+      readonly contrast_grade?: ThemeContrastGrade;
+      readonly contrast_rows?: readonly ThemeContrastRow[];
+      readonly expanded_document?: ThemeDocumentV2;
+      readonly fixed_document?: ThemeDocumentV2;
+    }
   | ThemeResolveError;
 // END Theme v2 declarations
 

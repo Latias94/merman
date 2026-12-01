@@ -125,6 +125,8 @@ resolveTheme({ schema_version: 2, typography: { code_family: "sans" } });
 resolveTheme({ schema_version: 2, typography: { code_family: "serif" } });
 // @ts-expect-error SVG output has no theme portability option.
 renderSvgResult(source, { environment: { theme_portability: "require-portable" } });
+// @ts-expect-error Browser SVG output does not accept raster/PDF export_matte.
+renderSvgResult(source, { export_matte: "#FFFFFF" });
 void [schema, swatch, familyFlags];
 
 const editorResources: EditorResourceOptions = {

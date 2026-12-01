@@ -74,7 +74,8 @@ fn render_er_svg_from_text_with_session(
 
 #[test]
 fn er_cross_container_relationship_ink_follows_the_lane_and_runtime_canvas() {
-    use merman_render::theme::{Color, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Color, NativeTheme};
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let theme = ThemeCompiler::new()
         .compile_json(
@@ -197,7 +198,8 @@ fn er_cross_container_relationship_ink_follows_the_lane_and_runtime_canvas() {
 #[cfg(feature = "layout-dagre")]
 #[test]
 fn native_theme_v2_er_owns_global_paints_and_keeps_local_styles() {
-    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let source = |theme_config: &str| {
         format!(
@@ -312,7 +314,8 @@ style ACCOUNT fill:#BADA55,stroke:#112233,color:#445566
 #[cfg(feature = "layout-dagre")]
 #[test]
 fn native_er_table_preserves_source_paint_opacity() {
-    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let source = r##"---
 config:
@@ -385,7 +388,8 @@ erDiagram
 
 #[test]
 fn er_native_neo_table_keeps_the_guide_stroke() {
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let theme = ThemeCompiler::new()
         .compile_json(
@@ -2223,7 +2227,8 @@ fn er_classic_redux_divider_keeps_theme_border_on_authored_dark_fill() {
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn er_shoal_hollow_zero_marker_opens_shaft_cutout_on_opaque_canvas() {
-    use merman_render::theme::{BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Color, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let source = r##"---
 config:

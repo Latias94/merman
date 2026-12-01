@@ -33,3 +33,7 @@ required-features = ["presets"]
 [[test]]
 name = "theme_v2_decoding"
 required-features = ["compile"]
+
+[[example]]
+name = "verify_v2_presets"
+required-features = ["presets"]

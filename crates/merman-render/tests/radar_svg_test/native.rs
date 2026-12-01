@@ -1,7 +1,8 @@
 use std::fmt::Write as _;
 
 use merman_core::MermaidEngine;
-use merman_render::theme::{NativeTheme, ThemeCompiler};
+use merman_render::theme::NativeTheme;
+use merman_theme_contract::v2::ThemeCompiler;
 
 use super::*;
 

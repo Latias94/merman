@@ -395,8 +395,10 @@ interface SvgBindingFields {
   /** Relative deadline for this Web/WASM operation, in milliseconds. */
   timeout_ms?: number;
   theme?: DiagramThemeSelection | null;
-  /** Override the diagram canvas with a hex color or `transparent`. */
+  /** Override the diagram canvas with a solid CSS color or `transparent`. */
   background?: string;
+  /** Raster/PDF-only option; browser SVG bindings do not accept `export_matte`. */
+  export_matte?: never;
   environment?: RenderEnvironmentOptions;
   layout?: LayoutOptions;
   svg?: SvgOptions;
@@ -452,6 +454,8 @@ export type PreparedSourceOutputOptions = BindingVersionOptions & {
   /** Omit to inherit the prepared theme. Use `none` or null to clear it for this output. */
   theme?: DiagramThemeSelection | null;
   background?: string;
+  /** Raster/PDF-only option; browser SVG bindings do not accept `export_matte`. */
+  export_matte?: never;
   environment?: RenderEnvironmentOptions;
   layout?: LayoutOptions;
   svg?: SvgOptions;

@@ -245,10 +245,20 @@ export interface ThemeOutcome {
   readonly notices: readonly (ThemeNotice | string)[];
 }
 
+export type ThemeContrastGrade = "warning" | "AA" | "AAA";
+
+export interface ThemeContrastRow {
+  readonly foreground: string;
+  readonly background: string;
+  readonly ratio: number;
+}
+
 export interface ThemeResolveOptions {
   readonly appearance?: ThemeAppearance;
-  /** Adjust foreground colors in the resolved preview. */
+  /** Adjust foreground colors in the resolved preview and emit `fixed_document` when it fits. */
   readonly auto_fix_contrast?: boolean;
+  /** Inline `extends` into a standalone authoring document in `expanded_document`. */
+  readonly expand?: boolean;
 }
 
 export interface ThemeResolveError {
@@ -261,5 +271,13 @@ export interface ThemeResolveError {
 }
 
 export type ThemeResolution =
-  | { readonly ok: true; readonly resolved: ResolvedThemeV2; readonly notices: readonly ThemeNotice[] }
+  | {
+      readonly ok: true;
+      readonly resolved: ResolvedThemeV2;
+      readonly notices: readonly ThemeNotice[];
+      readonly contrast_grade?: ThemeContrastGrade;
+      readonly contrast_rows?: readonly ThemeContrastRow[];
+      readonly expanded_document?: ThemeDocumentV2;
+      readonly fixed_document?: ThemeDocumentV2;
+    }
   | ThemeResolveError;

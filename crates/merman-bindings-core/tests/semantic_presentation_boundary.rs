@@ -72,7 +72,7 @@ fn binding_options_remain_eagerly_validated_before_source_work() {
 #[test]
 fn full_binding_operations_preserve_source_theme_errors() {
     let engine = BindingEngine::new(b"").unwrap();
-    for operation in [
+    const OPERATIONS: &[&str] = &[
         "semantic-json",
         #[cfg(feature = "svg")]
         "svg",
@@ -82,7 +82,8 @@ fn full_binding_operations_preserve_source_theme_errors() {
         "layout-json",
         #[cfg(feature = "svg")]
         "edge-geometry-json",
-    ] {
+    ];
+    for &operation in OPERATIONS {
         let request = BindingOperationRequest::new(operation, INVALID_VISUAL_THEME);
         let error = execute_once(request.clone()).unwrap_err();
         assert!(

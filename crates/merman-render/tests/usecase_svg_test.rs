@@ -2006,7 +2006,8 @@ mod theme {
     use super::*;
     use merman_render::environment::TextMeasurementProfile;
     use merman_render::text::{TextMeasurer, TextMetrics, TextStyle};
-    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -2808,7 +2809,8 @@ fn usecase_shoal_hand_drawn_paints_shells_glyphs_and_relationships() {
 #[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_native_dagre_hand_draws_the_same_surfaces_as_shoal() {
-    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Paper, None)
@@ -2877,12 +2879,13 @@ fn usecase_svg_accepts_exact_output_byte_limit() {
     };
 
     let source = "usecase-beta\nA(\"Login\") <<Human>>\nA ..> : include B\n";
-    for backend in [
+    const BACKENDS: &[&str] = &[
         #[cfg(feature = "layout-dagre")]
         "dagre",
         #[cfg(feature = "layout-shoal")]
         "shoal",
-    ] {
+    ];
+    for &backend in BACKENDS {
         let engine = MermaidEngine::new().with_site_config(
             merman_core::presentation::SourcePresentationConfig::from_value(
                 json!({"layout":backend}),
@@ -3037,7 +3040,8 @@ Claims -- Login
 fn usecase_shoal_preserves_rich_labels_and_package_clearance_in_both_svg_outputs() {
     use kurbo::{BezPath, ParamCurve, PathSeg, Rect, Shape};
     use merman_render::svg::SvgPipeline;
-    use merman_render::theme::{Appearance, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, NativeTheme};
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let source = r#"usecase-beta
 direction TB
@@ -3319,8 +3323,8 @@ Support --> Refund
 Refund ..> : include Pay
 note for Pay "PCI DSS scope"
 "#;
-    let native = merman_render::theme::ThemeCompiler::new()
-        .compile_preset(merman_render::theme::BuiltinPreset::Studio, None)
+    let native = merman_theme_contract::v2::ThemeCompiler::new()
+        .compile_preset(merman_theme_contract::v2::BuiltinPreset::Studio, None)
         .unwrap();
     let session = RenderEnvironment::deterministic()
         .begin_session_with_native_theme(merman_render::theme::NativeTheme::new(native))
@@ -3438,7 +3442,8 @@ fn marketplace_layout_options() -> LayoutOptions {
 #[test]
 fn usecase_shoal_marketplace_titles_clear_incoming_relationships() {
     use kurbo::{BezPath, Rect};
-    use merman_render::theme::{Appearance, BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, Color, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, Some(Appearance::Dark))
@@ -3526,7 +3531,8 @@ fn usecase_shoal_marketplace_titles_clear_incoming_relationships() {
 #[test]
 fn usecase_shoal_marketplace_actor_captions_on_transparent_canvas() {
     use merman_render::svg::SvgPipeline;
-    use merman_render::theme::{Appearance, Color, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, Color, NativeTheme};
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let theme = ThemeCompiler::new()
         .compile_json(
@@ -3605,7 +3611,8 @@ fn usecase_shoal_marketplace_actor_captions_on_transparent_canvas() {
 #[test]
 fn usecase_native_theme_paints_sketch_with_a_cutout_on_the_labeled_edge() {
     use kurbo::{BezPath, ParamCurve, Point, Shape};
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let source = "usecase-beta\ndirection LR\nA -- status --> B\nC --> D\n";
     for (style, has_curves) in [("orthogonal", false), ("sketch", true)] {
@@ -3678,7 +3685,8 @@ fn usecase_native_theme_paints_sketch_with_a_cutout_on_the_labeled_edge() {
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_usecase_cuts_panel_captions_on_an_opaque_canvas() {
-    use merman_render::theme::{Appearance, BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, Color, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let source = "usecase-beta\ndirection TB\nsystemBoundary Panel(\"Payments\")\n  A(\"Authorize\")\n  B(\"Capture\")\nend\nA -- internal --> B\nC -- external --> D\n";
     let compiler = ThemeCompiler::new();
@@ -3842,7 +3850,8 @@ fn shoal_usecase_cuts_panel_captions_on_an_opaque_canvas() {
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn usecase_shoal_adapts_unowned_ellipse_and_boundary_text_to_the_painted_fill() {
-    use merman_render::theme::{BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Color, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let source = r#"usecase-beta
 systemBoundary Panel("Payment system")@{type:package}
@@ -3925,7 +3934,8 @@ style Tinted fill:#000000,fill-opacity:0.08
 fn usecase_shoal_open_heads_anchor_the_tip_to_both_shaft_ends() {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use kurbo::{BezPath, ParamCurve, Point};
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let source = r#"usecase-beta
 direction LR
@@ -4069,7 +4079,8 @@ style optional stroke:#e51765,stroke-width:4px
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn usecase_shoal_adapts_relationships_and_fills_generalizations_on_a_dark_panel() {
-    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let source = r#"usecase-beta
 direction LR

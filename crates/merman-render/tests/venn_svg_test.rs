@@ -685,7 +685,8 @@ mod common;
 
 #[test]
 fn native_theme_v2_venn_composites_circle_ink_and_preserves_source_paint() {
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let theme = ThemeCompiler::new()
         .compile_json(
@@ -759,7 +760,8 @@ fn native_theme_v2_venn_composites_circle_ink_and_preserves_source_paint() {
 
 #[test]
 fn native_theme_v2_venn_uses_the_theme_tone_on_a_transparent_canvas() {
-    use merman_render::theme::{Appearance, BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, Color, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let input =
         "venn-beta\nset A[\"Alpha\"]:20\n  text A1[\"Nested Alpha\"]\nstyle A fill:transparent\n";

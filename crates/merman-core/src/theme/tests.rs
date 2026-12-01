@@ -8,19 +8,22 @@ fn value_at_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
 
 fn expected_theme_snapshot(theme: &str, dark_mode: bool) -> &'static Map<String, Value> {
     let runtime = generated_theme_runtime();
-    let (snapshot, dark_override) = if let Some(snapshot) = runtime.themes.get(theme) {
-        (snapshot, &runtime.dark_mode_true_overrides[theme])
+    if let Some(snapshot) = runtime.themes.get(theme) {
+        let dark_override = &runtime.dark_mode_true_overrides[theme];
+        if dark_mode {
+            runtime.resolved_override(dark_override, || runtime.resolved_snapshot(snapshot))
+        } else {
+            runtime.resolved_snapshot(snapshot)
+        }
     } else {
         let oracles = generated_theme_oracles();
-        (
-            &oracles.themes[theme],
-            &oracles.dark_mode_true_overrides[theme],
-        )
-    };
-    if dark_mode {
-        dark_override.resolved_with_base(|| snapshot.resolved())
-    } else {
-        snapshot.resolved()
+        let snapshot = &oracles.themes[theme];
+        let dark_override = &oracles.dark_mode_true_overrides[theme];
+        if dark_mode {
+            dark_override.resolved_with_base(|| snapshot.resolved())
+        } else {
+            snapshot.resolved()
+        }
     }
 }
 

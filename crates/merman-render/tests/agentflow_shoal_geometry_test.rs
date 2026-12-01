@@ -4,8 +4,9 @@ use kurbo::{Line, PathSeg, Point, Rect, Shape};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
 use merman_render::model::{FlowchartLayout, LayoutEdge};
-use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Appearance, NativeTheme};
 use merman_render::{LayoutOptions, family};
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
 #[test]
 fn agentflow_keeps_a_separate_return_lane_at_the_verifier_title() {

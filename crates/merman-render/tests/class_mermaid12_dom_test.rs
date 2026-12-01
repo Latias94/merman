@@ -362,7 +362,8 @@ fn class_neo_dividers_and_marker_references_follow_look_and_gradient() {
 #[test]
 fn class_shoal_native_heading_fill_meets_first_divider() {
     use kurbo::{BezPath, PathEl, Shape};
-    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, Some(Appearance::Dark))

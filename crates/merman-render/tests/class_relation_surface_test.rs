@@ -5,9 +5,10 @@
 
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
-use merman_render::theme::{Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Color, NativeTheme};
 use merman_render::{LayoutOptions, family};
 use merman_render_core::theme_svg::edge_label_background::literal_fill;
+use merman_theme_contract::v2::ThemeCompiler;
 use roxmltree::{Document, Node};
 
 const NAMESPACE_RELATIONS: &str = "classDiagram\ndirection LR\nnamespace Shadow {\nclass A\nclass B\n}\n\

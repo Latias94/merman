@@ -1102,7 +1102,7 @@ fn writer_owned_fallback_background<'a, E>(
     if occurrence.is_empty() || fill.is_empty() {
         return Ok(None);
     }
-    if merman_markup::theme_color::ThemeColor::parse(fill).is_err() {
+    if merman_model::css_color::parse(fill).is_none() {
         return Ok(None);
     }
     Ok(Some((occurrence, fill)))
