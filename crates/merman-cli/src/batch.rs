@@ -7,7 +7,7 @@ use crate::markdown::{
 use crate::output::{AcquiredTransaction, PublicationGuards};
 use crate::render::{MarkdownRenderContext, render_markdown_charts};
 use crate::resources::{ByteLedgerKind, CheckedBytes, CountLedgerKind, ResolvedResourcePolicy};
-use crate::runtime::{ExecutionContext, SharedWriter};
+use crate::runtime::{RunContext, SharedWriter};
 use crate::transaction::{
     ArtifactNamespace, GenerationDialect, GenerationManifest, GenerationOwner, RelativeTarget,
     StageSlot, StagingTransaction, TargetGeneration, TransactionEntryPlan, TransactionPlan,
@@ -120,10 +120,7 @@ impl ValidatedPreviousGeneration {
     }
 }
 
-pub(crate) fn execute(
-    prepared: PreparedBatch,
-    context: &mut ExecutionContext,
-) -> Result<(), CliError> {
+pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Result<(), CliError> {
     let PreparedBatch {
         dialect,
         source,
@@ -163,8 +160,7 @@ pub(crate) fn execute(
             false,
             matches!(dialect, BatchDialect::Mmdc11_16_0),
             &control,
-            #[cfg(feature = "network-icons")]
-            context.network.as_mut(),
+            &mut context.network,
         )?;
         Some(renderer)
     };
@@ -751,7 +747,7 @@ fn charge_staged_bytes(staged_bytes: &Mutex<CheckedBytes>, bytes: usize) -> Resu
 }
 
 fn abort_staging(
-    context: &mut ExecutionContext,
+    context: &mut RunContext,
     staging: StagingTransaction,
     error: CliError,
 ) -> Result<(), CliError> {

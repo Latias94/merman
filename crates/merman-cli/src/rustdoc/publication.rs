@@ -6,7 +6,7 @@ use crate::diagnostics::DiagnosticSink;
 use crate::error::{CliError, safe_path};
 use crate::output::{AcquiredTransaction, PublicationGuards};
 use crate::resources::{ByteLedgerKind, CliResourceLimitId, ResolvedResourcePolicy};
-use crate::runtime::ExecutionContext;
+use crate::runtime::RunContext;
 use crate::transaction::{
     GenerationOwner, RelativeTarget, TargetGeneration, TransactionEntryPlan, TransactionPlan,
     TransactionRole,
@@ -57,7 +57,7 @@ pub(crate) fn build(
     resources: &ResolvedResourcePolicy,
     control: &merman::OperationControl,
     publications: &mut PublicationGuards,
-    context: &mut ExecutionContext,
+    context: &mut RunContext,
     quiet: bool,
 ) -> Result<(), CliError> {
     let receipt_path = config.receipt_path();
@@ -700,11 +700,11 @@ mod tests {
         .expect_err("cancellation after the first chunk must stop hashing");
 
         assert!(matches!(
-            error,
-            CliError::Render(merman::RenderError::Cancelled(merman::OperationCancelled {
+            error.as_cancelled(),
+            Some(merman::OperationCancelled {
                 phase: merman::OperationPhase::Emit,
                 reason: merman::CancelReason::Requested,
-            }))
+            })
         ));
     }
 
@@ -725,11 +725,11 @@ mod tests {
         .expect_err("cancellation during the trailing probe must be reported");
 
         assert!(matches!(
-            error,
-            CliError::Render(merman::RenderError::Cancelled(merman::OperationCancelled {
+            error.as_cancelled(),
+            Some(merman::OperationCancelled {
                 phase: merman::OperationPhase::Emit,
                 reason: merman::CancelReason::Requested,
-            }))
+            })
         ));
     }
 }

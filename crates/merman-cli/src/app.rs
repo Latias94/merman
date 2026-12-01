@@ -3,7 +3,7 @@ use crate::error::CliError;
 #[cfg(any(feature = "svg", feature = "ascii"))]
 use crate::invocation::ColorEnvironment;
 use crate::invocation::InvocationFacts;
-use crate::runtime::{ExecutionContext, SharedWriter};
+use crate::runtime::{RunContext, SharedWriter};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, FromArgMatches};
 use std::env;
@@ -89,7 +89,7 @@ impl ProcessSnapshot {
 
 pub(crate) struct CliApp {
     process: ProcessSnapshot,
-    execution: ExecutionContext,
+    context: RunContext,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +123,7 @@ pub fn run_system() -> ExitCode {
     }
     CliApp {
         process: ProcessSnapshot::system_with_args(args),
-        execution: ExecutionContext::system(),
+        context: RunContext::system(),
     }
     .execute()
 }
@@ -132,38 +132,34 @@ impl CliApp {
     fn execute(self) -> ExitCode {
         let Self {
             process,
-            mut execution,
+            mut context,
         } = self;
         if is_root_version_fast_path(&process.args) {
-            return match execution.stdout.write_all(VERSION_LINE.as_bytes()) {
+            return match context.stdout.write_all(VERSION_LINE.as_bytes()) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(source) => CliError::stream("stdout", source).exit_code(),
             };
         }
         let error_output = error_output_mode(&process.args);
-        let cli = match parse_cli(
-            &process.args,
-            #[cfg(feature = "svg")]
-            process.stdin_is_terminal,
-        ) {
+        let cli = match parse_cli(&process.args, process.stdin_is_terminal) {
             Ok(cli) => cli,
             Err(error) => {
-                return print_clap_error(error, &execution.stdout, &execution.stderr, error_output);
+                return print_clap_error(error, &context.stdout, &context.stderr, error_output);
             }
         };
         let facts = match process.into_facts(command_needs_working_directory(&cli.command)) {
             Ok(facts) => facts,
             Err(error) => {
-                return report_error(CliError::Io(error), &execution.stderr, error_output);
+                return report_error(CliError::Io(error), &context.stderr, error_output);
             }
         };
-        Self::execute_parsed(cli, facts, &mut execution, error_output)
+        Self::execute_parsed(cli, facts, &mut context, error_output)
     }
 
     fn execute_parsed(
         cli: Cli,
         facts: InvocationFacts,
-        execution: &mut ExecutionContext,
+        context: &mut RunContext,
         error_output: ErrorOutputMode,
     ) -> ExitCode {
         let invocation = match crate::invocation::resolve(cli, &facts) {
@@ -171,92 +167,41 @@ impl CliApp {
             Err(error) => {
                 if error_output.emits_human_text()
                     && let Some(command) = error.missing_input_command()
-                    && let Err(source) = write_command_help_to_stderr(command, &execution.stderr)
+                    && let Err(source) = write_command_help_to_stderr(command, &context.stderr)
                 {
                     return CliError::stream("stderr", source).exit_code();
                 }
-                return report_error(error, &execution.stderr, error_output);
+                return report_error(error, &context.stderr, error_output);
             }
         };
-        #[cfg(any(feature = "svg", feature = "ascii"))]
-        let host_operation = match crate::operation::HostOperation::begin_for(&invocation) {
-            Ok(operation) => operation,
-            Err(error) => return report_error(error, &execution.stderr, error_output),
-        };
-        #[cfg(any(feature = "svg", feature = "ascii"))]
-        if let Some(operation) = host_operation.as_ref()
-            && (operation.has_deadline() || cfg!(unix))
-        {
-            execution.enable_interruptible_stdin();
+        if let Err(error) = context.begin_operation(&invocation) {
+            return report_error(error, &context.stderr, error_output);
         }
-        let Some(cwd) = facts.cwd.as_deref() else {
-            return match crate::output::LocalPreflight::path_free(invocation) {
-                Ok(preflight) => run_preflight(
-                    preflight,
-                    #[cfg(any(feature = "svg", feature = "ascii"))]
-                    host_operation,
-                    execution,
-                    error_output,
-                ),
-                Err(error) => report_error(error, &execution.stderr, error_output),
-            };
+        let preflight = match facts.cwd.as_deref() {
+            Some(cwd) => crate::output::preflight(invocation, cwd, context),
+            None => crate::output::LocalPreflight::path_free(invocation),
         };
-        #[cfg(any(feature = "svg", feature = "ascii"))]
-        let fallback_control = merman::OperationControl::new();
-        #[cfg(any(feature = "svg", feature = "ascii"))]
-        let operation_control = host_operation
-            .as_ref()
-            .map(crate::operation::HostOperation::control)
-            .unwrap_or(&fallback_control);
-        let preflight = match crate::output::preflight(
-            invocation,
-            cwd,
-            #[cfg(any(feature = "svg", feature = "ascii"))]
-            operation_control,
-        ) {
+        let preflight = match preflight {
             Ok(preflight) => preflight,
             Err(error) => {
-                #[cfg(any(feature = "svg", feature = "ascii"))]
-                drop(host_operation);
-                return report_error(error, &execution.stderr, error_output);
+                context.finish_operation();
+                return report_error(error, &context.stderr, error_output);
             }
         };
-        run_preflight(
-            preflight,
-            #[cfg(any(feature = "svg", feature = "ascii"))]
-            host_operation,
-            execution,
-            error_output,
-        )
+        run_preflight(preflight, context, error_output)
     }
 }
 
 fn run_preflight(
     preflight: crate::output::LocalPreflight,
-    #[cfg(any(feature = "svg", feature = "ascii"))] host_operation: Option<
-        crate::operation::HostOperation,
-    >,
-    execution: &mut ExecutionContext,
+    context: &mut RunContext,
     error_output: ErrorOutputMode,
 ) -> ExitCode {
-    #[cfg(any(feature = "svg", feature = "ascii"))]
-    let fallback_control = merman::OperationControl::new();
-    #[cfg(any(feature = "svg", feature = "ascii"))]
-    let operation_control = host_operation
-        .as_ref()
-        .map(crate::operation::HostOperation::control)
-        .unwrap_or(&fallback_control);
-    let result = crate::commands::run(
-        preflight,
-        #[cfg(any(feature = "svg", feature = "ascii"))]
-        operation_control,
-        execution,
-    );
-    #[cfg(any(feature = "svg", feature = "ascii"))]
-    drop(host_operation);
+    let result = crate::commands::run(preflight, context);
+    context.finish_operation();
     match result {
         Ok(exit_code) => exit_code_from_i32(exit_code),
-        Err(error) => report_error(error, &execution.stderr, error_output),
+        Err(error) => report_error(error, &context.stderr, error_output),
     }
 }
 
@@ -406,10 +351,7 @@ fn is_root_help_error(
     }
 }
 
-fn parse_cli(
-    args: &[OsString],
-    #[cfg(feature = "svg")] stdin_is_terminal: bool,
-) -> Result<Cli, clap::Error> {
+fn parse_cli(args: &[OsString], _stdin_is_terminal: bool) -> Result<Cli, clap::Error> {
     let mut command = cli_command_base();
     let normalized_args = root_mmdc_compatibility_args(&command, args);
     let root_mmdc_compatibility = normalized_args.is_some();
@@ -419,7 +361,7 @@ fn parse_cli(
             let cli = Cli::from_arg_matches_mut(&mut matches)?;
             #[cfg(feature = "svg")]
             if root_mmdc_compatibility
-                && stdin_is_terminal
+                && _stdin_is_terminal
                 && matches!(&cli.command, RawCommand::Mmdc(args) if args.input_file.is_none())
             {
                 return Err(clap::Error::raw(
@@ -534,6 +476,65 @@ fn superseded_resource_message(error: &clap::Error, args: &[OsString]) -> Option
         .then(|| format!("`{argument}` was removed; use {replacement}"))
 }
 
+// Flags from the historical root-level renderer that are NOT already intercepted by
+// `root_mmdc_compatibility_args` (when `svg` is compiled) or `superseded_resource_message`.
+const REMOVED_ROOT_RENDER_LONG_FLAGS: &[&str] = &[
+    "--id",
+    "--suppress-errors",
+    "--sequence-mirror-actors",
+    #[cfg(feature = "ascii")]
+    "--ascii-charset",
+    #[cfg(feature = "ascii")]
+    "--ascii-width-profile",
+    #[cfg(feature = "ascii")]
+    "--ascii-direction",
+    #[cfg(feature = "ascii")]
+    "--ascii-color",
+    #[cfg(feature = "ascii")]
+    "--xychart-vertical-plot-height",
+    #[cfg(feature = "ascii")]
+    "--xychart-category-band-width",
+    #[cfg(feature = "ascii")]
+    "--xychart-horizontal-plot-width",
+    #[cfg(feature = "ascii")]
+    "--ascii-max-grid-cells",
+    #[cfg(not(feature = "svg"))]
+    "--output",
+    #[cfg(not(feature = "svg"))]
+    "--out",
+    #[cfg(not(feature = "svg"))]
+    "--format",
+    #[cfg(not(feature = "svg"))]
+    "--theme",
+    #[cfg(not(feature = "svg"))]
+    "--config-file",
+    #[cfg(not(feature = "svg"))]
+    "--quiet",
+    #[cfg(not(feature = "svg"))]
+    "--resource-profile",
+    #[cfg(not(feature = "svg"))]
+    "--runtime",
+    #[cfg(all(not(feature = "svg"), feature = "system-clock"))]
+    "--system-clock",
+    #[cfg(all(not(feature = "svg"), feature = "system-timezone"))]
+    "--system-timezone",
+    #[cfg(all(not(feature = "svg"), feature = "system-random"))]
+    "--system-random",
+    #[cfg(all(not(feature = "svg"), feature = "system-timing"))]
+    "--system-timing",
+    #[cfg(not(feature = "svg"))]
+    "--fixed-today",
+    #[cfg(not(feature = "svg"))]
+    "--fixed-local-offset-minutes",
+];
+
+const REMOVED_ROOT_RENDER_SHORT_FLAGS: &[&str] = &[
+    #[cfg(not(feature = "svg"))]
+    "-o",
+    #[cfg(not(feature = "svg"))]
+    "-q",
+];
+
 fn removed_root_render_flag(kind: ErrorKind, args: &[OsString]) -> Option<&str> {
     if !matches!(
         kind,
@@ -544,86 +545,8 @@ fn removed_root_render_flag(kind: ErrorKind, args: &[OsString]) -> Option<&str> 
     }
     let argument = args.get(1).and_then(|value| value.to_str())?;
     let long_name = argument.split_once('=').map_or(argument, |(name, _)| name);
-    const LONG_FLAGS: &[&str] = &[
-        "--input",
-        "--output",
-        "--out",
-        "--outputFormat",
-        "--output-format",
-        "--format",
-        "--artefacts",
-        "--artifacts",
-        "--jobs",
-        "--scale",
-        "--theme",
-        "--width",
-        "--height",
-        "--svgId",
-        "--svg-id",
-        "--id",
-        "--hand-drawn-seed",
-        "--resource-profile",
-        "--font-max-bytes",
-        "--font-max-measurements",
-        "--math-renderer",
-        "--backgroundColor",
-        "--background-color",
-        "--background",
-        "--configFile",
-        "--config-file",
-        "--cssFile",
-        "--css-file",
-        "--pdfFit",
-        "--pdf-fit",
-        "--svg-pipeline",
-        "--suppress-errors",
-        "--sequence-mirror-actors",
-        "--ascii-charset",
-        "--ascii-width-profile",
-        "--ascii-direction",
-        "--ascii-color",
-        "--xychart-vertical-plot-height",
-        "--xychart-category-band-width",
-        "--xychart-horizontal-plot-width",
-        "--ascii-max-grid-cells",
-        "--quiet",
-        "--puppeteerConfigFile",
-        "--puppeteer-config-file",
-        "--raster-fit-width",
-        "--raster-fit-height",
-        "--raster-max-width",
-        "--raster-max-height",
-        "--raster-max-pixels",
-        "--raster-unbounded",
-        "--encoding-parallel-budget-mib",
-        "--encoding-memory-budget-mib",
-        "--pdf-filter-scale",
-        "--pdf-max-filter-image-pixels",
-        "--pdf-max-filter-pixels",
-        "--pdf-filter-images-unbounded",
-        "--pdf-filter-unbounded",
-        "--embedded-image-max-bytes",
-        "--embedded-image-max-total-bytes",
-        "--embedded-image-max-pixels",
-        "--embedded-image-max-total-pixels",
-        "--embedded-images-unbounded",
-        "--allow-network",
-        "--iconPacks",
-        "--iconPacksNamesAndUrls",
-        "--runtime",
-        "--system-clock",
-        "--system-timezone",
-        "--system-random",
-        "--system-timing",
-        "--fixed-today",
-        "--fixed-local-offset-minutes",
-    ];
-    const SHORT_FLAGS: &[&str] = &[
-        "-i", "-o", "-a", "-j", "-e", "-s", "-t", "-w", "-H", "-I", "-b", "-c", "-C", "-f", "-q",
-        "-p",
-    ];
-    if LONG_FLAGS.contains(&long_name)
-        || SHORT_FLAGS
+    if REMOVED_ROOT_RENDER_LONG_FLAGS.contains(&long_name)
+        || REMOVED_ROOT_RENDER_SHORT_FLAGS
             .iter()
             .any(|flag| argument == *flag || argument.starts_with(flag) && argument.len() > 2)
         || looks_like_removed_root_input(argument)
@@ -666,26 +589,26 @@ fn looks_like_removed_root_input(argument: &str) -> bool {
         })
 }
 
-fn root_help(command: &clap::Command) -> String {
-    const GROUPS: [(&str, &[&str]); 5] = [
-        ("Native rendering:", &["render", "batch"]),
-        ("Documentation:", &["rustdoc"]),
-        ("Analysis:", &["lint", "fix"]),
-        ("Compatibility:", &["mmdc"]),
-        (
-            "Capabilities and tooling:",
-            &[
-                "detect",
-                "parse",
-                "layout",
-                "theme",
-                "capabilities",
-                "lint-rules",
-                "completion",
-            ],
-        ),
-    ];
+const ROOT_HELP_GROUPS: [(&str, &[&str]); 5] = [
+    ("Native rendering:", &["render", "batch"]),
+    ("Documentation:", &["rustdoc"]),
+    ("Analysis:", &["lint", "fix"]),
+    ("Compatibility:", &["mmdc"]),
+    (
+        "Capabilities and tooling:",
+        &[
+            "detect",
+            "parse",
+            "layout",
+            "theme",
+            "capabilities",
+            "lint-rules",
+            "completion",
+        ],
+    ),
+];
 
+fn root_help(command: &clap::Command) -> String {
     let mut output = format!(
         "{}\n\nUsage: merman-cli <COMMAND> [ARGS]\n",
         command
@@ -693,7 +616,7 @@ fn root_help(command: &clap::Command) -> String {
             .map(ToString::to_string)
             .unwrap_or_default()
     );
-    for (heading, names) in GROUPS {
+    for (heading, names) in ROOT_HELP_GROUPS {
         let commands = names
             .iter()
             .filter_map(|name| command.find_subcommand(name))
@@ -990,16 +913,8 @@ mod tests {
         stdin: impl Read + Send + 'static,
         stdout: SharedWriter,
         stderr: SharedWriter,
-    ) -> ExecutionContext {
-        ExecutionContext::for_test(
-            Box::new(stdin),
-            stdout,
-            stderr,
-            #[cfg(feature = "network-icons")]
-            Box::new(crate::network::SystemNetworkAcquirer::default()),
-            #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
-            Box::new(crate::output::SystemPublicationBackend),
-        )
+    ) -> RunContext {
+        RunContext::for_test(Box::new(stdin), stdout, stderr)
     }
 
     #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
@@ -1008,15 +923,8 @@ mod tests {
         stdout: SharedWriter,
         stderr: SharedWriter,
         publication: Box<dyn crate::output::PublicationBackend>,
-    ) -> ExecutionContext {
-        ExecutionContext::for_test(
-            Box::new(stdin),
-            stdout,
-            stderr,
-            #[cfg(feature = "network-icons")]
-            Box::new(crate::network::SystemNetworkAcquirer::default()),
-            publication,
-        )
+    ) -> RunContext {
+        RunContext::for_test(Box::new(stdin), stdout, stderr).with_publication(publication)
     }
 
     fn bytes(buffer: &Arc<Mutex<Vec<u8>>>) -> String {
@@ -1034,7 +942,8 @@ mod tests {
 
     #[test]
     fn full_help_groups_commands_by_user_task() {
-        let help = root_help(&Cli::command());
+        let command = cli_command_base();
+        let help = root_help(&command);
         #[cfg(any(feature = "svg", feature = "ascii"))]
         assert!(help.contains("Native rendering:\n  render"));
         #[cfg(feature = "analysis")]
@@ -1042,6 +951,50 @@ mod tests {
         #[cfg(feature = "svg")]
         assert!(help.contains("Compatibility:\n  mmdc"));
         assert!(help.contains("Capabilities and tooling:"));
+    }
+
+    #[test]
+    fn root_help_lists_every_compiled_subcommand() {
+        let command = cli_command_base();
+        let help = root_help(&command);
+        let grouped = ROOT_HELP_GROUPS
+            .iter()
+            .flat_map(|(_, names)| names.iter().copied())
+            .collect::<Vec<_>>();
+        let unique = grouped
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            unique.len(),
+            grouped.len(),
+            "ROOT_HELP_GROUPS must not duplicate subcommands"
+        );
+        for subcommand in command.get_subcommands() {
+            let name = subcommand.get_name();
+            assert!(
+                unique.contains(name),
+                "compiled subcommand `{name}` is missing from ROOT_HELP_GROUPS"
+            );
+            assert!(
+                help.contains(&format!("  {name:<14} ")),
+                "compiled subcommand `{name}` is missing from root_help:\n{help}"
+            );
+        }
+    }
+
+    #[test]
+    fn removed_root_render_flags_are_not_shadowed_by_mmdc() {
+        let command = cli_command_base();
+        for flag in REMOVED_ROOT_RENDER_LONG_FLAGS
+            .iter()
+            .chain(REMOVED_ROOT_RENDER_SHORT_FLAGS.iter())
+        {
+            assert!(
+                !is_mmdc_option(&command, flag),
+                "removed_root_render_flag entry `{flag}` is shadowed by mmdc compatibility"
+            );
+        }
     }
 
     #[test]
@@ -1064,7 +1017,7 @@ mod tests {
             let (stderr, stderr_bytes) = capture();
             let app = CliApp {
                 process: snapshot(args, Ok(PathBuf::from(".")), true),
-                execution: execution(io::empty(), stdout, stderr),
+                context: execution(io::empty(), stdout, stderr),
             };
             assert_eq!(app.execute(), ExitCode::SUCCESS, "{args:?}");
             assert!(bytes(&stdout_bytes).contains(usage), "{args:?}");
@@ -1084,7 +1037,7 @@ mod tests {
             let (stderr, stderr_bytes) = capture();
             let app = CliApp {
                 process: snapshot(args, Ok(PathBuf::from(".")), true),
-                execution: execution(io::empty(), stdout, stderr),
+                context: execution(io::empty(), stdout, stderr),
             };
             assert_eq!(app.execute(), ExitCode::from(2), "{args:?}");
             assert!(bytes(&stdout_bytes).is_empty(), "{args:?}");
@@ -1121,7 +1074,7 @@ mod tests {
                 let (stderr, stderr_bytes) = capture();
                 let app = CliApp {
                     process: snapshot(args, Ok(PathBuf::from(".")), true),
-                    execution: execution(io::empty(), stdout, stderr),
+                    context: execution(io::empty(), stdout, stderr),
                 };
                 assert_eq!(app.execute(), ExitCode::from(2), "{args:?}");
                 assert!(bytes(&stdout_bytes).is_empty(), "{args:?}");
@@ -1138,12 +1091,7 @@ mod tests {
     #[test]
     fn superseded_resource_spelling_after_double_dash_is_a_literal_input() {
         let args = ["merman-cli", "parse", "--", "--max-source-bytes"].map(OsString::from);
-        let cli = parse_cli(
-            &args,
-            #[cfg(feature = "svg")]
-            true,
-        )
-        .unwrap();
+        let cli = parse_cli(&args, true).unwrap();
         assert!(matches!(
             cli.command,
             RawCommand::Parse(args)
@@ -1160,7 +1108,7 @@ mod tests {
             let (stderr, stderr_bytes) = capture();
             let app = CliApp {
                 process: snapshot(args, Ok(PathBuf::from(".")), true),
-                execution: execution(
+                context: execution(
                     CountingReader {
                         reads: Arc::clone(&reads),
                         source: Cursor::new(Vec::new()),
@@ -1196,7 +1144,7 @@ mod tests {
         let (stderr, stderr_bytes) = capture();
         let app = CliApp {
             process: snapshot(&["detect"], Ok(PathBuf::from(".")), false),
-            execution: execution(
+            context: execution(
                 Cursor::new(b"flowchart LR\nA-->B\n".to_vec()),
                 stdout,
                 stderr,
@@ -1224,7 +1172,7 @@ mod tests {
                 Ok(directory.path().to_path_buf()),
                 true,
             ),
-            execution: execution(io::empty(), stdout, stderr),
+            context: execution(io::empty(), stdout, stderr),
         };
 
         assert_eq!(app.execute(), ExitCode::SUCCESS);
@@ -1237,14 +1185,14 @@ mod tests {
         let (stderr, _) = capture();
         let help = CliApp {
             process: snapshot(&["--help"], Ok(PathBuf::from(".")), true),
-            execution: execution(io::empty(), SharedWriter::new(FailingWriter), stderr),
+            context: execution(io::empty(), SharedWriter::new(FailingWriter), stderr),
         };
         assert_eq!(help.execute(), ExitCode::from(3));
 
         let (stdout, _) = capture();
         let usage = CliApp {
             process: snapshot(&["--not-a-command"], Ok(PathBuf::from(".")), true),
-            execution: execution(io::empty(), stdout, SharedWriter::new(FailingWriter)),
+            context: execution(io::empty(), stdout, SharedWriter::new(FailingWriter)),
         };
         assert_eq!(usage.execute(), ExitCode::from(3));
     }
@@ -1258,7 +1206,7 @@ mod tests {
         let (stderr, stderr_bytes) = capture();
         let app = CliApp {
             process: snapshot(&["render"], Ok(PathBuf::from(".")), true),
-            execution: execution_with_publication(
+            context: execution_with_publication(
                 CountingReader {
                     reads: Arc::clone(&reads),
                     source: Cursor::new(b"flowchart LR\nA-->B\n".to_vec()),
@@ -1289,7 +1237,7 @@ mod tests {
         let (stderr, stderr_bytes) = capture();
         let app = CliApp {
             process: snapshot(&["theme", "check"], Ok(PathBuf::from(".")), true),
-            execution: execution(io::empty(), stdout, stderr),
+            context: execution(io::empty(), stdout, stderr),
         };
         assert_eq!(app.execute(), ExitCode::from(2));
         assert!(bytes(&stdout_bytes).is_empty());
@@ -1314,7 +1262,7 @@ mod tests {
                 Err(io::Error::new(io::ErrorKind::NotFound, "cwd unavailable")),
                 true,
             ),
-            execution: execution(io::empty(), stdout, stderr),
+            context: execution(io::empty(), stdout, stderr),
         };
         assert_eq!(app.execute(), ExitCode::SUCCESS);
         let capabilities = bytes(&stdout_bytes);
@@ -1340,7 +1288,7 @@ mod tests {
                 Err(io::Error::new(io::ErrorKind::NotFound, "cwd unavailable")),
                 false,
             ),
-            execution: execution(
+            context: execution(
                 Cursor::new(b"flowchart LR\nA-->B\n".to_vec()),
                 stdout,
                 stderr,
@@ -1365,7 +1313,7 @@ mod tests {
         args.extend_from_slice(extra);
         let code = CliApp {
             process: snapshot(&args, Ok(cwd.to_path_buf()), false),
-            execution: execution(Cursor::new(input.as_bytes().to_vec()), stdout, stderr),
+            context: execution(Cursor::new(input.as_bytes().to_vec()), stdout, stderr),
         }
         .execute();
         (code, bytes(&stdout_bytes), bytes(&stderr_bytes))
@@ -1605,7 +1553,7 @@ mod tests {
         let (stderr, stderr_bytes) = capture();
         let app = CliApp {
             process: snapshot(&["detect", "-"], Ok(PathBuf::from(".")), false),
-            execution: execution(
+            context: execution(
                 Cursor::new(b"flowchart LR\nA-->B\n".to_vec()),
                 SharedWriter::new(BrokenPipeWriter),
                 stderr,
@@ -1627,17 +1575,17 @@ mod tests {
             let network_calls = Arc::new(AtomicUsize::new(0));
             let (stdout, stdout_bytes) = capture();
             let (stderr, stderr_bytes) = capture();
-            let mut execution = execution(
+            let context = execution(
                 Cursor::new(
                     b"flowchart TD\nA@{ icon: \"test:rocket\", label: \"Rocket\" }\n".to_vec(),
                 ),
                 stdout,
                 stderr,
-            );
-            execution.network = Box::new(FixtureNetwork {
+            )
+            .with_network(Box::new(FixtureNetwork {
                 calls: Arc::clone(&network_calls),
                 cancel,
-            });
+            }));
             let app = CliApp {
                 process: snapshot(
                     &[
@@ -1652,7 +1600,7 @@ mod tests {
                     Ok(PathBuf::from(".")),
                     false,
                 ),
-                execution,
+                context,
             };
 
             assert_eq!(app.execute(), ExitCode::from(exit_status));
@@ -1685,7 +1633,7 @@ mod tests {
                 Ok(directory.path().to_path_buf()),
                 false,
             ),
-            execution: execution_with_publication(
+            context: execution_with_publication(
                 Cursor::new(b"flowchart LR\nA-->B\n".to_vec()),
                 stdout,
                 stderr,
@@ -1730,7 +1678,7 @@ mod tests {
                 };
                 let app = CliApp {
                     process: snapshot(args, Ok(root.to_path_buf()), false),
-                    execution: execution_with_publication(
+                    context: execution_with_publication(
                         Cursor::new(Vec::<u8>::new()),
                         stdout,
                         stderr,

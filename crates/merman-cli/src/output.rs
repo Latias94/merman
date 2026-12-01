@@ -499,8 +499,12 @@ impl PublicationGuards {
 pub(crate) fn preflight(
     mut invocation: ResolvedInvocation,
     cwd: &Path,
-    #[cfg(any(feature = "svg", feature = "ascii"))] operation_control: &merman::OperationControl,
+    context: &crate::runtime::RunContext,
 ) -> Result<LocalPreflight, CliError> {
+    #[cfg(not(any(feature = "svg", feature = "ascii")))]
+    let _ = context;
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    let operation_control = context.operation_control();
     #[cfg(any(feature = "svg", feature = "ascii"))]
     crate::operation::checkpoint(operation_control, merman::OperationPhase::Admission)?;
     #[allow(unused_mut)]
@@ -2760,11 +2764,11 @@ mod tests {
         };
 
         assert!(matches!(
-            error,
-            CliError::Render(merman::RenderError::Cancelled(merman::OperationCancelled {
+            error.as_cancelled(),
+            Some(merman::OperationCancelled {
                 phase: merman::OperationPhase::Admission,
                 reason: merman::CancelReason::Requested,
-            }))
+            })
         ));
         assert!(directory.path().join("out-1.svg").is_dir());
     }
@@ -3268,11 +3272,11 @@ mod tests {
         .unwrap_err();
 
         assert!(matches!(
-            error,
-            CliError::Render(merman::RenderError::Cancelled(merman::OperationCancelled {
+            error.as_cancelled(),
+            Some(merman::OperationCancelled {
                 phase: merman::OperationPhase::Emit,
                 reason: merman::CancelReason::Requested,
-            }))
+            })
         ));
         assert_eq!(
             std::fs::read(&target).unwrap(),
@@ -3312,11 +3316,11 @@ mod tests {
         .unwrap_err();
 
         assert!(matches!(
-            error,
-            CliError::Render(merman::RenderError::Cancelled(merman::OperationCancelled {
+            error.as_cancelled(),
+            Some(merman::OperationCancelled {
                 phase: merman::OperationPhase::Emit,
                 reason: merman::CancelReason::Requested,
-            }))
+            })
         ));
         assert_eq!(
             std::fs::read(&target).unwrap(),

@@ -1114,11 +1114,11 @@ mod tests {
         .unwrap_err();
 
         assert!(matches!(
-            error,
-            CliError::Render(merman::RenderError::Cancelled(merman::OperationCancelled {
+            error.as_cancelled(),
+            Some(merman::OperationCancelled {
                 phase: merman::OperationPhase::Admission,
                 reason: merman::CancelReason::Requested,
-            }))
+            })
         ));
     }
 
@@ -1132,11 +1132,11 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(
-            error,
-            CliError::Render(merman::RenderError::Cancelled(merman::OperationCancelled {
+            error.as_cancelled(),
+            Some(merman::OperationCancelled {
                 phase: merman::OperationPhase::Emit,
                 reason: merman::CancelReason::Requested,
-            }))
+            })
         ));
     }
 }

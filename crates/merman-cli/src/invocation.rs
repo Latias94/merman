@@ -77,16 +77,13 @@ pub(crate) struct ColorEnvironment {
     pub(crate) term: Option<String>,
 }
 
-// Feature-gated command variants are resolved once at the CLI boundary; boxing every large
-// render variant would add an allocation to the hot dispatch path without changing ownership.
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub(crate) enum ResolvedInvocation {
     Capabilities(CapabilitiesArgs),
-    Detect(ResolvedDetect),
-    Parse(ResolvedParse),
+    Detect(Box<ResolvedDetect>),
+    Parse(Box<ResolvedParse>),
     #[cfg(feature = "svg")]
-    Layout(ResolvedLayout),
+    Layout(Box<ResolvedLayout>),
     #[cfg(feature = "svg")]
     ThemeList {
         json: bool,
@@ -99,21 +96,21 @@ pub(crate) enum ResolvedInvocation {
         output: ResolvedDestination,
     },
     #[cfg(feature = "svg")]
-    ThemeCheck(ResolvedThemeCheck),
+    ThemeCheck(Box<ResolvedThemeCheck>),
     #[cfg(feature = "analysis")]
-    Lint(ResolvedLint),
+    Lint(Box<ResolvedLint>),
     #[cfg(feature = "fixes")]
-    Fix(ResolvedFix),
+    Fix(Box<ResolvedFix>),
     #[cfg(feature = "analysis")]
     LintRules(LintRulesArgs),
     #[cfg(any(feature = "svg", feature = "ascii"))]
-    Render(ResolvedSingleRender),
+    Render(Box<ResolvedSingleRender>),
     #[cfg(feature = "markdown")]
-    Batch(ResolvedBatchRender),
+    Batch(Box<ResolvedBatchRender>),
     #[cfg(feature = "svg")]
-    Mmdc(ResolvedMmdcRender),
+    Mmdc(Box<ResolvedMmdcRender>),
     #[cfg(feature = "rustdoc")]
-    Rustdoc(ResolvedRustdoc),
+    Rustdoc(Box<ResolvedRustdoc>),
     #[cfg(feature = "shell-completions")]
     Completion(CompletionArgs),
 }
@@ -301,10 +298,17 @@ impl ResolvedDestination {
     }
 }
 
+#[cfg(feature = "ascii")]
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedTextOutput {
+    pub(crate) destination: ResolvedDestination,
+    pub(crate) options: merman::ascii::AsciiRenderOptions,
+    pub(crate) resources: merman::ascii::AsciiResourcePolicy,
+    pub(crate) viewport: merman::ascii::AsciiViewportPolicy,
+    pub(crate) report: bool,
+}
+
 #[cfg(any(feature = "svg", feature = "ascii"))]
-// Text rendering carries the canonical ASCII policy and resource records by value; boxing this
-// dispatch enum would add an allocation without changing the ownership boundary.
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub(crate) enum ResolvedOutput {
     #[cfg(feature = "svg")]
@@ -313,13 +317,7 @@ pub(crate) enum ResolvedOutput {
         pipeline: Option<crate::cli::SvgPipelineKind>,
     },
     #[cfg(feature = "ascii")]
-    Text {
-        destination: ResolvedDestination,
-        options: Box<merman::ascii::AsciiRenderOptions>,
-        resources: merman::ascii::AsciiResourcePolicy,
-        viewport: merman::ascii::AsciiViewportPolicy,
-        report: bool,
-    },
+    Text(Box<ResolvedTextOutput>),
     #[cfg(feature = "png")]
     Png {
         destination: ResolvedDestination,
@@ -348,7 +346,7 @@ impl ResolvedOutput {
             #[cfg(feature = "svg")]
             Self::Svg { destination, .. } => destination,
             #[cfg(feature = "ascii")]
-            Self::Text { destination, .. } => destination,
+            Self::Text(text) => &text.destination,
             #[cfg(feature = "png")]
             Self::Png { destination, .. } => destination,
             #[cfg(feature = "jpeg")]
@@ -364,7 +362,7 @@ impl ResolvedOutput {
             #[cfg(feature = "svg")]
             Self::Svg { .. } => RenderFormat::Svg,
             #[cfg(feature = "ascii")]
-            Self::Text { .. } => {
+            Self::Text(_) => {
                 unreachable!("batch normalization rejects ASCII and Unicode output")
             }
             #[cfg(feature = "png")]
@@ -549,10 +547,13 @@ pub(crate) struct MmdcCompatibilityInputs {
 pub(crate) fn resolve(cli: Cli, facts: &InvocationFacts) -> Result<ResolvedInvocation, CliError> {
     match cli.command {
         RawCommand::Capabilities(args) => Ok(ResolvedInvocation::Capabilities(args)),
-        RawCommand::Detect(args) => normalize_detect(args, facts).map(ResolvedInvocation::Detect),
-        RawCommand::Parse(args) => normalize_parse(args, facts).map(ResolvedInvocation::Parse),
+        RawCommand::Detect(args) => normalize_detect(*args, facts)
+            .map(|resolved| ResolvedInvocation::Detect(Box::new(resolved))),
+        RawCommand::Parse(args) => normalize_parse(*args, facts)
+            .map(|resolved| ResolvedInvocation::Parse(Box::new(resolved))),
         #[cfg(feature = "svg")]
-        RawCommand::Layout(args) => normalize_layout(args, facts).map(ResolvedInvocation::Layout),
+        RawCommand::Layout(args) => normalize_layout(*args, facts)
+            .map(|resolved| ResolvedInvocation::Layout(Box::new(resolved))),
         #[cfg(feature = "svg")]
         RawCommand::Theme(args) => match args.command {
             ThemeCommand::List { json } => Ok(ResolvedInvocation::ThemeList {
@@ -567,31 +568,45 @@ pub(crate) fn resolve(cli: Cli, facts: &InvocationFacts) -> Result<ResolvedInvoc
                     _ => ResolvedDestination::Stdout,
                 },
             }),
-            ThemeCommand::Check(args) => Ok(ResolvedInvocation::ThemeCheck(ResolvedThemeCheck {
-                input: resolve_native_input(args.input, facts.stdin_is_terminal, "theme check")?,
-                operation_timeout: args.operation.timeout_ms.map(Duration::from_millis),
-                appearance: args.appearance,
-                strict_contrast: args.strict_contrast,
-                json: args.json,
-            })),
+            ThemeCommand::Check(args) => Ok(ResolvedInvocation::ThemeCheck(Box::new(
+                ResolvedThemeCheck {
+                    input: resolve_native_input(
+                        args.input,
+                        facts.stdin_is_terminal,
+                        "theme check",
+                    )?,
+                    operation_timeout: args.operation.timeout_ms.map(Duration::from_millis),
+                    appearance: args.appearance,
+                    strict_contrast: args.strict_contrast,
+                    json: args.json,
+                },
+            ))),
         },
         #[cfg(feature = "analysis")]
-        RawCommand::Lint(args) => normalize_lint(args, facts).map(ResolvedInvocation::Lint),
+        RawCommand::Lint(args) => normalize_lint(*args, facts)
+            .map(|resolved| ResolvedInvocation::Lint(Box::new(resolved))),
         #[cfg(feature = "fixes")]
-        RawCommand::Fix(args) => normalize_fix(args, facts).map(ResolvedInvocation::Fix),
+        RawCommand::Fix(args) => {
+            normalize_fix(*args, facts).map(|resolved| ResolvedInvocation::Fix(Box::new(resolved)))
+        }
         #[cfg(feature = "analysis")]
         RawCommand::LintRules(args) => {
             validate_analysis_output(args.format, args.pretty)?;
             Ok(ResolvedInvocation::LintRules(args))
         }
         #[cfg(any(feature = "svg", feature = "ascii"))]
-        RawCommand::Render(args) => normalize_render(args, facts).map(ResolvedInvocation::Render),
+        RawCommand::Render(args) => normalize_render(*args, facts)
+            .map(|resolved| ResolvedInvocation::Render(Box::new(resolved))),
         #[cfg(feature = "markdown")]
-        RawCommand::Batch(args) => normalize_batch(args, facts).map(ResolvedInvocation::Batch),
+        RawCommand::Batch(args) => normalize_batch(*args, facts)
+            .map(|resolved| ResolvedInvocation::Batch(Box::new(resolved))),
         #[cfg(feature = "svg")]
-        RawCommand::Mmdc(args) => normalize_mmdc(args, facts).map(ResolvedInvocation::Mmdc),
+        RawCommand::Mmdc(args) => normalize_mmdc(*args, facts)
+            .map(|resolved| ResolvedInvocation::Mmdc(Box::new(resolved))),
         #[cfg(feature = "rustdoc")]
-        RawCommand::Rustdoc(args) => normalize_rustdoc(args).map(ResolvedInvocation::Rustdoc),
+        RawCommand::Rustdoc(args) => {
+            normalize_rustdoc(*args).map(|resolved| ResolvedInvocation::Rustdoc(Box::new(resolved)))
+        }
         #[cfg(feature = "shell-completions")]
         RawCommand::Completion(args) => Ok(ResolvedInvocation::Completion(args)),
     }
@@ -1402,13 +1417,13 @@ fn resolved_native_output(
             }
             let viewport = resolve_text_viewport_options(text)?;
             let render_options = resolve_text_output_options(format, text, &destination, facts)?;
-            Ok(ResolvedOutput::Text {
+            Ok(ResolvedOutput::Text(Box::new(ResolvedTextOutput {
                 destination,
-                options: Box::new(render_options),
+                options: render_options,
                 resources,
                 viewport,
                 report: text.ascii_report,
-            })
+            })))
         }
         #[cfg(feature = "svg")]
         graphical_format => {
@@ -2204,50 +2219,7 @@ fn validate_theme_stdin(input: &ResolvedInput, theme: &NativeThemeCliArgs) -> Re
 
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 fn runtime_options_are_configured(options: &RuntimeCliArgs) -> bool {
-    options.policy != RuntimePolicyKind::Deterministic
-        || {
-            #[cfg(feature = "system-clock")]
-            {
-                options.system_clock
-            }
-            #[cfg(not(feature = "system-clock"))]
-            {
-                false
-            }
-        }
-        || {
-            #[cfg(feature = "system-timezone")]
-            {
-                options.system_timezone
-            }
-            #[cfg(not(feature = "system-timezone"))]
-            {
-                false
-            }
-        }
-        || {
-            #[cfg(feature = "system-random")]
-            {
-                options.system_random
-            }
-            #[cfg(not(feature = "system-random"))]
-            {
-                false
-            }
-        }
-        || {
-            #[cfg(feature = "system-timing")]
-            {
-                options.system_timing
-            }
-            #[cfg(not(feature = "system-timing"))]
-            {
-                false
-            }
-        }
-        || options.fixed_today.is_some()
-        || options.fixed_unix_millis.is_some()
-        || options.fixed_local_offset_minutes.is_some()
+    *options != RuntimeCliArgs::default()
 }
 
 #[cfg(feature = "svg")]
@@ -2359,10 +2331,8 @@ mod tests {
         for (cli, input_facts) in [(implicit(), facts(false)), (explicit, facts(true))] {
             assert!(matches!(
                 resolve(cli, &input_facts),
-                Ok(ResolvedInvocation::ThemeCheck(ResolvedThemeCheck {
-                    input: ResolvedInput::Stdin,
-                    ..
-                }))
+                Ok(ResolvedInvocation::ThemeCheck(check))
+                    if matches!(check.input, ResolvedInput::Stdin)
             ));
         }
     }
@@ -2441,7 +2411,11 @@ mod tests {
         let document = merman::theme::BuiltinPreset::Studio.json();
         let mut facts = facts(true);
         facts.cwd = Some(cwd.to_path_buf());
-        let control = merman::OperationControl::new();
+        let context = crate::runtime::RunContext::for_test(
+            Box::new(std::io::empty()),
+            crate::runtime::SharedWriter::new(std::io::sink()),
+            crate::runtime::SharedWriter::new(std::io::sink()),
+        );
 
         for relative in names {
             let path = cwd.join(&relative);
@@ -2450,7 +2424,7 @@ mod tests {
             let args = args.into_iter().chain([relative.as_os_str()]);
             let cli = Cli::try_parse_from(args.clone()).unwrap();
             let resolved = resolve(cli, &facts).unwrap();
-            let (invocation, _) = crate::output::preflight(resolved, cwd, &control)
+            let (invocation, _) = crate::output::preflight(resolved, cwd, &context)
                 .unwrap()
                 .into_parts();
             let ResolvedInvocation::Render(render) = invocation else {
@@ -2461,9 +2435,13 @@ mod tests {
                 Some(crate::theme::ThemeInput::Document(ResolvedInput::File(file))) if file == &path
             ));
             assert!(
-                crate::theme::prepare(&render.common.theme, &mut std::io::empty(), &control)
-                    .unwrap()
-                    .is_some()
+                crate::theme::prepare(
+                    &render.common.theme,
+                    &mut std::io::empty(),
+                    context.operation_control()
+                )
+                .unwrap()
+                .is_some()
             );
 
             let cli =
@@ -2471,7 +2449,7 @@ mod tests {
                     .unwrap();
             let resolved = resolve(cli, &facts).unwrap();
             assert!(matches!(
-                crate::output::preflight(resolved, cwd, &control),
+                crate::output::preflight(resolved, cwd, &context),
                 Err(CliError::InvalidOutput(message)) if message.contains("theme document input")
             ));
             assert_eq!(std::fs::read(&path).unwrap(), document.as_bytes());
@@ -2500,13 +2478,17 @@ mod tests {
         ];
         let mut facts = facts(true);
         facts.cwd = Some(cwd.to_path_buf());
-        let control = merman::OperationControl::new();
+        let context = crate::runtime::RunContext::for_test(
+            Box::new(std::io::empty()),
+            crate::runtime::SharedWriter::new(std::io::sink()),
+            crate::runtime::SharedWriter::new(std::io::sink()),
+        );
 
         for (path, is_directory) in cases {
             let args = ["merman-cli", "render", "-", "--theme"].map(OsStr::new);
             let cli = Cli::try_parse_from(args.into_iter().chain([path.as_os_str()])).unwrap();
             let resolved = resolve(cli, &facts).unwrap();
-            let Err(error) = crate::output::preflight(resolved, cwd, &control) else {
+            let Err(error) = crate::output::preflight(resolved, cwd, &context) else {
                 panic!("preflight accepted {path:?}");
             };
             assert!(
@@ -2516,15 +2498,18 @@ mod tests {
                         true,
                         CliError::Input {
                             role: InputRole::Auxiliary,
-                            error: InputReadError::NotRegularFile { .. },
+                            error,
                         }
-                    ) | (
+                    ) if matches!(error.as_ref(), InputReadError::NotRegularFile { .. })
+                ) || matches!(
+                    (is_directory, &error),
+                    (
                         false,
                         CliError::Input {
                             role: InputRole::Auxiliary,
-                            error: InputReadError::NotFound { .. },
+                            error,
                         }
-                    ),
+                    ) if matches!(error.as_ref(), InputReadError::NotFound { .. })
                 ),
                 "{path:?}: {error}"
             );
@@ -2600,9 +2585,12 @@ mod tests {
     fn rustdoc_accepts_short_config_and_quiet_options() {
         let cli = Cli::try_parse_from(["merman-cli", "rustdoc", "check", "-q", "-c", "docs.toml"])
             .unwrap();
-        let RawCommand::Rustdoc(RustdocArgs {
+        let RawCommand::Rustdoc(rustdoc) = cli.command else {
+            panic!("expected rustdoc check arguments");
+        };
+        let RustdocArgs {
             command: RustdocCommand::Check(args),
-        }) = cli.command
+        } = *rustdoc
         else {
             panic!("expected rustdoc check arguments");
         };
@@ -2997,7 +2985,7 @@ mod tests {
             panic!("expected render invocation");
         };
         let options = match render.output {
-            ResolvedOutput::Text { options, .. } => options,
+            ResolvedOutput::Text(text) => text.options,
             #[cfg(any(feature = "svg", feature = "png", feature = "jpeg", feature = "pdf"))]
             _ => panic!("expected text options"),
         };

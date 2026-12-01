@@ -73,9 +73,7 @@ pub(crate) fn checkpoint(
     control: &OperationControl,
     phase: OperationPhase,
 ) -> Result<(), CliError> {
-    control
-        .checkpoint_at(phase)
-        .map_err(|error| CliError::Render(merman::RenderError::Cancelled(error)))
+    control.checkpoint_at(phase).map_err(CliError::cancelled)
 }
 
 fn ensure_sigint_handler() -> Result<(), CliError> {
@@ -193,11 +191,11 @@ mod tests {
             .expect_err("zero timeout must expire at admission");
 
         assert!(matches!(
-            error,
-            CliError::Render(merman::RenderError::Cancelled(merman::OperationCancelled {
+            error.as_cancelled(),
+            Some(merman::OperationCancelled {
                 phase: OperationPhase::Admission,
                 reason: merman::CancelReason::DeadlineExceeded,
-            }))
+            })
         ));
     }
 }

@@ -196,16 +196,16 @@ pub(crate) enum CliError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("{0}")]
-    Diagnostic(merman::TerminalDiagnostic),
+    Diagnostic(Box<merman::TerminalDiagnostic>),
     #[cfg(any(feature = "svg", feature = "ascii"))]
     #[error("{0}")]
-    Render(merman::RenderError),
+    Render(Box<merman::RenderError>),
     #[cfg(feature = "svg")]
     #[error(
         "{source}\nhelp: set {option} or simplify the input. The reported usage is the first rejected total."
     )]
     GraphicalResourceLimit {
-        source: merman::render::ResourceLimitExceeded,
+        source: Box<merman::render::ResourceLimitExceeded>,
         option: String,
     },
     #[cfg(feature = "native-fonts")]
@@ -226,13 +226,13 @@ pub(crate) enum CliError {
         maximum = .0.maximum,
         suggested = retry_budget(.0.actual, merman::svg::export::NativeFontLimits::default().max_measurements as u64).min(usize::MAX as u64)
     )]
-    NativeFontMeasurementLimit(merman::render::ResourceLimitExceeded),
+    NativeFontMeasurementLimit(Box<merman::render::ResourceLimitExceeded>),
     #[cfg(feature = "ascii")]
     #[error("{0}")]
-    Ascii(merman::ascii::AsciiDiagnostic),
+    Ascii(Box<merman::ascii::AsciiDiagnostic>),
     #[cfg(feature = "ascii")]
     #[error("{0}")]
-    AsciiResource(AsciiResourceError),
+    AsciiResource(Box<AsciiResourceError>),
     #[cfg(feature = "ascii")]
     #[error(
         "--ascii-report requires plain output; use `--ascii-color plain` or `--ascii-color auto`"
@@ -240,13 +240,13 @@ pub(crate) enum CliError {
     AsciiReportRequiresPlain,
     #[cfg(feature = "network-icons")]
     #[error("{0}")]
-    Network(#[from] crate::network::NetworkError),
+    Network(Box<crate::network::NetworkError>),
     #[cfg(any(test, feature = "svg", feature = "ascii"))]
     #[error("{0}")]
-    Resource(#[from] crate::resources::ResourceLedgerError),
+    Resource(Box<crate::resources::ResourceLedgerError>),
     #[cfg(feature = "markdown")]
     #[error("{0}")]
-    Transaction(#[from] crate::transaction::TransactionError),
+    Transaction(Box<crate::transaction::TransactionError>),
     #[error("stdout closed before output finished")]
     BrokenStdoutPipe,
     #[error("JSON error: {0}")]
@@ -273,7 +273,7 @@ pub(crate) enum CliError {
     Input {
         role: InputRole,
         #[source]
-        error: InputReadError,
+        error: Box<InputReadError>,
     },
     #[error("no input was provided to `{command}`")]
     MissingInput { command: &'static str },
@@ -335,7 +335,28 @@ pub(crate) enum CliError {
 
 impl From<merman::Error> for CliError {
     fn from(error: merman::Error) -> Self {
-        Self::Diagnostic(merman::TerminalDiagnostic::from(error))
+        Self::Diagnostic(Box::new(merman::TerminalDiagnostic::from(error)))
+    }
+}
+
+#[cfg(feature = "network-icons")]
+impl From<crate::network::NetworkError> for CliError {
+    fn from(error: crate::network::NetworkError) -> Self {
+        Self::Network(Box::new(error))
+    }
+}
+
+#[cfg(any(test, feature = "svg", feature = "ascii"))]
+impl From<crate::resources::ResourceLedgerError> for CliError {
+    fn from(error: crate::resources::ResourceLedgerError) -> Self {
+        Self::Resource(Box::new(error))
+    }
+}
+
+#[cfg(feature = "markdown")]
+impl From<crate::transaction::TransactionError> for CliError {
+    fn from(error: crate::transaction::TransactionError) -> Self {
+        Self::Transaction(Box::new(error))
     }
 }
 
@@ -440,7 +461,7 @@ impl From<merman::RenderError> for CliError {
     fn from(error: merman::RenderError) -> Self {
         match error {
             merman::RenderError::NoDiagram => Self::NoDiagram,
-            merman::RenderError::Parse(error) => Self::Diagnostic(error),
+            merman::RenderError::Parse(error) => Self::Diagnostic(Box::new(error)),
             #[cfg(feature = "native-fonts")]
             merman::RenderError::ResourceLimitExceeded(limit)
                 if limit.id == "native_font_bytes"
@@ -466,7 +487,7 @@ impl From<merman::RenderError> for CliError {
                         maximum,
                     }
                 } else {
-                    Self::Render(merman::RenderError::NativeFont(error))
+                    Self::Render(Box::new(merman::RenderError::NativeFont(error)))
                 }
             }
             #[cfg(feature = "native-fonts")]
@@ -474,22 +495,44 @@ impl From<merman::RenderError> for CliError {
                 if limit.id == "native_font_measurements"
                     && limit.cause == merman::ResourceLimitCause::Ceiling =>
             {
-                Self::NativeFontMeasurementLimit(limit)
+                Self::NativeFontMeasurementLimit(Box::new(limit))
             }
-            other => Self::Render(other),
+            other => Self::Render(Box::new(other)),
         }
     }
 }
 
 impl CliError {
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    pub(crate) fn cancelled(cancelled: merman::OperationCancelled) -> Self {
+        Self::Render(Box::new(merman::RenderError::Cancelled(cancelled)))
+    }
+
+    #[cfg(all(test, any(feature = "svg", feature = "ascii")))]
+    pub(crate) fn as_cancelled(&self) -> Option<&merman::OperationCancelled> {
+        match self {
+            Self::Render(render) => match render.as_ref() {
+                merman::RenderError::Cancelled(cancelled) => Some(cancelled),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     #[cfg(feature = "svg")]
     pub(crate) fn with_graphical_limit_help(self) -> Self {
-        let Self::Render(merman::RenderError::ResourceLimitExceeded(source)) = self else {
+        let Self::Render(render) = self else {
             return self;
         };
+        let merman::RenderError::ResourceLimitExceeded(source) = *render else {
+            return Self::Render(render);
+        };
         match graphical_retry_option(&source) {
-            Some(option) => Self::GraphicalResourceLimit { source, option },
-            None => Self::Render(source.into()),
+            Some(option) => Self::GraphicalResourceLimit {
+                source: Box::new(source),
+                option,
+            },
+            None => Self::Render(Box::new(source.into())),
         }
     }
 
@@ -498,7 +541,7 @@ impl CliError {
         details: merman::render::ResourceLimitExceeded,
         profile: merman::model::resources::ResourceProfile,
     ) -> Self {
-        Self::AsciiResource(AsciiResourceError { details, profile })
+        Self::AsciiResource(Box::new(AsciiResourceError { details, profile }))
     }
 
     fn input_limit_help(role: InputRole, error: &InputReadError) -> String {
@@ -545,14 +588,14 @@ impl CliError {
     pub(crate) fn primary_input(error: InputReadError) -> Self {
         Self::Input {
             role: InputRole::Primary,
-            error,
+            error: Box::new(error),
         }
     }
 
     pub(crate) fn auxiliary_input(error: InputReadError) -> Self {
         Self::Input {
             role: InputRole::Auxiliary,
-            error,
+            error: Box::new(error),
         }
     }
 
@@ -634,33 +677,32 @@ impl CliError {
                     profile: Some(resource.profile.id()),
                 });
             }
-            Self::Input {
-                error:
-                    InputReadError::LimitExceeded {
-                        actual,
-                        limit,
-                        limit_id,
-                        profile,
-                        ..
-                    },
-                ..
-            } => {
-                code = "merman.input.resource_limit".to_string();
-                let actual = match actual {
-                    crate::input::ObservedSize::Exact(bytes)
-                    | crate::input::ObservedSize::AtLeast(bytes) => *bytes,
-                };
-                let phase =
-                    merman::model::resources::InputResourceLimitId::from_stable_id(limit_id)
-                        .map_or("input", |id| id.descriptor().phase.as_str());
-                details.resource_limit = Some(AsciiErrorReportResourceLimit {
-                    id: limit_id,
-                    phase,
+            Self::Input { error, .. } => {
+                if let InputReadError::LimitExceeded {
                     actual,
-                    maximum: *limit as u64,
-                    cause: "ceiling",
-                    profile: profile.map(merman::model::resources::ResourceProfile::id),
-                });
+                    limit,
+                    limit_id,
+                    profile,
+                    ..
+                } = error.as_ref()
+                {
+                    code = "merman.input.resource_limit".to_string();
+                    let actual = match actual {
+                        crate::input::ObservedSize::Exact(bytes)
+                        | crate::input::ObservedSize::AtLeast(bytes) => *bytes,
+                    };
+                    let phase =
+                        merman::model::resources::InputResourceLimitId::from_stable_id(limit_id)
+                            .map_or("input", |id| id.descriptor().phase.as_str());
+                    details.resource_limit = Some(AsciiErrorReportResourceLimit {
+                        id: limit_id,
+                        phase,
+                        actual,
+                        maximum: *limit as u64,
+                        cause: "ceiling",
+                        profile: profile.map(merman::model::resources::ResourceProfile::id),
+                    });
+                }
             }
             Self::AsciiReportRequiresPlain => {
                 code = "merman.cli.ascii_report.requires_plain".to_string();
@@ -811,8 +853,14 @@ impl CliError {
             Self::Network(error) if error.is_operational() => ErrorCategory::Operational,
             Self::Input {
                 role: InputRole::Primary,
-                error: InputReadError::LimitExceeded { .. } | InputReadError::InvalidUtf8 { .. },
-            } => ErrorCategory::Content,
+                error,
+            } if matches!(
+                error.as_ref(),
+                InputReadError::LimitExceeded { .. } | InputReadError::InvalidUtf8 { .. }
+            ) =>
+            {
+                ErrorCategory::Content
+            }
             Self::Input { .. } => ErrorCategory::Usage,
             #[cfg(feature = "network-icons")]
             Self::Network(_) => ErrorCategory::Usage,
@@ -825,23 +873,24 @@ impl CliError {
             #[cfg(any(test, feature = "svg", feature = "ascii"))]
             Self::Resource(_) => ErrorCategory::Content,
             #[cfg(any(feature = "svg", feature = "ascii"))]
-            Self::Render(merman::RenderError::Cancelled(cancelled))
-                if cancelled.reason == merman::CancelReason::Requested =>
-            {
-                ErrorCategory::Interrupted
-            }
-            #[cfg(feature = "native-fonts")]
-            Self::Render(merman::RenderError::NativeFont(error))
-                if is_requested_native_font_cancellation(error) =>
-            {
-                ErrorCategory::Interrupted
-            }
-            #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-            Self::Render(merman::RenderError::Export(
-                merman::svg::export::ExportError::NativeFont(error),
-            )) if is_requested_native_font_cancellation(error) => ErrorCategory::Interrupted,
-            #[cfg(any(feature = "svg", feature = "ascii"))]
-            Self::Render(_) => ErrorCategory::Content,
+            Self::Render(render) => match render.as_ref() {
+                merman::RenderError::Cancelled(cancelled)
+                    if cancelled.reason == merman::CancelReason::Requested =>
+                {
+                    ErrorCategory::Interrupted
+                }
+                #[cfg(feature = "native-fonts")]
+                merman::RenderError::NativeFont(error)
+                    if is_requested_native_font_cancellation(error) =>
+                {
+                    ErrorCategory::Interrupted
+                }
+                #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+                merman::RenderError::Export(merman::svg::export::ExportError::NativeFont(
+                    error,
+                )) if is_requested_native_font_cancellation(error) => ErrorCategory::Interrupted,
+                _ => ErrorCategory::Content,
+            },
             #[cfg(feature = "svg")]
             Self::GraphicalResourceLimit { .. } => ErrorCategory::Content,
             #[cfg(feature = "native-fonts")]
@@ -899,6 +948,15 @@ pub(crate) fn safe_path(path: impl AsRef<Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_error_fits_clippy_result_size_budget() {
+        assert!(
+            std::mem::size_of::<CliError>() <= 128,
+            "CliError grew to {} bytes",
+            std::mem::size_of::<CliError>()
+        );
+    }
 
     #[test]
     fn safe_paths_escape_terminal_control_characters() {

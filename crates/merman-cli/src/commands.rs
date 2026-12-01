@@ -10,7 +10,7 @@ use crate::io::write_stdout;
 use crate::io::{read_input, write_stdout_line};
 use crate::output::LocalPreflight;
 use crate::resources::ResolvedResourcePolicy;
-use crate::runtime::{ExecutionContext, SharedWriter};
+use crate::runtime::{RunContext, SharedWriter};
 #[cfg(feature = "analysis")]
 use serde::Serialize;
 use serde_json::Value;
@@ -56,11 +56,7 @@ use crate::render::prepare_render_for_mmdc;
 #[cfg(any(feature = "svg", feature = "ascii"))]
 use crate::render::{execute_render, prepare_render_for_native};
 
-pub(crate) fn run(
-    preflight: LocalPreflight,
-    #[cfg(any(feature = "svg", feature = "ascii"))] operation_control: &merman::OperationControl,
-    context: &mut ExecutionContext,
-) -> Result<i32, CliError> {
+pub(crate) fn run(preflight: LocalPreflight, context: &mut RunContext) -> Result<i32, CliError> {
     let (invocation, publications) = preflight.into_parts();
     #[cfg(feature = "rustdoc")]
     let mut publications = publications;
@@ -72,17 +68,16 @@ pub(crate) fn run(
             0
         }
         ResolvedInvocation::Detect(args) => {
-            run_detect(args, context)?;
+            run_detect(*args, context)?;
             0
         }
         ResolvedInvocation::Parse(args) => {
-            run_parse(args, context)?;
+            run_parse(*args, context)?;
             0
         }
         #[cfg(feature = "svg")]
         ResolvedInvocation::Layout(args) => {
-            run_layout(args, operation_control, context)
-                .map_err(CliError::with_graphical_limit_help)?;
+            run_layout(*args, context).map_err(CliError::with_graphical_limit_help)?;
             0
         }
         #[cfg(feature = "svg")]
@@ -96,24 +91,15 @@ pub(crate) fn run(
             minimal,
             output,
         } => {
-            crate::theme::export(
-                preset,
-                minimal,
-                output,
-                &publications,
-                operation_control,
-                context,
-            )?;
+            crate::theme::export(preset, minimal, output, &publications, context)?;
             0
         }
         #[cfg(feature = "svg")]
-        ResolvedInvocation::ThemeCheck(args) => {
-            crate::theme::check(args, operation_control, context)?
-        }
+        ResolvedInvocation::ThemeCheck(args) => crate::theme::check(*args, context)?,
         #[cfg(feature = "analysis")]
-        ResolvedInvocation::Lint(args) => run_lint(args, context)?,
+        ResolvedInvocation::Lint(args) => run_lint(*args, context)?,
         #[cfg(feature = "fixes")]
-        ResolvedInvocation::Fix(args) => run_fix(args, &publications, context)?,
+        ResolvedInvocation::Fix(args) => run_fix(*args, &publications, context)?,
         #[cfg(feature = "analysis")]
         ResolvedInvocation::LintRules(args) => {
             run_lint_rules(args, &context.stdout)?;
@@ -121,41 +107,19 @@ pub(crate) fn run(
         }
         #[cfg(any(feature = "svg", feature = "ascii"))]
         ResolvedInvocation::Render(args) => {
-            let prepared = prepare_render_for_native(
-                args,
-                publications,
-                operation_control.clone(),
-                context.stdin.as_mut(),
-                &context.stderr,
-                #[cfg(feature = "network-icons")]
-                context.network.as_mut(),
-            )?;
+            let prepared = prepare_render_for_native(*args, publications, context)?;
             execute_render(prepared, context)?;
             0
         }
         #[cfg(feature = "markdown")]
         ResolvedInvocation::Batch(args) => {
-            let prepared = prepare_render_for_batch(
-                args,
-                publications,
-                operation_control.clone(),
-                context.stdin.as_mut(),
-                &context.stderr,
-            )?;
+            let prepared = prepare_render_for_batch(*args, publications, context)?;
             execute_render(prepared, context)?;
             0
         }
         #[cfg(feature = "svg")]
         ResolvedInvocation::Mmdc(args) => {
-            let prepared = prepare_render_for_mmdc(
-                args,
-                publications,
-                operation_control.clone(),
-                context.stdin.as_mut(),
-                &context.stderr,
-                #[cfg(feature = "network-icons")]
-                context.network.as_mut(),
-            )?;
+            let prepared = prepare_render_for_mmdc(*args, publications, context)?;
             execute_render(prepared, context)?;
             0
         }
@@ -165,12 +129,13 @@ pub(crate) fn run(
             let quiet = args.quiet;
             let resources = args.resources;
             let config = args.into_config()?;
+            let operation_control = context.operation_control().clone();
             match action {
                 crate::invocation::RustdocAction::Check => {
                     crate::rustdoc::check(
                         &config,
                         &resources,
-                        operation_control,
+                        &operation_control,
                         &context.stderr,
                         quiet,
                     )?;
@@ -180,7 +145,7 @@ pub(crate) fn run(
                     crate::rustdoc::build(
                         &config,
                         &resources,
-                        operation_control,
+                        &operation_control,
                         &mut publications,
                         context,
                         quiet,
@@ -202,7 +167,7 @@ fn run_capabilities(args: CapabilitiesArgs, stdout: &SharedWriter) -> Result<(),
     crate::capabilities::write_compiled_capabilities(args.json, stdout)
 }
 
-fn run_detect(args: ResolvedDetect, context: &mut ExecutionContext) -> Result<(), CliError> {
+fn run_detect(args: ResolvedDetect, context: &mut RunContext) -> Result<(), CliError> {
     let text = read_resolved_input(
         &args.input,
         source_limit(&args.resources),
@@ -215,7 +180,7 @@ fn run_detect(args: ResolvedDetect, context: &mut ExecutionContext) -> Result<()
     Ok(())
 }
 
-fn run_parse(args: ResolvedParse, context: &mut ExecutionContext) -> Result<(), CliError> {
+fn run_parse(args: ResolvedParse, context: &mut RunContext) -> Result<(), CliError> {
     let text = read_resolved_input(
         &args.input,
         source_limit(&args.resources),
@@ -258,23 +223,20 @@ fn run_parse(args: ResolvedParse, context: &mut ExecutionContext) -> Result<(), 
 }
 
 #[cfg(feature = "svg")]
-fn run_layout(
-    args: ResolvedLayout,
-    operation_control: &merman::OperationControl,
-    context: &mut ExecutionContext,
-) -> Result<(), CliError> {
+fn run_layout(args: ResolvedLayout, context: &mut RunContext) -> Result<(), CliError> {
+    let operation_control = context.operation_control().clone();
     let text = read_resolved_input_controlled(
         &args.input,
         source_limit(&args.resources),
         context.stdin.as_mut(),
         &context.stderr,
-        operation_control,
+        &operation_control,
     )?;
     let configured = renderer_for_resolved(
         &args.parse,
         &args.render,
         &args.resources,
-        operation_control,
+        &operation_control,
     )?;
     let target = if args.snapshot {
         merman::RenderTarget::LayoutSnapshot(configured.svg.clone())
@@ -317,12 +279,12 @@ fn run_layout(
         layout_json.layout(),
         args.pretty,
         &context.stdout,
-        operation_control,
+        &operation_control,
     )
 }
 
 #[cfg(feature = "analysis")]
-fn run_lint(args: ResolvedLint, context: &mut ExecutionContext) -> Result<i32, CliError> {
+fn run_lint(args: ResolvedLint, context: &mut RunContext) -> Result<i32, CliError> {
     let source = analysis_source_for(&args.input, args.stdin_file_name.as_deref(), &args.analysis);
     let max_source_bytes = source_limit(&args.resources);
     let text = match read_analysis_input(
@@ -368,7 +330,7 @@ fn run_lint(args: ResolvedLint, context: &mut ExecutionContext) -> Result<i32, C
 fn run_fix(
     args: ResolvedFix,
     publications: &crate::output::PublicationGuards,
-    context: &mut ExecutionContext,
+    context: &mut RunContext,
 ) -> Result<i32, CliError> {
     use crate::invocation::ResolvedFixMode;
 

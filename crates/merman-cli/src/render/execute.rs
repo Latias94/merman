@@ -9,13 +9,13 @@ use crate::error::CliError;
 use crate::io::write_output;
 #[cfg(feature = "markdown")]
 use crate::resources::CheckedBytes;
-use crate::runtime::ExecutionContext;
+use crate::runtime::RunContext;
 #[cfg(feature = "svg")]
 use crate::runtime::SharedWriter;
 
 pub(crate) fn execute_render(
     prepared: PreparedWorkflow,
-    context: &mut ExecutionContext,
+    context: &mut RunContext,
 ) -> Result<(), CliError> {
     match prepared {
         PreparedWorkflow::Single(single) => {
@@ -109,7 +109,7 @@ fn map_ascii_render_error(
 ) -> CliError {
     match error {
         merman::RenderError::Ascii(error) => {
-            CliError::Ascii(merman::ascii::AsciiDiagnostic::from(error))
+            CliError::Ascii(Box::new(merman::ascii::AsciiDiagnostic::from(error)))
         }
         merman::RenderError::ResourceLimitExceeded(error) => {
             let profile = error

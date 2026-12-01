@@ -411,9 +411,7 @@ fn read_utf8_with_control(
 #[cfg(any(feature = "svg", feature = "ascii"))]
 fn controlled_primary_input_error(error: InputReadError) -> CliError {
     match error {
-        InputReadError::Cancelled(cancelled) => {
-            CliError::Render(merman::RenderError::Cancelled(cancelled))
-        }
+        InputReadError::Cancelled(cancelled) => CliError::cancelled(cancelled),
         error => CliError::primary_input(error),
     }
 }
@@ -421,9 +419,7 @@ fn controlled_primary_input_error(error: InputReadError) -> CliError {
 #[cfg(any(feature = "svg", feature = "ascii"))]
 fn controlled_auxiliary_input_error(error: InputReadError) -> CliError {
     match error {
-        InputReadError::Cancelled(cancelled) => {
-            CliError::Render(merman::RenderError::Cancelled(cancelled))
-        }
+        InputReadError::Cancelled(cancelled) => CliError::cancelled(cancelled),
         error => CliError::auxiliary_input(error),
     }
 }
@@ -621,14 +617,14 @@ mod controlled_stdout_tests {
             control: control.clone(),
         });
 
+        let error = write_stdout_controlled(b"complete artifact", &stdout, &control)
+            .expect_err("cancelled stdout write must fail");
         assert!(matches!(
-            write_stdout_controlled(b"complete artifact", &stdout, &control),
-            Err(CliError::Render(merman::RenderError::Cancelled(
-                merman::OperationCancelled {
-                    phase: merman::OperationPhase::Emit,
-                    reason: merman::CancelReason::Requested,
-                }
-            )))
+            error.as_cancelled(),
+            Some(merman::OperationCancelled {
+                phase: merman::OperationPhase::Emit,
+                reason: merman::CancelReason::Requested,
+            })
         ));
         assert!(
             bytes

@@ -1468,8 +1468,7 @@ fn replacement_rejects_changed_owner_before_missing_source() {
         &target,
         TargetChange::Publish(&generation),
         "publish replacement",
-        true,
-        None,
+        DirSyncMode::SyncNow,
     )
     .unwrap_err();
     assert!(matches!(actual, TransactionError::InvalidState { .. }));

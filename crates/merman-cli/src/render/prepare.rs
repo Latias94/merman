@@ -176,18 +176,24 @@ impl PreparedGraphicalOutput {
 pub(crate) fn prepare_render_for_native(
     resolved: ResolvedSingleRender,
     publications: PublicationGuards,
-    control: OperationControl,
-    stdin: &mut dyn Read,
-    stderr: &SharedWriter,
-    #[cfg(feature = "network-icons")] network: &mut dyn crate::network::NetworkAcquirer,
+    context: &mut crate::runtime::RunContext,
 ) -> Result<PreparedWorkflow, CliError> {
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
     let raw_svg = matches!(resolved.input_kind, crate::cli::RenderInputKind::Svg);
     #[cfg(not(any(feature = "png", feature = "jpeg", feature = "pdf")))]
     let raw_svg = false;
-    let native_theme = crate::theme::prepare(&resolved.common.theme, stdin, &control)?;
+    let control = context.operation_control().clone();
+    let native_theme =
+        crate::theme::prepare(&resolved.common.theme, context.stdin.as_mut(), &control)?;
     let limit = render_input_limit(raw_svg, &resolved.common.resources);
-    let source = read_resolved_input(&resolved.input, true, limit, stdin, stderr, &control)?;
+    let source = read_resolved_input(
+        &resolved.input,
+        true,
+        limit,
+        context.stdin.as_mut(),
+        &context.stderr,
+        &control,
+    )?;
     prepare_single(
         SinglePreparation {
             source,
@@ -199,8 +205,7 @@ pub(crate) fn prepare_render_for_native(
             control,
             mmdc_compat: false,
         },
-        #[cfg(feature = "network-icons")]
-        network,
+        &mut context.network,
     )
     .map(|render| PreparedWorkflow::Single(Box::new(render)))
 }
@@ -209,11 +214,11 @@ pub(crate) fn prepare_render_for_native(
 pub(crate) fn prepare_render_for_batch(
     resolved: ResolvedBatchRender,
     publications: PublicationGuards,
-    control: OperationControl,
-    stdin: &mut dyn Read,
-    stderr: &SharedWriter,
+    context: &mut crate::runtime::RunContext,
 ) -> Result<PreparedWorkflow, CliError> {
-    let native_theme = crate::theme::prepare(&resolved.common.theme, stdin, &control)?;
+    let control = context.operation_control().clone();
+    let native_theme =
+        crate::theme::prepare(&resolved.common.theme, context.stdin.as_mut(), &control)?;
     let source = read_resolved_input(
         &resolved.input,
         true,
@@ -221,8 +226,8 @@ pub(crate) fn prepare_render_for_batch(
             crate::resources::CliResourceLimitId::MaxMarkdownDocumentBytes.as_str(),
             resolved.common.resources.files().markdown_document_bytes,
         ),
-        stdin,
-        stderr,
+        context.stdin.as_mut(),
+        &context.stderr,
         &control,
     )?;
     let output_path = resolved
@@ -253,11 +258,9 @@ pub(crate) fn prepare_render_for_batch(
 pub(crate) fn prepare_render_for_mmdc(
     resolved: ResolvedMmdcRender,
     publications: PublicationGuards,
-    control: OperationControl,
-    stdin: &mut dyn Read,
-    stderr: &SharedWriter,
-    #[cfg(feature = "network-icons")] network: &mut dyn crate::network::NetworkAcquirer,
+    context: &mut crate::runtime::RunContext,
 ) -> Result<PreparedWorkflow, CliError> {
+    let control = context.operation_control().clone();
     validate_puppeteer_config_file(
         resolved.compatibility.puppeteer_config_file.as_deref(),
         resolved.common.resources.files().puppeteer_config_bytes,
@@ -269,7 +272,13 @@ pub(crate) fn prepare_render_for_mmdc(
         resolved.workflow,
         crate::invocation::ResolvedWorkflow::MarkdownBatch
     ) {
-        return prepare_mmdc_markdown(resolved, publications, control, stdin, stderr);
+        return prepare_mmdc_markdown(
+            resolved,
+            publications,
+            control,
+            context.stdin.as_mut(),
+            &context.stderr,
+        );
     }
 
     let source = read_mmdc_input(
@@ -282,8 +291,8 @@ pub(crate) fn prepare_render_for_mmdc(
                 .input_policy()
                 .value(merman::model::resources::InputResourceLimitId::MaxSourceBytes),
         ),
-        stdin,
-        stderr,
+        context.stdin.as_mut(),
+        &context.stderr,
         &control,
     )?;
     prepare_single(
@@ -297,8 +306,7 @@ pub(crate) fn prepare_render_for_mmdc(
             control,
             mmdc_compat: true,
         },
-        #[cfg(feature = "network-icons")]
-        network,
+        &mut context.network,
     )
     .map(|render| PreparedWorkflow::Single(Box::new(render)))
 }
@@ -390,7 +398,7 @@ struct SinglePreparation {
 
 fn prepare_single(
     request: SinglePreparation,
-    #[cfg(feature = "network-icons")] network: &mut dyn crate::network::NetworkAcquirer,
+    network: &mut crate::runtime::NetworkService,
 ) -> Result<PreparedSingleRender, CliError> {
     let SinglePreparation {
         source,
@@ -403,17 +411,18 @@ fn prepare_single(
         mmdc_compat,
     } = request;
     #[cfg(not(feature = "svg"))]
-    let _ = (raw_svg, mmdc_compat);
+    let _ = (raw_svg, mmdc_compat, network);
     crate::operation::checkpoint(&control, merman::OperationPhase::Admission)?;
     match output {
         #[cfg(feature = "ascii")]
-        ResolvedOutput::Text {
-            destination,
-            options,
-            resources: legacy_resources,
-            viewport,
-            report,
-        } => {
+        ResolvedOutput::Text(text) => {
+            let crate::invocation::ResolvedTextOutput {
+                destination,
+                options,
+                resources: legacy_resources,
+                viewport,
+                report,
+            } = *text;
             let mut resources = common.resources.ascii_policy();
             for (id, value) in legacy_resources.explicit_overrides() {
                 if resources.explicit_override(id).is_some() {
@@ -433,7 +442,7 @@ fn prepare_single(
                 &control,
             )?;
             let mut request = merman::AsciiRequest {
-                options: *options,
+                options,
                 resources,
                 viewport,
                 ..Default::default()
@@ -463,7 +472,6 @@ fn prepare_single(
                 raw_svg,
                 mmdc_compat,
                 &control,
-                #[cfg(feature = "network-icons")]
                 network,
             )?;
             Ok(PreparedSingleRender {
@@ -487,8 +495,10 @@ pub(crate) fn prepare_graphical_output(
     raw_svg: bool,
     mmdc_compat: bool,
     control: &OperationControl,
-    #[cfg(feature = "network-icons")] network: &mut dyn crate::network::NetworkAcquirer,
+    network: &mut crate::runtime::NetworkService,
 ) -> Result<(ResolvedDestination, PreparedGraphicalRender), CliError> {
+    #[cfg(not(feature = "icons"))]
+    let _ = network;
     let output_background = if mmdc_compat {
         common.mmdc_background.clone()
     } else if raw_svg {
@@ -521,7 +531,7 @@ pub(crate) fn prepare_graphical_output(
             pipeline.unwrap_or(SvgPipelineKind::Parity),
         ),
         #[cfg(feature = "ascii")]
-        ResolvedOutput::Text { .. } => {
+        ResolvedOutput::Text(_) => {
             return Err(CliError::InvalidInput(
                 "text output cannot enter the SVG renderer".to_string(),
             ));
@@ -686,7 +696,6 @@ pub(crate) fn prepare_graphical_output(
             &common.resources,
             &common.cwd,
             control,
-            #[cfg(feature = "network-icons")]
             network,
         )? {
             let environment = renderer

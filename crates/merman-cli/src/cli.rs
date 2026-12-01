@@ -30,36 +30,35 @@ pub(crate) struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
-#[allow(clippy::large_enum_variant)]
 pub(crate) enum RawCommand {
     #[cfg(any(feature = "svg", feature = "ascii"))]
     /// Render one Mermaid diagram with Merman's native interface.
-    Render(RenderArgs),
+    Render(Box<RenderArgs>),
     #[cfg(feature = "markdown")]
     /// Render every Mermaid diagram in one Markdown document.
-    Batch(BatchArgs),
+    Batch(Box<BatchArgs>),
     #[cfg(feature = "analysis")]
     /// Analyze Mermaid source and print diagnostics JSON or text.
-    Lint(LintArgs),
+    Lint(Box<LintArgs>),
     #[cfg(feature = "fixes")]
     /// Apply non-conflicting diagnostics fixes to Mermaid or Markdown source.
-    Fix(FixArgs),
+    Fix(Box<FixArgs>),
     #[cfg(feature = "analysis")]
     /// List lint rule metadata.
     LintRules(LintRulesArgs),
     #[cfg(feature = "svg")]
     /// Render through the pinned mmdc-compatible interface.
-    Mmdc(MmdcArgs),
+    Mmdc(Box<MmdcArgs>),
     #[cfg(feature = "rustdoc")]
     /// Build or check committed static Mermaid fragments for Rustdoc.
-    Rustdoc(RustdocArgs),
+    Rustdoc(Box<RustdocArgs>),
     /// Detect the Mermaid diagram type.
-    Detect(DetectArgs),
+    Detect(Box<DetectArgs>),
     /// Parse Mermaid source and print the semantic JSON model.
-    Parse(ParseArgs),
+    Parse(Box<ParseArgs>),
     #[cfg(feature = "svg")]
     /// Parse and layout Mermaid source, then print layout JSON.
-    Layout(LayoutArgs),
+    Layout(Box<LayoutArgs>),
     #[cfg(feature = "svg")]
     /// List, export, or check native theme documents.
     Theme(ThemeArgs),
@@ -683,7 +682,7 @@ pub(crate) struct SourceCliArgs {
     pub(crate) runtime: RuntimeCliArgs,
 }
 
-#[derive(Debug, Clone, ClapArgs, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, ClapArgs, Default)]
 pub(crate) struct RuntimeCliArgs {
     /// Runtime source for clock, local timezone, and operation randomness.
     #[arg(

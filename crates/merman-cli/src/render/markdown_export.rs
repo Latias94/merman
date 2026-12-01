@@ -150,9 +150,11 @@ mod tests {
             merman::model::resources::ResourceProfile::TrustedNative,
         );
         let control = OperationControl::new();
-        let mut svg = merman::SvgRequest::default();
-        svg.environment =
-            merman::SvgEnvironment::deterministic().with_resource_policy(policy.render_policy());
+        let svg = merman::SvgRequest {
+            environment: merman::SvgEnvironment::deterministic()
+                .with_resource_policy(policy.render_policy()),
+            ..Default::default()
+        };
         let configured = crate::config::ConfiguredRenderer {
             renderer: merman::Renderer::new().with_resource_policy(*policy.input_policy()),
             svg,

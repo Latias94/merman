@@ -33,43 +33,232 @@ impl SharedWriter {
     }
 }
 
-pub(crate) struct ExecutionContext {
-    pub(crate) stdin: Box<dyn Read + Send>,
-    pub(crate) stdout: SharedWriter,
-    pub(crate) stderr: SharedWriter,
+/// Network acquisition service adapter (zero-sized no-op stub when `network-icons` is disabled).
+pub(crate) struct NetworkService {
     #[cfg(feature = "network-icons")]
-    pub(crate) network: Box<dyn crate::network::NetworkAcquirer>,
-    #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
-    pub(crate) publication: Box<dyn crate::output::PublicationBackend>,
-    #[cfg(any(feature = "svg", feature = "ascii"))]
-    stdin_interruptible: Option<Arc<AtomicBool>>,
+    inner: Box<dyn crate::network::NetworkAcquirer>,
 }
 
-impl ExecutionContext {
+impl NetworkService {
     pub(crate) fn system() -> Self {
-        #[cfg(any(feature = "svg", feature = "ascii"))]
-        let stdin_interruptible = Arc::new(AtomicBool::new(false));
         Self {
-            stdin: Box::new(InterruptibleStdin::new(
-                #[cfg(any(feature = "svg", feature = "ascii"))]
-                Arc::clone(&stdin_interruptible),
-            )),
-            stdout: SharedWriter::new(io::stdout()),
-            stderr: SharedWriter::new(io::stderr()),
             #[cfg(feature = "network-icons")]
-            network: Box::new(crate::network::SystemNetworkAcquirer::default()),
+            inner: Box::new(crate::network::SystemNetworkAcquirer::default()),
+        }
+    }
+
+    #[cfg(all(test, feature = "network-icons"))]
+    pub(crate) fn custom(acquirer: Box<dyn crate::network::NetworkAcquirer>) -> Self {
+        Self { inner: acquirer }
+    }
+}
+
+#[cfg(feature = "network-icons")]
+impl std::ops::Deref for NetworkService {
+    type Target = dyn crate::network::NetworkAcquirer;
+
+    fn deref(&self) -> &Self::Target {
+        self.inner.as_ref()
+    }
+}
+
+#[cfg(feature = "network-icons")]
+impl std::ops::DerefMut for NetworkService {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.inner.as_mut()
+    }
+}
+
+/// Output publication service adapter (zero-sized no-op stub when output features are disabled).
+pub(crate) struct PublicationService {
+    #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
+    inner: Box<dyn crate::output::PublicationBackend>,
+}
+
+impl PublicationService {
+    pub(crate) fn system() -> Self {
+        Self {
             #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
-            publication: Box::new(crate::output::SystemPublicationBackend),
+            inner: Box::new(crate::output::SystemPublicationBackend),
+        }
+    }
+
+    #[cfg(all(test, any(feature = "fixes", feature = "svg", feature = "ascii")))]
+    pub(crate) fn custom(backend: Box<dyn crate::output::PublicationBackend>) -> Self {
+        Self { inner: backend }
+    }
+
+    #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
+    pub(crate) fn as_mut(&mut self) -> &mut dyn crate::output::PublicationBackend {
+        self.inner.as_mut()
+    }
+}
+
+#[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
+impl std::ops::Deref for PublicationService {
+    type Target = dyn crate::output::PublicationBackend;
+
+    fn deref(&self) -> &Self::Target {
+        self.inner.as_ref()
+    }
+}
+
+#[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
+impl std::ops::DerefMut for PublicationService {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.inner.as_mut()
+    }
+}
+
+/// Cooperative cancellation / deadline host adapter (zero-sized no-op stub without render features).
+struct OperationService {
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    host_operation: Option<crate::operation::HostOperation>,
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    fallback_control: merman::OperationControl,
+}
+
+impl OperationService {
+    fn new() -> Self {
+        Self {
             #[cfg(any(feature = "svg", feature = "ascii"))]
-            stdin_interruptible: Some(stdin_interruptible),
+            host_operation: None,
+            #[cfg(any(feature = "svg", feature = "ascii"))]
+            fallback_control: merman::OperationControl::new(),
         }
     }
 
     #[cfg(any(feature = "svg", feature = "ascii"))]
-    pub(crate) fn enable_interruptible_stdin(&mut self) {
-        if let Some(flag) = &self.stdin_interruptible {
+    fn begin_for(
+        &mut self,
+        invocation: &crate::invocation::ResolvedInvocation,
+    ) -> Result<bool, crate::error::CliError> {
+        let operation = crate::operation::HostOperation::begin_for(invocation)?;
+        let wants_interruptible_stdin = operation
+            .as_ref()
+            .is_some_and(|op| op.has_deadline() || cfg!(unix));
+        self.host_operation = operation;
+        Ok(wants_interruptible_stdin)
+    }
+
+    #[cfg(not(any(feature = "svg", feature = "ascii")))]
+    fn begin_for(
+        &mut self,
+        _invocation: &crate::invocation::ResolvedInvocation,
+    ) -> Result<bool, crate::error::CliError> {
+        Ok(false)
+    }
+
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    fn control(&self) -> &merman::OperationControl {
+        self.host_operation
+            .as_ref()
+            .map(crate::operation::HostOperation::control)
+            .unwrap_or(&self.fallback_control)
+    }
+
+    fn finish(&mut self) {
+        #[cfg(any(feature = "svg", feature = "ascii"))]
+        {
+            self.host_operation = None;
+        }
+    }
+}
+
+struct StdinInterruptHandle {
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    flag: Option<Arc<AtomicBool>>,
+}
+
+impl StdinInterruptHandle {
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    fn new_system() -> (Self, Arc<AtomicBool>) {
+        let flag = Arc::new(AtomicBool::new(false));
+        (
+            Self {
+                flag: Some(Arc::clone(&flag)),
+            },
+            flag,
+        )
+    }
+
+    #[cfg(not(any(feature = "svg", feature = "ascii")))]
+    fn new_system() -> (Self, ()) {
+        (Self {}, ())
+    }
+
+    #[cfg(test)]
+    fn none() -> Self {
+        Self {
+            #[cfg(any(feature = "svg", feature = "ascii"))]
+            flag: None,
+        }
+    }
+
+    fn enable(&self) {
+        #[cfg(any(feature = "svg", feature = "ascii"))]
+        if let Some(flag) = &self.flag {
             flag.store(true, Ordering::Release);
         }
+    }
+}
+
+/// Unified host runtime context consolidating standard I/O and feature-gated service adapters.
+pub(crate) struct RunContext {
+    pub(crate) stdin: Box<dyn Read + Send>,
+    pub(crate) stdout: SharedWriter,
+    pub(crate) stderr: SharedWriter,
+    #[cfg_attr(
+        not(any(feature = "svg", feature = "ascii")),
+        allow(
+            dead_code,
+            reason = "Zero-sized stub when render features are disabled."
+        )
+    )]
+    pub(crate) network: NetworkService,
+    #[cfg_attr(
+        not(any(feature = "fixes", feature = "svg", feature = "ascii")),
+        allow(
+            dead_code,
+            reason = "Zero-sized stub when publication features are disabled."
+        )
+    )]
+    pub(crate) publication: PublicationService,
+    operation: OperationService,
+    stdin_interruptible: StdinInterruptHandle,
+}
+
+impl RunContext {
+    pub(crate) fn system() -> Self {
+        let (stdin_interruptible, stdin_flag) = StdinInterruptHandle::new_system();
+        Self {
+            stdin: Box::new(InterruptibleStdin::new(stdin_flag)),
+            stdout: SharedWriter::new(io::stdout()),
+            stderr: SharedWriter::new(io::stderr()),
+            network: NetworkService::system(),
+            publication: PublicationService::system(),
+            operation: OperationService::new(),
+            stdin_interruptible,
+        }
+    }
+
+    pub(crate) fn begin_operation(
+        &mut self,
+        invocation: &crate::invocation::ResolvedInvocation,
+    ) -> Result<(), crate::error::CliError> {
+        if self.operation.begin_for(invocation)? {
+            self.stdin_interruptible.enable();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish_operation(&mut self) {
+        self.operation.finish();
+    }
+
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    pub(crate) fn operation_control(&self) -> &merman::OperationControl {
+        self.operation.control()
     }
 
     #[cfg(test)]
@@ -77,22 +266,34 @@ impl ExecutionContext {
         stdin: Box<dyn Read + Send>,
         stdout: SharedWriter,
         stderr: SharedWriter,
-        #[cfg(feature = "network-icons")] network: Box<dyn crate::network::NetworkAcquirer>,
-        #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))] publication: Box<
-            dyn crate::output::PublicationBackend,
-        >,
     ) -> Self {
         Self {
             stdin,
             stdout,
             stderr,
-            #[cfg(feature = "network-icons")]
-            network,
-            #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
-            publication,
-            #[cfg(any(feature = "svg", feature = "ascii"))]
-            stdin_interruptible: None,
+            network: NetworkService::system(),
+            publication: PublicationService::system(),
+            operation: OperationService::new(),
+            stdin_interruptible: StdinInterruptHandle::none(),
         }
+    }
+
+    #[cfg(all(test, any(feature = "fixes", feature = "svg", feature = "ascii")))]
+    pub(crate) fn with_publication(
+        mut self,
+        publication: Box<dyn crate::output::PublicationBackend>,
+    ) -> Self {
+        self.publication = PublicationService::custom(publication);
+        self
+    }
+
+    #[cfg(all(test, feature = "network-icons"))]
+    pub(crate) fn with_network(
+        mut self,
+        network: Box<dyn crate::network::NetworkAcquirer>,
+    ) -> Self {
+        self.network = NetworkService::custom(network);
+        self
     }
 }
 
@@ -111,11 +312,23 @@ struct InterruptibleStdin {
 }
 
 impl InterruptibleStdin {
-    fn new(#[cfg(any(feature = "svg", feature = "ascii"))] interruptible: Arc<AtomicBool>) -> Self {
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    fn new(interruptible: Arc<AtomicBool>) -> Self {
         Self {
             source: Some(io::stdin()),
-            #[cfg(any(feature = "svg", feature = "ascii"))]
             interruptible,
+            receiver: None,
+            recycle: None,
+            pending: Vec::new(),
+            pending_offset: 0,
+            start_failed: false,
+        }
+    }
+
+    #[cfg(not(any(feature = "svg", feature = "ascii")))]
+    fn new(_interruptible: ()) -> Self {
+        Self {
+            source: Some(io::stdin()),
             receiver: None,
             recycle: None,
             pending: Vec::new(),

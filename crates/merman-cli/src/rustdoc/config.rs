@@ -878,9 +878,7 @@ fn acquire_text_with_scope(
 
 fn controlled_acquisition_error(error: InputReadError) -> CliError {
     match error {
-        InputReadError::Cancelled(cancelled) => {
-            CliError::Render(merman::RenderError::Cancelled(cancelled))
-        }
+        InputReadError::Cancelled(cancelled) => CliError::cancelled(cancelled),
         error => CliError::auxiliary_input(error),
     }
 }

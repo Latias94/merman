@@ -722,7 +722,7 @@ impl StageSlot {
             crate::operation::checkpoint(control, merman::OperationPhase::Emit)
         })
         .map_err(|error| match error {
-            StageWriteError::Transaction(error) => CliError::Transaction(error),
+            StageWriteError::Transaction(error) => CliError::from(error),
             StageWriteError::Control(error) => error,
         })
     }
@@ -1838,13 +1838,12 @@ impl WorkingTransaction {
         let presence = self.inspect_target(&target)?;
         if let Some(expected) = expected_prior
             && presence == TargetPresence::Missing
+            && !expected.matches_identity(None)
         {
-            if !expected.matches_identity(None) {
-                return Err(TransactionError::invalid_state(
-                    &self.transaction_dir,
-                    format!("{mismatch_reason}: {target:?}"),
-                ));
-            }
+            return Err(TransactionError::invalid_state(
+                &self.transaction_dir,
+                format!("{mismatch_reason}: {target:?}"),
+            ));
         }
         if presence == TargetPresence::Missing {
             let matches_old_bytes = match entry.prior {
@@ -1991,6 +1990,11 @@ impl WorkingTransaction {
         }
         match self.state.entries[index].operation {
             TransactionOperation::Write => {
+                let sync_mode = if sync_now {
+                    DirSyncMode::SyncNow
+                } else {
+                    DirSyncMode::Deferred(dirty_dirs)
+                };
                 let published = deterministic_replace_from(
                     self,
                     index,
@@ -1998,8 +2002,7 @@ impl WorkingTransaction {
                     &target,
                     TargetChange::Publish(prior_generation),
                     "publish transaction entry",
-                    sync_now,
-                    Some(dirty_dirs),
+                    sync_mode,
                 )?;
                 let expected_identity =
                     same_file::Handle::from_file(published).map_err(|source| {
@@ -2066,8 +2069,7 @@ impl WorkingTransaction {
                 &target,
                 change,
                 "restore transaction backup",
-                true,
-                None,
+                DirSyncMode::SyncNow,
             )?),
             PriorState::Missing => {
                 remove_regular_if_present(
@@ -3193,6 +3195,11 @@ impl TargetChange<'_> {
     }
 }
 
+enum DirSyncMode<'a> {
+    SyncNow,
+    Deferred(&'a mut BTreeSet<PathBuf>),
+}
+
 fn deterministic_replace_from(
     working: &WorkingTransaction,
     index: usize,
@@ -3200,9 +3207,12 @@ fn deterministic_replace_from(
     target: &Path,
     change: TargetChange<'_>,
     operation: &'static str,
-    sync_now: bool,
-    mut dirty_dirs: Option<&mut BTreeSet<PathBuf>>,
+    sync_mode: DirSyncMode<'_>,
 ) -> Result<File, TransactionError> {
+    let (sync_now, mut dirty_dirs) = match sync_mode {
+        DirSyncMode::SyncNow => (true, None),
+        DirSyncMode::Deferred(dirs) => (false, Some(dirs)),
+    };
     working.verify_internal_regular(source)?;
     let _ = working.inspect_target(target)?;
     let mut source_file = open_verified_regular(source, &working.transaction_dir)?;
