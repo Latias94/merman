@@ -10,7 +10,6 @@ empty document
 ==================
 frontmatter directive and comment
 ==================
-
 ---
 title: Sample
 ---
@@ -24,8 +23,9 @@ A --> B
 (source_file
   (frontmatter
     (frontmatter_delimiter)
-    (frontmatter_line
-      (frontmatter_content))
+    (frontmatter_body
+      (frontmatter_line
+        (frontmatter_content)))
     (frontmatter_delimiter))
   (directive)
   (comment)
@@ -45,6 +45,81 @@ A --> B
             (flow_node
               (flow_vertex
                 (flow_node_id)))))))))
+
+==================
+frontmatter keeps deeper fence text inside an indented YAML scalar
+==================
+  ---
+  title: |
+    ---
+    Still part of the title
+  ---
+info
+
+---
+
+(source_file
+  (frontmatter
+    (frontmatter_delimiter)
+    (frontmatter_body
+      (frontmatter_line
+        (frontmatter_content))
+      (frontmatter_line
+        (frontmatter_content))
+      (frontmatter_line
+        (frontmatter_content)))
+    (frontmatter_delimiter))
+  (info_diagram
+    (info_header
+      (diagram_keyword))))
+
+==================
+frontmatter with a single blank body line
+==================
+---
+
+---
+info
+
+---
+
+(source_file
+  (frontmatter
+    (frontmatter_delimiter)
+    (frontmatter_body
+      (frontmatter_line))
+    (frontmatter_delimiter))
+  (info_diagram
+    (info_header
+      (diagram_keyword))))
+
+==================
+frontmatter opening whitespace can leave an early fence inside the body
+==================
+---
+
+---
+
+title: Sample
+---
+info
+
+---
+
+(source_file
+  (frontmatter
+    (frontmatter_delimiter)
+    (frontmatter_body
+      (frontmatter_line)
+      (frontmatter_line
+        (frontmatter_content))
+      (frontmatter_line)
+      (frontmatter_line
+        (frontmatter_content)))
+    (frontmatter_delimiter))
+  (info_diagram
+    (info_header
+      (diagram_keyword))))
 
 ==================
 adjacent directives stay distinct
