@@ -13,6 +13,7 @@ struct LaneGroup {
     count: usize,
     next: usize,
     marker_width: f64,
+    stroke_width: f64,
 }
 
 #[expect(
@@ -40,6 +41,7 @@ pub(super) fn place(
         if let Some(lane) = lane {
             let group = groups.entry(lane.nodes).or_default();
             group.count += 1;
+            group.stroke_width = group.stroke_width.max(placement.stroke_width.max(0.0));
             for marker in placement
                 .markers(&model.edges[placement.occurrence])
                 .into_iter()
@@ -205,9 +207,13 @@ impl Facing {
             count,
             next: rank,
             marker_width: widest,
+            stroke_width: thickest,
         } = *group;
-        let pitch = (widest + margin).max(minimum_pitch(margin));
-        let inset = (widest / 2.0 + margin).max(minimum_pitch(margin) / 2.0);
+        let stroke_pitch = super::separation::pair_min_clearance(thickest, thickest, margin);
+        let pitch = (widest + margin)
+            .max(minimum_pitch(margin))
+            .max(stroke_pitch);
+        let inset = (widest / 2.0 + margin).max(pitch / 2.0);
         let low = bounds[0].y0.max(bounds[1].y0) + inset;
         let high = bounds[0].y1.min(bounds[1].y1) - inset;
         let room = high - low;
@@ -320,8 +326,8 @@ impl Facing {
             let wall_search = WallSearch::scan(walls);
             if !ends[0].clear(wall_search, nodes[0], margin, 0.0, work)?
                 || !ends[1].clear(wall_search, nodes[1], margin, 0.0, work)?
-                || !reserved.clear(&ends[0], nodes[0], margin, work)?
-                || !reserved.clear(&ends[1], nodes[1], margin, work)?
+                || !reserved.clear(&ends[0], nodes[0], margin, placement.stroke_width, work)?
+                || !reserved.clear(&ends[1], nodes[1], margin, placement.stroke_width, work)?
             {
                 continue;
             }

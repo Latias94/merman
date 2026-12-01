@@ -2450,3 +2450,370 @@ fn composite_ancestry_shared_enclosure_is_metered_and_fast_for_top_level_blocks(
         "expected layout work budget interruption on deep LCA walk, got {error:?}"
     );
 }
+
+#[test]
+fn classic_parallel_thick_edges_across_middle_block_have_positive_ink_clearance() {
+    use crate::{environment::RenderEnvironment, svg::SvgRenderOptions};
+
+    let source = "\
+---
+config:
+  layout: shoal
+  block:
+    padding: 16
+---
+block-beta
+  columns 3
+  A X B
+  A ==> B
+  A ==> B
+  A ==> B
+  A ==> B
+";
+    let presentation = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+    let artifact =
+        crate::family::prepare(&presentation, &crate::LayoutOptions::default(), session).unwrap();
+    let rendered = artifact
+        .render_svg(
+            &SvgRenderOptions {
+                diagram_id: Some("thick-axb".into()),
+                ..Default::default()
+            },
+            &Default::default(),
+        )
+        .unwrap();
+    let svg = rendered.svg();
+    let doc = roxmltree::Document::parse(svg).unwrap();
+    let edge_paths: Vec<(String, String)> = doc
+        .descendants()
+        .filter(|node| node.has_tag_name("path") && node.attribute("data-edge") == Some("true"))
+        .map(|node| {
+            (
+                node.attribute("id").unwrap_or("").to_string(),
+                node.attribute("d").unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(edge_paths.len(), 4, "expected 4 thick edges in emitted SVG");
+
+    #[derive(Debug, Clone, Copy)]
+    struct AxisSeg {
+        axis: Axis,
+        fixed: f64,
+        lo: f64,
+        hi: f64,
+    }
+
+    let mut per_edge: Vec<Vec<AxisSeg>> = Vec::with_capacity(edge_paths.len());
+    for (id, d) in &edge_paths {
+        let bez = BezPath::from_svg(d)
+            .unwrap_or_else(|err| panic!("failed to parse SVG path for {id}: {d}: {err}"));
+        let segs = bez
+            .segments()
+            .filter_map(|seg| match seg {
+                PathSeg::Line(line) => {
+                    let dx = (line.p0.x - line.p1.x).abs();
+                    let dy = (line.p0.y - line.p1.y).abs();
+                    if dx <= 1e-6 && dy > 1e-6 {
+                        Some(AxisSeg {
+                            axis: Axis::Vertical,
+                            fixed: line.p0.x.midpoint(line.p1.x),
+                            lo: line.p0.y.min(line.p1.y),
+                            hi: line.p0.y.max(line.p1.y),
+                        })
+                    } else if dy <= 1e-6 && dx > 1e-6 {
+                        Some(AxisSeg {
+                            axis: Axis::Horizontal,
+                            fixed: line.p0.y.midpoint(line.p1.y),
+                            lo: line.p0.x.min(line.p1.x),
+                            hi: line.p0.x.max(line.p1.x),
+                        })
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        per_edge.push(segs);
+    }
+
+    let min_clearance = separation::pair_min_clearance(3.5, 3.5, 2.0);
+    assert_eq!(min_clearance, 4.5);
+
+    let mut violations = Vec::new();
+    for i in 0..per_edge.len() {
+        for j in (i + 1)..per_edge.len() {
+            for &a in &per_edge[i] {
+                for &b in &per_edge[j] {
+                    if a.axis != b.axis {
+                        continue;
+                    }
+                    let overlap = a.hi.min(b.hi) - a.lo.max(b.lo);
+                    let gap = (a.fixed - b.fixed).abs();
+                    if overlap >= 4.0 && gap < min_clearance - 1e-6 {
+                        violations.push(format!(
+                            "edges ({}, {}) {:?}: a=({:.3}, {:.3}..{:.3}) vs b=({:.3}, {:.3}..{:.3}) overlap={:.3} gap={:.3} < {:.3}",
+                            edge_paths[i].0,
+                            edge_paths[j].0,
+                            a.axis,
+                            a.fixed,
+                            a.lo,
+                            a.hi,
+                            b.fixed,
+                            b.lo,
+                            b.hi,
+                            overlap,
+                            gap,
+                            min_clearance
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "parallel thick-stroke clearance violations:\n{}\npaths:\n{:#?}",
+        violations.join("\n"),
+        edge_paths
+    );
+
+    // Also verify 6 parallel thick edges (overflowing both A.Right and B.Left corridors) and a
+    // 2-row grid where a block below X forces both thick bypasses above X through post-separation
+    // alternate-face rescue.
+    for (name, diagram, expected_edges) in [
+        (
+            "thick-axb-6",
+            "\
+---
+config:
+  layout: shoal
+  block:
+    padding: 16
+---
+block-beta
+  columns 3
+  A X B
+  A ==> B
+  A ==> B
+  A ==> B
+  A ==> B
+  A ==> B
+  A ==> B
+",
+            6usize,
+        ),
+        (
+            "thick-axb-boxed-bottom",
+            "\
+---
+config:
+  layout: shoal
+  block:
+    padding: 16
+---
+block-beta
+  columns 3
+  A X B
+  C D E
+  A ==> B
+  A ==> B
+",
+            2usize,
+        ),
+    ] {
+        let presentation = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(diagram, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let artifact =
+            crate::family::prepare(&presentation, &crate::LayoutOptions::default(), session)
+                .unwrap();
+        let rendered = artifact
+            .render_svg(
+                &SvgRenderOptions {
+                    diagram_id: Some(name.into()),
+                    ..Default::default()
+                },
+                &Default::default(),
+            )
+            .unwrap();
+        let doc = roxmltree::Document::parse(rendered.svg()).unwrap();
+        let paths: Vec<(String, String)> = doc
+            .descendants()
+            .filter(|node| node.has_tag_name("path") && node.attribute("data-edge") == Some("true"))
+            .map(|node| {
+                (
+                    node.attribute("id").unwrap_or("").to_string(),
+                    node.attribute("d").unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            paths.len(),
+            expected_edges,
+            "{name}: expected {expected_edges} edges"
+        );
+        let segs_per_edge: Vec<Vec<AxisSeg>> = paths
+            .iter()
+            .map(|(id, d)| {
+                BezPath::from_svg(d)
+                    .unwrap_or_else(|err| panic!("{name}: failed to parse {id}: {d}: {err}"))
+                    .segments()
+                    .filter_map(|seg| match seg {
+                        PathSeg::Line(line) => {
+                            let dx = (line.p0.x - line.p1.x).abs();
+                            let dy = (line.p0.y - line.p1.y).abs();
+                            if dx <= 1e-6 && dy > 1e-6 {
+                                Some(AxisSeg {
+                                    axis: Axis::Vertical,
+                                    fixed: line.p0.x.midpoint(line.p1.x),
+                                    lo: line.p0.y.min(line.p1.y),
+                                    hi: line.p0.y.max(line.p1.y),
+                                })
+                            } else if dy <= 1e-6 && dx > 1e-6 {
+                                Some(AxisSeg {
+                                    axis: Axis::Horizontal,
+                                    fixed: line.p0.y.midpoint(line.p1.y),
+                                    lo: line.p0.x.min(line.p1.x),
+                                    hi: line.p0.x.max(line.p1.x),
+                                })
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect();
+        for i in 0..segs_per_edge.len() {
+            for j in (i + 1)..segs_per_edge.len() {
+                for &a in &segs_per_edge[i] {
+                    for &b in &segs_per_edge[j] {
+                        if a.axis != b.axis {
+                            continue;
+                        }
+                        let overlap = a.hi.min(b.hi) - a.lo.max(b.lo);
+                        let gap = (a.fixed - b.fixed).abs();
+                        assert!(
+                            overlap < 4.0 || gap >= min_clearance - 1e-6,
+                            "{name}: edges ({}, {}) {:?} overlap={overlap:.3} gap={gap:.3} < {min_clearance:.3}\npaths:\n{paths:#?}",
+                            paths[i].0,
+                            paths[j].0,
+                            a.axis
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn separation_shifts_thick_stroke_away_from_margin_wall_and_into_tight_clear_slot() {
+    let margin = 2.0;
+    let (_, _, _, meter) = placed("block\nA\n");
+
+    // 1) A 3.5px stroke (wall_pad = 2.25 > margin = 2.0) starting 2.0px from a wall must still be
+    //    able to shift AWAY from that wall to separate from a coincident thick peer.
+    let mut away_from_wall = [
+        separation_route_with_stroke(
+            0,
+            &[
+                (-10.0, -7.0),
+                (0.0, -7.0),
+                (0.0, 0.0),
+                (24.0, 0.0),
+                (24.0, 7.0),
+            ],
+            [Side::Right, Side::Top],
+            3.5,
+        ),
+        separation_route_with_stroke(
+            1,
+            &[(0.0, 0.0), (24.0, 0.0)],
+            [Side::Right, Side::Left],
+            3.5,
+        ),
+    ];
+    let wall_at_margin = [Wall {
+        rect: Rect::new(-5.0, 2.0, 30.0, 6.0),
+        owner: ObstacleOwner::Node(10),
+    }];
+    let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+    separation::separate(
+        &mut away_from_wall,
+        &wall_at_margin,
+        (&[], &[]),
+        (RouteStyle::Rounded(10.0), margin),
+        &mut work,
+    )
+    .unwrap();
+    let moved_y = away_from_wall[0].as_ref().unwrap().points[2].y;
+    assert!(
+        moved_y <= -4.5,
+        "thick stroke starting margin=2.0 from wall should shift away to y <= -4.5, got {moved_y}"
+    );
+
+    // 2) Tight-corridor rescue must allow shifting a 3.5px stroke into a [4.5 .. 8.0) clear slot
+    //    between two parallel thick peers instead of rejecting against the 8.0px full-gap guard.
+    let mut sandwiched = [
+        separation_route_with_stroke(
+            0,
+            &[
+                (-10.0, -10.0),
+                (0.0, -10.0),
+                (0.0, 2.0),
+                (24.0, 2.0),
+                (24.0, 12.0),
+            ],
+            [Side::Right, Side::Top],
+            3.5,
+        ),
+        separation_route_with_stroke(
+            1,
+            &[(0.0, 0.0), (24.0, 0.0)],
+            [Side::Right, Side::Left],
+            3.5,
+        ),
+        separation_route_with_stroke(
+            2,
+            &[(0.0, 9.5), (24.0, 9.5)],
+            [Side::Right, Side::Left],
+            3.5,
+        ),
+    ];
+    let outer_walls = [
+        Wall {
+            rect: Rect::new(-5.0, -16.0, 30.0, -10.5),
+            owner: ObstacleOwner::Node(10),
+        },
+        Wall {
+            rect: Rect::new(-5.0, 12.5, 30.0, 18.0),
+            owner: ObstacleOwner::Node(11),
+        },
+    ];
+    let mut work = OperationLayoutWorkControl::new(meter);
+    separation::separate(
+        &mut sandwiched,
+        &outer_walls,
+        (&[], &[]),
+        (RouteStyle::Rounded(10.0), margin),
+        &mut work,
+    )
+    .unwrap();
+    let y0 = sandwiched[0].as_ref().unwrap().points[2].y;
+    assert!(
+        (y0 - 0.0).abs() >= 4.5 && (y0 - 9.5).abs() >= 4.5,
+        "sandwiched thick stroke should settle in [4.5..5.0] or outside [-4.5..14.0] with >=4.5px clearance to both peers, got y={y0}"
+    );
+}

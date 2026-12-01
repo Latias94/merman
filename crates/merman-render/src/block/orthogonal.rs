@@ -402,9 +402,13 @@ impl Terminal {
         }
     }
 
-    fn port_band(&self, margin: f64) -> Bounds {
+    fn port_band(&self, margin: f64, stroke_width: f64) -> Bounds {
         let across = across_coordinate(knot_point(self.contact), self.side);
-        let half_pitch = minimum_pitch(margin) / 2.0;
+        let half_pitch = minimum_pitch(margin).max(separation::pair_min_clearance(
+            stroke_width,
+            stroke_width,
+            margin,
+        )) / 2.0;
         Bounds {
             x: [across - half_pitch, across + half_pitch],
             y: [0.0, 1.0],
@@ -584,8 +588,8 @@ impl Request {
             intersects(shaft, obstacle)
                 || ink.iter().flatten().any(|&rect| intersects(rect, obstacle))
         }) || !reserved.clear_box(shaft.inflate(margin, margin), work)?
-            || !reserved.clear(&ends[0], from, margin, work)?
-            || !reserved.clear(&ends[1], to, margin, work)?
+            || !reserved.clear(&ends[0], from, margin, placement.stroke_width, work)?
+            || !reserved.clear(&ends[1], to, margin, placement.stroke_width, work)?
         {
             return Ok(None);
         }
@@ -626,8 +630,8 @@ impl Request {
         if !clear_pair(a, b, margin)
             || !a.clear(walls, from, margin, pitch, work)?
             || !b.clear(walls, to, margin, pitch, work)?
-            || !reserved.clear(a, from, margin, work)?
-            || !reserved.clear(b, to, margin, work)?
+            || !reserved.clear(a, from, margin, self.placement.stroke_width, work)?
+            || !reserved.clear(b, to, margin, self.placement.stroke_width, work)?
         {
             return Ok(false);
         }
@@ -1074,11 +1078,12 @@ impl Reservations {
         end: &Terminal,
         node: u32,
         margin: f64,
+        stroke_width: f64,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<bool> {
         if let Some(ports) = self.ports.get(&(node, end.side as u8))
             && ports
-                .any_overlap(end.port_band(margin), work)
+                .any_overlap(end.port_band(margin, stroke_width), work)
                 .map_err(|error| work.map_shoal_error(error))?
         {
             return Ok(false);
@@ -1112,7 +1117,7 @@ impl Reservations {
             self.ports
                 .entry((node, end.side as u8))
                 .or_default()
-                .insert(end.port_band(margin), work)
+                .insert(end.port_band(margin, request.placement.stroke_width), work)
                 .map_err(|error| work.map_shoal_error(error))?;
         }
         let marker_rects = request.ends.iter().filter_map(Terminal::marker_bounds);
@@ -1202,11 +1207,17 @@ fn spread_face_terminals(
             .filter_map(|end| requests[end.request].ends[end.slot].marker)
             .map(|marker| marker.routing.width)
             .fold(0.0, f64::max);
+        let thickest = face
+            .iter()
+            .map(|end| requests[end.request].placement.stroke_width.max(0.0))
+            .fold(0.0, f64::max);
         let depth = face
             .iter()
             .map(|end| runway(requests[end.request].ends[end.slot].marker))
             .fold(0.0, f64::max);
-        let required_pitch = (widest + margin).max(minimum_pitch(margin));
+        let required_pitch = (widest + margin)
+            .max(minimum_pitch(margin))
+            .max(separation::pair_min_clearance(thickest, thickest, margin));
         let end_inset = (widest / 2.0 + margin).max(required_pitch / 2.0);
         let room_per_side = (hi - lo - (face.len() - 1) as f64 * required_pitch) / 2.0;
         let inset = spacing.corner_clearance.min(room_per_side).max(end_inset);
@@ -2230,11 +2241,18 @@ fn prepare_with_shafts_in_scope(
         edge_style,
         work,
     )?;
+    #[derive(Clone, Copy, Default)]
+    struct FaceConstraints {
+        forbidden: [u8; 2],
+        preferred: [Option<(Side, f64)>; 2],
+    }
+
     let choose_request = |placement: EdgePlacement,
                           label: Option<&LayoutLabel>,
                           walls: WallSearch<'_>,
                           reserved: Option<&Reservations>,
                           repairing: bool,
+                          constraints: FaceConstraints,
                           work: &mut OperationLayoutWorkControl|
      -> Result<Option<Request>> {
         let EdgePlacement {
@@ -2308,14 +2326,23 @@ fn prepare_with_shafts_in_scope(
             let marker = markers[slot];
             let inward = enclosing_slot == Some(slot);
             let half_width = marker.map_or(0.0, |marker| marker.routing.width / 2.0);
-            let inset = (half_width + margin).max(minimum_pitch(margin) / 2.0);
-            let pitch = (2.0 * half_width + margin).max(minimum_pitch(margin));
+            let stroke_clearance = separation::pair_min_clearance(
+                placement.stroke_width,
+                placement.stroke_width,
+                margin,
+            );
+            let min_port_pitch = minimum_pitch(margin).max(stroke_clearance);
+            let inset = (half_width + margin).max(min_port_pitch / 2.0);
+            let pitch = (2.0 * half_width + margin).max(min_port_pitch);
             let title = if reserved.is_some() || inward {
                 group_title_wall[node as usize].map(|rect| rect.inflate(margin, margin))
             } else {
                 None
             };
             for side in SIDES {
+                if (constraints.forbidden[slot] & (1u8 << (side as u8))) != 0 {
+                    continue;
+                }
                 let face = face_span(bounds, side);
                 let retry = reserved
                     .into_iter()
@@ -2336,7 +2363,13 @@ fn prepare_with_shafts_in_scope(
                     [(lo - half_width).next_down(), (hi + half_width).next_up()]
                 });
                 let center = across_coordinate(centers[slot], side);
-                let projection = frame.map(|_| across_coordinate(targets[slot], side));
+                let projection = frame
+                    .map(|_| across_coordinate(targets[slot], side))
+                    .or_else(|| {
+                        constraints.preferred[slot]
+                            .filter(|&(pref_side, _)| pref_side == side)
+                            .map(|(_, coord)| coord)
+                    });
                 for across in face_contacts(center, projection, retry, shoulders, beside_text) {
                     work.charge_adapter(contact_work(shape))?;
                     if let Some(terminal) =
@@ -2344,7 +2377,7 @@ fn prepare_with_shafts_in_scope(
                         && frame.is_none_or(|frame| frame.contains(knot_point(terminal.anchor)))
                         && terminal.clear(walls, node, margin, parallel_spacing(margin), work)?
                         && reserved.map_or(Ok(true), |reserved| {
-                            reserved.clear(&terminal, node, margin, work)
+                            reserved.clear(&terminal, node, margin, placement.stroke_width, work)
                         })?
                     {
                         let mut elbows = [true; 2];
@@ -2443,6 +2476,7 @@ fn prepare_with_shafts_in_scope(
                 WallSearch::with_index(&walls, &fixed_index),
                 None,
                 false,
+                FaceConstraints::default(),
                 work,
             )?
         {
@@ -2459,6 +2493,140 @@ fn prepare_with_shafts_in_scope(
             seating_walls.extend(fallback_edge.safe_walls());
         }
     }
+    // Cap bypass endpoints assigned to a face whose outward turn corridor is too narrow to carry
+    // all of them with positive ink clearance, spilling the excess to alternate faces before
+    // spreading and routing.
+    let mut spilled_forbidden = work.try_filled(requests.len(), [0u8; 2])?;
+    if requests.len() >= 2 {
+        let cap = work.checked_mul(requests.len(), 2)?;
+        work.charge_adapter(cap)?;
+        let mut blocked_ends = work.try_vec_with_capacity(cap)?;
+        for (req_idx, request) in requests.iter().enumerate() {
+            if request.placement.enclosure().is_some()
+                || !grid.is_blocked(request.placement.occurrence, work)?
+            {
+                continue;
+            }
+            for (slot, end) in request.ends.iter().enumerate() {
+                blocked_ends.push((
+                    request.placement.bodies[slot],
+                    end.side as u8,
+                    req_idx,
+                    slot,
+                    end.side,
+                ));
+            }
+        }
+        let levels = blocked_ends
+            .len()
+            .checked_ilog2()
+            .map_or(0, |n| n as usize + 1);
+        work.charge_adapter(work.checked_mul(blocked_ends.len(), levels)?)?;
+        blocked_ends.sort_unstable_by_key(|&(node, side_key, req_idx, slot, _)| {
+            (node, side_key, req_idx, slot)
+        });
+        let corridor_walls = WallSearch::with_index(&seating_walls, &fixed_index);
+        for face in blocked_ends.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1) {
+            if face.len() < 2 {
+                continue;
+            }
+            let (node, _, _, _, side) = face[0];
+            let b = bounds[node as usize];
+            let max_runway = face
+                .iter()
+                .map(|&(_, _, req_idx, slot, _)| runway(requests[req_idx].ends[slot].marker))
+                .fold(0.0, f64::max);
+            let max_stroke = face
+                .iter()
+                .map(|&(_, _, req_idx, _, _)| requests[req_idx].placement.stroke_width.max(0.0))
+                .fold(0.0, f64::max);
+            let pair_clearance = separation::pair_min_clearance(max_stroke, max_stroke, margin);
+            let wall_pad = margin.max(max_stroke / 2.0 + 0.5);
+            let d_anchor = max_runway + margin;
+            let max_reach = d_anchor + (face.len() as f64) * pair_clearance + wall_pad;
+            let inset_span = |lo: f64, hi: f64| {
+                if lo + margin < hi - margin {
+                    (lo + margin, hi - margin)
+                } else {
+                    (lo, hi)
+                }
+            };
+            let slab = match side {
+                Side::Right => {
+                    let (y0, y1) = inset_span(b.y0, b.y1);
+                    Rect::new(b.x1, y0, b.x1 + max_reach, y1)
+                }
+                Side::Left => {
+                    let (y0, y1) = inset_span(b.y0, b.y1);
+                    Rect::new(b.x0 - max_reach, y0, b.x0, y1)
+                }
+                Side::Bottom => {
+                    let (x0, x1) = inset_span(b.x0, b.x1);
+                    Rect::new(x0, b.y1, x1, b.y1 + max_reach)
+                }
+                Side::Top => {
+                    let (x0, x1) = inset_span(b.x0, b.x1);
+                    Rect::new(x0, b.y0 - max_reach, x1, b.y0)
+                }
+            };
+            let mut d_wall = f64::INFINITY;
+            let _ = corridor_walls.clear(
+                slab,
+                0.0,
+                |wall| {
+                    if let ObstacleOwner::Node(body) = wall.owner
+                        && body != node
+                        && intersects(slab, wall.rect)
+                    {
+                        let dist = match side {
+                            Side::Right => wall.rect.x0 - b.x1,
+                            Side::Left => b.x0 - wall.rect.x1,
+                            Side::Bottom => wall.rect.y0 - b.y1,
+                            Side::Top => b.y0 - wall.rect.y1,
+                        };
+                        if dist >= 0.0 {
+                            d_wall = d_wall.min(dist);
+                        }
+                    }
+                    false
+                },
+                work,
+            )?;
+            if !d_wall.is_finite() {
+                continue;
+            }
+            let tracks = if d_wall - margin < d_anchor {
+                0
+            } else {
+                let corridor = (d_wall - wall_pad) - d_anchor;
+                if corridor < 0.0 {
+                    1
+                } else {
+                    1 + (corridor / pair_clearance).floor() as usize
+                }
+            };
+            let capacity = tracks.saturating_mul(2);
+            if face.len() > capacity {
+                let keep_head = capacity / 2;
+                let keep_tail = capacity - keep_head;
+                let side_mask = 1u8 << (side as u8);
+                for &(_, _, req_idx, slot, _) in &face[keep_head..face.len() - keep_tail] {
+                    spilled_forbidden[req_idx][slot] |= side_mask;
+                }
+            }
+        }
+    }
+    let mut kept_requests = work.try_vec_with_capacity(requests.len())?;
+    let mut rejected: Vec<(Request, [u8; 2])> = Vec::new();
+    for (request, forbidden) in requests.into_iter().zip(spilled_forbidden) {
+        if forbidden == [0, 0] {
+            kept_requests.push(request);
+        } else {
+            work.try_reserve_vec(&mut rejected, 1)?;
+            rejected.push((request, forbidden));
+        }
+    }
+    requests = kept_requests;
     spread_face_terminals(
         &mut requests,
         &layout.shape_geometries,
@@ -2468,7 +2636,6 @@ fn prepare_with_shafts_in_scope(
         work,
     )?;
     let mut admitted = work.try_vec_with_capacity(requests.len())?;
-    let mut rejected = Vec::new();
     for request in requests {
         if request.clear(
             WallSearch::with_index(&seating_walls, &fixed_index)
@@ -2481,18 +2648,34 @@ fn prepare_with_shafts_in_scope(
             admitted.push(request);
         } else {
             work.try_reserve_vec(&mut rejected, 1)?;
-            rejected.push(request);
+            rejected.push((request, [0, 0]));
         }
     }
-    for original in rejected {
-        if let Some(request) = choose_request(
+    for (original, forbidden) in rejected {
+        let mut chosen = choose_request(
             original.placement,
             None,
             WallSearch::with_index(&seating_walls, &fixed_index),
             Some(&reserved),
             false,
+            FaceConstraints {
+                forbidden,
+                preferred: [None, None],
+            },
             work,
-        )? {
+        )?;
+        if chosen.is_none() && forbidden != [0, 0] {
+            chosen = choose_request(
+                original.placement,
+                None,
+                WallSearch::with_index(&seating_walls, &fixed_index),
+                Some(&reserved),
+                false,
+                FaceConstraints::default(),
+                work,
+            )?;
+        }
+        if let Some(request) = chosen {
             reserved.reserve(&request, margin, work)?;
             admitted.push(request);
         } else {
@@ -2656,6 +2839,182 @@ fn prepare_with_shafts_in_scope(
         (route_style, margin),
         work,
     )?;
+    // If parallel segments still violate ink clearance inside an over-subscribed corridor after
+    // shaft separation, re-seat the most conflicted route onto an uncongested terminal face.
+    let mut overlaps = separation::parallel_overlaps(&solved, margin, work)?;
+    if !overlaps.is_empty() {
+        let side_bit = |side: Side| 1u8 << (side as u8);
+        let overlap_rank = |entries: &[separation::ParallelOverlap]| -> (usize, u64) {
+            let total: f64 = entries.iter().map(|entry| entry.overlap.max(0.0)).sum();
+            (entries.len(), (total * 1024.0).round() as u64)
+        };
+        let mut forbidden = work.try_filled(model.edges.len(), [0u8; 2])?;
+        let mut exhausted = work.try_filled(model.edges.len(), false)?;
+        let max_repairs = work.checked_mul(placements.len(), 3)?;
+        let mut repairs = 0usize;
+        while !overlaps.is_empty() && repairs < max_repairs {
+            work.charge_adapter(overlaps.len())?;
+            let mut counts = work.try_filled(model.edges.len(), 0usize)?;
+            let mut slot_flags = work.try_filled(model.edges.len(), [false; 2])?;
+            for entry in &overlaps {
+                for (&edge, &slots) in entry.edges.iter().zip(&entry.terminal_slots) {
+                    if solved[edge]
+                        .as_ref()
+                        .is_some_and(|route| !route.reserved_shaft && !exhausted[edge])
+                    {
+                        counts[edge] += 1;
+                        slot_flags[edge][0] |= slots[0];
+                        slot_flags[edge][1] |= slots[1];
+                    }
+                }
+            }
+            let Some((occurrence, _)) = counts
+                .iter()
+                .enumerate()
+                .filter(|&(_, &count)| count > 0)
+                .max_by(|(ia, ca), (ib, cb)| ca.cmp(cb).then_with(|| ib.cmp(ia)))
+            else {
+                break;
+            };
+            let original = solved[occurrence]
+                .take()
+                .expect("conflicted edge must be solved");
+            let placement = original.request.placement;
+            let orig_sides = original.request.ends.each_ref().map(|end| end.side);
+            let orig_preferred = original.request.ends.each_ref().map(|end| {
+                Some((
+                    end.side,
+                    across_coordinate(knot_point(end.contact), end.side),
+                ))
+            });
+            let base_forbidden = forbidden[occurrence];
+            let [touch_start, touch_end] = slot_flags[occurrence];
+            let mut masks = [[0u8; 2]; 3];
+            let mut mask_len = 0usize;
+            let mut push_mask = |mask: [u8; 2]| {
+                if mask != base_forbidden && !masks[..mask_len].contains(&mask) {
+                    masks[mask_len] = mask;
+                    mask_len += 1;
+                }
+            };
+            let end_mask = [
+                base_forbidden[0],
+                base_forbidden[1] | side_bit(orig_sides[1]),
+            ];
+            let start_mask = [
+                base_forbidden[0] | side_bit(orig_sides[0]),
+                base_forbidden[1],
+            ];
+            let both_mask = [
+                base_forbidden[0] | side_bit(orig_sides[0]),
+                base_forbidden[1] | side_bit(orig_sides[1]),
+            ];
+            if touch_end && !touch_start {
+                push_mask(end_mask);
+                push_mask(both_mask);
+                push_mask(start_mask);
+            } else if touch_start && !touch_end {
+                push_mask(start_mask);
+                push_mask(both_mask);
+                push_mask(end_mask);
+            } else {
+                push_mask(end_mask);
+                push_mask(start_mask);
+                push_mask(both_mask);
+            }
+            work.charge_adapter(work.checked_add(label_walls.len(), solved.len())?)?;
+            let mut repair_walls =
+                work.try_vec_with_capacity(work.checked_add(label_walls.len(), 2)?)?;
+            repair_walls.extend(label_walls.iter().copied().filter(|wall| {
+                !matches!(wall.owner, ObstacleOwner::Marker(owner, _) if owner == occurrence)
+            }));
+            let mut repair_reserved = Reservations::default();
+            for route in solved.iter().flatten() {
+                repair_reserved.reserve(&route.request, margin, work)?;
+            }
+            let repair_index = WallSearch::build(&repair_walls, work)?;
+            let before_rank = overlap_rank(&overlaps);
+            let mut accepted = false;
+            let mut best_mask = base_forbidden;
+            for &mask in &masks[..mask_len] {
+                let preferred = [
+                    (mask[0] == base_forbidden[0])
+                        .then_some(orig_preferred[0])
+                        .flatten(),
+                    (mask[1] == base_forbidden[1])
+                        .then_some(orig_preferred[1])
+                        .flatten(),
+                ];
+                let Some(request) = choose_request(
+                    placement,
+                    None,
+                    WallSearch::with_index(&repair_walls, &repair_index),
+                    Some(&repair_reserved),
+                    true,
+                    FaceConstraints {
+                        forbidden: mask,
+                        preferred,
+                    },
+                    work,
+                )?
+                else {
+                    continue;
+                };
+                let mut single = work.try_vec_with_capacity(1)?;
+                single.push(request);
+                solve_requests(
+                    single,
+                    &repair_walls,
+                    (edge_sep, route_style),
+                    false,
+                    (&frames, &bounds),
+                    &mut solved,
+                    work,
+                )?;
+                let Some(candidate_route) = solved[occurrence].as_ref() else {
+                    continue;
+                };
+                let candidate_markers = candidate_route.request.marker_walls();
+                let base_wall_len = repair_walls.len();
+                work.try_reserve_vec(&mut repair_walls, 2)?;
+                repair_walls.extend(candidate_markers.into_iter().flatten());
+                let mut undo = separation::ShiftUndo::new();
+                let _ = separation::separate_with_undo(
+                    &mut solved,
+                    &repair_walls,
+                    (&frames, &bounds),
+                    (route_style, margin),
+                    Some(&mut undo),
+                    work,
+                )?;
+                let candidate_overlaps = separation::parallel_overlaps(&solved, margin, work)?;
+                if overlap_rank(&candidate_overlaps) < before_rank {
+                    label_walls = repair_walls;
+                    wall_index = None;
+                    overlaps = candidate_overlaps;
+                    best_mask = mask;
+                    accepted = true;
+                    break;
+                }
+                for (shifted_edge, knot, old_points) in undo.into_iter().rev() {
+                    if let Some(route) = solved[shifted_edge].as_mut() {
+                        route.points[knot] = old_points[0];
+                        route.points[knot + 1] = old_points[1];
+                    }
+                }
+                solved[occurrence] = None;
+                repair_walls.truncate(base_wall_len);
+            }
+            if accepted {
+                forbidden[occurrence] = best_mask;
+                exhausted.fill(false);
+                repairs += 1;
+            } else {
+                solved[occurrence] = Some(original);
+                exhausted[occurrence] = true;
+            }
+        }
+    }
     let mut shafts = Vec::new();
     for route in solved.iter().flatten() {
         work.charge_adapter(route.points.len())?;
@@ -2776,6 +3135,7 @@ fn prepare_with_shafts_in_scope(
             WallSearch::with_index(&repair_walls, &repair_index),
             Some(&reserved),
             true,
+            FaceConstraints::default(),
             work,
         )? {
             repair_walls.extend(label.map(|label| Wall::label(label, occurrence)));

@@ -75,6 +75,8 @@ impl Leg {
 struct Shaft {
     edge: usize,
     knots: [usize; 2],
+    interior: bool,
+    terminal_slots: [bool; 2],
     envelope: Rect,
 }
 
@@ -83,6 +85,140 @@ impl Shaft {
         let points = &solved[self.edge].as_ref().expect("indexed shaft").points;
         self.knots.map(|knot| knot_point(points[knot]))
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ParallelOverlap {
+    pub(super) edges: [usize; 2],
+    pub(super) terminal_slots: [[bool; 2]; 2],
+    pub(super) overlap: f64,
+}
+
+pub(super) type ShiftUndo = Vec<(usize, usize, [RoutePoint; 2])>;
+
+fn collect_shafts(
+    solved: &[Option<SolvedRequest>],
+    pad: f64,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<Vec<Shaft>> {
+    let mut entries = Vec::new();
+    for (edge, route) in solved.iter().enumerate() {
+        let Some(route) = route else { continue };
+        let route_start = entries.len();
+        work.try_reserve_vec(&mut entries, route.points.len())?;
+        let mut start = 0;
+        for end in 1..route.points.len() {
+            work.charge_adapter(1)?;
+            let [a, b] = [route.points[start], route.points[end]].map(knot_point);
+            if let Some(&after) = route.points.get(end + 1)
+                && let Some(previous) = Leg::between(a, b)
+                && let Some(next) = Leg::between(b, knot_point(after))
+                && previous.axis == next.axis
+                && previous.overlap(next) == 0.0
+            {
+                // A runway anchor in the middle of a straight leg cannot create or
+                // remove a crossing when another shaft moves past that anchor.
+                continue;
+            }
+            entries.push(Shaft {
+                edge,
+                knots: [start, end],
+                interior: false,
+                terminal_slots: [false, false],
+                envelope: Rect::from_points(a, b).inflate(pad, pad),
+            });
+            start = end;
+        }
+        let leg_count = entries.len() - route_start;
+        for (leg_index, shaft) in entries[route_start..].iter_mut().enumerate() {
+            shaft.interior = leg_index > 0 && leg_index + 1 < leg_count;
+            shaft.terminal_slots = [leg_index <= 1, leg_index + 2 >= leg_count];
+        }
+    }
+    Ok(entries)
+}
+
+pub(super) fn parallel_overlaps(
+    solved: &[Option<SolvedRequest>],
+    margin: f64,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<Vec<ParallelOverlap>> {
+    work.charge_adapter(solved.len())?;
+    let max_stroke = solved
+        .iter()
+        .flatten()
+        .map(|route| route.request.placement.stroke_width.max(0.0))
+        .fold(0.0, f64::max);
+    let max_pair_clearance = pair_min_clearance(max_stroke, max_stroke, margin);
+    let entries = collect_shafts(solved, max_pair_clearance, work)?;
+    if entries.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let index = Bvh::build_controlled(entries, |s| rect_bounds(s.envelope), work)
+        .map_err(|error| work.map_shoal_error(error))?;
+    let mut overlaps = Vec::new();
+    for &shaft in &index {
+        let [pa0, pa1] = shaft.points(solved);
+        let Some(leg_a) = Leg::between(pa0, pa1) else {
+            continue;
+        };
+        let stroke_a = solved[shaft.edge]
+            .as_ref()
+            .expect("indexed route")
+            .request
+            .placement
+            .stroke_width
+            .max(0.0);
+        let query_pad = pair_min_clearance(stroke_a, max_stroke, margin);
+        let region = Rect::from_points(pa0, pa1).inflate(query_pad, query_pad);
+        let _ = index.visit(|entry| -> Result<_> {
+            work.charge_adapter(1)?;
+            match entry {
+                BvhEntry::Node(Bounds {
+                    x: [x0, x1],
+                    y: [y0, y1],
+                }) => Ok(ControlFlow::Continue(touches(
+                    region,
+                    Rect::new(x0, y0, x1, y1),
+                ))),
+                BvhEntry::Item(&other) => {
+                    if other.edge > shaft.edge
+                        && (shaft.interior || other.interior)
+                        && touches(region, other.envelope)
+                    {
+                        let [pb0, pb1] = other.points(solved);
+                        if let Some(leg_b) = Leg::between(pb0, pb1)
+                            && leg_a.axis == leg_b.axis
+                        {
+                            let stroke_b = solved[other.edge]
+                                .as_ref()
+                                .expect("indexed route")
+                                .request
+                                .placement
+                                .stroke_width
+                                .max(0.0);
+                            let pair_clearance = pair_min_clearance(stroke_a, stroke_b, margin);
+                            let ink_touch = stroke_a / 2.0 + stroke_b / 2.0;
+                            let dist = (leg_a.fixed - leg_b.fixed).abs();
+                            let overlap = leg_a.overlap(leg_b);
+                            if dist + 1e-6 < pair_clearance
+                                && (overlap >= margin || (dist + 1e-6 < ink_touch && overlap > 0.0))
+                            {
+                                work.try_reserve_vec(&mut overlaps, 1)?;
+                                overlaps.push(ParallelOverlap {
+                                    edges: [shaft.edge, other.edge],
+                                    terminal_slots: [shaft.terminal_slots, other.terminal_slots],
+                                    overlap,
+                                });
+                            }
+                        }
+                    }
+                    Ok(ControlFlow::Continue(true))
+                }
+            }
+        })?;
+    }
+    Ok(overlaps)
 }
 
 fn clear(
@@ -115,6 +251,17 @@ pub(super) fn separate(
     (style, margin): (RouteStyle, f64),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Option<Bvh<Wall>>> {
+    separate_with_undo(solved, walls, (frames, bounds), (style, margin), None, work)
+}
+
+pub(super) fn separate_with_undo(
+    solved: &mut [Option<SolvedRequest>],
+    walls: &[Wall],
+    (frames, bounds): (&[Rect], &[Rect]),
+    (style, margin): (RouteStyle, f64),
+    mut undo: Option<&mut ShiftUndo>,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<Option<Bvh<Wall>>> {
     let radius = match style {
         RouteStyle::Rounded(radius) => radius,
         RouteStyle::Step | RouteStyle::StepBefore | RouteStyle::StepAfter => 0.0,
@@ -135,32 +282,7 @@ pub(super) fn separate(
     if !solved.iter().flatten().any(can_shift) {
         return Ok(None);
     }
-    let mut entries = Vec::new();
-    for (edge, route) in solved.iter().enumerate() {
-        let Some(route) = route else { continue };
-        work.try_reserve_vec(&mut entries, route.points.len())?;
-        let mut start = 0;
-        for end in 1..route.points.len() {
-            work.charge_adapter(1)?;
-            let [a, b] = [route.points[start], route.points[end]].map(knot_point);
-            if let Some(&after) = route.points.get(end + 1)
-                && let Some(previous) = Leg::between(a, b)
-                && let Some(next) = Leg::between(b, knot_point(after))
-                && previous.axis == next.axis
-                && previous.overlap(next) == 0.0
-            {
-                // A runway anchor in the middle of a straight leg cannot create or
-                // remove a crossing when another shaft moves past that anchor.
-                continue;
-            }
-            entries.push(Shaft {
-                edge,
-                knots: [start, end],
-                envelope: Rect::from_points(a, b).inflate(pitch, pitch),
-            });
-            start = end;
-        }
-    }
+    let entries = collect_shafts(solved, pitch, work)?;
     if entries.is_empty() {
         return Ok(None);
     }
@@ -315,19 +437,37 @@ pub(super) fn separate(
                     .shared_enclosure
                     .filter(|&body| containment::encloses(frames[body as usize], bar_bounds))
             });
-            for fixed in
-                faces
-                    .into_iter()
-                    .filter(|_| near_body)
-                    .chain(offsets.into_iter().take(if gap == pitch { 2 } else { 4 }))
-                    .chain(
-                        coincident_faces
-                            .into_iter()
-                            .filter(|_| has_coincident_faces),
-                    )
-                    .chain(tight_offsets.into_iter().filter(|_| {
-                        coincident && required_clearance > 0.0 && required_clearance < gap
-                    }))
+            for (fixed, tight_shift) in faces
+                .into_iter()
+                .filter(|_| near_body)
+                .map(|fixed| (fixed, coincident && (fixed - bar.fixed).abs() < gap))
+                .chain(
+                    offsets
+                        .into_iter()
+                        .take(if gap == pitch { 2 } else { 4 })
+                        .map(|fixed| (fixed, false)),
+                )
+                .chain(
+                    coincident_faces
+                        .into_iter()
+                        .filter(|_| has_coincident_faces)
+                        .map(|fixed| (fixed, true)),
+                )
+                .chain(
+                    tight_offsets
+                        .into_iter()
+                        .filter(|_| {
+                            coincident && required_clearance > 0.0 && required_clearance < gap
+                        })
+                        .map(|fixed| (fixed, true)),
+                )
+                .chain(
+                    offsets
+                        .into_iter()
+                        .take(2)
+                        .filter(|_| coincident)
+                        .map(|fixed| (fixed, true)),
+                )
             {
                 if fixed == bar.fixed
                     || !fixed.is_finite()
@@ -335,7 +475,6 @@ pub(super) fn separate(
                 {
                     continue;
                 }
-                let tight_shift = coincident && (fixed - bar.fixed).abs() < gap;
                 let across = |p: Point| {
                     if bar.axis == Axis::Horizontal {
                         p.y
@@ -376,7 +515,11 @@ pub(super) fn separate(
                         swept,
                         node_gap.max(wall_pad),
                         |wall| {
-                            intersects(swept, wall.rect.inflate(wall_pad, wall_pad))
+                            let tight_halo = wall.rect.inflate(wall_pad, wall_pad);
+                            intersects(swept, wall.rect.inflate(margin, margin))
+                                || intersects(shifted, tight_halo)
+                                || (!intersects(bar_bounds, tight_halo)
+                                    && intersects(swept, tight_halo))
                                 || (near_body
                                     && !tight_shift
                                     && other_body(wall)
@@ -411,6 +554,11 @@ pub(super) fn separate(
                             .max(0.0);
                         let pair_clearance = pair_min_clearance(edge_stroke, other_stroke, margin);
                         let pair_gap = gap.max(pair_clearance);
+                        let clearance_guard = if tight_shift {
+                            pair_clearance
+                        } else {
+                            pair_gap
+                        };
                         changed.into_iter().zip(originals).enumerate().any(
                             |(i, (trial, original))| {
                                 if other.edge == edge {
@@ -419,7 +567,9 @@ pub(super) fn separate(
                                         && end != trial_knot
                                         && (trial.meets(leg)
                                             || trial.reduces_parallel_clearance(
-                                                original, leg, pair_gap,
+                                                original,
+                                                leg,
+                                                clearance_guard,
                                             ));
                                 }
                                 let coincident_overlap = trial.axis == leg.axis
@@ -429,8 +579,11 @@ pub(super) fn separate(
                                     return (trial.axis != leg.axis
                                         && trial.meets(leg)
                                         && !original.meets(leg))
-                                        || trial
-                                            .reduces_parallel_clearance(original, leg, pair_gap)
+                                        || trial.reduces_parallel_clearance(
+                                            original,
+                                            leg,
+                                            pair_clearance,
+                                        )
                                         || (coincident_overlap
                                             && (i == 1
                                                 || trial.overlap(leg) > original.overlap(leg)));
@@ -451,6 +604,10 @@ pub(super) fn separate(
                 )?;
                 if ok {
                     let points = &mut solved[edge].as_mut().expect("indexed route").points;
+                    if let Some(undo) = undo.as_deref_mut() {
+                        work.try_reserve_vec(undo, 1)?;
+                        undo.push((edge, knot, [points[knot], points[knot + 1]]));
+                    }
                     for (point, at) in points[knot..knot + 2].iter_mut().zip(moved) {
                         *point = RoutePoint {
                             x: at.x,

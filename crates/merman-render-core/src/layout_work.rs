@@ -9,6 +9,16 @@ use std::sync::Arc;
 
 const ADAPTER_BATCH: usize = 512;
 
+fn compute_adapter_batch_limit_after_checkpoint(meter: &OperationWorkMeter) -> usize {
+    if meter.control().is_cancelled() || meter.control().has_scheduled_cancellation() {
+        return 0;
+    }
+    match meter.policy().value(ResourceLimitId::MaxLayoutWorkUnits) {
+        Some(max) => ADAPTER_BATCH.min(max.saturating_sub(meter.used())),
+        None => ADAPTER_BATCH,
+    }
+}
+
 fn compute_adapter_batch_limit(meter: &OperationWorkMeter) -> usize {
     if meter.control().is_cancelled()
         || meter.control().has_scheduled_cancellation()
@@ -18,10 +28,7 @@ fn compute_adapter_batch_limit(meter: &OperationWorkMeter) -> usize {
     {
         return 0;
     }
-    match meter.policy().value(ResourceLimitId::MaxLayoutWorkUnits) {
-        Some(max) => ADAPTER_BATCH.min(max.saturating_sub(meter.used())),
-        None => ADAPTER_BATCH,
-    }
+    compute_adapter_batch_limit_after_checkpoint(meter)
 }
 
 /// One operation-owned adapter shared by the lower layout kernels.
@@ -101,32 +108,29 @@ impl OperationLayoutWorkControl {
     {
         self.flush_for_direct_meter()?;
         let result = f(&self.meter);
-        self.refresh_after_direct_meter();
+        self.finish_direct_meter()?;
         result
     }
 
-    /// Flushes buffered adapter work and runs a layout checkpoint before entering a direct-meter
-    /// phase.
+    /// Flushes buffered adapter work, runs a layout checkpoint, and refreshes adapter batch
+    /// headroom before entering a direct-meter phase.
     ///
-    /// Prefer [`Self::with_direct_meter`] when possible so [`Self::refresh_after_direct_meter`]
+    /// Prefer [`Self::with_direct_meter`] when possible so [`Self::finish_direct_meter`]
     /// cannot be forgotten on return.
     pub fn flush_for_direct_meter(&mut self) -> Result<()> {
         self.finish()
     }
 
+    /// Refreshes adapter batch headroom and propagates any terminal recorded during a direct-meter
+    /// phase.
+    pub fn finish_direct_meter(&mut self) -> Result<()> {
+        self.checkpoint_and_refresh_batch_limit()
+    }
+
     /// Refreshes adapter batch headroom and latches any terminal recorded during a direct-meter
     /// phase.
     pub fn refresh_after_direct_meter(&mut self) {
-        if let Err(error) = self.meter.checkpoint(merman_model::OperationPhase::Layout) {
-            if self.rejection.borrow().is_none() {
-                let _ = self.record_rejection(error);
-            } else {
-                self.rejected.set(true);
-                self.adapter_batch_limit = 0;
-            }
-        } else {
-            self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
-        }
+        let _ = self.finish_direct_meter();
     }
 
     #[cfg(feature = "math-labels")]
@@ -138,11 +142,25 @@ impl OperationLayoutWorkControl {
         self.flush_for_direct_meter()?;
         match renderer.prepare_renderer_owned_label(request, &self.meter) {
             Ok(label) => {
-                self.refresh_after_direct_meter();
+                self.finish_direct_meter()?;
                 Ok(label)
             }
             Err(error) => Err(self.record_rejection(error)),
         }
+    }
+
+    fn checkpoint_and_refresh_batch_limit(&mut self) -> Result<()> {
+        if self.rejected.get()
+            && let Some(error) = self.sticky_rejection()
+        {
+            self.adapter_batch_limit = 0;
+            return Err(error);
+        }
+        if let Err(error) = self.meter.checkpoint(merman_model::OperationPhase::Layout) {
+            return Err(self.record_rejection(error));
+        }
+        self.adapter_batch_limit = compute_adapter_batch_limit_after_checkpoint(&self.meter);
+        Ok(())
     }
 
     #[cold]
@@ -194,20 +212,15 @@ impl OperationLayoutWorkControl {
         #[cfg(all(feature = "layout-elk", any(test, feature = "test-support")))]
         self.adapter_work
             .set(self.adapter_work.get().saturating_add(pending));
-        self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+        self.adapter_batch_limit = compute_adapter_batch_limit_after_checkpoint(&self.meter);
         Ok(())
     }
 
-    /// Flushes pending adapter work and runs a final cancellation checkpoint.
+    /// Flushes pending adapter work, runs a final cancellation checkpoint, and refreshes adapter
+    /// batch headroom.
     pub fn finish(&mut self) -> Result<()> {
-        let had_pending = self.pending_adapter != 0;
         self.flush_adapter()?;
-        if !had_pending
-            && let Err(error) = self.meter.checkpoint(merman_model::OperationPhase::Layout)
-        {
-            return Err(self.record_rejection(error));
-        }
-        Ok(())
+        self.checkpoint_and_refresh_batch_limit()
     }
 
     #[inline]
@@ -246,7 +259,7 @@ impl OperationLayoutWorkControl {
             #[cfg(all(feature = "layout-elk", any(test, feature = "test-support")))]
             self.adapter_work
                 .set(self.adapter_work.get().saturating_add(units));
-            self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+            self.adapter_batch_limit = compute_adapter_batch_limit_after_checkpoint(&self.meter);
             return Ok(());
         }
         let combined = pending.checked_add(units);
@@ -266,7 +279,7 @@ impl OperationLayoutWorkControl {
             #[cfg(all(feature = "layout-elk", any(test, feature = "test-support")))]
             self.adapter_work
                 .set(self.adapter_work.get().saturating_add(total));
-            self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+            self.adapter_batch_limit = compute_adapter_batch_limit_after_checkpoint(&self.meter);
             return Ok(());
         }
         self.flush_adapter()?;
@@ -276,7 +289,7 @@ impl OperationLayoutWorkControl {
         #[cfg(all(feature = "layout-elk", any(test, feature = "test-support")))]
         self.adapter_work
             .set(self.adapter_work.get().saturating_add(units));
-        self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+        self.adapter_batch_limit = compute_adapter_batch_limit_after_checkpoint(&self.meter);
         Ok(())
     }
 
@@ -299,7 +312,7 @@ impl OperationLayoutWorkControl {
             #[cfg(all(feature = "layout-elk", any(test, feature = "test-support")))]
             self.adapter_work
                 .set(self.adapter_work.get().saturating_add(pending));
-            self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+            self.adapter_batch_limit = compute_adapter_batch_limit_after_checkpoint(&self.meter);
         }
         Ok(())
     }
@@ -560,7 +573,7 @@ impl dugong::WorkControl for OperationLayoutWorkControl {
             let _ = self.record_rejection(error);
             return Err(dugong::WorkError::Interrupted);
         }
-        self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+        self.adapter_batch_limit = compute_adapter_batch_limit_after_checkpoint(&self.meter);
         Ok(())
     }
 }
@@ -579,7 +592,7 @@ impl merman_layout_shoal::WorkControl for OperationLayoutWorkControl {
             return Err(merman_layout_shoal::WorkError::Interrupted);
         }
         if units != 0 {
-            self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+            self.adapter_batch_limit = compute_adapter_batch_limit_after_checkpoint(&self.meter);
         }
         Ok(())
     }
@@ -606,7 +619,7 @@ impl merman_layout_shoal::WorkControl for OperationLayoutWorkControl {
                 merman_layout_shoal::WorkError::Interrupted
             })?;
         if admitted && units != 0 {
-            self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+            self.adapter_batch_limit = compute_adapter_batch_limit_after_checkpoint(&self.meter);
         }
         Ok(admitted)
     }
@@ -639,7 +652,7 @@ impl manatee::WorkControl for OperationLayoutWorkControl {
             let _ = self.record_rejection(error);
             return Err(manatee::WorkFailure::Interrupted);
         }
-        self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+        self.adapter_batch_limit = compute_adapter_batch_limit_after_checkpoint(&self.meter);
         Ok(())
     }
 }
@@ -663,7 +676,7 @@ impl merman_layout_elk::WorkControl for OperationLayoutWorkControl {
             let _ = self.record_rejection(error);
             return Err(merman_layout_elk::WorkError::Interrupted);
         }
-        self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+        self.adapter_batch_limit = compute_adapter_batch_limit_after_checkpoint(&self.meter);
         Ok(())
     }
 }
@@ -1489,5 +1502,186 @@ mod adapter_batch_tests {
         };
         assert_eq!((error.actual, error.max), (11, 10));
         assert_eq!(meter.used(), 10);
+    }
+
+    #[test]
+    fn with_direct_meter_propagates_cancellation_even_when_callback_returns_ok() {
+        let control = OperationControl::new();
+        let meter = Arc::new(OperationWorkMeter::new_with_control(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+            control.clone(),
+        ));
+        let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+        let err = work
+            .with_direct_meter(|direct| {
+                direct.charge(2)?;
+                control.cancel();
+                Ok(42usize)
+            })
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Cancelled(OperationCancelled {
+                phase: OperationPhase::Layout,
+                reason: CancelReason::Requested,
+            })
+        ));
+        assert_eq!(work.adapter_batch_limit, 0);
+        assert_eq!(meter.used(), 2);
+
+        // try_with_direct_meter also propagates cancellation whether the callback returns Ok or
+        // a recoverable family error.
+        #[derive(Debug)]
+        enum PhaseError {
+            Recoverable,
+            Host(Error),
+        }
+        impl From<Error> for PhaseError {
+            fn from(error: Error) -> Self {
+                Self::Host(error)
+            }
+        }
+        for return_ok in [true, false] {
+            let control = OperationControl::new();
+            let meter = Arc::new(OperationWorkMeter::new_with_control(
+                RenderResourcePolicy::unbounded_for_trusted_input(),
+                control.clone(),
+            ));
+            let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+            let result: std::result::Result<usize, PhaseError> = work.try_with_direct_meter(|_| {
+                control.cancel();
+                if return_ok {
+                    Ok(7)
+                } else {
+                    Err(PhaseError::Recoverable)
+                }
+            });
+            assert!(matches!(
+                result,
+                Err(PhaseError::Host(Error::Cancelled(OperationCancelled {
+                    phase: OperationPhase::Layout,
+                    reason: CancelReason::Requested,
+                })))
+            ));
+            assert_eq!(work.adapter_batch_limit, 0);
+        }
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[test]
+    fn deadline_expiring_after_pending_flush_or_direct_meter_callback_always_propagates() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        // 1) Direct-meter callback advances past deadline and still returns Ok(()):
+        //    with_direct_meter MUST propagate DeadlineExceeded instead of Ok.
+        let base = Instant::now();
+        let elapsed_ms = Arc::new(AtomicUsize::new(0));
+        let clock_ms = Arc::clone(&elapsed_ms);
+        let control = OperationControl::with_test_clock(Arc::new(move || {
+            base + Duration::from_millis(clock_ms.load(Ordering::Acquire) as u64)
+        }))
+        .with_deadline(Duration::from_millis(10));
+        let meter = Arc::new(OperationWorkMeter::new_with_control(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+            control,
+        ));
+        let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+        let err = work
+            .with_direct_meter(|_| {
+                elapsed_ms.store(20, Ordering::Release);
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Cancelled(OperationCancelled {
+                phase: OperationPhase::Layout,
+                reason: CancelReason::DeadlineExceeded,
+            })
+        ));
+        assert_eq!(work.adapter_batch_limit, 0);
+
+        // 2) Pending buffered work flushes in finish() / scope(), and the deadline expires right
+        //    after meter.charge(pending) checks the clock: finish() / scope() MUST still fail with
+        //    DeadlineExceeded instead of skipping the post-flush checkpoint.
+        let base = Instant::now();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let clock_reads = Arc::clone(&reads);
+        // Read 0: set_deadline() -> base + 0ms (deadline = base + 10ms)
+        // Read 1: OperationLayoutWorkControl::new() -> base + 0ms (passes)
+        // Read 2: meter.charge(pending) inside flush_adapter() -> base + 0ms (passes & charges)
+        // Read 3+: post-flush checkpoint in finish() -> base + 20ms (expired!)
+        let control = OperationControl::with_test_clock(Arc::new(move || {
+            let call = clock_reads.fetch_add(1, Ordering::AcqRel);
+            if call >= 3 {
+                base + Duration::from_millis(20)
+            } else {
+                base
+            }
+        }))
+        .with_deadline(Duration::from_millis(10));
+        let meter = Arc::new(OperationWorkMeter::new_with_control(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+            control,
+        ));
+        let err = OperationLayoutWorkControl::scope(Arc::clone(&meter), |work| {
+            for _ in 0..5 {
+                work.charge_adapter(1)?;
+            }
+            assert_eq!(meter.used(), 0);
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Cancelled(OperationCancelled {
+                phase: OperationPhase::Layout,
+                reason: CancelReason::DeadlineExceeded,
+            })
+        ));
+        assert_eq!(meter.used(), 5);
+
+        // 3) Same race inside flush_for_direct_meter(): deadline expires right after charging
+        //    buffered adapter work, so with_direct_meter MUST NOT invoke its callback.
+        let base = Instant::now();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let clock_reads = Arc::clone(&reads);
+        let control = OperationControl::with_test_clock(Arc::new(move || {
+            let call = clock_reads.fetch_add(1, Ordering::AcqRel);
+            if call >= 3 {
+                base + Duration::from_millis(20)
+            } else {
+                base
+            }
+        }))
+        .with_deadline(Duration::from_millis(10));
+        let meter = Arc::new(OperationWorkMeter::new_with_control(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+            control,
+        ));
+        let mut invoked = false;
+        let err = OperationLayoutWorkControl::scope(Arc::clone(&meter), |work| {
+            for _ in 0..4 {
+                work.charge_adapter(1)?;
+            }
+            work.with_direct_meter(|_| {
+                invoked = true;
+                Ok(())
+            })
+        })
+        .unwrap_err();
+        assert!(
+            !invoked,
+            "direct-meter callback must not run when deadline expired after flushing pending work"
+        );
+        assert!(matches!(
+            err,
+            Error::Cancelled(OperationCancelled {
+                phase: OperationPhase::Layout,
+                reason: CancelReason::DeadlineExceeded,
+            })
+        ));
+        assert_eq!(meter.used(), 4);
     }
 }
