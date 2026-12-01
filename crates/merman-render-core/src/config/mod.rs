@@ -6,6 +6,8 @@ use serde_json::Value;
 mod css;
 #[cfg(feature = "css-style")]
 pub use css::*;
+mod resolved;
+pub use resolved::*;
 
 pub trait ConfigLookup {
     fn get(&self, key: &str) -> Option<&Value>;
