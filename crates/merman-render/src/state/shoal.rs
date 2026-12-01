@@ -26,9 +26,9 @@ use crate::text::TextMeasurer;
 use crate::{Error, LayoutAdaptation, LayoutExecution, Result};
 use kurbo::Insets;
 use merman_model::families::state::StateDiagramRenderEdge;
+use merman_model::presentation::PresentationConfig;
 use merman_render_graph::state::{STATE_VIEWPORT_PADDING, note_group_container};
 use rustc_hash::FxHashMap;
-use serde_json::Value;
 use std::collections::HashMap;
 
 struct StateGroup<'a> {
@@ -51,7 +51,7 @@ struct MeasuredState<'a> {
 
 pub(super) fn layout_state_diagram_shoal(
     model: &StateDiagramModel,
-    effective_config: &Value,
+    effective_config: &PresentationConfig,
     style_plan: &StateStylePlan,
     label_sidecar: Option<&StateLabelSidecarBuilder>,
     execution: &LayoutExecution<'_>,
@@ -118,7 +118,7 @@ fn direction_name(direction: Direction) -> &'static str {
 
 fn measure<'a>(
     model: &'a StateDiagramModel,
-    config: &Value,
+    config: &PresentationConfig,
     style_plan: &StateStylePlan,
     sidecar: Option<&StateLabelSidecarBuilder>,
     measurer: &dyn TextMeasurer,

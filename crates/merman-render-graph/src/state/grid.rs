@@ -69,7 +69,7 @@ pub fn layout(
     let hidden = state_hidden_prefixes(model);
     let measurements = Measurements {
         config,
-        settings: StateConfigView::new(config.as_value())
+        settings: StateConfigView::new(config)
             .layout_settings(&model.direction, style.compatibility()),
         style,
         measurer,

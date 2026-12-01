@@ -939,7 +939,7 @@ fn render_builtin_family_artifact_raw(
             artifact.label_sidecar(),
             artifact.routes(),
             artifact.style(),
-            effective_config.as_value(),
+            effective_config,
             title,
             measurer,
             options,

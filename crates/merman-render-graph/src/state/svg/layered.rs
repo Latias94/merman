@@ -3,10 +3,10 @@
 use kurbo::{Point, Size};
 use merman_model::OperationPhase;
 use merman_render_core::{
+    config::{ConfigLookup, value_at},
     graph_layout::{Axis, RoutePoint},
     svg_edge_parity::{layered_route, line_hops::LineHopEdge},
 };
-use serde_json::Value;
 
 use crate::state::{
     flat_input::buffer,
@@ -28,7 +28,7 @@ pub(super) fn prepare_edges<'a>(
     ctx: &StateRenderCtx<'a>,
     layout: &'a StateDiagramLayout,
     routes: &'a StateLayeredRoutes,
-    config: &Value,
+    config: &dyn ConfigLookup,
 ) -> Result<StateLayeredEdges<'a>> {
     let mut painted = StateLayeredEdges::default();
     if !ctx.include_edges {
@@ -87,7 +87,7 @@ pub(super) fn prepare_edges<'a>(
         );
     }
 
-    if let Some(style) = layered_route::line_hop_style(config.pointer("/layered/lineHops"))
+    if let Some(style) = layered_route::line_hop_style(value_at(config, &["layered", "lineHops"]))
         && ctx.style_plan.compatibility().native_edge_style()
             != Some(merman_theme_contract::v2::EdgeStyle::Sketch)
     {

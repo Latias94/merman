@@ -4,7 +4,7 @@ use crate::Result;
 use crate::model::StateDiagramLayout;
 use crate::state::StateRoutes;
 use merman_model::{families::state::StateDiagramRenderModel, family::DiagramFamilyId};
-use merman_render_core::{root_svg::RootedSvg, text::TextMeasurer};
+use merman_render_core::{config::ConfigLookup, root_svg::RootedSvg, text::TextMeasurer};
 #[cfg(not(feature = "layout-shoal"))]
 use merman_render_graph::state::render_state_diagram_svg_model as write_state_svg;
 #[cfg(feature = "layout-shoal")]
@@ -75,7 +75,7 @@ pub(super) fn render_state_diagram_svg_model(
     label_sidecar: &StateLabelSidecar,
     routes: &StateRoutes,
     style_plan: &StateStylePlan,
-    effective_config: &serde_json::Value,
+    effective_config: &dyn ConfigLookup,
     diagram_title: Option<&str>,
     measurer: &dyn TextMeasurer,
     options: &SvgExecution<'_>,

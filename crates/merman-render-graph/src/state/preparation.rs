@@ -156,7 +156,7 @@ impl StatePreparation<'_> {
                 (GraphLayoutBackend::Dagre, providers, style, labels, work) if providers.dagre => {
                     super::dagre::layout(
                         self.model,
-                        self.config.as_value(),
+                        self.config,
                         style,
                         self.measurer,
                         Some(labels),
@@ -170,7 +170,7 @@ impl StatePreparation<'_> {
                 {
                     super::elk::layout(
                         self.model,
-                        self.config.as_value(),
+                        self.config,
                         algorithm.algorithm(),
                         style,
                         Some(labels),

@@ -24,7 +24,6 @@ pub struct NativeRenderConfig(Arc<NativeRenderConfigParts>);
 struct NativeRenderConfigParts {
     source: PresentationConfig,
     render: PresentationConfig,
-    borrowed_sections: bool,
 }
 
 impl NativeRenderConfig {
@@ -32,64 +31,38 @@ impl NativeRenderConfig {
         config: &PresentationConfig,
         control: &merman_model::OperationControl,
     ) -> merman_model::OperationControlResult<Option<Self>> {
-        Self::prepare_projection(config, false, control)
-    }
-
-    pub fn prepare_for_family(
-        config: &PresentationConfig,
-        family: Option<DiagramFamilyId>,
-        control: &merman_model::OperationControl,
-    ) -> merman_model::OperationControlResult<Option<Self>> {
-        Self::prepare_projection(config, family.is_some_and(Self::borrows_sections), control)
-    }
-
-    fn prepare_projection(
-        config: &PresentationConfig,
-        borrowed_sections: bool,
-        control: &merman_model::OperationControl,
-    ) -> merman_model::OperationControlResult<Option<Self>> {
-        let render = Self::project(config, borrowed_sections, control)?;
+        let render = Self::project(config, control)?;
         Ok(render.map(|render| {
             Self(Arc::new(NativeRenderConfigParts {
                 source: config.clone(),
                 render,
-                borrowed_sections,
             }))
         }))
     }
 
-    fn borrows_sections(family: DiagramFamilyId) -> bool {
-        matches!(
-            family,
-            DiagramFamilyId::ARCHITECTURE
-                | DiagramFamilyId::CLASS
-                | DiagramFamilyId::GANTT
-                | DiagramFamilyId::SEQUENCE
-        )
+    pub fn prepare_for_family(
+        config: &PresentationConfig,
+        _family: Option<DiagramFamilyId>,
+        control: &merman_model::OperationControl,
+    ) -> merman_model::OperationControlResult<Option<Self>> {
+        Self::prepare(config, control)
     }
 
     fn project(
         config: &PresentationConfig,
-        borrowed_sections: bool,
         control: &merman_model::OperationControl,
     ) -> merman_model::OperationControlResult<Option<PresentationConfig>> {
         let control = control.for_phase(merman_model::OperationPhase::Layout);
-        if borrowed_sections {
-            config.without_native_theme_keys_controlled(&control)
-        } else {
-            config
-                .without_root_keys_controlled(&PresentationConfig::NATIVE_THEME_ROOT_KEYS, &control)
-        }
+        config.without_native_theme_keys_controlled(&control)
     }
 
     pub fn config(&self) -> &PresentationConfig {
         &self.0.render
     }
 
-    fn is_for(&self, source: &PresentationConfig, borrowed_sections: bool) -> bool {
+    fn is_for(&self, source: &PresentationConfig) -> bool {
         let original = &self.0.source;
-        self.0.borrowed_sections == borrowed_sections
-            && original.as_config().shares_storage_with(source.as_config())
+        original.as_config().shares_storage_with(source.as_config())
             && Arc::ptr_eq(
                 original.shared_explicit_config_paths(),
                 source.shared_explicit_config_paths(),
@@ -163,16 +136,15 @@ impl NativeTheme {
     pub(crate) fn render_config_for(
         &self,
         source: &PresentationConfig,
-        family: DiagramFamilyId,
+        _family: DiagramFamilyId,
         control: &merman_model::OperationControl,
     ) -> merman_model::OperationControlResult<Option<PresentationConfig>> {
-        let borrowed_sections = NativeRenderConfig::borrows_sections(family);
         if let Some(config) = &self.render_config
-            && config.is_for(source, borrowed_sections)
+            && config.is_for(source)
         {
             return Ok(Some(config.config().clone()));
         }
-        NativeRenderConfig::project(source, borrowed_sections, control)
+        NativeRenderConfig::project(source, control)
     }
 }
 
