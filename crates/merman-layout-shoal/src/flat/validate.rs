@@ -18,6 +18,40 @@ struct NodeLoops {
     prefer_vertical: bool,
 }
 
+fn explicit_port_side(port: PortSideHint) -> Option<Side> {
+    match port {
+        PortSideHint::Side(side) | PortSideHint::FixedOffset { side, .. } => Some(side),
+        PortSideHint::Auto => None,
+    }
+}
+
+fn explicit_loop_side(canonical: [PortSideHint; 2]) -> Option<Side> {
+    match (
+        explicit_port_side(canonical[0]),
+        explicit_port_side(canonical[1]),
+    ) {
+        (Some(sa), Some(sb)) if sa == sb => Some(sa),
+        (Some(side), None) | (None, Some(side)) => Some(side),
+        _ => None,
+    }
+}
+
+fn coincident_fixed_offset(canonical: [PortSideHint; 2], side: Side) -> Option<f64> {
+    match canonical {
+        [
+            PortSideHint::FixedOffset {
+                side: sa,
+                offset: oa,
+            },
+            PortSideHint::FixedOffset {
+                side: sb,
+                offset: ob,
+            },
+        ] if sa == side && sb == side && oa == ob => Some(if oa == 0.0 { 0.0 } else { oa }),
+        _ => None,
+    }
+}
+
 fn loop_face_usable_span(
     node: &NodeSpec,
     direction: Direction,
@@ -204,6 +238,8 @@ pub(super) fn partition(
         }
         component.margin_left = filled(component.ids.len(), 0.0)?;
         component.margin_right = filled(component.ids.len(), 0.0)?;
+        component.margin_top = filled(component.ids.len(), 0.0)?;
+        component.margin_bottom = filled(component.ids.len(), 0.0)?;
         push(&mut components, component)?;
         if whole {
             break;
@@ -245,19 +281,15 @@ pub(super) fn partition(
         let even = bank.count.is_multiple_of(2);
         let canonical = [spec.source_port, spec.target_port]
             .map(|port| to_canonical_port(graph.direction, port));
-        let default_side = match canonical {
-            [PortSideHint::Side(sa), PortSideHint::Side(sb)] if sa == sb => sa,
-            [PortSideHint::Auto, PortSideHint::Auto] => {
-                bank.has_auto = true;
-                if even { Side::Right } else { Side::Left }
-            }
-            _ => {
-                if even {
-                    Side::Right
-                } else {
-                    Side::Left
-                }
-            }
+        let default_side = if let Some(side) = explicit_loop_side(canonical) {
+            side
+        } else if canonical == [PortSideHint::Auto, PortSideHint::Auto] {
+            bank.has_auto = true;
+            if even { Side::Right } else { Side::Left }
+        } else if even {
+            Side::Right
+        } else {
+            Side::Left
         };
         bank.count += 1;
         let face = &mut bank.faces[default_side as usize];
@@ -321,24 +353,17 @@ pub(super) fn partition(
             let from = local[a];
             let bank = &mut loop_banks[bank_indices[a]].1;
             let even = bank.count.is_multiple_of(2);
-            let side = match [spec.source_port, spec.target_port]
-                .map(|port| to_canonical_port(graph.direction, port))
+            let canonical = [spec.source_port, spec.target_port]
+                .map(|port| to_canonical_port(graph.direction, port));
+            let side = if let Some(side) = explicit_loop_side(canonical) {
+                side
+            } else if canonical == [PortSideHint::Auto, PortSideHint::Auto] && bank.prefer_vertical
             {
-                [PortSideHint::Side(sa), PortSideHint::Side(sb)] if sa == sb => sa,
-                [PortSideHint::Auto, PortSideHint::Auto] if bank.prefer_vertical => {
-                    if even {
-                        Side::Bottom
-                    } else {
-                        Side::Top
-                    }
-                }
-                _ => {
-                    if even {
-                        Side::Right
-                    } else {
-                        Side::Left
-                    }
-                }
+                if even { Side::Bottom } else { Side::Top }
+            } else if even {
+                Side::Right
+            } else {
+                Side::Left
             };
             bank.count += 1;
             let face = &mut bank.faces[side as usize];
@@ -380,7 +405,7 @@ pub(super) fn partition(
     }
     if !loop_banks.is_empty() {
         work.charge(loop_banks.len())?;
-        for (id, bank) in loop_banks {
+        for &(id, bank) in &loop_banks {
             if bank.count < 2 {
                 continue;
             }
@@ -425,6 +450,187 @@ pub(super) fn partition(
                 *length = length.max(span);
             }
             node.size = canonical_size(graph.direction, size);
+        }
+        // Reserve the true concentric envelope (outward and perpendicular) for coincident loops,
+        // including stacked `safe == 0.0` faces (diamond/rounded/short) and coincident FixedOffsets.
+        let step = s.port_pitch.max(s.edge).max(s.loop_gap).max(8.0);
+        let stacked_base_radius = s.loop_gap.max(s.edge).max(s.port_pitch / 2.0).max(8.0);
+        let mut coincident_entries = Vec::<(u32, usize, u64, f64, usize)>::new();
+        for c in &mut components {
+            if c.loops.is_empty() {
+                continue;
+            }
+            coincident_entries.clear();
+            for (k, l) in c.loops.iter().enumerate() {
+                work.visit(1)?;
+                let v = l.node as usize;
+                let global_id = c.ids[v] as usize;
+                let node = &c.nodes[v];
+                let node_size = canonical_size(graph.direction, node.size);
+                let face_len = match l.side.axis() {
+                    Axis::Horizontal => node_size.height,
+                    Axis::Vertical => node_size.width,
+                };
+                let max_marker_w =
+                    loop_banks[bank_indices[global_id]].1.faces[l.side as usize].width;
+                let usable = loop_face_usable_span(
+                    node,
+                    graph.direction,
+                    l.side.axis(),
+                    face_len,
+                    max_marker_w,
+                    s.corner_clearance,
+                );
+                let spec = &graph.edges[l.edge as usize];
+                let canonical = [spec.source_port, spec.target_port]
+                    .map(|port| to_canonical_port(graph.direction, port));
+                let anchor_offset = if let Some(offset) = coincident_fixed_offset(canonical, l.side)
+                {
+                    Some(offset)
+                } else if usable == 0.0
+                    && !matches!(canonical[0], PortSideHint::FixedOffset { .. })
+                    && !matches!(canonical[1], PortSideHint::FixedOffset { .. })
+                {
+                    let anchored = match l.side.axis() {
+                        Axis::Horizontal => {
+                            matches!(graph.direction, Direction::Down | Direction::Up)
+                        }
+                        Axis::Vertical => {
+                            matches!(graph.direction, Direction::Left | Direction::Right)
+                        }
+                    };
+                    let raw = if anchored && let Some(anchor) = node.anchor_y {
+                        let off = anchor - node.size.height * 0.5;
+                        if matches!(graph.direction, Direction::Up | Direction::Left) {
+                            -off
+                        } else {
+                            off
+                        }
+                    } else {
+                        0.0
+                    };
+                    Some(if raw == 0.0 { 0.0 } else { raw })
+                } else {
+                    None
+                };
+                if let Some(offset) = anchor_offset {
+                    push(
+                        &mut coincident_entries,
+                        (l.node, l.side as usize, offset.to_bits(), offset, k),
+                    )?;
+                }
+            }
+            if coincident_entries.is_empty() {
+                continue;
+            }
+            work.charge_sort(coincident_entries.len())?;
+            coincident_entries.sort_unstable_by_key(|&(node, side, offset_bits, _, k)| {
+                (node, side, offset_bits, k)
+            });
+            for group in coincident_entries.chunk_by(|a, b| (a.0, a.1, a.2) == (b.0, b.1, b.2)) {
+                let count = group.len();
+                let v = group[0].0 as usize;
+                let side = c.loops[group[0].4].side;
+                let anchor_offset = group[0].3;
+                let node_size = canonical_size(graph.direction, c.nodes[v].size);
+                let face_len = match side.axis() {
+                    Axis::Horizontal => node_size.height,
+                    Axis::Vertical => node_size.width,
+                };
+                let mut max_runway = 0.0_f64;
+                let mut max_label_along = 0.0_f64;
+                let mut total_label_across = 0.0_f64;
+                let mut labeled = 0usize;
+                let mut max_depth = 0.0_f64;
+                for &(_, _, _, _, k) in group {
+                    work.visit(1)?;
+                    let l = &c.loops[k];
+                    let spec = &graph.edges[l.edge as usize];
+                    let runway = spec.start_marker.length.max(spec.end_marker.length);
+                    max_runway = max_runway.max(runway);
+                    let mut label_along = 0.0;
+                    if let Some(label) = spec.label {
+                        let label = canonical_size(graph.direction, label);
+                        let (along, across) = match side.axis() {
+                            Axis::Horizontal => (label.width, label.height),
+                            Axis::Vertical => (label.height, label.width),
+                        };
+                        label_along = along;
+                        max_label_along = max_label_along.max(along);
+                        total_label_across += across;
+                        labeled += 1;
+                    }
+                    let depth = (l.reach - label_along - s.loop_gap).max(0.0);
+                    max_depth = max_depth.max(depth);
+                }
+                if labeled > 1 {
+                    total_label_across += (labeled - 1) as f64 * s.loop_gap;
+                }
+                let base_radius = if count > 1 {
+                    stacked_base_radius
+                } else {
+                    s.loop_gap
+                        .max(s.edge)
+                        .max(s.port_pitch / 2.0)
+                        .max(max_depth * 0.25)
+                };
+                let max_radius = if count > 1 {
+                    base_radius + (count - 1) as f64 * step
+                } else {
+                    base_radius
+                };
+                let outer_front = if count > 1 {
+                    max_runway + s.edge + 2.0 * (count - 1) as f64 * step + base_radius
+                } else {
+                    (max_runway + s.edge + base_radius).max(max_depth)
+                };
+                let total_reach = outer_front
+                    + if max_label_along > 0.0 {
+                        s.loop_gap + max_label_along
+                    } else {
+                        0.0
+                    };
+                let half_face = face_len * 0.5;
+                let half_across = max_radius.max(total_label_across * 0.5);
+                let neg_bulge = (half_across - anchor_offset - half_face).max(0.0);
+                let pos_bulge = (half_across + anchor_offset - half_face).max(0.0);
+                let neg_pad = if neg_bulge > 0.0 {
+                    neg_bulge + s.edge
+                } else {
+                    0.0
+                };
+                let pos_pad = if pos_bulge > 0.0 {
+                    pos_bulge + s.edge
+                } else {
+                    0.0
+                };
+                if !total_reach.is_finite() || !neg_pad.is_finite() || !pos_pad.is_finite() {
+                    return Err(LayoutError::InvalidInput(
+                        "self-loop clearance exceeds finite coordinates",
+                    ));
+                }
+                match side {
+                    Side::Right => c.margin_right[v] = c.margin_right[v].max(total_reach),
+                    Side::Left => c.margin_left[v] = c.margin_left[v].max(total_reach),
+                    Side::Top => c.margin_top[v] = c.margin_top[v].max(total_reach),
+                    Side::Bottom => c.margin_bottom[v] = c.margin_bottom[v].max(total_reach),
+                }
+                if side.axis() == Axis::Horizontal {
+                    if neg_pad > 0.0 {
+                        c.margin_top[v] = c.margin_top[v].max(neg_pad);
+                    }
+                    if pos_pad > 0.0 {
+                        c.margin_bottom[v] = c.margin_bottom[v].max(pos_pad);
+                    }
+                } else {
+                    if neg_pad > 0.0 {
+                        c.margin_left[v] = c.margin_left[v].max(neg_pad);
+                    }
+                    if pos_pad > 0.0 {
+                        c.margin_right[v] = c.margin_right[v].max(pos_pad);
+                    }
+                }
+            }
         }
     }
     for (&(a, b), constraint) in rank_ends.iter().zip(&graph.rank_constraints) {

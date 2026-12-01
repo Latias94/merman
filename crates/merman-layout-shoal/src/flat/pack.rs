@@ -305,10 +305,22 @@ fn skyline_place(
     vertical: bool,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<Placement>> {
-    let mut remaining = (tiles.len() * SPAN_VISITS_PER_TILE).min(MAX_SPAN_VISITS);
+    let slots = tiles
+        .len()
+        .checked_add(1)
+        .ok_or(WorkError::ArithmeticOverflow)?;
+    let allocation_charge = tiles
+        .len()
+        .checked_add(slots)
+        .and_then(|v| v.checked_add(slots))
+        .ok_or(WorkError::ArithmeticOverflow)?;
+    work.charge(allocation_charge)?;
+    let mut remaining = (tiles.len() * SPAN_VISITS_PER_TILE)
+        .min(MAX_SPAN_VISITS)
+        .saturating_sub(allocation_charge);
     let mut positions = reserved(tiles.len())?;
-    let mut spans = reserved(tiles.len() + 1)?;
-    let mut peaks: VecDeque<usize> = VecDeque::from(reserved(tiles.len() + 1)?);
+    let mut spans = reserved(slots)?;
+    let mut peaks: VecDeque<usize> = VecDeque::from(reserved(slots)?);
     spans.push(Span {
         end: f64::INFINITY,
         depth: 0.0,
@@ -471,6 +483,7 @@ pub(super) fn assemble(
             balanced_skyline(&tiles, gap, target_ratio, horizontal, work)?
         }
     };
+    work.charge(graph.nodes.len())?;
     let mut nodes = filled(graph.nodes.len(), Rect::default())?;
     let mut node_ranks = if options.capture_node_ranks {
         work.charge(graph.nodes.len())?;
@@ -478,6 +491,7 @@ pub(super) fn assemble(
     } else {
         Vec::new()
     };
+    work.charge(graph.edges.len())?;
     let mut edges = filled(graph.edges.len(), None)?;
     for (mut tile, at) in tiles.into_iter().zip(positions) {
         let origin = Point {
@@ -502,8 +516,10 @@ pub(super) fn assemble(
             edges[id as usize] = Some(e);
         }
     }
+    work.charge(edges.len())?;
     let mut routes = reserved(edges.len())?;
     for (pending, spec) in edges.into_iter().zip(&graph.edges) {
+        work.visit(1)?;
         let mut route = pending.ok_or(LayoutError::InvalidInput("missing edge occurrence"))?;
         let (Endpoint::Node(from), Endpoint::Node(to)) = (spec.source, spec.target) else {
             return Err(LayoutError::Unsupported("subgraphs"));

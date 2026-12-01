@@ -195,7 +195,6 @@ pub(crate) struct Expanded {
     hub_scratch: hub::HubScratch,
     pub(crate) component_cache: component_cache::ComponentCache,
     generation: u64,
-    component_cache_unmeasured: bool,
 }
 
 struct Loop {
@@ -215,6 +214,8 @@ struct Component {
     loops: Vec<Loop>,
     margin_left: Vec<f64>,
     margin_right: Vec<f64>,
+    margin_top: Vec<f64>,
+    margin_bottom: Vec<f64>,
     boundaries: bool,
     pinned: bool,
     group_proxies: bool,
@@ -678,7 +679,11 @@ pub(crate) fn longitudinal_width_floor(
         return Ok(0.0);
     }
     work.visit(graph.nodes.len())?;
-    if graph.nodes.iter().map(|node| node.size.width).sum::<f64>() <= target {
+    let aligned_width = |mut node: NodeSpec| {
+        node.align_flow(graph.direction);
+        node.size.width
+    };
+    if graph.nodes.iter().copied().map(aligned_width).sum::<f64>() <= target {
         return Ok(0.0);
     }
     let (components, _) = validate::partition(graph, options, false, work)?;
@@ -708,7 +713,7 @@ pub(crate) fn longitudinal_width_floor(
         for vertex in orientation.topo {
             work.visit(1)?;
             let i = vertex as usize;
-            let width = nodes[i].size.width;
+            let width = aligned_width(nodes[i]);
             let end = (depth[i] + width).next_down().max(width);
             floor = floor.max(end);
             for &edge in outgoing.at(vertex) {
@@ -926,13 +931,15 @@ fn run_packed_with_order(
         local.caps.max_dummies -= stats.dummy_nodes;
         local.inline_labels &= fold_at.is_none();
         let cache = fold_at.is_none() && g.component_cache.active_for(&c);
+        let accepted_measured = cache && !g.component_cache.accepted_unmeasured();
         let previous_choice = work.editor_choice;
-        let cached = if cache && (!mode.measure_crossings || !g.component_cache_unmeasured) {
+        let cached = if cache && (!mode.measure_crossings || accepted_measured) {
             work.editor_choice = false;
             g.component_cache.reuse(&c, graph, local, work)?
         } else {
             None
         };
+        let reused = cached.is_some();
         let (solution, folded_component) = match cached {
             Some(solution) => (solution, false),
             None => {
@@ -949,9 +956,9 @@ fn run_packed_with_order(
             }
         };
         if cache {
-            g.component_cache_unmeasured |= !mode.measure_crossings;
+            let measured = mode.measure_crossings || (reused && accepted_measured);
             g.component_cache
-                .remember(&c, graph, local, &solution, work)?;
+                .remember(&c, graph, local, &solution, measured, work)?;
         }
         work.editor_choice = previous_choice || solution.editor_choice;
         folded |= folded_component;

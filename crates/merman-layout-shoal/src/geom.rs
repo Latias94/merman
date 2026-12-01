@@ -2,7 +2,117 @@ mod bvh;
 
 pub use bvh::{BoundsIndex, Bvh, BvhEntry};
 
-use crate::{MarkerMetrics, Point, Rect, Side, Size};
+use crate::work::{LayoutResult, Work, filled};
+use crate::{MarkerMetrics, Point, Rect, Side, Size, WorkError};
+
+/// Deterministic open-addressed set for canonical `(a, b)` edge pairs with `a < b`.
+pub(crate) struct PairSet {
+    slots: Vec<u64>,
+    len: usize,
+}
+
+impl PairSet {
+    pub(crate) fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            len: 0,
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    fn encode((a, b): (u32, u32)) -> u64 {
+        debug_assert!(a < b);
+        (u64::from(a) << 32) | u64::from(b)
+    }
+
+    #[inline]
+    fn hash(mut key: u64) -> usize {
+        key ^= key >> 30;
+        key = key.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        key ^= key >> 27;
+        key = key.wrapping_mul(0x94d0_49bb_1331_11eb);
+        (key ^ (key >> 31)) as usize
+    }
+
+    #[inline]
+    fn find_slot(slots: &[u64], key: u64, work: &mut Work<'_>) -> LayoutResult<usize> {
+        let mask = slots.len() - 1;
+        let mut index = Self::hash(key) & mask;
+        let mut probes = 0;
+        loop {
+            let slot = slots[index];
+            probes += 1;
+            if slot == 0 || slot == key {
+                work.visit(probes)?;
+                return Ok(index);
+            }
+            if probes == 8 {
+                work.visit(probes)?;
+                probes = 0;
+            }
+            index = (index + 1) & mask;
+        }
+    }
+
+    pub(crate) fn insert(&mut self, pair: (u32, u32), work: &mut Work<'_>) -> LayoutResult<bool> {
+        let key = Self::encode(pair);
+        let cap = self.slots.len();
+        if cap != 0 {
+            let index = Self::find_slot(&self.slots, key, work)?;
+            if self.slots[index] == key {
+                return Ok(false);
+            }
+            // 68.75% of power-of-two capacity.
+            if self.len < (cap >> 1) + (cap >> 3) + (cap >> 4) {
+                self.slots[index] = key;
+                self.len += 1;
+                return Ok(true);
+            }
+        }
+        let new_cap = if cap == 0 {
+            64
+        } else {
+            cap.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?
+        };
+        work.charge(new_cap)?;
+        let mut next = filled(new_cap, 0_u64)?;
+        for &old in &self.slots {
+            work.visit(1)?;
+            if old != 0 {
+                let idx = Self::find_slot(&next, old, work)?;
+                next[idx] = old;
+            }
+        }
+        self.slots = next;
+        let index = Self::find_slot(&self.slots, key, work)?;
+        self.slots[index] = key;
+        self.len += 1;
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains(&self, pair: (u32, u32), work: &mut Work<'_>) -> LayoutResult<bool> {
+        if self.slots.is_empty() {
+            return Ok(false);
+        }
+        let key = Self::encode(pair);
+        Ok(self.slots[Self::find_slot(&self.slots, key, work)?] == key)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn to_btree_set(&self) -> std::collections::BTreeSet<(u32, u32)> {
+        self.slots
+            .iter()
+            .copied()
+            .filter(|&k| k != 0)
+            .map(|k| ((k >> 32) as u32, k as u32))
+            .collect()
+    }
+}
 
 /// Compares finite ray directions in counterclockwise order using only IEEE arithmetic.
 /// The negative horizontal axis closes the interval and a zero ray points right.

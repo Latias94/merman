@@ -362,7 +362,7 @@ impl Label<'_> {
 pub(super) enum Placement {
     Placed,
     Restore(Vec<u32>),
-    Legacy,
+    ReservedRank,
 }
 
 pub(super) fn place(
@@ -376,7 +376,7 @@ pub(super) fn place(
 ) -> LayoutResult<Placement> {
     let Some(mut clearance) = Scene::for_inline_labels(drawing, graph, component, options, work)?
     else {
-        return Ok(Placement::Legacy);
+        return Ok(Placement::ReservedRank);
     };
     debug_assert_eq!(labels.len(), gaps.len());
     work.charge(labels.len())?;
@@ -418,13 +418,13 @@ pub(super) fn place(
                 clearance.occupy(bounds, work)?;
                 placed.push(at);
             }
-            None if clearance.exhausted() => return Ok(Placement::Legacy),
+            None if clearance.exhausted() => return Ok(Placement::ReservedRank),
             None => push(&mut blocked, rank)?,
         }
     }
     if !blocked.is_empty() {
         if placed.is_empty() {
-            return Ok(Placement::Legacy);
+            return Ok(Placement::ReservedRank);
         }
         return Ok(Placement::Restore(blocked));
     }

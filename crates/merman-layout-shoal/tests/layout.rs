@@ -1874,3 +1874,78 @@ fn explicit_same_side_port_hints_spread_without_stacking() {
         "mixed incoming/outgoing Side::Bottom contacts stacked: {x0} vs {x1}"
     );
 }
+
+#[test]
+fn s63_agentflow_outer_cycle_keeps_user_prompt_at_top_above_planner() {
+    use merman_layout_shoal::{GroupId, GroupSpec};
+
+    // Mirrors `fixtures/_verification/shoal-stress/mmd/S63_agentflow_dense_parallel_tokyo.mmd`
+    // in both agentflow connector ordering (User seq = 8 after cluster vertices) and flowchart
+    // declaration ordering (User seq = 0 before cluster vertices).
+    for user_seq in [8u32, 0u32] {
+        let mut g = Graph::default();
+        g.direction = Direction::Down;
+        g.groups = vec![GroupSpec::new(0), GroupSpec::new(1), GroupSpec::new(2)];
+        // Group 0 = Orchestrator, Group 1 = Workers (child of 0), Group 2 = Critic (child of 0).
+        g.groups[1].parent = Some(GroupId(0));
+        g.groups[2].parent = Some(GroupId(0));
+
+        // Nodes: 0=P1, 1=P2, 2=W1, 3=W2, 4=W3, 5=V1, 6=V2, 7=Out, 8=User.
+        let seq_offset = u32::from(user_seq == 0);
+        let specs = [
+            (Some(GroupId(0)), seq_offset),     // P1
+            (Some(GroupId(0)), 1 + seq_offset), // P2
+            (Some(GroupId(1)), 2 + seq_offset), // W1
+            (Some(GroupId(1)), 3 + seq_offset), // W2
+            (Some(GroupId(1)), 4 + seq_offset), // W3
+            (Some(GroupId(2)), 5 + seq_offset), // V1
+            (Some(GroupId(2)), 6 + seq_offset), // V2
+            (Some(GroupId(0)), 7 + seq_offset), // Out
+            (None, user_seq),                   // User
+        ];
+        g.nodes = specs
+            .into_iter()
+            .map(|(parent, seq)| {
+                let mut n = NodeSpec::new(size(120.0, 44.0), seq);
+                n.parent = parent;
+                n
+            })
+            .collect();
+        g.edges = vec![
+            edge(5, 6), // V1 -> V2
+            edge(0, 1), // P1 -> P2
+            edge(1, 2), // P2 -> W1
+            edge(1, 3), // P2 -> W2
+            edge(1, 4), // P2 -> W3
+            edge(2, 5), // W1 -> V1
+            edge(3, 5), // W2 -> V1
+            edge(4, 5), // W3 -> V1
+            edge(6, 0), // V2 -> P1 (inner revise loop)
+            edge(6, 7), // V2 -> Out
+            edge(8, 0), // User -> P1 (outer entry declared first)
+            edge(7, 8), // Out -> User (outer return declared second)
+        ];
+
+        let out = layout(&g, &Options::default()).unwrap();
+        let user = out.nodes[8];
+        let planner = out.groups[0].rect;
+        let p1 = out.nodes[0];
+        let out_node = out.nodes[7];
+        assert!(
+            user.y + user.height <= planner.y,
+            "user_seq={user_seq}: User Prompt must sit above Multi-Agent Planner: user={user:?}, planner={planner:?}"
+        );
+        assert!(
+            p1.y < out_node.y,
+            "user_seq={user_seq}: Decompose Goal (P1) must stay above Synthesize Answer (Out): p1={p1:?}, out={out_node:?}"
+        );
+        assert!(
+            !out.edges[10].reversed_for_ranking,
+            "user_seq={user_seq}: entry edge User -> P1 must not be reversed"
+        );
+        assert!(
+            out.edges[11].reversed_for_ranking,
+            "user_seq={user_seq}: return edge Out -> User must be the cut feedback edge"
+        );
+    }
+}

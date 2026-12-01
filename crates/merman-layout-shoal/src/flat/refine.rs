@@ -974,9 +974,21 @@ fn settle(
     let PassScratch {
         ports,
         indices,
-        row: RowScratch { values, pools, .. },
+        row,
         ..
     } = scratch;
+    settle_with_ports(s, real, options, ports, indices, row, work)
+}
+
+fn settle_with_ports(
+    s: &mut Geometry<'_>,
+    real: usize,
+    options: &Options,
+    ports: &mut PortRuns,
+    indices: &mut Vec<usize>,
+    RowScratch { values, pools, .. }: &mut RowScratch,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
     port_runs(s, real, options, ports, indices, work)?;
     let widest = ports.runs.iter().map(|f| f.edges.len()).max().unwrap_or(0);
     clear_reserve(values, widest)?;
@@ -1605,6 +1617,7 @@ struct Anchor {
 struct ProjectionScratch {
     x: Vec<f64>,
     dx: [Vec<f64>; 2],
+    ports: PortRuns,
     anchors: Vec<Option<Anchor>>,
     weights: Vec<f64>,
     occupied_rank: Vec<u32>,
@@ -1615,6 +1628,7 @@ impl ProjectionScratch {
     fn retained_bytes(&self) -> usize {
         capacity_bytes(&self.x)
             + self.dx.iter().map(capacity_bytes).sum::<usize>()
+            + self.ports.retained_bytes()
             + capacity_bytes(&self.anchors)
             + capacity_bytes(&self.weights)
             + capacity_bytes(&self.occupied_rank)
@@ -1640,6 +1654,7 @@ fn stabilize_mental_map(
     if accepted == Some(true) {
         std::mem::swap(&mut s.data.x, &mut trial.x);
         std::mem::swap(&mut s.data.dx, &mut trial.dx);
+        std::mem::swap(&mut passes.ports, &mut trial.ports);
         work.editor_choice = true;
     }
     Ok(())
@@ -1663,7 +1678,15 @@ fn project_and_settle(
     copy_into(&mut trial.dx[BOTTOM], &s.data.dx[BOTTOM])?;
     std::mem::swap(&mut s.data.x, &mut trial.x);
     std::mem::swap(&mut s.data.dx, &mut trial.dx);
-    let settled = settle(s, c.nodes.len(), options, passes, work);
+    let settled = settle_with_ports(
+        s,
+        c.nodes.len(),
+        options,
+        &mut trial.ports,
+        &mut passes.indices,
+        &mut passes.row,
+        work,
+    );
     std::mem::swap(&mut s.data.x, &mut trial.x);
     std::mem::swap(&mut s.data.dx, &mut trial.dx);
     settled?;

@@ -1,118 +1,13 @@
 //! Count distinct pairs of crossing routing centerlines before interpolation by a painter.
 use super::*;
 use crate::RoutePoint;
-use crate::geom::{Bounds as Aabb, Bvh, BvhEntry};
-use crate::work::{filled, push, reserved};
+use crate::geom::{Bounds as Aabb, Bvh, BvhEntry, PairSet};
+use crate::work::{push, reserved};
 use std::ops::ControlFlow;
 
 const MIN_INDEX_FRONT: usize = 128;
 const MIN_FAN_SIZE: usize = 32;
 const NO_FAN: usize = usize::MAX;
-
-/// Deterministic open-addressed set for canonical `(a, b)` edge pairs with `a < b`.
-struct PairSet {
-    slots: Vec<u64>,
-    len: usize,
-}
-
-impl PairSet {
-    fn new() -> Self {
-        Self {
-            slots: Vec::new(),
-            len: 0,
-        }
-    }
-
-    #[inline]
-    fn encode((a, b): (u32, u32)) -> u64 {
-        debug_assert!(a < b);
-        (u64::from(a) << 32) | u64::from(b)
-    }
-
-    #[inline]
-    fn hash(mut key: u64) -> usize {
-        key ^= key >> 30;
-        key = key.wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        key ^= key >> 27;
-        key = key.wrapping_mul(0x94d0_49bb_1331_11eb);
-        (key ^ (key >> 31)) as usize
-    }
-
-    #[inline]
-    fn find_slot(slots: &[u64], key: u64, work: &mut Work<'_>) -> LayoutResult<usize> {
-        let mask = slots.len() - 1;
-        let mut index = Self::hash(key) & mask;
-        let mut probes = 0;
-        loop {
-            let slot = slots[index];
-            probes += 1;
-            if slot == 0 || slot == key {
-                work.visit(probes)?;
-                return Ok(index);
-            }
-            if probes == 8 {
-                work.visit(probes)?;
-                probes = 0;
-            }
-            index = (index + 1) & mask;
-        }
-    }
-
-    fn insert(&mut self, pair: (u32, u32), work: &mut Work<'_>) -> LayoutResult<bool> {
-        let key = Self::encode(pair);
-        let cap = self.slots.len();
-        if cap != 0 {
-            let index = Self::find_slot(&self.slots, key, work)?;
-            if self.slots[index] == key {
-                return Ok(false);
-            }
-            // 68.75% of power-of-two capacity.
-            if self.len < (cap >> 1) + (cap >> 3) + (cap >> 4) {
-                self.slots[index] = key;
-                self.len += 1;
-                return Ok(true);
-            }
-        }
-        let new_cap = if cap == 0 {
-            64
-        } else {
-            cap.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?
-        };
-        work.charge(new_cap)?;
-        let mut next = filled(new_cap, 0_u64)?;
-        for &old in &self.slots {
-            work.visit(1)?;
-            if old != 0 {
-                let idx = Self::find_slot(&next, old, work)?;
-                next[idx] = old;
-            }
-        }
-        self.slots = next;
-        let index = Self::find_slot(&self.slots, key, work)?;
-        self.slots[index] = key;
-        self.len += 1;
-        Ok(true)
-    }
-
-    #[cfg(test)]
-    fn contains(&self, pair: (u32, u32), work: &mut Work<'_>) -> LayoutResult<bool> {
-        if self.slots.is_empty() {
-            return Ok(false);
-        }
-        let key = Self::encode(pair);
-        Ok(self.slots[Self::find_slot(&self.slots, key, work)?] == key)
-    }
-
-    #[cfg(test)]
-    fn to_btree_set(&self) -> std::collections::BTreeSet<(u32, u32)> {
-        self.slots
-            .iter()
-            .copied()
-            .filter(|&k| k != 0)
-            .map(|k| ((k >> 32) as u32, k as u32))
-            .collect()
-    }
-}
 
 struct Segment {
     a: RoutePoint,
@@ -329,7 +224,7 @@ pub(super) fn pairs(
         compress_shared,
         work,
     )?
-    .len as u64)
+    .len() as u64)
 }
 
 pub(super) fn pairs_output(
@@ -349,7 +244,7 @@ pub(super) fn pairs_output(
         compress_shared,
         work,
     )?
-    .len as u64)
+    .len() as u64)
 }
 
 fn edge_pairs<'a>(
@@ -647,7 +542,7 @@ mod tests {
                 assert!(set.contains((a, b), &mut work).unwrap());
             }
         }
-        assert_eq!(set.len, 120);
+        assert_eq!(set.len(), 120);
         assert_eq!(set.to_btree_set().len(), 120);
     }
 

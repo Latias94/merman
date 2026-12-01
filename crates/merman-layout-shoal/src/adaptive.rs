@@ -287,7 +287,11 @@ fn candidates(
                     work,
                 );
                 match result {
-                    Ok((drawing, choice)) if drawing.width() < proof.bound.next_down() => {
+                    Ok((drawing, choice))
+                        if drawing.width() <= max_width
+                            || (!options.inline_labels
+                                && drawing.width() < proof.bound.next_down()) =>
+                    {
                         return Ok(WidthSolution {
                             drawing,
                             editor_choice: choice,
@@ -366,6 +370,31 @@ fn candidates(
     let compact_kept = try_narrower(&mut best, compact, compact_trial)?;
     if best.drawing.width() <= max_width {
         return Ok(best);
+    }
+    // FitWidth overrides `packing` to `PackingPolicy::FitWidth { max_width }`. For compound
+    // graphs whose subgraphs hold disconnected components, that packing can widen an inner
+    // group compared to the caller's natural packing. Ensure we never return a candidate
+    // strictly wider than Natural when both exceed `max_width`.
+    if !graph.groups.is_empty() && options.packing != wrapped.packing {
+        let natural_packing = WidthTrial {
+            options: *options,
+            ..original
+        };
+        try_narrower(
+            &mut best,
+            solve(
+                None,
+                &natural_packing.options,
+                topology.as_ref(),
+                None,
+                expanded,
+                work,
+            ),
+            natural_packing,
+        )?;
+        if best.drawing.width() <= max_width {
+            return Ok(best);
+        }
     }
 
     if let Some((turned, candidate)) = early_turned {
@@ -1267,5 +1296,112 @@ mod tests {
         assert_eq!(drawing.direction, Direction::Down);
         assert!(drawing.bounds.width <= 120.);
         assert_eq!(drawing.edges[0].ports, (Side::Bottom, Side::Top));
+    }
+
+    #[test]
+    fn fit_width_never_exceeds_natural_width_when_all_candidates_overflow() {
+        // 1. Horizontal flow-relative nodes whose physical width shrinks under align_flow.
+        let mut flow_rel = Graph {
+            direction: Direction::Right,
+            nodes: (0..2)
+                .map(|seq| {
+                    let mut n = NodeSpec::new(
+                        Size {
+                            width: 320.0,
+                            height: 24.0,
+                        },
+                        seq,
+                    );
+                    n.flow_relative_axis = Some(Axis::Vertical);
+                    n
+                })
+                .collect(),
+            edges: vec![EdgeSpec::new(NodeId(0).into(), NodeId(1).into())],
+            ..Graph::default()
+        };
+        let natural_opts = Options::default();
+        let nat = crate::layout(&flow_rel, &natural_opts).unwrap();
+        let fit_opts = Options {
+            width_policy: WidthPolicy::FitWidth {
+                max_width: 40.0,
+                allow_turn: true,
+                turn_breakpoint: 500.0,
+                fold_wide_ranks: false,
+            },
+            ..natural_opts
+        };
+        let fitted = crate::layout(&flow_rel, &fit_opts).unwrap();
+        assert!(nat.bounds.width > 40.0);
+        assert!(
+            fitted.bounds.width <= nat.bounds.width + 1e-6,
+            "FitWidth widened beyond Natural: fit={} > nat={}",
+            fitted.bounds.width,
+            nat.bounds.width
+        );
+
+        // 2. Compound graph whose inner subgraph has tall disconnected components where
+        //    PackingPolicy::FitWidth packs side-by-side wider than AspectTargeted Natural.
+        flow_rel.direction = Direction::Down;
+        let mut compound = Graph {
+            direction: Direction::Down,
+            groups: vec![GroupSpec::new(0)],
+            nodes: vec![
+                {
+                    let mut n = NodeSpec::new(
+                        Size {
+                            width: 140.0,
+                            height: 360.0,
+                        },
+                        0,
+                    );
+                    n.parent = Some(GroupId(0));
+                    n
+                },
+                {
+                    let mut n = NodeSpec::new(
+                        Size {
+                            width: 140.0,
+                            height: 360.0,
+                        },
+                        1,
+                    );
+                    n.parent = Some(GroupId(0));
+                    n
+                },
+                NodeSpec::new(
+                    Size {
+                        width: 240.0,
+                        height: 60.0,
+                    },
+                    2,
+                ),
+            ],
+            edges: vec![EdgeSpec::new(NodeId(0).into(), NodeId(2).into())],
+            ..Graph::default()
+        };
+        compound.groups[0].padding = Insets {
+            top: 12.0,
+            right: 12.0,
+            bottom: 12.0,
+            left: 12.0,
+        };
+        let mut opts = Options {
+            packing: PackingPolicy::AspectTargeted { target_ratio: 0.4 },
+            ..Options::default()
+        };
+        let nat_compound = crate::layout(&compound, &opts).unwrap();
+        opts.width_policy = WidthPolicy::FitWidth {
+            max_width: 360.0,
+            allow_turn: false,
+            turn_breakpoint: 640.0,
+            fold_wide_ranks: false,
+        };
+        let fit_compound = crate::layout(&compound, &opts).unwrap();
+        assert!(
+            fit_compound.bounds.width <= nat_compound.bounds.width.max(360.0) + 1e-6,
+            "compound FitWidth widened beyond Natural: fit={} > nat={}",
+            fit_compound.bounds.width,
+            nat_compound.bounds.width
+        );
     }
 }

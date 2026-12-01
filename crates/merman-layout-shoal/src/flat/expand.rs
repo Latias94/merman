@@ -5,6 +5,7 @@ use super::{
     BoundaryRank, Component, Expanded, Kind, Link, canonical_size, label_place, rank,
     to_canonical_port,
 };
+use crate::scratch::clear_reserve;
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Direction, EdgeSpec, Graph, LayoutError, NodeSpec, Options, PortSideHint, Side, Size, WorkError,
@@ -96,12 +97,6 @@ fn add(a: usize, b: usize) -> LayoutResult<usize> {
 
 fn count(value: usize) -> LayoutResult<u32> {
     u32::try_from(value).map_err(|_| WorkError::ArithmeticOverflow.into())
-}
-
-fn clear_reserve<T>(vec: &mut Vec<T>, len: usize) -> LayoutResult<()> {
-    vec.clear();
-    vec.try_reserve_exact(len)
-        .map_err(|_| LayoutError::AllocationLimit)
 }
 
 fn rows(vec: &mut Vec<Vec<u32>>, len: usize) -> LayoutResult<()> {
@@ -284,10 +279,12 @@ fn sublayers(
     g.has_parallel_links = false;
     g.has_local_parallel_links = false;
     let repeated_edge = if arcs.len() >= 2 {
+        work.charge(n)?;
         let mut first = filled(n, u32::MAX)?;
         let mut need_multi = false;
         let mut repeated = Vec::new();
         for (index, edge) in arcs.iter().enumerate() {
+            work.visit(1)?;
             if is_deferred(deferred, edge.edge) {
                 continue;
             }
@@ -296,6 +293,7 @@ fn sublayers(
                 *slot = edge.to;
             } else if *slot == edge.to {
                 if repeated.is_empty() {
+                    work.charge(arcs.len())?;
                     repeated = filled(arcs.len(), false)?;
                 }
                 repeated[index] = true;
@@ -305,17 +303,22 @@ fn sublayers(
         }
         if need_multi {
             let count = add(n, 1)?;
+            work.charge(count)?;
             let mut start = filled(count, 0u32)?;
             for edge in arcs {
+                work.visit(1)?;
                 if !is_deferred(deferred, edge.edge) {
                     start[edge.from as usize + 1] += 1;
                 }
             }
             for i in 1..count {
+                work.visit(1)?;
                 start[i] += start[i - 1];
             }
+            work.charge(start[n] as usize)?;
             let mut entries = filled(start[n] as usize, 0u32)?;
             for (index, edge) in arcs.iter().enumerate() {
+                work.visit(1)?;
                 if !is_deferred(deferred, edge.edge) {
                     let cursor = &mut start[edge.from as usize];
                     entries[*cursor as usize] = index as u32;
@@ -325,17 +328,21 @@ fn sublayers(
             start.copy_within(..n, 1);
             start[0] = 0;
             // Reuse `first` as a per-source timestamp table for O(n + m) duplicate detection.
+            work.visit(n)?;
             first.fill(u32::MAX);
             for u in 0..n {
+                work.visit(1)?;
                 let slice = &entries[start[u] as usize..start[u + 1] as usize];
                 if slice.len() < 2 {
                     continue;
                 }
                 let stamp = u as u32;
                 for &idx in slice {
+                    work.visit(1)?;
                     let to = arcs[idx as usize].to as usize;
                     if first[to] == stamp {
                         if repeated.is_empty() {
+                            work.charge(arcs.len())?;
                             repeated = filled(arcs.len(), false)?;
                         }
                         repeated[idx as usize] = true;

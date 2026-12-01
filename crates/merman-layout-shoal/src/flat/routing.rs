@@ -521,6 +521,24 @@ fn collect_pieces(
             *guard = guard.max(loop_.reach);
         }
     }
+    if !ranked.component.loops.is_empty() {
+        for (v, &top) in ranked.component.margin_top.iter().enumerate() {
+            work.visit(1)?;
+            if top > 0.0
+                && let Some(gap) = row(v).checked_sub(1).and_then(|r| gaps.get_mut(r))
+            {
+                gap.lower_guard = gap.lower_guard.max(top);
+            }
+        }
+        for (v, &bottom) in ranked.component.margin_bottom.iter().enumerate() {
+            work.visit(1)?;
+            if bottom > 0.0
+                && let Some(gap) = gaps.get_mut(row(v))
+            {
+                gap.upper_guard = gap.upper_guard.max(bottom);
+            }
+        }
+    }
     Ok(gaps)
 }
 

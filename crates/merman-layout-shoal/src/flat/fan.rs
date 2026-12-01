@@ -86,7 +86,9 @@ pub(super) fn may_fold(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<bool>
             return Ok(false);
         };
         for id in [a, b] {
-            let count = &mut degree[id.0 as usize];
+            let Some(count) = degree.get_mut(id.0 as usize) else {
+                return Ok(false);
+            };
             *count = (*count + 1).min(2);
         }
     }
@@ -706,5 +708,23 @@ mod tests {
                 .flat_map(|e| &e.points)
                 .all(|p| p.x.is_finite() && p.y.is_finite())
         );
+    }
+
+    #[test]
+    fn may_fold_guards_out_of_bounds_node_ids() {
+        let graph = Graph {
+            nodes: vec![NodeSpec::new(
+                Size {
+                    width: 40.0,
+                    height: 24.0,
+                },
+                0,
+            )],
+            edges: vec![EdgeSpec::new(NodeId(0).into(), NodeId(99).into())],
+            ..Graph::default()
+        };
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        assert!(!may_fold(&graph, &mut work).unwrap());
     }
 }

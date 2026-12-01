@@ -770,6 +770,7 @@ fn append_anchored_order(
     let mut positions = [0; MAX_ANCHORED_VERTICES];
     let mut hint_ranks = [None; MAX_ANCHORED_VERTICES];
     let mut root = None;
+    let mut non_proxy_root = None;
     let mut hinted_count = 0usize;
     let mut min_hint = None::<(i32, usize)>;
     let mut max_hint_rank = i32::MIN;
@@ -777,6 +778,9 @@ fn append_anchored_order(
     for (v, &slot) in vertices.iter().enumerate() {
         positions[slot] = v;
         let node = &scc.nodes[members[slot] as usize];
+        if non_proxy_root.is_none() && !node.group_proxy {
+            non_proxy_root = Some(v);
+        }
         if let Some(rank) = node.order_rank() {
             hint_ranks[v] = Some(rank);
             hinted_count += 1;
@@ -798,6 +802,14 @@ fn append_anchored_order(
         }
     }
     let entry_root = root.unwrap_or(0);
+    // When a cluster proxy inherits an earlier child `seq` than an external root leaf node
+    // (e.g. a top-level connector entering a compound cycle), let the earliest non-proxy
+    // member compete under the same reversal/weight/declaration score.
+    let leaf_root = if scc.nodes[members[vertices[0]] as usize].group_proxy {
+        non_proxy_root.unwrap_or(0)
+    } else {
+        0
+    };
     let has_distinct_hints =
         hinted_count >= 2 && min_hint.is_some_and(|(min_rank, _)| min_rank < max_hint_rank);
 
@@ -819,43 +831,36 @@ fn append_anchored_order(
     } else {
         &[]
     };
-    let (mut stateless, stateless_entry_score) =
-        best_anchored_order(arcs, &successors, ranks, n, entry_root, false, work)?;
-    if entry_root != 0 {
-        let (declared, declared_score) =
-            best_anchored_order(arcs, &successors, ranks, n, 0, false, work)?;
-        if declared_score
-            .compare(&stateless_entry_score, arcs, false, work)?
-            .is_lt()
-        {
-            stateless = declared;
+    let best_over_roots = |candidates: &[usize],
+                           use_hints: bool,
+                           work: &mut Work<'_>|
+     -> LayoutResult<([usize; MAX_ANCHORED_VERTICES], AnchoredScore)> {
+        let mut tried = 0u32;
+        let first_root = candidates[0];
+        tried |= 1 << first_root;
+        let (mut best, mut best_score) =
+            best_anchored_order(arcs, &successors, ranks, n, first_root, use_hints, work)?;
+        for &candidate in &candidates[1..] {
+            if tried & (1 << candidate) != 0 {
+                continue;
+            }
+            tried |= 1 << candidate;
+            let (order, score) =
+                best_anchored_order(arcs, &successors, ranks, n, candidate, use_hints, work)?;
+            if score.compare(&best_score, arcs, use_hints, work)?.is_lt() {
+                best = order;
+                best_score = score;
+            }
         }
-    }
+        Ok((best, best_score))
+    };
+    let (stateless, _) = best_over_roots(&[entry_root, 0, leaf_root], false, work)?;
     let chosen = if !has_distinct_hints {
         stateless
     } else {
-        let (mut best, mut best_score) =
-            best_anchored_order(arcs, &successors, ranks, n, entry_root, true, work)?;
-        if entry_root != 0 {
-            let (declared, declared_score) =
-                best_anchored_order(arcs, &successors, ranks, n, 0, true, work)?;
-            if declared_score
-                .compare(&best_score, arcs, true, work)?
-                .is_lt()
-            {
-                best = declared;
-                best_score = declared_score;
-            }
-        }
         let min_hint_root = min_hint.expect("hinted_count >= 2").1;
-        if min_hint_root != entry_root && min_hint_root != 0 {
-            let (hinted, hinted_score) =
-                best_anchored_order(arcs, &successors, ranks, n, min_hint_root, true, work)?;
-            if hinted_score.compare(&best_score, arcs, true, work)?.is_lt() {
-                best = hinted;
-                best_score = hinted_score;
-            }
-        }
+        let (mut best, best_score) =
+            best_over_roots(&[entry_root, 0, leaf_root, min_hint_root], true, work)?;
         let mut sorted = [0; MAX_ANCHORED_VERTICES];
         for (i, slot) in sorted[..n].iter_mut().enumerate() {
             *slot = i;
