@@ -37,6 +37,59 @@ struct BundleFace<'a> {
     stadium: bool,
 }
 
+struct BundleDemand {
+    count: usize,
+    sum: [f64; 2],
+    narrowest: [[f64; 2]; 2],
+    widest: [f64; 2],
+}
+
+impl Default for BundleDemand {
+    fn default() -> Self {
+        Self {
+            count: 0,
+            sum: [0.0; 2],
+            narrowest: [[f64::INFINITY; 2]; 2],
+            widest: [0.0; 2],
+        }
+    }
+}
+
+impl BundleDemand {
+    fn add(&mut self, widths: [f64; 2], minimum: f64, native: bool) {
+        for (i, width) in widths.into_iter().enumerate() {
+            if native {
+                // Shoal's marker_pair_clearance adds 4px to the adjacent half-widths.
+                let width = minimum.max(width + 4.0);
+                self.sum[i] += width;
+                let [first, second] = &mut self.narrowest[i];
+                if width < *first {
+                    *second = *first;
+                    *first = width;
+                } else {
+                    *second = second.min(width);
+                }
+            } else {
+                self.widest[i] = self.widest[i].max(width.max(minimum));
+            }
+        }
+        self.count += 1;
+    }
+
+    fn span(&self, native: bool) -> [f64; 2] {
+        if native {
+            // Peer ranks can reorder ports after measurement. Bounding each gap by the
+            // mean of its two padded widths counts interior ports twice and extremes once.
+            // Use the two narrowest possible extremes to cover every order.
+            std::array::from_fn(|i| {
+                self.sum[i] - self.narrowest[i][0].midpoint(self.narrowest[i][1])
+            })
+        } else {
+            self.widest.map(|width| (self.count - 1) as f64 * width)
+        }
+    }
+}
+
 fn admit_paint_clearance(
     nodes: usize,
     clusters: usize,
@@ -351,6 +404,10 @@ fn measure(
     } else {
         0.0
     };
+    let mut native_marker_widths = native
+        .filter(|_| view.edges.len() >= 3)
+        .map(|_| work.try_vec_with_capacity(view.edges.len()))
+        .transpose()?;
     for (key, projected) in view.projected_edges() {
         let endpoint = |id: &str| {
             endpoints
@@ -379,6 +436,13 @@ fn measure(
         let label = measurement.edge_label(edge, key)?;
         let markers =
             edge_styles.themed_marker_metrics_for(key, edge, look_is_neo, marker_style)?;
+        if let Some(widths) = &mut native_marker_widths {
+            let shaft_width = 2.0 * edge_styles.stroke_outset_for(key)?.unwrap_or_default();
+            widths.push([
+                markers.0.width.max(shaft_width),
+                markers.1.width.max(shaft_width),
+            ]);
+        }
         let (start_marker, end_marker) =
             edge_styles.reserve_marker_stroke(key, edge, look_is_neo, markers)?;
         graph.edges.push(MeasuredEdge {
@@ -401,7 +465,13 @@ fn measure(
         });
         bindings.edge_keys.push(key);
     }
-    bindings.reserve_node_faces(&mut graph, &parallel_faces, fit_width, work)?;
+    bindings.reserve_node_faces(
+        &mut graph,
+        &parallel_faces,
+        native_marker_widths.as_deref(),
+        fit_width,
+        work,
+    )?;
 
     Ok((graph, bindings))
 }
@@ -411,6 +481,7 @@ impl FlowchartBindings {
         &mut self,
         graph: &mut MeasuredGraph,
         faces: &[Option<BundleFace<'_>>],
+        native_marker_widths: Option<&[[f64; 2]]>,
         fit_width: bool,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<()> {
@@ -421,14 +492,15 @@ impl FlowchartBindings {
         if graph.edges.len() < 3 {
             return Ok(());
         }
-        let mut pairs = FxHashMap::<[usize; 2], (usize, [f64; 2])>::default();
+        let minimum = merman_layout_shoal::Spacing::default().min_port_pitch;
+        let mut pairs = FxHashMap::<[usize; 2], BundleDemand>::default();
         work.charge_adapter(graph.edges.len())?;
         pairs
             .try_reserve(graph.edges.len())
             .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
         let mut has_bundle = false;
         let mut stadium_ports = Vec::new();
-        for edge in &graph.edges {
+        for (ordinal, edge) in graph.edges.iter().enumerate() {
             if edge.source != edge.target {
                 for (role, (endpoint, marker)) in [
                     (edge.source, edge.start_marker),
@@ -463,32 +535,49 @@ impl FlowchartBindings {
             {
                 continue;
             }
-            let mut widths = [edge.start_marker.width, edge.end_marker.width];
+            let mut widths = native_marker_widths
+                .map_or([edge.start_marker.width, edge.end_marker.width], |widths| {
+                    widths[ordinal]
+                });
             if a > b {
                 ids.swap(0, 1);
                 widths.swap(0, 1);
             }
-            let (count, widest) = pairs.entry(ids).or_default();
-            *count += 1;
-            has_bundle |= *count >= 3;
-            for (widest, width) in widest.iter_mut().zip(widths) {
-                *widest = widest.max(width);
-            }
+            let demand = pairs.entry(ids).or_default();
+            demand.add(widths, minimum, native_marker_widths.is_some());
+            has_bundle |= demand.count >= 3;
         }
         if !has_bundle {
             return Ok(());
         }
-        let minimum = merman_layout_shoal::Spacing::default().min_port_pitch;
         work.charge_adapter(pairs.len())?;
         let group_axes = groups::bundle_faces(graph, fit_width, work)?;
         let horizontal = matches!(graph.direction, Direction::Left | Direction::Right);
         let root_axes = [!horizontal || fit_width, horizontal];
         work.charge_adapter(faces.len())?;
         let mut demand = work.try_filled(faces.len(), 0.0_f64)?;
-        for (ids, (count, widths)) in pairs {
-            if count >= 3 {
-                for (i, width) in ids.into_iter().zip(widths) {
-                    demand[i] = demand[i].max((count - 1) as f64 * width.max(minimum));
+        if let Some(widths) = native_marker_widths {
+            // Route each bundle with the same lateral footprints used to size its faces.
+            // Preserve the longer Neo shaft clearance and the existing fan-out corridors.
+            work.charge_adapter(graph.edges.len())?;
+            for (edge, &[start, end]) in graph.edges.iter_mut().zip(widths) {
+                if let (Endpoint::Node(a), Endpoint::Node(b)) = (edge.source, edge.target)
+                    && pairs
+                        .get(&[a.min(b) as usize, a.max(b) as usize])
+                        .is_some_and(|demand| demand.count >= 3)
+                {
+                    edge.start_marker.width = start;
+                    edge.end_marker.width = end;
+                }
+            }
+        }
+        for (ids, bundle) in pairs {
+            if bundle.count >= 3 {
+                for (i, span) in ids
+                    .into_iter()
+                    .zip(bundle.span(native_marker_widths.is_some()))
+                {
+                    demand[i] = demand[i].max(span);
                 }
             }
         }

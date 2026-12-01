@@ -2242,6 +2242,204 @@ fn render_studio_shoal(source: &str) -> String {
 
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
 #[test]
+fn studio_shoal_parallel_bundle_keeps_clear_shafts_with_compact_ports() {
+    use kurbo::{Affine, BezPath, Line, PathEl, Point, Rect, Shape};
+
+    let svg = render_studio_shoal(include_str!(
+        "../../../fixtures/_verification/shoal-stress/mmd/G02_flow_5parallel_bidir_multiedge.mmd"
+    ));
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let number =
+        |node: roxmltree::Node<'_, '_>, key| node.attribute(key).unwrap().parse::<f64>().unwrap();
+    for id in ["A", "B"] {
+        let shell = doc
+            .descendants()
+            .find(|node| {
+                node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some(id)
+            })
+            .unwrap()
+            .children()
+            .find(|node| node.has_tag_name("rect"))
+            .unwrap();
+        assert!(number(shell, "height") < 90.0, "{id}: {shell:?}");
+    }
+    let shafts: Vec<_> = doc
+        .descendants()
+        .filter(|node| node.has_tag_name("path") && node.attribute("data-edge") == Some("true"))
+        .map(|node| {
+            let path = BezPath::from_svg(node.attribute("d").unwrap()).unwrap();
+            let mut from = Point::ORIGIN;
+            let mut lines = Vec::new();
+            kurbo::flatten(path.iter(), 0.05, |element| match element {
+                PathEl::MoveTo(point) => from = point,
+                PathEl::LineTo(to) => {
+                    if from != to {
+                        lines.push(Line::new(from, to));
+                    }
+                    from = to;
+                }
+                _ => unreachable!("an open flattened shaft contains only moves and lines"),
+            });
+            (node, path, lines)
+        })
+        .collect();
+    assert_eq!(shafts.len(), 9);
+    for (i, (node, path, lines)) in shafts.iter().enumerate() {
+        let id = node.attribute("data-id").unwrap();
+        for (peer, _, peer_lines) in &shafts[..i] {
+            assert!(
+                path.segments().all(|segment| peer_lines
+                    .iter()
+                    .all(|line| segment.intersect_line(*line).is_empty())),
+                "{id} crosses {}",
+                peer.attribute("data-id").unwrap()
+            );
+        }
+        for (start, attr) in [(true, "marker-start"), (false, "marker-end")] {
+            let Some(reference) = node.attribute(attr) else {
+                continue;
+            };
+            let marker_id = reference
+                .strip_prefix("url(#")
+                .unwrap()
+                .strip_suffix(')')
+                .unwrap();
+            let marker = doc
+                .descendants()
+                .find(|node| node.attribute("id") == Some(marker_id))
+                .unwrap();
+            let glyph = marker.first_element_child().unwrap();
+            let bounds = if glyph.has_tag_name("circle") {
+                assert_eq!(marker.attribute("markerWidth"), Some("10"));
+                Rect::new(0.0, 0.0, 10.0, 10.0)
+            } else {
+                BezPath::from_svg(glyph.attribute("d").unwrap())
+                    .unwrap()
+                    .bounding_box()
+            };
+            assert_eq!(marker.attribute("viewBox"), Some("0 0 10 10"));
+            let (at, tangent) = if start {
+                let line = lines.first().unwrap();
+                (line.p0, line.p1 - line.p0)
+            } else {
+                let line = lines.last().unwrap();
+                (line.p1, line.p1 - line.p0)
+            };
+            let angle = if start && marker.attribute("orient") == Some("auto-start-reverse") {
+                (-tangent).atan2()
+            } else {
+                tangent.atan2()
+            };
+            let scale = number(marker, "markerWidth").min(number(marker, "markerHeight")) / 10.0;
+            let transform = Affine::translate(at.to_vec2())
+                * Affine::rotate(angle)
+                * Affine::scale(scale)
+                * Affine::translate((-number(marker, "refX"), -number(marker, "refY")));
+            let ink = transform.transform_rect_bbox(bounds);
+            for (j, (peer, _, peer_lines)) in shafts.iter().enumerate().filter(|(j, _)| *j != i) {
+                let stroke = if peer
+                    .attribute("class")
+                    .unwrap()
+                    .contains("edge-thickness-thick")
+                {
+                    3.5
+                } else {
+                    1.5
+                };
+                let clearance = ink.inflate(stroke / 2.0, stroke / 2.0);
+                assert!(
+                    peer_lines.iter().all(|line| !clearance.contains(line.p0)
+                        && !clearance.contains(line.p1)
+                        && clearance
+                            .path_segments(0.0)
+                            .all(|side| side.intersect_line(*line).is_empty())),
+                    "{id} {attr} overlaps shaft {j}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "diagram-flowchart",
+    any(
+        feature = "layout-shoal",
+        feature = "layout-dagre",
+        feature = "layout-elk"
+    )
+))]
+#[test]
+fn studio_flowchart_scales_filled_circle_markers_on_each_backend() {
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    for backend in [
+        #[cfg(feature = "layout-shoal")]
+        "shoal",
+        #[cfg(feature = "layout-dagre")]
+        "dagre",
+        #[cfg(feature = "layout-elk")]
+        "elk",
+    ] {
+        for (look, classic_size) in [("neo", "14"), ("classic", "11")] {
+            let diagram = parse(&format!(
+                "---\nconfig: {{layout: {backend}, look: {look}}}\n---\nflowchart LR\nA o--o B o--o C\nlinkStyle 0 stroke:#123456\n"
+            ));
+            for (native, size) in [(true, "10"), (false, classic_size)] {
+                let environment = RenderEnvironment::deterministic();
+                let session = if native {
+                    environment.begin_session_with_native_theme(NativeTheme::new(studio.clone()))
+                } else {
+                    environment.begin_session()
+                }
+                .unwrap();
+                let artifact =
+                    family::prepare(&diagram, &LayoutOptions::default(), session).unwrap();
+                let svg = artifact
+                    .render_svg(&Default::default(), &Default::default())
+                    .unwrap();
+                let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+                let edges = doc
+                    .descendants()
+                    .filter(|node| {
+                        node.has_tag_name("path") && node.attribute("data-edge") == Some("true")
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(edges.len(), 2);
+                for edge in edges {
+                    for attr in ["marker-start", "marker-end"] {
+                        let reference = edge.attribute(attr).unwrap();
+                        let id = reference
+                            .strip_prefix("url(#")
+                            .unwrap()
+                            .strip_suffix(')')
+                            .unwrap();
+                        let marker = doc
+                            .descendants()
+                            .find(|node| node.attribute("id") == Some(id))
+                            .unwrap();
+                        assert_eq!(
+                            marker.attribute("markerWidth"),
+                            Some(size),
+                            "{backend}/{look}: {id}"
+                        );
+                        assert_eq!(marker.attribute("markerHeight"), Some(size));
+                        let glyph = marker.first_element_child().unwrap();
+                        assert!(glyph.has_tag_name("circle"));
+                        assert_eq!(glyph.attribute("r"), Some("5"));
+                        assert_ne!(glyph.attribute("fill"), Some("none"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
 fn flowchart_shoal_dark_container_adapts_edge_label_ink_and_multi_loops_stay_smooth() {
     let dark_svg = render_studio_shoal(
         "---\nconfig:\n  layout: shoal\n---\n\

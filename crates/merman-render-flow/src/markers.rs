@@ -4,7 +4,6 @@ use std::fmt;
 
 use merman_model::families::flowchart::FlowEdge;
 
-#[cfg(any(feature = "canonical-edge-paint", test))]
 use merman_render_core::svg_edge_parity::edge_path::neo_marker_mask_offset;
 use merman_render_core::{
     number_format::canonical_number as number,
@@ -209,6 +208,25 @@ pub struct FlowchartMarkerViewport {
     pub size: [f64; 2],
 }
 
+impl FlowchartMarkerShapeSpec {
+    pub(crate) fn native_circle_viewport(self) -> Option<FlowchartMarkerViewport> {
+        let start = match self.base {
+            FlowchartMarkerBase::CircleStart => true,
+            FlowchartMarkerBase::CircleEnd => false,
+            _ => return None,
+        };
+        const DIAMETER: f64 = 10.0;
+        let mut viewport = self.viewport;
+        viewport.size = [DIAMETER; 2];
+        if self.margin {
+            // The shaft is masked near the node. Give it a pixel of overlap with the dot.
+            let gap = neo_marker_mask_offset(Some("arrow_circle")) - DIAMETER + 1.0;
+            viewport.reference[0] = if start { -gap } else { DIAMETER + gap };
+        }
+        Some(viewport)
+    }
+}
+
 impl FlowchartMarkerViewport {
     fn view_box_scale(self) -> f64 {
         (self.size[0] / self.view_box[0]).min(self.size[1] / self.view_box[1])
@@ -272,6 +290,14 @@ fn write_marker_shape(
     (style, canonical): (MarkerStyle, bool),
     point_width: FlowchartPointMarkerWidth,
 ) {
+    if style != MarkerStyle::Classic
+        && let Some(viewport) = spec.native_circle_viewport()
+    {
+        write_marker_viewport(out, viewport);
+        let (_, shape) = spec.shape.split_once('>').expect("circle marker viewport");
+        let _ = out.write_str(shape);
+        return;
+    }
     let path = arrow_path(style);
     let Some(start) = spec
         .base
@@ -290,6 +316,28 @@ fn write_marker_shape(
     let viewport = spec.viewport_for(point_width);
     #[cfg(not(any(feature = "canonical-edge-paint", test)))]
     let viewport = spec.viewport;
+    write_marker_viewport(out, viewport);
+    let Some(path) = path else {
+        let (_, shape) = spec.shape.split_once('>').expect("point marker viewport");
+        let _ = out.write_str(shape);
+        return;
+    };
+    let [width, height] = viewport.view_box;
+    let (translate, scale) = if start { (width, -width) } else { (0.0, width) };
+    let _ = write!(
+        out,
+        r#"<path d="{path}" transform="matrix({} 0 0 {} {} 0)" class="arrowMarkerPath" style="stroke-width: 1; stroke-dasharray: 1, 0;"#,
+        number(scale / 10.0),
+        number(height / 10.0),
+        number(translate),
+    );
+    if style == MarkerStyle::Open {
+        let _ = out.write_str(" fill: none; stroke-linecap: round; stroke-linejoin: round;");
+    }
+    let _ = out.write_char('"');
+}
+
+fn write_marker_viewport(out: &mut impl fmt::Write, viewport: FlowchartMarkerViewport) {
     let [width, height] = viewport.view_box;
     let [reference_x, reference_y] = viewport.reference;
     let [marker_width, marker_height] = viewport.size;
@@ -303,23 +351,6 @@ fn write_marker_shape(
         number(marker_width),
         number(marker_height),
     );
-    let Some(path) = path else {
-        let (_, shape) = spec.shape.split_once('>').expect("point marker viewport");
-        let _ = out.write_str(shape);
-        return;
-    };
-    let (translate, scale) = if start { (width, -width) } else { (0.0, width) };
-    let _ = write!(
-        out,
-        r#"<path d="{path}" transform="matrix({} 0 0 {} {} 0)" class="arrowMarkerPath" style="stroke-width: 1; stroke-dasharray: 1, 0;"#,
-        number(scale / 10.0),
-        number(height / 10.0),
-        number(translate),
-    );
-    if style == MarkerStyle::Open {
-        let _ = out.write_str(" fill: none; stroke-linecap: round; stroke-linejoin: round;");
-    }
-    let _ = out.write_char('"');
 }
 
 pub const CLASSIC_POINT_END_VIEW_BOX: [f64; 2] = [10.0, 10.0];

@@ -28,6 +28,7 @@ pub(crate) struct ScopeHints<'a> {
     pub(crate) split_incoming_ports: &'a [usize],
     pub(crate) width_turn_groups: &'a [GroupDirectionHint],
     pub(crate) adaptive_centered_titles: bool,
+    pub(crate) preserve_rank_spacing_in_fit_width: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +51,7 @@ pub(crate) fn solve(
 ) -> Result<super::ir::SolvedGraph> {
     let mut options = placement.options_for(measured);
     options.group_policy.adaptive_centered_titles = hints.adaptive_centered_titles;
+    options.preserve_rank_spacing_in_fit_width = hints.preserve_rank_spacing_in_fit_width;
     #[cfg(all(
         test,
         feature = "diagram-flowchart",

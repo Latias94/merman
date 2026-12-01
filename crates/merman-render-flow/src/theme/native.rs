@@ -62,21 +62,14 @@ impl FlowchartNativeStyle {
         ordinal: Option<usize>,
         classes: &[String],
     ) -> Option<(Color, Color)> {
-        let kind = classes
-            .iter()
-            .find_map(|class| class.strip_prefix("af-kind-"));
-        let slot = match kind {
-            Some("tool") => Some(0),
-            Some("task") => Some(1),
-            Some("input") => Some(2),
-            Some("action") => Some(3),
-            Some("connector") => Some(4),
+        let kind = agentflow_node_kind(classes);
+        if let Some(slot) = agentflow_data_slot(kind) {
+            return Some((self.data.fill(slot), self.data.fill_ink(slot)));
+        }
+        match kind {
             Some("decision") => return Some((self.emphasis, self.on_emphasis)),
             Some("refdoc") => return Some((self.callout, self.on_callout)),
-            _ => None,
-        };
-        if let Some(slot) = slot {
-            return Some((self.data.fill(slot), self.data.fill_ink(slot)));
+            _ => {}
         }
         match shape {
             Some(
@@ -99,8 +92,29 @@ impl FlowchartNativeStyle {
         }
     }
 
+    pub(crate) fn agentflow_node_stroke(&self, classes: &[String]) -> Option<Color> {
+        agentflow_data_slot(agentflow_node_kind(classes)).map(|slot| self.data.ink(slot))
+    }
+
     pub fn has_depth(&self) -> bool {
         !matches!(self.elevation, Elevation::Flat)
+    }
+}
+
+fn agentflow_node_kind(classes: &[String]) -> Option<&str> {
+    classes
+        .iter()
+        .find_map(|class| class.strip_prefix("af-kind-"))
+}
+
+fn agentflow_data_slot(kind: Option<&str>) -> Option<usize> {
+    match kind {
+        Some("tool") => Some(0),
+        Some("task") => Some(1),
+        Some("input") => Some(2),
+        Some("action") => Some(3),
+        Some("connector") => Some(4),
+        _ => None,
     }
 }
 

@@ -1016,14 +1016,122 @@ fn settle_with_ports(
     Ok(())
 }
 
-fn snap(s: &mut Geometry<'_>, scratch: &mut PassScratch, work: &mut Work<'_>) -> LayoutResult<()> {
+#[derive(Clone, Copy, Debug)]
+struct LabelOffset {
+    ends: [usize; 2],
+    delta: f64,
+}
+
+fn snap_label_bundles(
+    s: &mut Geometry<'_>,
+    c: &Component,
+    blocks: &mut Blocks,
+    offsets: &mut Vec<LabelOffset>,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    let g = s.g;
+    if !g.has_parallel_links {
+        return Ok(false);
+    }
+    offsets.clear();
+    for label in &g.label_vertex {
+        work.visit(1)?;
+        let Some(v) = *label else { continue };
+        let ([first], [last]) = (g.pred.at(v), g.succ.at(v)) else {
+            continue;
+        };
+        let (first, last) = (*first as usize, *last as usize);
+        let (a, b) = (vertex(g, first, BOTTOM), vertex(g, last, TOP));
+        if g.kind[a] != Kind::Node
+            || g.kind[b] != Kind::Node
+            || !s.data.labels_only[g.rank[v as usize] as usize]
+            || !s.same_lane(a, b)
+        {
+            continue;
+        }
+        let delta = s.data.dx[BOTTOM][first] - s.data.dx[TOP][last];
+        if delta.is_finite() {
+            crate::work::push(
+                offsets,
+                LabelOffset {
+                    ends: [a, b],
+                    delta,
+                },
+            )?;
+        }
+    }
+    work.charge_sort(offsets.len())?;
+    offsets.sort_unstable_by(|a, b| {
+        a.ends
+            .cmp(&b.ends)
+            .then_with(|| a.delta.total_cmp(&b.delta))
+    });
+    work.check()?;
+    let mut moved = false;
+    for bundle in offsets.chunk_by(|a, b| a.ends == b.ends) {
+        work.visit(bundle.len())?;
+        if bundle.len() < 2 {
+            continue;
+        }
+        let [a, b] = bundle[0].ends;
+        let middle = bundle.len() / 2;
+        let median = bundle[(bundle.len() - 1) / 2]
+            .delta
+            .midpoint(bundle[middle].delta);
+        let supporters = bundle
+            .iter()
+            .filter(|entry| (entry.delta - median).abs() <= NODE_SNAP);
+        if supporters.count() <= middle {
+            continue;
+        }
+        // Equal-height tiers share a baseline when the dominant attachments already agree
+        // within one port pitch. The minority can legitimately go to another row in the tier.
+        let flush = c.nodes[a].group_proxy
+            && c.nodes[b].group_proxy
+            && (g.width[a] - g.width[b]).abs() < COLLINEAR
+            && median.abs() <= NODE_SNAP;
+        let delta = (s.data.x[b] - s.data.x[a]) - if flush { 0.0 } else { median };
+        let (upper, lower) = (blocks.root[a], blocks.root[b]);
+        if upper == lower || !delta.is_finite() || (!flush && delta.abs() > NODE_SNAP) {
+            continue;
+        }
+        let mut choices = [(upper, delta), (lower, -delta)];
+        if blocks.size[upper] > blocks.size[lower] {
+            choices.swap(0, 1);
+        }
+        for (block, shift) in choices {
+            if !blocks.allowed(s, block, work)?.contains(shift) {
+                continue;
+            }
+            work.visit(blocks.size[block])?;
+            for v in blocks.members(block) {
+                s.data.x[v] += shift;
+            }
+            moved |= shift != 0.0;
+            blocks.join(a, b, work)?;
+            break;
+        }
+    }
+    Ok(moved)
+}
+
+fn snap(
+    s: &mut Geometry<'_>,
+    c: &Component,
+    scratch: &mut PassScratch,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
     let g = s.g;
     let PassScratch {
         blocks,
+        label_offsets,
         indices: near,
         ..
     } = scratch;
     blocks.rebuild(g)?;
+    if snap_label_bundles(s, c, blocks, label_offsets, work)? {
+        align_labels(s, work)?;
+    }
     clear_reserve(near, g.from.len())?;
     let delta = |s: &Geometry<'_>, e: usize| s.at(s.data.follow[BOTTOM][e], TOP) - s.at(e, BOTTOM);
     for e in 0..g.from.len() {
@@ -1598,6 +1706,7 @@ struct PassScratch {
     // Chain IDs, visit stamps and sorted indices live in separate passes.
     indices: Vec<usize>,
     blocks: Blocks,
+    label_offsets: Vec<LabelOffset>,
     nearest: Vec<[Option<usize>; 2]>,
     fans: Vec<[Option<Fan>; 2]>,
     ports: PortRuns,
@@ -1927,6 +2036,7 @@ impl RefineScratch {
         let PassScratch {
             indices,
             blocks,
+            label_offsets,
             nearest,
             fans,
             ports,
@@ -1938,6 +2048,7 @@ impl RefineScratch {
         self.geometry.retained_bytes()
             + capacity_bytes(indices)
             + blocks.retained_bytes()
+            + capacity_bytes(label_offsets)
             + capacity_bytes(nearest)
             + capacity_bytes(fans)
             + ports.retained_bytes()
@@ -2034,7 +2145,7 @@ fn refine_with_scratch(
     center_forks(&mut s, c.nodes.len(), passes, work)?;
     align_labels(&mut s, work)?;
     settle(&mut s, c.nodes.len(), options, passes, work)?;
-    snap(&mut s, passes, work)?;
+    snap(&mut s, c, passes, work)?;
     if s.has_position_hints {
         stabilize_mental_map(
             &mut s,

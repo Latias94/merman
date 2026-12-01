@@ -258,6 +258,10 @@ pub fn measure_into<'a>(
             wrap_mode: wrap_mode_node,
             padding: settings.class_padding,
             hide_empty_members_box: settings.hide_empty_members_box,
+            compact_empty_sections: render_config
+                .native_style
+                .as_ref()
+                .is_some_and(|native| native.compact_empty_sections),
             capture_row_metrics,
             source_css_cascade: render_config.uses_native_rendering,
         };

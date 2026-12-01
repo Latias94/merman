@@ -416,6 +416,13 @@ impl<'a> FlowchartMeasurement<'a> {
             FlowchartShape::Process | FlowchartShape::RoundedRectangle
         ) {
             let decision = theme.native.is_some() && shape == FlowchartShape::Diamond;
+            let agentflow_input = theme.native.is_some()
+                && shape == FlowchartShape::LeanRight
+                && self.model.keyword == "agentflow-beta"
+                && node.classes.iter().any(|class| class == "af-kind-input")
+                && !self
+                    .effective_config
+                    .explicit_config_owns_path("flowchart.padding");
             let mut node = self.node_with_style_observer(
                 node,
                 owner,
@@ -430,6 +437,12 @@ impl<'a> FlowchartMeasurement<'a> {
                     node.label.height,
                     self.settings.node_padding,
                 );
+            } else if agentflow_input {
+                // The lean shape reserves one padding unit across both ends of the label.
+                // Give each end a full unit and preserve the horizontal room inside the slant.
+                let extra = self.settings.node_padding.max(0.0);
+                node.width += extra;
+                node.height += extra;
             }
             return Ok((node, None));
         }

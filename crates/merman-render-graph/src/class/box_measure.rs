@@ -10,6 +10,12 @@ use super::{
 use merman_render_core::text::{MermaidMarkdownAnalysis, TextMeasurer, TextStyle, WrapMode};
 use merman_render_core::{Result, layout_work::OperationLayoutWorkControl, math::MathRenderer};
 
+pub(super) const EMPTY_SECTION_HEIGHT: f64 = 10.0;
+
+pub(super) fn empty_section_trim(padding: f64) -> f64 {
+    (2.0 * padding - EMPTY_SECTION_HEIGHT).max(0.0)
+}
+
 pub(super) struct ClassBoxMeasureCtx<'a> {
     pub(super) measurer: &'a dyn TextMeasurer,
     pub(super) mermaid_config: &'a merman_model::presentation::PresentationConfig,
@@ -24,6 +30,7 @@ pub(super) struct ClassBoxMeasureCtx<'a> {
     pub(super) wrap_mode: WrapMode,
     pub(super) padding: f64,
     pub(super) hide_empty_members_box: bool,
+    pub(super) compact_empty_sections: bool,
     pub(super) capture_row_metrics: bool,
     pub(super) source_css_cascade: bool,
 }
@@ -129,6 +136,16 @@ pub(super) fn class_box_dimensions(
     let padding = padding.max(0.0);
     let gap = padding;
     let text_padding = if use_html_labels { 0.0 } else { 3.0 };
+    let empty = node.members.is_empty() && node.methods.is_empty();
+    let render_extra_box = empty && !hide_empty_members_box;
+    let compact_empty_box = render_extra_box && ctx.compact_empty_sections;
+    let trim = if ctx.compact_empty_sections {
+        empty_section_trim(padding)
+    } else {
+        0.0
+    };
+    let html_heading_line_height =
+        (compact_empty_box && use_html_labels).then_some(text_style.font_size * 1.5);
 
     fn wrap_class_svg_text_like_mermaid(
         text: &str,
@@ -321,7 +338,9 @@ pub(super) fn class_box_dimensions(
         let (m, prepared) = measure_label(ctx, &t, "", text_style, ("class-annotation", None))?;
         annotation_prepared = prepared;
         annotation_rect = label_rect(m, 0.0);
-        if let Some(r) = annotation_rect {
+        if let Some(line_height) = html_heading_line_height {
+            annotation_group_height = m.height.max(line_height).max(1.0);
+        } else if let Some(r) = annotation_rect {
             annotation_group_height = r.height().max(0.0);
         }
     }
@@ -547,7 +566,8 @@ pub(super) fn class_box_dimensions(
 
     // methods-group: left-aligned, shifted down by label height + members height + gap*4.
     if let Some(mut r) = methods_rect {
-        let dy = annotation_group_height + title_group_height + (members_group_height + gap * 4.0);
+        let dy = annotation_group_height + title_group_height + (members_group_height + gap * 4.0)
+            - if node.members.is_empty() { trim } else { 0.0 };
         r.translate(0.0, dy);
         bbox_opt = Some(if let Some(mut cur) = bbox_opt {
             cur.union(r);
@@ -562,22 +582,26 @@ pub(super) fn class_box_dimensions(
     let mut h = bbox.height().max(0.0);
 
     // Mermaid adjusts bbox height depending on which compartments exist.
-    if node.members.is_empty() && node.methods.is_empty() {
+    if empty {
         h += gap;
     } else if !node.members.is_empty() && node.methods.is_empty() {
         h += gap * 2.0;
     }
 
-    let render_extra_box =
-        node.members.is_empty() && node.methods.is_empty() && !hide_empty_members_box;
-
     // The Dagre node bounds come from the rectangle passed to `updateNodeBounds`.
     let rect_w = w + 2.0 * padding;
     let mut rect_h = h + 2.0 * padding;
-    if render_extra_box {
+    if compact_empty_box {
+        let title_height = html_heading_line_height.map_or(title_group_height, |line_height| {
+            title_metrics.height.max(line_height).max(1.0)
+        });
+        rect_h = annotation_group_height + title_height + padding + 2.0 * EMPTY_SECTION_HEIGHT;
+    } else if render_extra_box {
         rect_h += padding * 2.0;
-    } else if node.members.is_empty() && node.methods.is_empty() {
+    } else if empty {
         rect_h -= padding;
+    } else if node.methods.is_empty() {
+        rect_h -= trim;
     }
 
     let label_plan = if prepare_html_labels {

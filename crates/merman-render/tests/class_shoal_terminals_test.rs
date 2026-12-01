@@ -85,6 +85,91 @@ fn hits(ink: Rect, edge: &LayoutEdge) -> bool {
 }
 
 #[test]
+fn studio_class_compacts_empty_compartments_in_html_and_svg() {
+    use kurbo::PathEl;
+
+    let source = include_str!(
+        "../../../fixtures/_verification/shoal-stress/mmd/G07_class_all8arrows_generics_rl.mmd"
+    );
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let render = |source: &str| {
+        render_class_with_theme(source, 1_000_000, Some(NativeTheme::new(studio.clone())))
+    };
+    let read_card = |document: &roxmltree::Document<'_>, id: &str| {
+        let prefix = format!("-classId-{id}-");
+        let owner = document
+            .descendants()
+            .find(|node| node.attribute("id").is_some_and(|id| id.contains(&prefix)))
+            .unwrap();
+        let shell = owner
+            .descendants()
+            .find(|node| node.attribute("class") == Some("class-native-box"))
+            .unwrap();
+        let height = shell.attribute("height").unwrap().parse::<f64>().unwrap();
+        let dividers: Vec<_> = owner
+            .children()
+            .filter(|node| {
+                node.attribute("class").is_some_and(|classes| {
+                    classes.split_whitespace().any(|class| class == "divider")
+                })
+            })
+            .map(|node| {
+                let path =
+                    BezPath::from_svg(node.first_element_child().unwrap().attribute("d").unwrap())
+                        .unwrap();
+                match path.elements()[0] {
+                    PathEl::MoveTo(at) => at.y,
+                    _ => panic!("expected a divider path"),
+                }
+            })
+            .collect();
+        (height, dividers)
+    };
+    for html in [true, false] {
+        let source = source.replace(
+            "  layout: shoal",
+            &format!("  layout: shoal\n  htmlLabels: {html}"),
+        );
+        let (layout, svg) = render(&source);
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let (height, dividers) = read_card(&doc, "EmptyBox");
+        assert!(height <= 54.0, "html={html}, height={height}");
+        assert_eq!(
+            height,
+            layout
+                .nodes
+                .iter()
+                .find(|node| node.id == "EmptyBox")
+                .unwrap()
+                .height
+        );
+        assert!((dividers[1] - dividers[0] - 10.0).abs() < 1e-6);
+        assert!((height / 2.0 - dividers[1] - 10.0).abs() < 1e-6);
+
+        let (_, dividers) = read_card(&doc, "Repository");
+        assert!((dividers[1] - dividers[0] - 10.0).abs() < 1e-6);
+        let (height, dividers) = read_card(&doc, "BaseService");
+        assert!((height / 2.0 - dividers[1] - 10.0).abs() < 1e-6);
+
+        let authored = source.replace("  layout: shoal", "  layout: shoal\n  class: {padding: 12}");
+        let (_, svg) = render(&authored);
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let (height, _) = read_card(&doc, "EmptyBox");
+        assert!(height > 70.0, "explicit padding: {height}");
+
+        let hidden = source.replace(
+            "  layout: shoal",
+            "  layout: shoal\n  class: {hideEmptyMembersBox: true}",
+        );
+        let (_, svg) = render(&hidden);
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        assert!(read_card(&doc, "EmptyBox").1.is_empty());
+    }
+}
+
+#[test]
 fn shoal_lollipops_share_the_attached_class_namespace() {
     let source = "direction LR\nnamespace Outer {\n  namespace Inner {\n    class A\n  }\n}\n\
                   A --() ProvidedInterface\nRequiredInterface ()-- A\nRootClass --() RootInterface\n";

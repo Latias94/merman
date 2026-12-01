@@ -15,6 +15,7 @@ pub(crate) struct ClassNativeStyle {
     pub(crate) width: String,
     pub(crate) connector_width: f64,
     pub(crate) radius: f64,
+    pub(crate) compact_empty_sections: bool,
     pub(crate) edge_label_bg: EdgeLabelBackground,
     pub(crate) container: Color,
 }
@@ -48,6 +49,7 @@ impl ClassNativeStyle {
             width: theme.form.stroke_width.to_string(),
             connector_width: theme.form.connector_width,
             radius: theme.form.radius,
+            compact_empty_sections: !config.explicit_config_owns_path("class.padding"),
             edge_label_bg: theme.form.edge_label_bg,
             container: roles.surface_container,
         }

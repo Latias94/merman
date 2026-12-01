@@ -382,7 +382,50 @@ fn requirement_shoal_budgets_the_exterior_relationship_caption() {
         assert!(width <= 420.0, "html={html}, viewBox width {width}");
         assert_eq!(layout.nodes.len(), 7);
         assert_eq!(layout.edges.len(), 7);
-        assert!(text(dom.root_element()).contains("verifies"));
+        assert!(text(dom.root_element()).contains("<<verifies>>"));
+        for edge in &layout.edges[1..5] {
+            let gap = edge.points.last().unwrap().y - edge.points.first().unwrap().y;
+            assert!(gap > 70.0, "html={html}, {} gap {gap}", edge.id);
+        }
+    }
+}
+
+#[test]
+fn studio_requirement_rank_gap_respects_explicit_spacing() {
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let gap = |config: &str, native: bool, adaptation| {
+        let source = format!(
+            "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n{config}---\nrequirementDiagram\n  requirement A {{\n    id: 1\n  }}\n  requirement B {{\n    id: 2\n  }}\n  A - verifies -> B\n"
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let environment = RenderEnvironment::deterministic();
+        let session = if native {
+            environment.begin_session_with_native_theme(NativeTheme::new(studio.clone()))
+        } else {
+            environment.begin_session()
+        }
+        .unwrap();
+        let options = LayoutOptions::default().with_adaptation(adaptation);
+        let artifact = family::prepare_layout(parsed.presentation(), &options, session).unwrap();
+        let layout: RequirementDiagramLayout = serde_json::from_value(
+            artifact.layout_geometry_json().unwrap()["layout"]["RequirementDiagram"].clone(),
+        )
+        .unwrap();
+        let points = &layout.edges[0].points;
+        points.last().unwrap().y - points.first().unwrap().y
+    };
+    for adaptation in [LayoutAdaptation::None, LayoutAdaptation::FitWidth] {
+        let gap = |config, native| gap(config, native, adaptation);
+        let default = gap("", true);
+        assert!((default - gap("  state: {rankSpacing: 72}\n", true)).abs() < 1e-6);
+        assert!((gap("  state: {rankSpacing: 64}\n", true) - 64.0).abs() < 1e-6);
+        assert!(default > gap("  state: {rankSpacing: 48}\n", true) + 12.0);
+        assert!((gap("", false) - gap("  state: {rankSpacing: 48}\n", false)).abs() < 1e-6);
     }
 }
 

@@ -56,7 +56,7 @@ impl Case {
             nodes,
             ..Default::default()
         };
-        let mut pairs = std::collections::HashSet::new();
+        let mut pairs = std::collections::BTreeSet::new();
         for (i, chain) in chains.iter().enumerate() {
             let (from, to) = (chain[0], *chain.last().unwrap());
             g.has_parallel_links |= !pairs.insert((from, to));
@@ -565,8 +565,61 @@ fn labels_share_a_legal_chain_column_and_rigid_blocks_respect_snap_limits() {
     for (end, want) in [(15., 10.), (25., 25.)] {
         let mut geometry_scratch = GeometryScratch::default();
         let mut s = c.geom(&[10., 10., end], &mut geometry_scratch, &mut work);
-        snap(&mut s, &mut PassScratch::default(), &mut work).unwrap();
+        snap(&mut s, &c.c, &mut PassScratch::default(), &mut work).unwrap();
         assert_eq!(s.data.x, [10., 10., want]);
+    }
+}
+
+#[test]
+fn equal_tier_proxies_snap_flush_across_labels_without_moving_held_ports() {
+    let mut case = Case::new(
+        4,
+        &[&[0, 2], &[4, 5, 6], &[3, 1]],
+        &[&[0, 4, 1], &[0, 5, 1], &[0, 6, 1]],
+    );
+    case.c.nodes[0].group_proxy = true;
+    case.c.nodes[1].group_proxy = true;
+    case.g.width[..2].fill(160.);
+    case.g.width[4..].fill(18.);
+    case.g.kind[4..].fill(Kind::Label);
+    case.g.label_vertex = vec![Some(4), Some(5), Some(6)];
+    for (edge, (a, b)) in case
+        .graph
+        .edges
+        .iter_mut()
+        .zip([(6., -3.), (-2., -4.), (35., -40.)])
+    {
+        edge.source_port = PortSideHint::FixedOffset {
+            side: Side::Bottom,
+            offset: a,
+        };
+        edge.target_port = PortSideHint::FixedOffset {
+            side: Side::Top,
+            offset: b,
+        };
+    }
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    for (neighbor, expect_flush) in [(270., true), (200., false)] {
+        let mut geometry_scratch = GeometryScratch::default();
+        let mut s = case.geom(
+            &[100., 138., neighbor, 38., 65., 104., 143.],
+            &mut geometry_scratch,
+            &mut work,
+        );
+        let mut blocks = Blocks::default();
+        blocks.rebuild(s.g).unwrap();
+        let ports = s.data.dx.clone();
+        let moved =
+            snap_label_bundles(&mut s, &case.c, &mut blocks, &mut Vec::new(), &mut work).unwrap();
+        assert_eq!(moved, expect_flush);
+        assert_eq!(s.data.dx, ports);
+        assert_eq!(blocks.root[0] == blocks.root[1], expect_flush);
+        if expect_flush {
+            assert_eq!(s.data.x[..2], [138., 138.]);
+        } else {
+            assert_eq!(s.data.x[..2], [100., 138.]);
+        }
     }
 }
 

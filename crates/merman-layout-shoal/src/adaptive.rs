@@ -362,7 +362,9 @@ fn candidates(
     let mut turned_order: Option<flat::FlatOrder> = None;
     let mut tight = wrapped;
     tight.spacing.node *= 0.5;
-    tight.spacing.rank *= 0.75;
+    if !options.preserve_rank_spacing_in_fit_width {
+        tight.spacing.rank *= 0.75;
+    }
     let can_turn = allow_turn
         && max_width < turn_breakpoint
         && matches!(graph.direction, Direction::Right | Direction::Left);

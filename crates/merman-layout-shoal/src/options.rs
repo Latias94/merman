@@ -165,6 +165,8 @@ pub struct Options {
     pub group_policy: GroupPolicy,
     pub packing: PackingPolicy,
     pub width_policy: WidthPolicy,
+    /// Keep rank spacing when FitWidth tries tighter node spacing.
+    pub preserve_rank_spacing_in_fit_width: bool,
     pub caps: BudgetCaps,
     pub grid_quantum: Option<f64>,
     /// Include each node's local layered rank in the result for editor sessions.
@@ -186,6 +188,7 @@ impl Default for Options {
             group_policy: GroupPolicy::default(),
             packing: PackingPolicy::default(),
             width_policy: WidthPolicy::default(),
+            preserve_rank_spacing_in_fit_width: false,
             caps: BudgetCaps::default(),
             grid_quantum: None,
             capture_node_ranks: false,

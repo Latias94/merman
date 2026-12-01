@@ -1209,7 +1209,7 @@ fn perpendicular_group_entry_clears_a_self_loop_label_with_the_full_marker() {
 }
 
 #[test]
-fn nested_title_fan_stitches_beside_the_measured_title_and_never_doubles_back() {
+fn nested_title_fan_turns_in_compact_clearance_without_doubling_back() {
     let mut graph = Graph::default();
     let parent = |index| {
         if index < 4 {
@@ -1277,6 +1277,7 @@ fn nested_title_fan_stitches_beside_the_measured_title_and_never_doubles_back() 
         };
         let output = layout(&graph, &Options::default()).unwrap();
         let group = &output.groups[1];
+        assert!(!group.title_struck);
         let title = centered(group.title_center.unwrap(), graph.groups[1].title.unwrap());
         let border = if top {
             group.rect.y
@@ -1304,9 +1305,15 @@ fn nested_title_fan_stitches_beside_the_measured_title_and_never_doubles_back() 
                 title.y - run[1].y
             };
             assert!(past_title >= TITLE_CLEAR - 1e-8);
-            let shift = (run[2].x - run[1].x).abs();
-            let room = (run[2].y - run[1].y).abs();
-            assert!(room + 1e-8 >= (shift * 0.75).max(16.0), "{run:?}");
+            let jog = run
+                .windows(2)
+                .find(|p| p[0].x != p[1].x)
+                .expect("side port must jog back to the member lane");
+            assert_eq!(jog[0].y, jog[1].y, "{run:?}");
+            assert!(
+                (jog[0].y - run[1].y).abs() <= crate::MIN_CROSSBAR_ARM + 1e-8,
+                "{run:?}"
+            );
             let across: f64 = run
                 .windows(2)
                 .map(|pair| (pair[0].x - pair[1].x).abs())

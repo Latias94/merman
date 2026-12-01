@@ -131,7 +131,13 @@ pub(super) fn measure_marker(
         return spec.routing();
     }
     let spec = flowchart_marker_shape_spec(base, margin);
-    let viewport = spec.viewport_for(point_width);
+    let viewport = if style != MarkerStyle::Classic
+        && let Some(viewport) = spec.native_circle_viewport()
+    {
+        viewport
+    } else {
+        spec.viewport_for(point_width)
+    };
     let front = viewport.point_tip_outset(base);
     let trim = setback.unwrap_or_default() + front - spec.viewport.point_tip_outset(base);
     merman_render_core::route_types::Marker {

@@ -27,6 +27,8 @@ pub(crate) struct Constraints<'a> {
     pub(crate) capture_ranks: bool,
     pub(crate) allow_turn: bool,
     pub(crate) viewport_x_outset: f64,
+    /// Family default kept in tight width trials when the source leaves rank spacing unspecified.
+    pub(crate) default_rank_spacing: Option<f64>,
     pub(crate) adaptive_centered_titles: bool,
     pub(crate) flush_top_left_titles: bool,
     /// Locks the solve to a previously settled flow direction without re-trying cross-axis turns.
@@ -67,6 +69,7 @@ fn solve_with_optional_lock(
     }
     let mut options = placement.options_for(graph);
     options.group_policy.adaptive_centered_titles = scope_hints.adaptive_centered_titles;
+    options.preserve_rank_spacing_in_fit_width = scope_hints.preserve_rank_spacing_in_fit_width;
     // Project with Auto edge ports first so `turn_graph_to_direction` does not double-rotate
     // caller-supplied `edge_ports` that are already expressed in `direction`.
     let mut placement_without_ports = placement;
@@ -142,6 +145,7 @@ pub(crate) fn solve<'id>(
         split_incoming_ports: constraints.split_incoming_ports,
         width_turn_groups: constraints.width_turn_groups,
         adaptive_centered_titles: constraints.adaptive_centered_titles,
+        ..Default::default()
     };
     let Some(execution) = execution else {
         let solved = solve_with_optional_lock(
@@ -214,9 +218,14 @@ pub(crate) fn solve<'id>(
         Vec::new()
     };
     let reuse_components = !fit_width && anchors.is_some();
+    let spacing = spacing_for(graph, execution, constraints.default_rank_spacing);
+    let scope_hints = shoal_bridge::ScopeHints {
+        preserve_rank_spacing_in_fit_width: spacing.is_some_and(|s| s.preserve_rank_spacing),
+        ..scope_hints
+    };
     let placement = Placement {
         width,
-        spacing: spacing_for(graph, execution),
+        spacing: spacing.map(|s| s.gaps),
         capture_ranks: capture,
         reuse_components,
         hints: &hints,
@@ -274,7 +283,17 @@ pub(crate) fn solve<'id>(
     Ok((solved, placement))
 }
 
-fn spacing_for(graph: &MeasuredGraph, execution: &LayoutExecution<'_>) -> Option<(f64, f64, f64)> {
+#[derive(Clone, Copy)]
+struct LayoutSpacing {
+    gaps: (f64, f64, f64),
+    preserve_rank_spacing: bool,
+}
+
+fn spacing_for(
+    graph: &MeasuredGraph,
+    execution: &LayoutExecution<'_>,
+    default_rank_spacing: Option<f64>,
+) -> Option<LayoutSpacing> {
     let config = execution.presentation_config?;
     let (sections, node_gap, rank_gap, component_is_node_gap): (&[&str], _, _, _) =
         match execution.family_id() {
@@ -311,20 +330,24 @@ fn spacing_for(graph: &MeasuredGraph, execution: &LayoutExecution<'_>) -> Option
     } else {
         spacing.node * scale
     };
-    let rank = if owns(rank_gap) {
+    let owns_rank = owns(rank_gap);
+    let rank = if owns_rank {
         graph.rank_spacing
     } else {
-        spacing.rank * scale
+        default_rank_spacing.unwrap_or(spacing.rank) * scale
     };
-    Some((
-        node,
-        rank,
-        if component_is_node_gap {
-            node
-        } else {
-            node.max(rank)
-        },
-    ))
+    Some(LayoutSpacing {
+        gaps: (
+            node,
+            rank,
+            if component_is_node_gap {
+                node
+            } else {
+                node.max(rank)
+            },
+        ),
+        preserve_rank_spacing: !owns_rank && default_rank_spacing.is_some(),
+    })
 }
 
 #[cfg(test)]

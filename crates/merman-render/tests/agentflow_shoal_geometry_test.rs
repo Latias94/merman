@@ -1,12 +1,128 @@
 #![cfg(all(feature = "diagram-agentflow", feature = "layout-shoal"))]
 
 use kurbo::{Line, PathSeg, Point, Rect, Shape};
+use merman_core::presentation::SourcePresentationConfig;
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
 use merman_render::model::{FlowchartLayout, LayoutEdge};
 use merman_render::theme::{Appearance, NativeTheme};
 use merman_render::{LayoutOptions, family};
 use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+
+#[test]
+fn studio_agentflow_uses_semantic_borders_and_balanced_input_padding() {
+    use merman_theme_contract::v2::Color;
+
+    let source = include_str!(
+        "../../../fixtures/_verification/shoal-stress/mmd/S63_agentflow_dense_parallel_tokyo.mmd"
+    );
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let render_with_css = |source: &str, native: bool, css: Option<&str>| {
+        let mut engine = MermaidEngine::new();
+        if let Some(css) = css {
+            engine = engine.with_site_config(SourcePresentationConfig::from_value(
+                serde_json::json!({"themeCSS": css}),
+            ));
+        }
+        let parsed = engine
+            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let environment = RenderEnvironment::deterministic().with_trusted_theme_css(css.is_some());
+        let session = if native {
+            environment.begin_session_with_native_theme(NativeTheme::new(studio.clone()))
+        } else {
+            environment.begin_session()
+        }
+        .unwrap();
+        let artifact =
+            family::prepare(parsed.presentation(), &LayoutOptions::default(), session).unwrap();
+        let layout: FlowchartLayout = serde_json::from_value(
+            artifact.layout_geometry_json().unwrap()["layout"]["AgentflowDiagram"].clone(),
+        )
+        .unwrap();
+        let rendered = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        (layout, rendered.svg().to_owned())
+    };
+    let render = |source: &str, native| render_with_css(source, native, None);
+    let input_height = |layout: &FlowchartLayout| {
+        layout
+            .nodes
+            .iter()
+            .find(|node| node.id == "P1")
+            .unwrap()
+            .height
+    };
+    let (layout, svg) = render(source, true);
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let shape_style = |doc: &roxmltree::Document<'_>, id, tag| {
+        doc.descendants()
+            .find(|node| {
+                node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some(id)
+            })
+            .unwrap()
+            .children()
+            .find(|node| node.has_tag_name(tag))
+            .unwrap()
+            .attribute("style")
+            .unwrap_or_default()
+            .to_owned()
+    };
+    for (id, tag, fill, stroke) in [
+        ("W1", "polygon", "#BFDBFE", "#2563EB"),
+        ("P1", "polygon", "#DDD6FE", "#7C3AED"),
+        ("V1", "rect", "#99F6E4", "#0F766E"),
+    ] {
+        let style = shape_style(&doc, id, tag);
+        assert!(
+            style.contains(&format!("fill:{fill};stroke:{stroke}")),
+            "{id}: {style}"
+        );
+        assert!(
+            Color::parse(fill)
+                .unwrap()
+                .contrast(Color::parse(stroke).unwrap())
+                >= 3.0
+        );
+    }
+    let with_padding = |padding| {
+        source.replace(
+            "  htmlLabels: false",
+            &format!("  htmlLabels: false\n  flowchart: {{padding: {padding}}}"),
+        )
+    };
+    let natural = input_height(&layout);
+    let baseline = with_padding(15);
+    let explicit = input_height(&render(&baseline, true).0);
+    assert!((natural - explicit - 15.0).abs() < 1e-6);
+    assert!(
+        (input_height(&render(source, false).0) - input_height(&render(&baseline, false).0)).abs()
+            < 1e-6
+    );
+
+    let authored = with_padding(20);
+    let authored = format!(
+        "{authored}\nclassDef toolInk stroke:#123abc,stroke-width:3px\nclass W1 toolInk\nstyle W2 stroke:#a12345\n"
+    );
+    let (layout, svg) = render(&authored, true);
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    assert!((input_height(&layout) - explicit - 5.0).abs() < 1e-6);
+    for (id, expected) in [("W1", "stroke:#123abc"), ("W2", "stroke:#a12345")] {
+        let style = shape_style(&doc, id, "polygon");
+        assert!(style.contains(expected), "{id}: {style}");
+        assert!(!style.contains("stroke:#2563EB"), "{id}: {style}");
+    }
+
+    let css = ".node.af-kind-tool polygon { stroke: #345678; }";
+    let (_, svg) = render_with_css(source, true, Some(css));
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    assert!(svg.contains("#345678"));
+    assert!(!shape_style(&doc, "W1", "polygon").contains("stroke:"));
+}
 
 #[test]
 fn agentflow_keeps_a_separate_return_lane_at_the_verifier_title() {

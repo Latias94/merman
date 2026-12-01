@@ -150,6 +150,65 @@ fn check_hub(edges: &[EdgeGeometry], end: End, dir: Direction) -> Vec<usize> {
 }
 
 #[test]
+fn even_stadium_sink_uses_equal_shoulders_with_the_available_port_capacity() {
+    let mut run = Run {
+        hub: 1,
+        end: End::Target,
+        main_span: 36.0,
+        main_count: 3,
+        main_capacity: 4,
+        side_capacity: 7,
+        side_span: 120.0,
+        pitch: 16.1,
+        runway: 32.0,
+        edges: (0..16).collect(),
+    };
+    let tails: Vec<_> = (0..16)
+        .map(|i| Tail {
+            cut: 0,
+            fixed: RoutePoint::new((f64::from(i) - 7.5) * 70., 0., Axis::Vertical),
+            shelf: None,
+            guard: 8.,
+            straight: false,
+        })
+        .collect();
+    for (capacity, expected) in [([7, 7], [7, 2, 7]), ([6, 7], [6, 4, 6])] {
+        run.main_count = 3;
+        run.main_count = run
+            .balanced_mains(capacity[0], capacity[1])
+            .into_iter()
+            .flatten()
+            .next()
+            .unwrap();
+        let seats: Vec<_> = seats(
+            &run,
+            &tails,
+            Rect {
+                x: -25.,
+                y: 120.,
+                width: 50.,
+                height: 140.,
+            },
+            expected[0],
+            &Options::default(),
+        )
+        .collect();
+        assert_eq!(
+            [Side::Left, Side::Top, Side::Right]
+                .map(|side| seats.iter().filter(|seat| seat.0 == side).count()),
+            expected,
+        );
+        for (a, b) in seats.iter().zip(seats.iter().rev()) {
+            assert!((a.1.x + b.1.x).abs() < 1e-9 && a.1.y == b.1.y);
+        }
+    }
+    run.main_count = 3;
+    assert_eq!(run.balanced_mains(5, 7), [None; 2]);
+    run.main_capacity = 3;
+    assert_eq!(run.balanced_mains(6, 7), [None; 2]);
+}
+
+#[test]
 fn measured_sink_moves_only_the_ordered_outer_occurrences_and_preserves_marker_leads() {
     let graph = measured_fan(Direction::Down, 16, false, true);
     let options = Options::default();

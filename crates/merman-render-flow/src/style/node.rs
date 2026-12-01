@@ -43,7 +43,7 @@ pub struct PreparedNodeTerminal {
 #[derive(Debug)]
 pub struct PreparedNodeSelection {
     pub junction_style: Option<String>,
-    native_fill: Option<PreparedNativeNodeFill>,
+    native_paint: Option<PreparedNativeNodePaint>,
     collapsed_agentflow: bool,
     pub stroke_width: f32,
     pub native_radius: Option<f32>,
@@ -52,26 +52,38 @@ pub struct PreparedNodeSelection {
     pub native_label_color: Option<String>,
 }
 
-/// The full shape style also stores the native-only declaration and raw paint as suffixes.
+/// The full shape style stores the native-only declarations and raw paint as suffixes.
 #[derive(Debug)]
-struct PreparedNativeNodeFill {
+struct PreparedNativeNodePaint {
     inline_style: String,
     declaration_start: usize,
+    fill_end: usize,
 }
 
-impl PreparedNativeNodeFill {
-    const DECLARATION_PREFIX: &str = "fill:";
+impl PreparedNativeNodePaint {
+    const FILL_PREFIX: &str = "fill:";
+    const STROKE_PREFIX: &str = ";stroke:";
 
-    fn new(source_style: &str, color: Color) -> Self {
+    fn new(source_style: &str, fill: Color, stroke: Option<Color>) -> Self {
         let separator = if source_style.is_empty() { "" } else { ";" };
         let declaration_start = source_style.len() + separator.len();
-        let prefix = Self::DECLARATION_PREFIX;
-        let mut inline_style =
-            String::with_capacity(declaration_start + prefix.len() + "#RRGGBBAA".len());
-        let _ = write!(inline_style, "{source_style}{separator}{prefix}{color}");
+        let fill_prefix = Self::FILL_PREFIX;
+        let stroke_prefix = Self::STROKE_PREFIX;
+        let mut inline_style = String::with_capacity(
+            declaration_start
+                + fill_prefix.len()
+                + "#RRGGBBAA".len()
+                + stroke.map_or(0, |_| stroke_prefix.len() + "#RRGGBBAA".len()),
+        );
+        let _ = write!(inline_style, "{source_style}{separator}{fill_prefix}{fill}");
+        let fill_end = inline_style.len();
+        if let Some(stroke) = stroke {
+            let _ = write!(inline_style, "{stroke_prefix}{stroke}");
+        }
         Self {
             inline_style,
             declaration_start,
+            fill_end,
         }
     }
 
@@ -79,8 +91,12 @@ impl PreparedNativeNodeFill {
         &self.inline_style[self.declaration_start..]
     }
 
-    fn color(&self) -> &str {
-        &self.declaration()[Self::DECLARATION_PREFIX.len()..]
+    fn fill(&self) -> &str {
+        &self.inline_style[self.declaration_start + Self::FILL_PREFIX.len()..self.fill_end]
+    }
+
+    fn stroke(&self) -> Option<&str> {
+        self.inline_style[self.fill_end..].strip_prefix(Self::STROKE_PREFIX)
     }
 }
 
@@ -88,6 +104,7 @@ impl PreparedNativeNodeFill {
 #[derive(Default)]
 struct NodeSourcePaint {
     fill: bool,
+    stroke: bool,
     stroke_width: bool,
     radius: bool,
 }
@@ -167,6 +184,11 @@ impl NodeSourcePaint {
                     (paint.fill || (shape == FlowchartShape::Text && shell.resets_properties))
                         && (direct_terminal || inherits_paint),
                     &mut owners.fill,
+                ),
+                (
+                    (paint.stroke || shell.resets_properties)
+                        && (direct_terminal || inherits_paint),
+                    &mut owners.stroke,
                 ),
                 // BPMN rings retain a fixed terminal width even under .rough-node.
                 (
@@ -323,7 +345,7 @@ impl PreparedNodeSelection {
         });
         Self {
             junction_style: None,
-            native_fill: None,
+            native_paint: None,
             collapsed_agentflow: ctx.collapsed_agentflow,
             stroke_width: width.unwrap_or(1.3),
             native_radius: None,
@@ -337,23 +359,26 @@ impl PreparedNodeSelection {
     }
 
     pub(crate) fn inline_style(&self) -> Option<&str> {
-        self.native_fill
+        self.native_paint
             .as_ref()
             .map(|fill| fill.inline_style.as_str())
     }
 
     pub(crate) fn theme_style(&self) -> &str {
-        self.native_fill
+        self.native_paint
             .as_ref()
-            .map_or("", PreparedNativeNodeFill::declaration)
+            .map_or("", PreparedNativeNodePaint::declaration)
     }
 
-    fn default_stroke<'a>(&self, compatibility: &'a FlowchartCompatibilityBinding) -> &'a str {
-        if self.collapsed_agentflow {
-            &compatibility.collapsed_agentflow_stroke
-        } else {
-            &compatibility.node_border
-        }
+    fn default_stroke<'a>(&'a self, compatibility: &'a FlowchartCompatibilityBinding) -> &'a str {
+        self.native_paint
+            .as_ref()
+            .and_then(PreparedNativeNodePaint::stroke)
+            .unwrap_or(if self.collapsed_agentflow {
+                &compatibility.collapsed_agentflow_stroke
+            } else {
+                &compatibility.node_border
+            })
     }
 }
 
@@ -363,6 +388,7 @@ pub struct NodeSelectionInputs<'a> {
     node_stroke_width_config_override: bool,
     node_corner_radius_config_override: bool,
     collapsed_agentflow: bool,
+    agentflow_palette_border: bool,
     native: Option<&'a FlowchartNativeStyle>,
 }
 impl<'a> NodeSelectionInputs<'a> {
@@ -376,12 +402,18 @@ impl<'a> NodeSelectionInputs<'a> {
             node_stroke_width_config_override: render_config.node_stroke_width_config_override,
             node_corner_radius_config_override: render_config.node_corner_radius_config_override,
             collapsed_agentflow: false,
+            agentflow_palette_border: false,
             native,
         }
     }
 
     pub fn for_collapsed_agentflow(mut self) -> Self {
         self.collapsed_agentflow = true;
+        self
+    }
+
+    pub(crate) fn with_agentflow_palette_border(mut self, enabled: bool) -> Self {
+        self.agentflow_palette_border = enabled;
         self
     }
 }
@@ -422,8 +454,19 @@ impl PreparedNodeTerminal {
         if let Some(native) = inputs.native {
             if let Some((fill, text)) = native.node_colors(shape, ordinal, classes) {
                 if source.fill.is_none() && !terminal_sources.fill && !source.resets_paint {
-                    selection.native_fill =
-                        Some(PreparedNativeNodeFill::new(&source.node_style, fill));
+                    let stroke = if inputs.agentflow_palette_border
+                        && source.stroke.is_none()
+                        && !terminal_sources.stroke
+                    {
+                        native.agentflow_node_stroke(classes)
+                    } else {
+                        None
+                    };
+                    selection.native_paint = Some(PreparedNativeNodePaint::new(
+                        &source.node_style,
+                        fill,
+                        stroke,
+                    ));
                 }
                 if !source.has_source_label_foreground() && structural.foreground.is_none() {
                     selection.native_label_color = Some(text.to_string());
@@ -442,7 +485,7 @@ impl PreparedNodeTerminal {
         if matches!(
             terminal_shape,
             Some("f-circ" | "junction" | "filled-circle")
-        ) && selection.native_fill.is_none()
+        ) && selection.native_paint.is_none()
             && source.node_style.trim().is_empty()
         {
             let border = selection.default_stroke(inputs.compatibility);
@@ -473,9 +516,9 @@ impl PreparedNodeTerminal {
     // The terminal owns the compiled declarations and shares the operation's compatibility paint.
     pub fn fill_color<'a>(&'a self, compatibility: &'a FlowchartCompatibilityBinding) -> &'a str {
         self.selection
-            .native_fill
+            .native_paint
             .as_ref()
-            .map(PreparedNativeNodeFill::color)
+            .map(PreparedNativeNodePaint::fill)
             .or(self.source.fill.as_deref())
             .unwrap_or(&compatibility.main_bkg)
     }
@@ -658,27 +701,33 @@ mod shoal_rectangle_radius_tests {
 }
 
 #[cfg(test)]
-mod native_fill_style_tests {
+mod native_paint_style_tests {
     use super::*;
 
     #[test]
     fn plain_native_fill_needs_no_style_separator() {
-        let fill = PreparedNativeNodeFill::new("", Color::rgb(1, 42, 175));
-        assert_eq!(fill.inline_style, "fill:#012AAF");
-        assert_eq!(fill.declaration(), "fill:#012AAF");
-        assert_eq!(fill.color(), "#012AAF");
+        let paint = PreparedNativeNodePaint::new("", Color::rgb(1, 42, 175), None);
+        assert_eq!(paint.inline_style, "fill:#012AAF");
+        assert_eq!(paint.declaration(), "fill:#012AAF");
+        assert_eq!(paint.fill(), "#012AAF");
+        assert_eq!(paint.stroke(), None);
     }
 
     #[test]
-    fn native_fill_views_skip_the_authored_utf8_style_prefix() {
-        let source = "STROKE:#123456 !important;--custom:é🙂 !important";
-        let fill = PreparedNativeNodeFill::new(source, Color::rgba(0, 16, 170, 64));
-        assert_eq!(
-            fill.inline_style,
-            "STROKE:#123456 !important;--custom:é🙂 !important;fill:#0010AA40"
+    fn native_paint_views_skip_the_authored_utf8_style_prefix() {
+        let source = "stroke-width:2px !important;--custom:é🙂 !important";
+        let paint = PreparedNativeNodePaint::new(
+            source,
+            Color::rgba(0, 16, 170, 64),
+            Some(Color::rgb(18, 52, 86)),
         );
-        assert_eq!(fill.declaration(), "fill:#0010AA40");
-        assert_eq!(fill.color(), "#0010AA40");
+        assert_eq!(
+            paint.inline_style,
+            "stroke-width:2px !important;--custom:é🙂 !important;fill:#0010AA40;stroke:#123456"
+        );
+        assert_eq!(paint.declaration(), "fill:#0010AA40;stroke:#123456");
+        assert_eq!(paint.fill(), "#0010AA40");
+        assert_eq!(paint.stroke(), Some("#123456"));
     }
 }
 
