@@ -503,7 +503,10 @@ fn held_ports_partition_pava_including_reversed_semantic_ends_and_horizontal_anc
         offset: 0.,
     };
     c.g.source_offset.copy_from_slice(&[-20., -8., 0., 8., 20.]);
-    c.graph.edges[4].source_port = PortSideHint::Side(Side::Right);
+    c.graph.edges[4].source_port = PortSideHint::FixedOffset {
+        side: Side::Right,
+        offset: 20.,
+    };
     let x = [100., 0., 48., 100., 152., 204.];
     let mut control = NoopWorkControl;
     let mut work = Work::new(&mut control);
@@ -523,6 +526,24 @@ fn held_ports_partition_pava_including_reversed_semantic_ends_and_horizontal_anc
     assert!(s.data.dx[BOTTOM][1] <= -8.);
     assert!(s.data.dx[BOTTOM][3] >= 8.);
     assert!(s.data.dx[BOTTOM].windows(2).all(|p| p[1] - p[0] >= 8.));
+
+    // A natural-face PortSideHint::Side is free to settle rather than pinned as Role::Held.
+    c.graph.edges[4].source_port = PortSideHint::Side(Side::Right);
+    let mut free_geom = GeometryScratch::default();
+    let mut free_s = c.geom(&x, &mut free_geom, &mut work);
+    assert_ne!(free_s.data.role[BOTTOM][4], Role::Held);
+    settle(
+        &mut free_s,
+        6,
+        &c.options,
+        &mut PassScratch::default(),
+        &mut work,
+    )
+    .unwrap();
+    assert!(
+        free_s.data.dx[BOTTOM][4] < 20.
+            && free_s.data.dx[BOTTOM][4] - free_s.data.dx[BOTTOM][3] >= 8.
+    );
 }
 
 #[test]

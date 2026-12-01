@@ -10,13 +10,27 @@ pub(super) fn draw(
     walls: &RouteWalls,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
+    draw_slotted(edge, ports, spec, depth, (0, 1), spacing, walls, work)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_slotted(
+    edge: &mut EdgeGeometry,
+    ports: [Port; 2],
+    spec: &EdgeSpec,
+    depth: f64,
+    slot: (usize, usize),
+    spacing: &Spacing,
+    walls: &RouteWalls,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
     let [a, b] = ports;
     if a == b {
         let marker = MarkerMetrics {
             length: spec.start_marker.length.max(spec.end_marker.length),
             width: 0.0,
         };
-        let path = coincident_path(a, marker, depth, spacing, walls, work)?;
+        let path = coincident_path(a, marker, depth, slot, spacing, walls, work)?;
         return write_route(edge, ports, &path, work);
     }
 
@@ -64,6 +78,7 @@ fn coincident_path(
     port: Port,
     marker: MarkerMetrics,
     depth: f64,
+    (nth, side_total): (usize, usize),
     spacing: &Spacing,
     walls: &RouteWalls,
     work: &mut Work<'_>,
@@ -73,29 +88,70 @@ fn coincident_path(
         Axis::Horizontal => Side::Bottom,
         Axis::Vertical => Side::Right,
     };
-    let radius = spacing
-        .loop_gap
+    let stacked = side_total > 1;
+    let step = spacing
+        .port_pitch
         .max(spacing.edge)
-        .max(spacing.port_pitch / 2.0)
-        .max(depth / 4.0);
+        .max(spacing.loop_gap)
+        .max(8.0);
+    let base_radius = if stacked {
+        spacing
+            .loop_gap
+            .max(spacing.edge)
+            .max(spacing.port_pitch / 2.0)
+            .max(8.0)
+    } else {
+        spacing
+            .loop_gap
+            .max(spacing.edge)
+            .max(spacing.port_pitch / 2.0)
+            .max(depth / 4.0)
+    };
+    let radius = if stacked {
+        finite(base_radius + nth as f64 * step)?
+    } else {
+        base_radius
+    };
     let gap = if marker.length == 0.0 && spacing.edge == 0.0 {
         radius
     } else {
         spacing.edge
     };
     let lead = port.stub(marker, gap, walls, work)?;
-    let outer = advance(port.at, side, depth)?;
-    let outer = if projection(outer, side) > projection(lead, side) {
-        outer
+    let (fork, outer) = if stacked {
+        let fork_inset = finite((side_total - 1 - nth) as f64 * step)?;
+        let fork = if fork_inset > 0.0 {
+            advance(lead, side, fork_inset)?
+        } else {
+            lead
+        };
+        let min_outer_dist =
+            finite((side_total - 1) as f64 * step + base_radius + nth as f64 * step)?;
+        let min_outer = advance(lead, side, min_outer_dist)?;
+        let nominal_outer = advance(port.at, side, depth)?;
+        let outer = if projection(nominal_outer, side) > projection(min_outer, side) {
+            nominal_outer
+        } else {
+            min_outer
+        };
+        (fork, outer)
     } else {
-        advance(lead, side, radius)?
+        let outer = advance(port.at, side, depth)?;
+        let outer = if projection(outer, side) > projection(lead, side) {
+            outer
+        } else {
+            advance(lead, side, radius)?
+        };
+        (lead, outer)
     };
-    let local = ring(lead, outer, across, radius)?;
-    let mut clear = true;
-    for leg in local.windows(2) {
-        if !walls.clear_leg(leg[0], leg[1], work)? {
-            clear = false;
-            break;
+    let local = ring(fork, outer, across, radius)?;
+    let mut clear = fork == lead || walls.clear_leg(lead, fork, work)?;
+    if clear {
+        for leg in local.windows(2) {
+            if !walls.clear_leg(leg[0], leg[1], work)? {
+                clear = false;
+                break;
+            }
         }
     }
     if clear {
@@ -136,7 +192,12 @@ fn coincident_path(
         Side::Bottom => shaft.y[0] = finite(shaft.y[0].next_down())?,
     }
     blockers.push(shaft);
-    let exit = finite((far + spacing.edge).max(far.next_up()))?;
+    let fork_extra = if stacked {
+        finite((side_total - 1 - nth) as f64 * step)?
+    } else {
+        0.0
+    };
+    let exit = finite((far + spacing.edge + fork_extra).max(far.next_up()))?;
     let gate = on_normal_line(lead, side, exit);
     let mut path = corridor::path(lead, gate, &[], &RouteWalls(blockers), spacing.edge, work)?;
     let mut used = 0;
@@ -150,7 +211,12 @@ fn coincident_path(
     }
     path.truncate(used);
     let fork = path.last().copied().ok_or(corridor::NO_CORRIDOR)?;
-    let closed = ring(fork, advance(fork, side, radius)?, across, radius)?;
+    let outer_dist = if stacked {
+        finite(base_radius + (2 * nth) as f64 * step)?
+    } else {
+        radius
+    };
+    let closed = ring(fork, advance(fork, side, outer_dist)?, across, radius)?;
     let extra = used
         .checked_add(closed.len() - 2)
         .ok_or(WorkError::ArithmeticOverflow)?;

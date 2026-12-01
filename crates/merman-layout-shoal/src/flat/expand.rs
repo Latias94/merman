@@ -3,13 +3,10 @@
 mod proxy;
 
 use super::acyclic::Orientation;
-use super::{
-    BoundaryRank, Component, Expanded, Kind, Link, boundary, canonical_size, label_place, rank,
-};
+use super::{BoundaryRank, Component, Expanded, Kind, Link, canonical_size, label_place, rank};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{Graph, LayoutError, Options, PortSideHint, Size, WorkError};
 use std::borrow::Cow;
-use std::collections::HashSet;
 
 fn add(a: usize, b: usize) -> LayoutResult<usize> {
     a.checked_add(b).ok_or(WorkError::ArithmeticOverflow.into())
@@ -66,8 +63,8 @@ pub(super) fn oriented<'a>(
 
 pub(super) struct Ranking<'a> {
     pub(super) orientation: Orientation,
-    arcs: Cow<'a, [Link]>,
-    raw: Vec<u64>,
+    pub(super) arcs: Cow<'a, [Link]>,
+    pub(super) raw: Vec<u64>,
 }
 
 impl<'a> Ranking<'a> {
@@ -91,7 +88,7 @@ impl<'a> Ranking<'a> {
             }
             Cow::Owned(links)
         };
-        let orientation = boundary::orient(&c.nodes, &links, c.boundaries, options, work)?;
+        let orientation = rank::orient(&c.nodes, &links, c.boundaries, options, work)?;
         Self::assign(c, links, orientation, options, work)
     }
 
@@ -114,7 +111,8 @@ impl<'a> Ranking<'a> {
             &arcs,
             &orientation.topo,
             options.rank_policy,
-            c.boundaries.then_some(c.nodes.as_slice()),
+            Some(c.nodes.as_slice()),
+            c.boundaries,
             work,
         )?;
         orientation.reversed.truncate(c.links.len());
@@ -203,10 +201,72 @@ fn sublayers(
     g.inline_labels.clear();
     g.has_parallel_links = false;
     g.has_local_parallel_links = false;
-    let mut pairs = HashSet::new();
-    pairs
-        .try_reserve(arcs.len())
-        .map_err(|_| LayoutError::AllocationLimit)?;
+    let repeated_edge = if arcs.len() >= 2 {
+        let mut first = filled(n, u32::MAX)?;
+        let mut need_multi = false;
+        let mut repeated = Vec::new();
+        for (index, edge) in arcs.iter().enumerate() {
+            if is_deferred(deferred, edge.edge) {
+                continue;
+            }
+            let slot = &mut first[edge.from as usize];
+            if *slot == u32::MAX {
+                *slot = edge.to;
+            } else if *slot == edge.to {
+                if repeated.is_empty() {
+                    repeated = filled(arcs.len(), false)?;
+                }
+                repeated[index] = true;
+            } else {
+                need_multi = true;
+            }
+        }
+        if need_multi {
+            let count = add(n, 1)?;
+            let mut start = filled(count, 0u32)?;
+            for edge in arcs {
+                if !is_deferred(deferred, edge.edge) {
+                    start[edge.from as usize + 1] += 1;
+                }
+            }
+            for i in 1..count {
+                start[i] += start[i - 1];
+            }
+            let mut entries = filled(start[n] as usize, 0u32)?;
+            for (index, edge) in arcs.iter().enumerate() {
+                if !is_deferred(deferred, edge.edge) {
+                    let cursor = &mut start[edge.from as usize];
+                    entries[*cursor as usize] = index as u32;
+                    *cursor += 1;
+                }
+            }
+            start.copy_within(..n, 1);
+            start[0] = 0;
+            // Reuse `first` as a per-source timestamp table for O(n + m) duplicate detection.
+            first.fill(u32::MAX);
+            for u in 0..n {
+                let slice = &entries[start[u] as usize..start[u + 1] as usize];
+                if slice.len() < 2 {
+                    continue;
+                }
+                let stamp = u as u32;
+                for &idx in slice {
+                    let to = arcs[idx as usize].to as usize;
+                    if first[to] == stamp {
+                        if repeated.is_empty() {
+                            repeated = filled(arcs.len(), false)?;
+                        }
+                        repeated[idx as usize] = true;
+                    } else {
+                        first[to] = stamp;
+                    }
+                }
+            }
+        }
+        repeated
+    } else {
+        Vec::new()
+    };
     for (index, edge) in arcs.iter().enumerate() {
         work.visit(1)?;
         if is_deferred(deferred, edge.edge) {
@@ -223,7 +283,7 @@ fn sublayers(
         let adjacent = b - a == 1;
         let gap = (a + (b - a - 1) / 2) as usize;
         let ends = (edge.from, edge.to);
-        let repeated = !pairs.insert(ends);
+        let repeated = repeated_edge.get(index).copied().unwrap_or(false);
         g.has_parallel_links |= repeated;
         if repeated
             && !g.has_local_parallel_links
@@ -475,6 +535,10 @@ pub(super) fn build(
     work: &mut Work<'_>,
     g: &mut Expanded,
 ) -> LayoutResult<()> {
+    g.generation = g.generation.wrapping_add(1);
+    if g.generation == 0 {
+        g.generation = 1;
+    }
     let nodes = component.nodes.as_slice();
     let orientation = &ranking.orientation;
     let n = nodes.len();

@@ -1,12 +1,11 @@
 //! Crossing reduction on adjacent expanded ranks. Each distinct offset on a vertex face is
 //! a port. Incidences on the same port cannot cross each other at that end.
 
+pub(super) mod cache;
 mod exterior;
 mod groups;
-mod retained;
-mod retry;
-pub(crate) use retained::LevelOrder;
-pub(super) use retained::Prepared;
+pub(crate) use cache::FlatOrder;
+pub(super) use cache::{CaptionOrder, ComponentOrder, Prepared, SavedRanking, graph_hash};
 
 use super::{Component, Csr, Expanded, Kind};
 use crate::scratch::{capacity_bytes, clear_reserve};
@@ -17,7 +16,6 @@ use std::cmp::Ordering;
 use std::ops::Range;
 
 pub(super) use exterior::{ExteriorLane, compound_corridors, reserve_exterior_lanes};
-pub(super) use retry::CaptionOrder;
 
 fn numeric_cmp(a: f64, b: f64) -> Ordering {
     if a == b {

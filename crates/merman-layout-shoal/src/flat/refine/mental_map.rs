@@ -1,14 +1,19 @@
 //! An optional, bounded cross-axis projection onto the current ordered ranks.
 
+use std::cmp::Reverse;
+
 use super::{
     BOTTOM, Component, Direction, Geometry, Interval, LayoutError, LayoutResult, Options,
-    PassScratch, RowScratch, TOP, Work, ZeroGap, capacity_bytes, clear_reserve, copy_into,
+    PassScratch, RowScratch, TOP, Work, ZeroGap, capacity_bytes, clear_reserve, copy_into, fill,
     incident, settle, vertex, weighted_pava,
 };
 
+pub(super) const MAX_BAND_SHIFT: u32 = 8;
+const MAX_BAND_DRIFT: u32 = 1;
 const SWEEPS: usize = 4;
-const UNCHANGED_WEIGHT: f64 = 32.;
-const EDITED_WEIGHT: f64 = 2.;
+const EXACT_UNCHANGED_WEIGHT: f64 = 32.;
+const BAND_OR_EDITED_WEIGHT: f64 = 8.;
+const DRIFTED_EDITED_WEIGHT: f64 = 2.;
 const CURRENT_WEIGHT: f64 = 1.;
 
 #[derive(Clone, Copy, Debug)]
@@ -23,6 +28,8 @@ pub(super) struct ProjectionScratch {
     dx: [Vec<f64>; 2],
     anchors: Vec<Option<Anchor>>,
     weights: Vec<f64>,
+    occupied_rank: Vec<u32>,
+    deltas: Vec<i32>,
 }
 
 impl ProjectionScratch {
@@ -31,6 +38,8 @@ impl ProjectionScratch {
             + self.dx.iter().map(capacity_bytes).sum::<usize>()
             + capacity_bytes(&self.anchors)
             + capacity_bytes(&self.weights)
+            + capacity_bytes(&self.occupied_rank)
+            + capacity_bytes(&self.deltas)
     }
 }
 
@@ -108,6 +117,55 @@ fn anchor_error(anchors: &[Option<Anchor>], x: &[f64], origin: f64) -> f64 {
         .sum()
 }
 
+fn select_band_delta(
+    c: &Component,
+    direction: Direction,
+    ranks: &[u32],
+    deltas: &mut Vec<i32>,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<(i32, usize, usize)>> {
+    work.visit(c.nodes.len())?;
+    deltas.clear();
+    for (v, node) in c.nodes.iter().enumerate() {
+        if node
+            .position_hint_in_band(direction, ranks[v], 0, MAX_BAND_SHIFT)
+            .is_some()
+            && let Some(hint_rank) = node.order_rank()
+        {
+            let delta = (i64::from(ranks[v]) - i64::from(hint_rank)) as i32;
+            deltas.push(delta);
+        }
+    }
+    if deltas.is_empty() {
+        return Ok(None);
+    }
+    work.charge_sort(deltas.len())?;
+    deltas.sort_unstable();
+    let Some(band_delta) = deltas
+        .chunk_by(|a, b| a == b)
+        .max_by(|a, b| {
+            a.len()
+                .cmp(&b.len())
+                .then_with(|| b[0].unsigned_abs().cmp(&a[0].unsigned_abs()))
+                .then_with(|| a[0].cmp(&b[0]))
+        })
+        .map(|chunk| chunk[0])
+    else {
+        return Ok(None);
+    };
+    let mut matched = 0usize;
+    let mut exact = 0usize;
+    for (v, node) in c.nodes.iter().enumerate() {
+        if let Some((_, _, drift)) =
+            node.position_hint_in_band(direction, ranks[v], band_delta, MAX_BAND_DRIFT)
+        {
+            matched += 1;
+            exact += usize::from(drift == 0);
+        }
+    }
+    Ok(Some((band_delta, matched, exact)))
+}
+
 fn project(
     s: &Geometry<'_>,
     c: &Component,
@@ -117,20 +175,59 @@ fn project(
         x,
         anchors,
         weights,
+        occupied_rank,
+        deltas,
         ..
     }: &mut ProjectionScratch,
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
+    work.charge(s.g.layers.len() + c.nodes.len())?;
+    fill(occupied_rank, c.nodes.len(), 0)?;
+    let mut logical_ranks = 0u32;
+    for layer in &s.g.layers {
+        let mut has_real = false;
+        for &v in layer {
+            let v = v as usize;
+            if v < c.nodes.len() {
+                occupied_rank[v] = logical_ranks;
+                has_real = true;
+            }
+        }
+        if has_real {
+            logical_ranks += 1;
+        }
+    }
+    clear_reserve(deltas, c.nodes.len())?;
+    let mut best = select_band_delta(c, direction, occupied_rank, deltas, work)?
+        .map(|(delta, matched, exact)| (false, delta, matched, exact));
+    if usize::try_from(logical_ranks).ok() != Some(s.g.layers.len())
+        && let Some((rd, rm, re)) =
+            select_band_delta(c, direction, &s.g.rank[..c.nodes.len()], deltas, work)?
+        && best.is_none_or(|(_, bd, bm, be)| {
+            (rm, re, Reverse(rd.unsigned_abs())) > (bm, be, Reverse(bd.unsigned_abs()))
+        })
+    {
+        best = Some((true, rd, rm, re));
+    }
+    let Some((use_raw_rank, band_delta, _, _)) = best else {
+        return Ok(false);
+    };
+    let ranks = if use_raw_rank {
+        &s.g.rank[..c.nodes.len()]
+    } else {
+        occupied_rank.as_slice()
+    };
+
     work.charge(c.nodes.len())?;
     clear_reserve(anchors, c.nodes.len())?;
     for (v, node) in c.nodes.iter().enumerate() {
-        let anchor = node.position_hint_in(direction, s.g.rank[v]);
-        anchors.push(anchor.map(|(cross, unchanged)| Anchor {
+        let anchor = node.position_hint_in_band(direction, ranks[v], band_delta, MAX_BAND_DRIFT);
+        anchors.push(anchor.map(|(cross, unchanged, drift)| Anchor {
             cross,
-            weight: if unchanged {
-                UNCHANGED_WEIGHT
-            } else {
-                EDITED_WEIGHT
+            weight: match (drift, unchanged) {
+                (0, true) => EXACT_UNCHANGED_WEIGHT,
+                (0, false) | (1, true) => BAND_OR_EDITED_WEIGHT,
+                _ => DRIFTED_EDITED_WEIGHT,
             },
         }));
     }

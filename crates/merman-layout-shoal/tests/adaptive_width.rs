@@ -935,3 +935,307 @@ fn invalid_width_parameters_keep_grid_validation_independent() {
         Err(LayoutError::Unsupported("grid layout")),
     );
 }
+
+#[test]
+fn spacing_only_retries_reuse_flat_order_with_fewer_work_units_and_identical_geometry() {
+    let dense_layered = |layers: usize, per_layer: usize, direction: Direction| -> Graph {
+        let mut g = graph((layers * per_layer) as u32, size(90.0, 36.0));
+        g.direction = direction;
+        for layer in 0..layers - 1 {
+            for i in 0..per_layer {
+                let u = (layer * per_layer + i) as u32;
+                for shift in [0usize, 1, 2] {
+                    let v = ((layer + 1) * per_layer + (i + shift) % per_layer) as u32;
+                    g.edges.push(edge(u, v));
+                }
+            }
+        }
+        g
+    };
+
+    // 1. P02-style dense vertical graph: wrapped -> tight reuses FlatOrder and skips crossing
+    //    measurement on the discarded wrapped trial.
+    let p02 = dense_layered(5, 5, Direction::Down);
+    let mut base_options = Options::default();
+    let natural = layout(&p02, &base_options).unwrap();
+    let mut tight_options = base_options;
+    tight_options.spacing.node *= 0.5;
+    tight_options.spacing.rank *= 0.75;
+    let cold_tight_nat = layout(&p02, &tight_options).unwrap();
+    assert!(cold_tight_nat.bounds.width < natural.bounds.width);
+    let max_width = (cold_tight_nat.bounds.width + natural.bounds.width) * 0.5;
+
+    let mut wrapped_opts = base_options;
+    wrapped_opts.packing = PackingPolicy::FitWidth { max_width };
+    let mut tight_packed_opts = tight_options;
+    tight_packed_opts.packing = PackingPolicy::FitWidth { max_width };
+
+    let mut cold_wrapped_geom = Meter::default();
+    layout_geometry_with_control(
+        &p02,
+        &wrapped_opts,
+        &mut LayoutScratch::default(),
+        &mut cold_wrapped_geom,
+    )
+    .unwrap();
+    let mut cold_wrapped_full = Meter::default();
+    layout_with_control(
+        &p02,
+        &wrapped_opts,
+        &mut LayoutScratch::default(),
+        &mut cold_wrapped_full,
+    )
+    .unwrap();
+    let mut cold_tight_geom = Meter::default();
+    layout_geometry_with_control(
+        &p02,
+        &tight_packed_opts,
+        &mut LayoutScratch::default(),
+        &mut cold_tight_geom,
+    )
+    .unwrap();
+    let mut cold_tight_full = Meter::default();
+    let expected_tight = layout_with_control(
+        &p02,
+        &tight_packed_opts,
+        &mut LayoutScratch::default(),
+        &mut cold_tight_full,
+    )
+    .unwrap();
+
+    base_options.width_policy = fit(max_width, false, false);
+    let mut fit_meter = Meter::default();
+    let fitted = layout_with_control(
+        &p02,
+        &base_options,
+        &mut LayoutScratch::default(),
+        &mut fit_meter,
+    )
+    .unwrap();
+    let mut fit_geom_meter = Meter::default();
+    let fitted_geom = layout_geometry_with_control(
+        &p02,
+        &base_options,
+        &mut LayoutScratch::default(),
+        &mut fit_geom_meter,
+    )
+    .unwrap();
+    assert_eq!(fitted, expected_tight);
+    assert_eq!(fitted_geom, LayoutGeometry::from(expected_tight.clone()));
+    assert!(
+        fit_geom_meter.used < cold_wrapped_geom.used + cold_tight_geom.used,
+        "P02 wrapped->tight geometry reuse: fit={} vs cold_sum={} ({} + {})",
+        fit_geom_meter.used,
+        cold_wrapped_geom.used + cold_tight_geom.used,
+        cold_wrapped_geom.used,
+        cold_tight_geom.used
+    );
+    assert!(
+        fit_meter.used < cold_wrapped_full.used + cold_tight_full.used,
+        "P02 wrapped->tight full reuse: fit={} vs cold_full_sum={} ({} + {})",
+        fit_meter.used,
+        cold_wrapped_full.used + cold_tight_full.used,
+        cold_wrapped_full.used,
+        cold_tight_full.used
+    );
+    println!(
+        "P02-style wrapped->tight work: fit_full={} vs cold_full_sum={} (-{:.1}%); fit_geom={} vs cold_geom_sum={} (-{:.1}%)",
+        fit_meter.used,
+        cold_wrapped_full.used + cold_tight_full.used,
+        100.0
+            * (1.0
+                - fit_meter.used as f64 / (cold_wrapped_full.used + cold_tight_full.used) as f64),
+        fit_geom_meter.used,
+        cold_wrapped_geom.used + cold_tight_geom.used,
+        100.0
+            * (1.0
+                - fit_geom_meter.used as f64
+                    / (cold_wrapped_geom.used + cold_tight_geom.used) as f64),
+    );
+
+    // 2. P08-style wide LR graph under early_turn: compact -> normal reuses turned FlatOrder.
+    let p08 = dense_layered(12, 3, Direction::Right);
+    let mut turned_graph = p08.clone();
+    turned_graph.direction = Direction::Down;
+    let turned_natural_w = layout(&turned_graph, &Options::default())
+        .unwrap()
+        .bounds
+        .width;
+    let turn_width = turned_natural_w + 10.0;
+    // Guarantee `longitudinal_width_floor > turn_width` so `early_turn` triggers.
+    assert!(12.0 * 90.0 > turn_width + 100.0, "turn_width={turn_width}");
+    let mut compact_opts = Options::default();
+    compact_opts.packing = PackingPolicy::FitWidth {
+        max_width: turn_width,
+    };
+    compact_opts.group_policy.inherit_crossed_direction = false;
+    let normal_opts = compact_opts;
+    compact_opts.spacing.node *= 0.5;
+
+    let mut cold_compact_geom = Meter::default();
+    layout_geometry_with_control(
+        &turned_graph,
+        &compact_opts,
+        &mut LayoutScratch::default(),
+        &mut cold_compact_geom,
+    )
+    .unwrap();
+    let mut cold_compact_full = Meter::default();
+    layout_with_control(
+        &turned_graph,
+        &compact_opts,
+        &mut LayoutScratch::default(),
+        &mut cold_compact_full,
+    )
+    .unwrap();
+    let mut cold_normal_geom = Meter::default();
+    layout_geometry_with_control(
+        &turned_graph,
+        &normal_opts,
+        &mut LayoutScratch::default(),
+        &mut cold_normal_geom,
+    )
+    .unwrap();
+    let mut cold_normal_full = Meter::default();
+    let expected_normal = layout_with_control(
+        &turned_graph,
+        &normal_opts,
+        &mut LayoutScratch::default(),
+        &mut cold_normal_full,
+    )
+    .unwrap();
+    assert!(expected_normal.bounds.width <= turn_width);
+
+    let mut p08_opts = Options::default();
+    p08_opts.width_policy = WidthPolicy::FitWidth {
+        max_width: turn_width,
+        allow_turn: true,
+        turn_breakpoint: turn_width + 200.0,
+        fold_wide_ranks: false,
+    };
+    let mut p08_fit_meter = Meter::default();
+    let p08_fitted = layout_with_control(
+        &p08,
+        &p08_opts,
+        &mut LayoutScratch::default(),
+        &mut p08_fit_meter,
+    )
+    .unwrap();
+    let mut p08_fit_geom_meter = Meter::default();
+    let p08_fitted_geom = layout_geometry_with_control(
+        &p08,
+        &p08_opts,
+        &mut LayoutScratch::default(),
+        &mut p08_fit_geom_meter,
+    )
+    .unwrap();
+    assert_eq!(p08_fitted, expected_normal);
+    assert_eq!(p08_fitted_geom, LayoutGeometry::from(expected_normal));
+    assert!(
+        p08_fit_geom_meter.used < cold_compact_geom.used + cold_normal_geom.used,
+        "P08 compact->normal geometry reuse: fit={} vs cold_sum={} ({} + {})",
+        p08_fit_geom_meter.used,
+        cold_compact_geom.used + cold_normal_geom.used,
+        cold_compact_geom.used,
+        cold_normal_geom.used
+    );
+    assert!(
+        p08_fit_meter.used < cold_compact_full.used + cold_normal_full.used,
+        "P08 compact->normal full reuse: fit={} vs cold_full_sum={} ({} + {})",
+        p08_fit_meter.used,
+        cold_compact_full.used + cold_normal_full.used,
+        cold_compact_full.used,
+        cold_normal_full.used
+    );
+    println!(
+        "P08-style early_turn compact->normal work: fit_full={} vs cold_full_sum={} (-{:.1}%); fit_geom={} vs cold_geom_sum={} (-{:.1}%)",
+        p08_fit_meter.used,
+        cold_compact_full.used + cold_normal_full.used,
+        100.0
+            * (1.0
+                - p08_fit_meter.used as f64
+                    / (cold_compact_full.used + cold_normal_full.used) as f64),
+        p08_fit_geom_meter.used,
+        cold_compact_geom.used + cold_normal_geom.used,
+        100.0
+            * (1.0
+                - p08_fit_geom_meter.used as f64
+                    / (cold_compact_geom.used + cold_normal_geom.used) as f64),
+    );
+
+    // 3. Multi-component flat graph + labeled edges preserve bit-for-bit geometry on reuse.
+    let mut multi = dense_layered(4, 4, Direction::Down);
+    let offset = multi.nodes.len() as u32;
+    for i in 0..16u32 {
+        multi
+            .nodes
+            .push(NodeSpec::new(size(90.0, 36.0), offset + i));
+    }
+    let orig_edges = multi.edges.len();
+    for i in 0..orig_edges {
+        let e = multi.edges[i];
+        let (Endpoint::Node(s), Endpoint::Node(t)) = (e.source, e.target) else {
+            unreachable!()
+        };
+        let mut copy = edge(s.0 + offset, t.0 + offset);
+        if i % 5 == 0 {
+            copy.label = Some(size(38.0, 18.0));
+        }
+        multi.edges.push(copy);
+    }
+    let multi_tight_ref = {
+        let mut o = Options::default();
+        o.spacing.node *= 0.5;
+        o.spacing.rank *= 0.75;
+        // Pack components vertically (max_width = 1.0) so we measure the widest single
+        // component's wrapped vs tight width and choose a threshold strictly between them.
+        let mut stacked_wrapped = Options::default();
+        stacked_wrapped.packing = PackingPolicy::FitWidth { max_width: 1.0 };
+        let comp_wrapped_w = layout(&multi, &stacked_wrapped).unwrap().bounds.width;
+        let mut stacked_tight = o;
+        stacked_tight.packing = PackingPolicy::FitWidth { max_width: 1.0 };
+        let comp_tight_w = layout(&multi, &stacked_tight).unwrap().bounds.width;
+        assert!(comp_tight_w < comp_wrapped_w);
+        let target_w = (comp_tight_w + comp_wrapped_w) * 0.5;
+        o.packing = PackingPolicy::FitWidth {
+            max_width: target_w,
+        };
+        let expected = layout(&multi, &o).unwrap();
+        let mut cold_w = Meter::default();
+        let mut w_opts = Options::default();
+        w_opts.packing = PackingPolicy::FitWidth {
+            max_width: target_w,
+        };
+        layout_geometry_with_control(&multi, &w_opts, &mut LayoutScratch::default(), &mut cold_w)
+            .unwrap();
+        let mut cold_t = Meter::default();
+        layout_geometry_with_control(&multi, &o, &mut LayoutScratch::default(), &mut cold_t)
+            .unwrap();
+        let mut fit_opts = Options::default();
+        fit_opts.width_policy = fit(target_w, false, false);
+        let mut multi_fit_geom = Meter::default();
+        let multi_geom = layout_geometry_with_control(
+            &multi,
+            &fit_opts,
+            &mut LayoutScratch::default(),
+            &mut multi_fit_geom,
+        )
+        .unwrap();
+        let multi_full = layout(&multi, &fit_opts).unwrap();
+        assert_eq!(multi_full, expected);
+        assert_eq!(multi_geom, LayoutGeometry::from(expected));
+        assert!(
+            multi_fit_geom.used < cold_w.used + cold_t.used,
+            "multi-component wrapped->tight reuse: fit={} vs cold_sum={}",
+            multi_fit_geom.used,
+            cold_w.used + cold_t.used
+        );
+        (multi_fit_geom.used, cold_w.used + cold_t.used)
+    };
+    println!(
+        "Multi-component+labels wrapped->tight geom work: fit={} vs cold_sum={} (-{:.1}%)",
+        multi_tight_ref.0,
+        multi_tight_ref.1,
+        100.0 * (1.0 - multi_tight_ref.0 as f64 / multi_tight_ref.1 as f64),
+    );
+}

@@ -185,15 +185,13 @@ impl<'a> Geometry<'a> {
             s.envelope.lo = s.envelope.lo.min(center - left);
             s.envelope.hi = s.envelope.hi.max(center + right);
             if let Some(node) = c.nodes.get(v) {
-                s.has_position_hints |= c.nodes.len() > 1
-                    && !s.has_position_hints
-                    && node.position_hint_in(graph.direction, g.rank[v]).is_some();
                 s.data.span[v] = node
                     .port_span
                     .unwrap_or((g.width[v] - 2. * options.spacing.corner_clearance).max(0.))
                     .min(g.width[v]);
             }
         }
+        let mut occupied_rank = 0u32;
         for row in &g.layers {
             s.data
                 .bare
@@ -202,8 +200,35 @@ impl<'a> Geometry<'a> {
                 row.iter().all(|&v| g.kind[v as usize].interior())
                     && row.iter().any(|&v| g.kind[v as usize] == Kind::Label),
             );
+            let mut has_real = false;
             for (i, &v) in row.iter().enumerate() {
-                s.data.pos[v as usize] = i;
+                let v = v as usize;
+                s.data.pos[v] = i;
+                if let Some(node) = c.nodes.get(v) {
+                    has_real = true;
+                    if c.nodes.len() > 1 && !s.has_position_hints {
+                        s.has_position_hints = node
+                            .position_hint_in_band(
+                                graph.direction,
+                                occupied_rank,
+                                0,
+                                mental_map::MAX_BAND_SHIFT,
+                            )
+                            .is_some()
+                            || (g.rank[v] != occupied_rank
+                                && node
+                                    .position_hint_in_band(
+                                        graph.direction,
+                                        g.rank[v],
+                                        0,
+                                        mental_map::MAX_BAND_SHIFT,
+                                    )
+                                    .is_some());
+                    }
+                }
+            }
+            if has_real {
+                occupied_rank += 1;
             }
         }
         let mut start = 0;
@@ -269,16 +294,23 @@ impl<'a> Geometry<'a> {
                     .then_some(c.nodes[v].anchor_y)
                     .flatten()
                     .map(|p| p - g.width[v] * 0.5);
+                let natural = if side == BOTTOM {
+                    Side::Bottom
+                } else {
+                    Side::Top
+                };
                 let fixed = match to_canonical_port(graph.direction, hint) {
                     PortSideHint::Auto => {
                         anchor.or_else(|| g.spine_ports.centered(v, side, e).then_some(0.0))
                     }
+                    PortSideHint::Side(face) if face == natural => anchor,
                     PortSideHint::FixedOffset {
                         side: Side::Top | Side::Bottom,
                         offset,
                     } => Some(offset),
-                    // The transverse coordinate of a side stub is the face itself. Its offset
-                    // along the flow remains the router's (possibly signed) side parameter.
+                    // The transverse coordinate of a lateral or opposite-face stub stays
+                    // pinned in cross-rank polish; extras.rs spreads explicit same-side ports
+                    // on their requested face afterward.
                     PortSideHint::FixedOffset { .. } | PortSideHint::Side(_) => {
                         Some(s.data.dx[side][e])
                     }

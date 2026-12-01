@@ -1115,11 +1115,7 @@ fn geometry_only_omits_flat_crossing_work_and_preserves_preview_geometry() {
         )
         .unwrap();
         assert_eq!(geometry, LayoutGeometry::from(full));
-        if capture_node_ranks {
-            assert_eq!(geometry_meter.total, full_meter.total);
-        } else {
-            assert!(geometry_meter.total < full_meter.total);
-        }
+        assert!(geometry_meter.total < full_meter.total);
     }
 }
 
@@ -1628,4 +1624,253 @@ fn normalization_preserves_representable_marker_shafts_or_reports_precision_loss
             Err(other) => panic!("unexpected normalization error: {other:?}"),
         }
     }
+}
+
+#[test]
+fn short_and_zero_height_multi_self_loops_separate_cleanly() {
+    use merman_layout_shoal::ShapeContourHint;
+
+    let options = Options::default();
+    let marker = MarkerMetrics {
+        length: 10.0,
+        width: 8.0,
+    };
+
+    // 1. Short wide Rounded node (width > height, height too small for 2 marked loops):
+    //    [Auto, Auto] prefers the longer Bottom/Top axis instead of cramming onto Right/Left.
+    let mut short = graph(
+        vec![size(110.0, 16.0)],
+        vec![edge(0, 0), edge(0, 0), edge(0, 0)],
+    );
+    short.nodes[0].contour = ShapeContourHint::Rounded { rx: 6.0, ry: 6.0 };
+    for e in &mut short.edges {
+        e.start_marker = marker;
+        e.end_marker = marker;
+    }
+    let short_out = layout(&short, &options).unwrap();
+    check_geometry(&short, &options, &short_out);
+    assert_eq!(short_out.edges[0].ports, (Side::Bottom, Side::Bottom));
+    assert_eq!(short_out.edges[1].ports, (Side::Top, Side::Top));
+    assert_eq!(short_out.edges[2].ports, (Side::Bottom, Side::Bottom));
+    let mut bottom_contacts = [
+        short_out.edges[0].points[0].x,
+        short_out.edges[0].points.last().unwrap().x,
+        short_out.edges[2].points[0].x,
+        short_out.edges[2].points.last().unwrap().x,
+    ];
+    bottom_contacts.sort_unstable_by(f64::total_cmp);
+    assert!(
+        bottom_contacts
+            .windows(2)
+            .all(|pair| pair[1] - pair[0] >= marker.width - 1e-6),
+        "short wide node bottom self-loop contacts collided: {bottom_contacts:?}"
+    );
+
+    // 2. True zero-height/point node (non-resizable Rounded 0x0) with 3 same-side self-loops:
+    //    stagger fork, outer reach, and transverse radius so rings form concentric non-overlapping
+    //    loops rather than colliding on one ring.
+    let mut point = graph(
+        vec![Size::default()],
+        vec![edge(0, 0), edge(0, 0), edge(0, 0)],
+    );
+    point.nodes[0].contour = ShapeContourHint::Rounded { rx: 0.0, ry: 0.0 };
+    for e in &mut point.edges {
+        e.source_port = PortSideHint::Side(Side::Right);
+        e.target_port = PortSideHint::Side(Side::Right);
+        e.end_marker = marker;
+    }
+    let point_out = layout(&point, &options).unwrap();
+    check_geometry(&point, &options, &point_out);
+    let mut rings = Vec::new();
+    for route in &point_out.edges {
+        let cy = point_out.nodes[0].center().y;
+        let fork_x = route.points[1].x;
+        let outer_x = route
+            .points
+            .iter()
+            .map(|p| p.x)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let max_y = route
+            .points
+            .iter()
+            .map(|p| (p.y - cy).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(outer_x > fork_x && max_y > 0.0, "{:?}", route.points);
+        rings.push((fork_x, outer_x, max_y));
+    }
+    for pair in rings.windows(2) {
+        assert!(
+            pair[0].0 > pair[1].0 + 1e-6,
+            "coincident multi-loops shared fork x: {rings:?}"
+        );
+        assert!(
+            pair[0].1 + 1e-6 < pair[1].1,
+            "coincident multi-loops shared outer reach: {rings:?}"
+        );
+        assert!(
+            pair[0].2 + 1e-6 < pair[1].2,
+            "coincident multi-loops shared transverse radius: {rings:?}"
+        );
+    }
+
+    // 3. Explicit same-side short face with safe > 0 spreads contacts symmetrically across [-safe, +safe].
+    let mut narrow = graph(vec![size(100.0, 24.0)], vec![edge(0, 0), edge(0, 0)]);
+    narrow.nodes[0].contour = ShapeContourHint::Rounded { rx: 4.0, ry: 4.0 };
+    for e in &mut narrow.edges {
+        e.source_port = PortSideHint::Side(Side::Right);
+        e.target_port = PortSideHint::Side(Side::Right);
+    }
+    let narrow_out = layout(&narrow, &options).unwrap();
+    check_geometry(&narrow, &options, &narrow_out);
+    let mut ys = [
+        narrow_out.edges[0].points[0].y,
+        narrow_out.edges[0].points.last().unwrap().y,
+        narrow_out.edges[1].points[0].y,
+        narrow_out.edges[1].points.last().unwrap().y,
+    ];
+    ys.sort_unstable_by(f64::total_cmp);
+    let gaps: Vec<f64> = ys.windows(2).map(|p| p[1] - p[0]).collect();
+    assert!(gaps.iter().all(|&g| g > 1.0), "contacts collapsed: {ys:?}");
+    assert!(
+        (gaps[0] - gaps[1]).abs() < 1e-6 && (gaps[1] - gaps[2]).abs() < 1e-6,
+        "contacts not uniformly spread: {ys:?}"
+    );
+}
+
+#[test]
+fn explicit_same_side_port_hints_spread_without_stacking() {
+    let options = Options::default();
+    let marker = MarkerMetrics {
+        length: 10.0,
+        width: 8.0,
+    };
+
+    // 1. Lateral face (Side::Right in Direction::Down): 3 edges targeting nodes at distinct
+    //    vertical levels spread along Side::Right in opposite-y order instead of stacking at 0.0.
+    let mut lateral = graph(
+        vec![
+            size(80.0, 96.0),
+            size(60.0, 32.0),
+            size(60.0, 32.0),
+            size(60.0, 32.0),
+        ],
+        vec![edge(0, 1), edge(1, 2), edge(2, 3), edge(0, 2), edge(0, 3)],
+    );
+    for idx in [0, 3, 4] {
+        lateral.edges[idx].source_port = PortSideHint::Side(Side::Right);
+        lateral.edges[idx].start_marker = marker;
+    }
+    let lat_out = layout(&lateral, &options).unwrap();
+    check_geometry(&lateral, &options, &lat_out);
+    let mut pairs: Vec<(f64, f64)> = [0, 3, 4]
+        .into_iter()
+        .map(|idx| {
+            let e = &lat_out.edges[idx];
+            assert_eq!(e.ports.0, Side::Right);
+            (e.points[0].y, e.points.last().unwrap().y)
+        })
+        .collect();
+    pairs.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+    assert!(
+        pairs
+            .windows(2)
+            .all(|w| w[1].0 - w[0].0 >= marker.width - 1e-6),
+        "lateral PortSideHint::Side contacts stacked or inverted: {pairs:?}"
+    );
+
+    // 2. Opposite face (Side::Top on outgoing edges in Direction::Down): spread by target x.
+    let mut opposite = graph(
+        vec![
+            size(120.0, 44.0),
+            size(50.0, 30.0),
+            size(50.0, 30.0),
+            size(50.0, 30.0),
+        ],
+        vec![edge(0, 1), edge(0, 2), edge(0, 3)],
+    );
+    for e in &mut opposite.edges {
+        e.source_port = PortSideHint::Side(Side::Top);
+        e.start_marker = marker;
+    }
+    let opp_out = layout(&opposite, &options).unwrap();
+    check_geometry(&opposite, &options, &opp_out);
+    let mut opp_pairs: Vec<(f64, f64)> = opp_out
+        .edges
+        .iter()
+        .map(|e| {
+            assert_eq!(e.ports.0, Side::Top);
+            (e.points[0].x, e.points.last().unwrap().x)
+        })
+        .collect();
+    opp_pairs.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+    assert!(
+        opp_pairs
+            .windows(2)
+            .all(|w| w[1].0 - w[0].0 >= marker.width - 1e-6),
+        "opposite PortSideHint::Side contacts stacked or inverted: {opp_pairs:?}"
+    );
+
+    // 3. Natural face (Side::Bottom on outgoing edges in Direction::Down): free to spread and
+    //    settle cleanly across all four directions.
+    for direction in DIRECTIONS {
+        let natural_out = match direction {
+            Direction::Down => Side::Bottom,
+            Direction::Up => Side::Top,
+            Direction::Right => Side::Right,
+            Direction::Left => Side::Left,
+        };
+        let mut natural = graph(
+            vec![
+                size(110.0, 110.0),
+                size(48.0, 48.0),
+                size(48.0, 48.0),
+                size(48.0, 48.0),
+            ],
+            vec![edge(0, 1), edge(0, 2), edge(0, 3)],
+        );
+        natural.direction = direction;
+        for e in &mut natural.edges {
+            e.source_port = PortSideHint::Side(natural_out);
+            e.start_marker = marker;
+        }
+        let nat_out = layout(&natural, &options).unwrap();
+        check_geometry(&natural, &options, &nat_out);
+        let mut coords: Vec<f64> = nat_out
+            .edges
+            .iter()
+            .map(|e| {
+                assert_eq!(e.ports.0, natural_out);
+                if natural_out.axis() == Axis::Vertical {
+                    e.points[0].x
+                } else {
+                    e.points[0].y
+                }
+            })
+            .collect();
+        coords.sort_unstable_by(f64::total_cmp);
+        assert!(
+            coords
+                .windows(2)
+                .all(|w| w[1] - w[0] >= options.spacing.min_port_pitch - 1e-6),
+            "{direction:?} natural PortSideHint::Side contacts stacked: {coords:?}"
+        );
+    }
+
+    // 4. Mixed incoming + outgoing targeting the same face (Side::Bottom) via explicit Side hints.
+    let mut mixed = graph(
+        vec![size(100.0, 44.0), size(60.0, 36.0), size(60.0, 36.0)],
+        vec![edge(0, 1), edge(2, 0)],
+    );
+    mixed.edges[0].source_port = PortSideHint::Side(Side::Bottom);
+    mixed.edges[1].target_port = PortSideHint::Side(Side::Bottom);
+    let mix_out = layout(&mixed, &options).unwrap();
+    check_geometry(&mixed, &options, &mix_out);
+    let x0 = mix_out.edges[0].points[0].x;
+    let x1 = mix_out.edges[1].points.last().unwrap().x;
+    assert_eq!(mix_out.edges[0].ports.0, Side::Bottom);
+    assert_eq!(mix_out.edges[1].ports.1, Side::Bottom);
+    assert!(
+        (x0 - x1).abs() >= options.spacing.min_port_pitch - 1e-6,
+        "mixed incoming/outgoing Side::Bottom contacts stacked: {x0} vs {x1}"
+    );
 }

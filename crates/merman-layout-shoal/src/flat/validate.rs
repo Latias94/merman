@@ -14,6 +14,38 @@ struct LoopFace {
 struct NodeLoops {
     count: usize,
     faces: [LoopFace; 4],
+    has_auto: bool,
+    prefer_vertical: bool,
+}
+
+fn loop_face_usable_span(
+    node: &NodeSpec,
+    direction: Direction,
+    side_axis: Axis,
+    face_len: f64,
+    max_marker_w: f64,
+    corner_clearance: f64,
+) -> f64 {
+    let anchored = match side_axis {
+        Axis::Horizontal => matches!(direction, Direction::Down | Direction::Up),
+        Axis::Vertical => matches!(direction, Direction::Left | Direction::Right),
+    };
+    let extent = if anchored && let Some(anchor) = node.anchor_y {
+        anchor.min(face_len - anchor).max(0.0)
+    } else {
+        face_len * 0.5
+    };
+    let measured_span = if side_axis == Axis::Horizontal {
+        node.perpendicular_port_span.or(node.port_span)
+    } else {
+        node.port_span
+    };
+    let span = measured_span.unwrap_or(face_len).min(2.0 * extent);
+    let inset = corner_clearance.min(face_len * 0.25);
+    let safe = (extent - max_marker_w * 0.5 - inset)
+        .max(0.0)
+        .min(span * 0.5);
+    2.0 * safe
 }
 
 pub(super) fn rank_link_count(physical: usize, constraints: usize) -> LayoutResult<usize> {
@@ -182,6 +214,7 @@ pub(super) fn partition(
     }
     let mut bank_indices = Vec::new();
     let mut loop_banks = Vec::<(usize, NodeLoops)>::new();
+    let mut pending_loops = Vec::<(u32, usize)>::new();
     let (edge_ends, rank_ends) = endpoints.split_at(m);
     for (e, &(a, b)) in edge_ends.iter().enumerate() {
         let c = &mut components[owner[a as usize] as usize];
@@ -210,21 +243,16 @@ pub(super) fn partition(
             *slot = loop_banks.len();
             push(&mut loop_banks, (a as usize, NodeLoops::default()))?;
         }
+        push(&mut pending_loops, (e as u32, a as usize))?;
         let bank = &mut loop_banks[*slot].1;
         let even = bank.count.is_multiple_of(2);
-        let node_size = canonical_size(graph.direction, graph.nodes[a as usize].size);
-        let side = match [spec.source_port, spec.target_port]
-            .map(|port| to_canonical_port(graph.direction, port))
-        {
-            [PortSideHint::Side(a), PortSideHint::Side(b)] if a == b => a,
-            [PortSideHint::Auto, PortSideHint::Auto]
-                if node_size.height == 0.0 && node_size.width > 0.0 =>
-            {
-                if even {
-                    Side::Bottom
-                } else {
-                    Side::Top
-                }
+        let canonical = [spec.source_port, spec.target_port]
+            .map(|port| to_canonical_port(graph.direction, port));
+        let default_side = match canonical {
+            [PortSideHint::Side(sa), PortSideHint::Side(sb)] if sa == sb => sa,
+            [PortSideHint::Auto, PortSideHint::Auto] => {
+                bank.has_auto = true;
+                if even { Side::Right } else { Side::Left }
             }
             _ => {
                 if even {
@@ -235,41 +263,123 @@ pub(super) fn partition(
             }
         };
         bank.count += 1;
-        let face = &mut bank.faces[side as usize];
+        let face = &mut bank.faces[default_side as usize];
         face.count += 1;
         face.width = face
             .width
             .max(spec.start_marker.width)
             .max(spec.end_marker.width);
-        let label = canonical_size(graph.direction, spec.label.unwrap_or_default());
-        let label_span = match side.axis() {
-            Axis::Horizontal => label.width,
-            Axis::Vertical => label.height,
-        };
-        let runway = spec.start_marker.length.max(spec.end_marker.length);
-        let turn_room = s.port_pitch.max(8.0);
-        let depth = s.port_pitch.max(s.edge).max(runway + turn_room);
-        face.reach += depth + label_span + s.loop_gap;
-        let reach = face.reach;
-        match side {
-            Side::Right => c.margin_right[from as usize] = reach,
-            Side::Left => c.margin_left[from as usize] = reach,
-            Side::Top | Side::Bottom => {}
+    }
+    if !pending_loops.is_empty() {
+        work.charge(pending_loops.len())?;
+        for (id, bank) in &mut loop_banks {
+            let node = &graph.nodes[*id];
+            let node_size = canonical_size(graph.direction, node.size);
+            let mut prefer_vertical = false;
+            if node_size.width > node_size.height {
+                if node_size.height == 0.0 {
+                    prefer_vertical = true;
+                } else if bank.has_auto {
+                    let side_total = bank.faces[Side::Right as usize]
+                        .count
+                        .max(bank.faces[Side::Left as usize].count);
+                    if side_total > 1 {
+                        let max_marker_w = bank.faces[Side::Right as usize]
+                            .width
+                            .max(bank.faces[Side::Left as usize].width);
+                        let min_pitch = if max_marker_w > 0.0 {
+                            max_marker_w.max(s.min_port_pitch)
+                        } else {
+                            2.0
+                        };
+                        let required_span = (2 * side_total - 1) as f64 * min_pitch;
+                        let usable_h = loop_face_usable_span(
+                            node,
+                            graph.direction,
+                            Axis::Horizontal,
+                            node_size.height,
+                            max_marker_w,
+                            s.corner_clearance,
+                        );
+                        let usable_w = loop_face_usable_span(
+                            node,
+                            graph.direction,
+                            Axis::Vertical,
+                            node_size.width,
+                            max_marker_w,
+                            s.corner_clearance,
+                        );
+                        prefer_vertical = usable_h < required_span && usable_w > usable_h;
+                    }
+                }
+            }
+            bank.count = 0;
+            bank.faces = [LoopFace::default(); 4];
+            bank.prefer_vertical = prefer_vertical;
         }
-        if !reach.is_finite() {
-            return Err(LayoutError::InvalidInput(
-                "self-loop clearance exceeds finite coordinates",
-            ));
+        for &(edge_id, a) in &pending_loops {
+            work.visit(1)?;
+            let c = &mut components[owner[a] as usize];
+            let spec = &graph.edges[edge_id as usize];
+            let from = local[a];
+            let bank = &mut loop_banks[bank_indices[a]].1;
+            let even = bank.count.is_multiple_of(2);
+            let side = match [spec.source_port, spec.target_port]
+                .map(|port| to_canonical_port(graph.direction, port))
+            {
+                [PortSideHint::Side(sa), PortSideHint::Side(sb)] if sa == sb => sa,
+                [PortSideHint::Auto, PortSideHint::Auto] if bank.prefer_vertical => {
+                    if even {
+                        Side::Bottom
+                    } else {
+                        Side::Top
+                    }
+                }
+                _ => {
+                    if even {
+                        Side::Right
+                    } else {
+                        Side::Left
+                    }
+                }
+            };
+            bank.count += 1;
+            let face = &mut bank.faces[side as usize];
+            face.count += 1;
+            face.width = face
+                .width
+                .max(spec.start_marker.width)
+                .max(spec.end_marker.width);
+            let label = canonical_size(graph.direction, spec.label.unwrap_or_default());
+            let label_span = match side.axis() {
+                Axis::Horizontal => label.width,
+                Axis::Vertical => label.height,
+            };
+            let runway = spec.start_marker.length.max(spec.end_marker.length);
+            let turn_room = s.port_pitch.max(8.0);
+            let depth = s.port_pitch.max(s.edge).max(runway + turn_room);
+            face.reach += depth + label_span + s.loop_gap;
+            let reach = face.reach;
+            match side {
+                Side::Right => c.margin_right[from as usize] = reach,
+                Side::Left => c.margin_left[from as usize] = reach,
+                Side::Top | Side::Bottom => {}
+            }
+            if !reach.is_finite() {
+                return Err(LayoutError::InvalidInput(
+                    "self-loop clearance exceeds finite coordinates",
+                ));
+            }
+            push(
+                &mut c.loops,
+                Loop {
+                    edge: edge_id,
+                    node: from,
+                    side,
+                    reach,
+                },
+            )?;
         }
-        push(
-            &mut c.loops,
-            Loop {
-                edge: e as u32,
-                node: from,
-                side,
-                reach,
-            },
-        )?;
     }
     if !loop_banks.is_empty() {
         work.charge(loop_banks.len())?;

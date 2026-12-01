@@ -418,15 +418,31 @@ impl NodeSpec {
     }
 
     pub(crate) fn position_hint_in(&self, direction: Direction, rank: u32) -> Option<(f64, bool)> {
+        self.position_hint_in_band(direction, rank, 0, 0)
+            .map(|(cross, unchanged, _)| (cross, unchanged))
+    }
+
+    pub(crate) fn position_hint_in_band(
+        &self,
+        direction: Direction,
+        rank: u32,
+        band_delta: i32,
+        max_band_drift: u32,
+    ) -> Option<(f64, bool, u32)> {
         let hint = self.position_hint?;
         if self.pin != 0
             || self.order_hint_direction != Some(direction)
             || self.editor_order_hint().is_none()
-            || u32::try_from(self.order_rank()?).ok()? != rank
             || !hint.center.x.is_finite()
             || !hint.center.y.is_finite()
             || !crate::validate::measured(hint.size)
         {
+            return None;
+        }
+        let hint_rank = u32::try_from(self.order_rank()?).ok()?;
+        let expected_rank = i64::from(hint_rank) + i64::from(band_delta);
+        let drift = i64::from(rank).abs_diff(expected_rank);
+        if drift > u64::from(max_band_drift) {
             return None;
         }
         let cross = match direction.axis() {
@@ -436,7 +452,7 @@ impl NodeSpec {
         let unchanged = hint.size == self.size
             && hint.incident_signature.is_some()
             && hint.incident_signature == self.current_incident_signature;
-        Some((cross, unchanged))
+        Some((cross, unchanged, drift as u32))
     }
 
     pub(crate) fn align_flow(&mut self, direction: Direction) {

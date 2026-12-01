@@ -92,16 +92,15 @@ pub(crate) fn run(
     graph: &Graph,
     options: &Options,
     expanded: &mut Expanded,
-    detail: LayoutDetail,
     work: &mut Work<'_>,
 ) -> LayoutResult<(Solved, WidthTrial)> {
     let WidthSolution {
         drawing,
         trial,
         editor_choice,
-    } = candidates(graph, options, expanded, detail, work)?;
+    } = candidates(graph, options, expanded, work)?;
     let drawing = match drawing {
-        WidthDrawing::Flat(drawing) => Solved::flat(drawing),
+        WidthDrawing::Flat(drawing) => Solved::flat_with_crossings(drawing, false),
         WidthDrawing::Compound {
             drawing,
             topology,
@@ -122,7 +121,6 @@ fn candidates(
     graph: &Graph,
     options: &Options,
     expanded: &mut Expanded,
-    detail: LayoutDetail,
     work: &mut Work<'_>,
 ) -> LayoutResult<WidthSolution> {
     let WidthPolicy::FitWidth {
@@ -152,6 +150,7 @@ fn candidates(
     let solve = |adapted: Option<&Rc<Graph>>,
                  options: &Options,
                  topology: Option<&Rc<Topology>>,
+                 order: Option<&mut Option<flat::FlatOrder>>,
                  expanded: &mut Expanded,
                  work: &mut Work<'_>| {
         let graph = adapted.map_or(graph, Rc::as_ref);
@@ -163,12 +162,25 @@ fn candidates(
                     topology: topology.clone(),
                     adapted: adapted.cloned(),
                 })
+            } else if let Some(order) = order {
+                flat::run_with_order(
+                    graph,
+                    options,
+                    expanded,
+                    LayoutDetail::Geometry,
+                    order,
+                    work,
+                )
+                .map(WidthDrawing::Flat)
             } else {
-                crate::solve(graph, options, expanded, detail, work)
-                    .map(|solved| WidthDrawing::Flat(solved.output))
+                flat::run_with_detail(graph, options, expanded, LayoutDetail::Geometry, work)
+                    .map(WidthDrawing::Flat)
             }
         })
     };
+    let is_flat = graph.groups.is_empty() && graph.lane_order.is_empty();
+    let mut normal_order: Option<flat::FlatOrder> = None;
+    let mut turned_order: Option<flat::FlatOrder> = None;
     let mut tight = wrapped;
     tight.spacing.node *= 0.5;
     tight.spacing.rank *= 0.75;
@@ -176,7 +188,7 @@ fn candidates(
         && max_width < turn_breakpoint
         && matches!(graph.direction, Direction::Right | Direction::Left);
     let mut early_turned = None;
-    if can_turn && graph.groups.is_empty() && graph.lane_order.is_empty() {
+    if can_turn && is_flat {
         let floor = flat::longitudinal_width_floor(graph, &wrapped, max_width, work)?;
         if floor > max_width {
             let mut turned = copy_graph(graph, work)?;
@@ -196,7 +208,14 @@ fn candidates(
                 options: vertical,
                 ..normal
             };
-            match solve(Some(&turned), &compact.options, None, expanded, work) {
+            match solve(
+                Some(&turned),
+                &compact.options,
+                None,
+                Some(&mut turned_order),
+                expanded,
+                work,
+            ) {
                 Ok((drawing, editor_choice)) => {
                     let mut best = WidthSolution {
                         drawing,
@@ -205,7 +224,14 @@ fn candidates(
                     };
                     if best.drawing.width() <= max_width {
                         if compact.options.spacing.node != normal.options.spacing.node {
-                            match solve(Some(&turned), &normal.options, None, expanded, work) {
+                            match solve(
+                                Some(&turned),
+                                &normal.options,
+                                None,
+                                Some(&mut turned_order),
+                                expanded,
+                                work,
+                            ) {
                                 Ok((drawing, editor_choice)) if drawing.width() <= max_width => {
                                     return Ok(WidthSolution {
                                         drawing,
@@ -220,9 +246,7 @@ fn candidates(
                         return Ok(best);
                     }
                     if fold_wide_ranks {
-                        try_fold(
-                            &mut best, &turned, compact, expanded, max_width, detail, work,
-                        )?;
+                        try_fold(&mut best, &turned, compact, expanded, max_width, work)?;
                     }
                     if best.drawing.width() < floor {
                         return Ok(best);
@@ -258,6 +282,7 @@ fn candidates(
                     Some(&Rc::new(compact)),
                     &tight,
                     Some(topology),
+                    None,
                     expanded,
                     work,
                 );
@@ -292,7 +317,14 @@ fn candidates(
             editor_choice,
         )
     } else {
-        solve(None, &wrapped, topology.as_ref(), expanded, work)?
+        solve(
+            None,
+            &wrapped,
+            topology.as_ref(),
+            is_flat.then_some(&mut normal_order),
+            expanded,
+            work,
+        )?
     };
     let mut best = WidthSolution {
         drawing,
@@ -305,7 +337,14 @@ fn candidates(
     let compact = if let Some(result) = precomputed {
         result
     } else if graph.groups.is_empty() {
-        solve(None, &tight, topology.as_ref(), expanded, work)
+        solve(
+            None,
+            &tight,
+            topology.as_ref(),
+            is_flat.then_some(&mut normal_order),
+            expanded,
+            work,
+        )
     } else {
         let mut compact = copy_graph(graph, work)?;
         tighten_groups(&mut compact, work)?;
@@ -314,6 +353,7 @@ fn candidates(
             Some(&Rc::new(compact)),
             &tight,
             topology.as_ref(),
+            None,
             expanded,
             work,
         )
@@ -340,11 +380,18 @@ fn candidates(
         };
         try_narrower(
             &mut best,
-            solve(Some(&turned), &tight, None, expanded, work),
+            solve(
+                Some(&turned),
+                &tight,
+                None,
+                Some(&mut turned_order),
+                expanded,
+                work,
+            ),
             trial,
         )?;
         if fold_wide_ranks && best.drawing.width() > max_width {
-            try_fold(&mut best, &turned, trial, expanded, max_width, detail, work)?;
+            try_fold(&mut best, &turned, trial, expanded, max_width, work)?;
         }
         return Ok(best);
     }
@@ -370,7 +417,14 @@ fn candidates(
         };
         let turned_kept = try_narrower(
             &mut best,
-            solve(Some(&turned), &wrapped, topology.as_ref(), expanded, work),
+            solve(
+                Some(&turned),
+                &wrapped,
+                topology.as_ref(),
+                is_flat.then_some(&mut turned_order),
+                expanded,
+                work,
+            ),
             turn_trial,
         )?;
         if best.drawing.width() <= max_width {
@@ -392,7 +446,14 @@ fn candidates(
         };
         let tight_turn_kept = try_narrower(
             &mut best,
-            solve(Some(&turned), &tight, topology.as_ref(), expanded, work),
+            solve(
+                Some(&turned),
+                &tight,
+                topology.as_ref(),
+                is_flat.then_some(&mut turned_order),
+                expanded,
+                work,
+            ),
             tight_turn_trial,
         )?;
         if fold_wide_ranks && best.drawing.width() > max_width {
@@ -410,7 +471,6 @@ fn candidates(
                 },
                 expanded,
                 max_width,
-                detail,
                 work,
             )?;
         }
@@ -423,7 +483,7 @@ fn candidates(
         } else {
             original
         };
-        try_fold(&mut best, graph, trial, expanded, max_width, detail, work)?;
+        try_fold(&mut best, graph, trial, expanded, max_width, work)?;
     }
     Ok(best)
 }
@@ -434,7 +494,6 @@ fn try_fold(
     trial: WidthTrial,
     expanded: &mut Expanded,
     max_width: f64,
-    detail: LayoutDetail,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     let candidate = work.capture_editor_choice(|work| {
@@ -443,7 +502,7 @@ fn try_fold(
             &trial.options,
             expanded,
             max_width,
-            detail.flat(&trial.options),
+            LayoutDetail::Geometry,
             work,
         )
     });
@@ -715,7 +774,6 @@ mod tests {
             &graph,
             &options,
             &mut Expanded::default(),
-            LayoutDetail::Full,
             &mut Work::new(&mut crate::NoopWorkControl),
         )
         .unwrap();

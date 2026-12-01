@@ -169,6 +169,24 @@ fn named(hint: PortSideHint) -> Option<Side> {
     }
 }
 
+fn face_anchor_offset(node: &NodeSpec, side: Side, dir: Direction) -> Option<f64> {
+    // anchor_y is measured from the physical top, even when rank coordinates are reflected.
+    let anchor = node.anchor_y?;
+    for s in [Side::Left, Side::Right] {
+        if let PortSideHint::FixedOffset { side: face, offset } = to_canonical_port(
+            dir,
+            PortSideHint::FixedOffset {
+                side: s,
+                offset: anchor - node.size.height / 2.0,
+            },
+        ) && face == side
+        {
+            return Some(offset);
+        }
+    }
+    None
+}
+
 fn resolve(
     old: Port,
     hint: PortSideHint,
@@ -178,31 +196,13 @@ fn resolve(
 ) -> LayoutResult<Port> {
     let hint = to_canonical_port(dir, hint);
     let side = named(hint).unwrap_or(old.side);
-    // anchor_y is measured from the physical top, even when rank coordinates are reflected.
     let mut offset = if let PortSideHint::FixedOffset { offset, .. } = hint {
         Some(offset)
     } else {
         None
     };
-    if offset.is_none()
-        && let Some(anchor) = node.anchor_y
-    {
-        for s in [Side::Left, Side::Right] {
-            if let PortSideHint::FixedOffset {
-                side: face,
-                offset: off,
-            } = to_canonical_port(
-                dir,
-                PortSideHint::FixedOffset {
-                    side: s,
-                    offset: anchor - node.size.height / 2.0,
-                },
-            ) && face == side
-            {
-                offset = Some(off);
-                break;
-            }
-        }
+    if offset.is_none() {
+        offset = face_anchor_offset(node, side, dir);
     }
     if side == old.side && offset.is_none() {
         return Ok(old);
@@ -266,20 +266,19 @@ fn loop_geometry(
         node.port_span
     };
     let span = measured_span.unwrap_or(hi - lo).min(2.0 * extent);
-    let (outer, fraction) = if side_total <= 1 {
-        (span * 0.25, 1.0)
-    } else {
-        // Spread multiple same-side self-loops evenly across the usable face span so
-        // adjacent arrowheads keep clear separation instead of piling at `0.5 - 0.25/(n+1)`.
-        let inset = 5.0_f64.min(span * 0.15);
-        let half = (span * 0.5 - inset).max(span * 0.25);
-        (half, (2 * nth + 1) as f64 / (2 * side_total - 1) as f64)
-    };
     // The contour span limits where contacts can land. Marker clearance comes from the
     // distance of the anchor to the actual face corners, including off-center anchors.
     let inset = options.spacing.corner_clearance.min((hi - lo) * 0.25);
     let safe = (extent - marker_half_width - inset).max(0.0);
-    let offset = outer.min(safe) * fraction;
+    let offset = if side_total <= 1 {
+        (span * 0.25).min(safe)
+    } else {
+        // Spread multiple same-side self-loops symmetrically across the full usable
+        // [-half, +half] interval so short faces keep non-overlapping contact slots.
+        let half = (span * 0.5).min(safe);
+        let fraction = (2 * nth + 1) as f64 / (2 * side_total - 1) as f64;
+        half * fraction
+    };
     let shift = |distance| -> LayoutResult<Point> {
         let at = match tangent {
             Axis::Vertical => Point {
@@ -599,6 +598,153 @@ fn ports_for(
     ])
 }
 
+#[derive(Clone, Copy)]
+struct SidePortItem {
+    node: usize,
+    side: Side,
+    other_cross: f64,
+    edge_id: u32,
+    edge_idx: usize,
+    end: usize,
+    marker_width: f64,
+    moved: bool,
+}
+
+fn spread_side_ports(
+    drawing: &Drawing,
+    g: &Expanded,
+    c: &Component,
+    graph: &Graph,
+    options: &Options,
+    ports: &mut [([Port; 2], bool)],
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    let mut items = Vec::<SidePortItem>::new();
+    for i in 0..c.links.len() {
+        work.visit(1)?;
+        let (id, edge) = &drawing.edges[i];
+        let spec = &graph.edges[*id as usize];
+        let old = old_ports(edge)?;
+        let ends = endpoints(i, c);
+        let pair = ports[i].0;
+        let direct = g.direct.get(i).copied().unwrap_or(false);
+        for (end, hint, marker_width) in [
+            (0usize, spec.source_port, spec.start_marker.width),
+            (1usize, spec.target_port, spec.end_marker.width),
+        ] {
+            let PortSideHint::Side(side) = to_canonical_port(graph.direction, hint) else {
+                continue;
+            };
+            let node = ends[end];
+            if face_anchor_offset(&c.nodes[node], side, graph.direction).is_some() {
+                continue;
+            }
+            let other_at = pair[1 - end].at;
+            let other_cross = match side.axis() {
+                Axis::Horizontal => other_at.y,
+                Axis::Vertical => other_at.x,
+            };
+            let moved = side != old[end].side || direct;
+            push(
+                &mut items,
+                SidePortItem {
+                    node,
+                    side,
+                    other_cross,
+                    edge_id: *id,
+                    edge_idx: i,
+                    end,
+                    marker_width,
+                    moved,
+                },
+            )?;
+        }
+    }
+    if items.len() < 2 {
+        return Ok(());
+    }
+    work.charge_sort(items.len())?;
+    items.sort_unstable_by(|a, b| {
+        a.node
+            .cmp(&b.node)
+            .then_with(|| (a.side as usize).cmp(&(b.side as usize)))
+            .then_with(|| a.other_cross.total_cmp(&b.other_cross))
+            .then_with(|| a.edge_id.cmp(&b.edge_id))
+            .then_with(|| a.end.cmp(&b.end))
+    });
+    let base_pitch = options
+        .spacing
+        .port_pitch
+        .max(options.spacing.min_port_pitch);
+    let pair_step = |a: f64, b: f64| -> f64 {
+        let marker_clear = if a > 0.0 || b > 0.0 {
+            0.5 * a + 0.5 * b + 4.0
+        } else {
+            0.0
+        };
+        base_pitch.max(marker_clear)
+    };
+    for group in items.chunk_by(|a, b| a.node == b.node && a.side == b.side) {
+        if group.len() < 2 || !group.iter().any(|item| item.moved) {
+            continue;
+        }
+        let node = group[0].node;
+        let side = group[0].side;
+        let rect = drawing.nodes[node];
+        let spec_node = &c.nodes[node];
+        let face_len = match side.axis() {
+            Axis::Horizontal => rect.height,
+            Axis::Vertical => rect.width,
+        };
+        let measured_span = if side.axis() == Axis::Horizontal {
+            spec_node.perpendicular_port_span.or(spec_node.port_span)
+        } else {
+            spec_node.port_span
+        };
+        let contour_half = measured_span.unwrap_or(face_len).min(face_len) * 0.5;
+        let inset = options.spacing.corner_clearance.min(face_len * 0.25);
+        let max_marker_half = group
+            .iter()
+            .map(|item| item.marker_width * 0.5)
+            .fold(0.0_f64, f64::max);
+        let safe = (face_len * 0.5 - max_marker_half - inset).max(0.0);
+        let half = contour_half.min(safe);
+        let usable = 2.0 * half;
+        if !(usable > 0.0 && usable.is_finite()) {
+            continue;
+        }
+        let mut desired = 0.0_f64;
+        for pair in group.windows(2) {
+            desired += pair_step(pair[0].marker_width, pair[1].marker_width);
+        }
+        let uniform = usable / (group.len() - 1) as f64;
+        let use_uniform = !(desired > 0.0 && desired.is_finite());
+        let scale = if use_uniform || desired <= usable {
+            1.0
+        } else {
+            usable / desired
+        };
+        let total = if use_uniform { usable } else { desired * scale };
+        let mut cursor = -total * 0.5;
+        for (idx, item) in group.iter().enumerate() {
+            work.visit(1)?;
+            if idx > 0 {
+                let step = if use_uniform {
+                    uniform
+                } else {
+                    pair_step(group[idx - 1].marker_width, item.marker_width) * scale
+                };
+                cursor += step;
+            }
+            let port = on_face(rect, side, cursor)?;
+            ports[item.edge_idx].0[item.end] = port;
+            let old = old_ports(&drawing.edges[item.edge_idx].1)?;
+            ports[item.edge_idx].1 |= old != ports[item.edge_idx].0;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn finish(
     drawing: &mut Drawing,
     g: &Expanded,
@@ -610,10 +756,13 @@ pub(super) fn finish(
     work.check()?;
     let mut extra = !c.loops.is_empty();
     let mut has_end_labels = false;
+    let mut side_port_count = 0usize;
     for (i, l) in c.links.iter().enumerate() {
         work.visit(1)?;
         let spec = &graph.edges[l.edge as usize];
         has_end_labels |= spec.start_label.is_some() || spec.end_label.is_some();
+        side_port_count += usize::from(matches!(spec.source_port, PortSideHint::Side(_)))
+            + usize::from(matches!(spec.target_port, PortSideHint::Side(_)));
         extra |= g.direct[i]
             || spec.source_port != PortSideHint::Auto
             || spec.target_port != PortSideHint::Auto
@@ -683,7 +832,8 @@ pub(super) fn finish(
             has_end_labels |= spec.start_label.is_some() || spec.end_label.is_some();
         }
     }
-    // Resolve all contacts before collecting marker walls, including markers on later edges.
+    // Resolve all contacts, spread shared explicit PortSideHint::Side faces, and only then
+    // collect marker walls so every marker sits at its final contact point.
     work.charge(drawing.edges.len())?;
     let mut ports = reserved(drawing.edges.len())?;
     let mut placing_labels = has_end_labels;
@@ -691,11 +841,6 @@ pub(super) fn finish(
         work.visit(1)?;
         let spec = &graph.edges[*id as usize];
         let pair = ports_for(edge, spec, i, c, &drawing.nodes, graph.direction)?;
-        for (port, m) in pair.into_iter().zip([spec.start_marker, spec.end_marker]) {
-            if m.length > 0.0 && m.width > 0.0 {
-                walls.add(Owner::Marker(*id), port.marker(m)?, work)?;
-            }
-        }
         let direct = g.direct.get(i).copied().unwrap_or(false);
         let is_loop = i >= c.links.len();
         placing_labels |= spec.label.is_some() && (direct || is_loop);
@@ -703,6 +848,55 @@ pub(super) fn finish(
             pair,
             direct || old_ports(edge)? != pair || (is_loop && pair[0] == pair[1]),
         ));
+    }
+    if side_port_count >= 2 {
+        spread_side_ports(drawing, g, c, graph, options, &mut ports, work)?;
+    }
+    // `drawing.edges.len()` visits were already charged in the contact-resolution loop above.
+    for ((id, _), &(pair, _)) in drawing.edges.iter().zip(&ports) {
+        let spec = &graph.edges[*id as usize];
+        for (port, m) in pair.into_iter().zip([spec.start_marker, spec.end_marker]) {
+            if m.length > 0.0 && m.width > 0.0 {
+                walls.add(Owner::Marker(*id), port.marker(m)?, work)?;
+            }
+        }
+    }
+    let mut loop_slots = filled(c.loops.len(), (0usize, 1usize))?;
+    if c.loops.len() >= 2 {
+        let mut coincident = Vec::<(usize, u32, usize, u64, u64)>::new();
+        let norm_bits = |v: f64| {
+            if v == 0.0 {
+                0.0_f64.to_bits()
+            } else {
+                v.to_bits()
+            }
+        };
+        for (k, &(pair, _)) in ports[c.links.len()..].iter().enumerate() {
+            work.visit(1)?;
+            if pair[0] == pair[1] {
+                let p = pair[0];
+                push(
+                    &mut coincident,
+                    (
+                        k,
+                        c.loops[k].node,
+                        p.side as usize,
+                        norm_bits(p.at.x),
+                        norm_bits(p.at.y),
+                    ),
+                )?;
+            }
+        }
+        if coincident.len() >= 2 {
+            work.charge_sort(coincident.len())?;
+            coincident.sort_unstable_by_key(|&(k, node, side, x, y)| (node, side, x, y, k));
+            for group in coincident.chunk_by(|a, b| (a.1, a.2, a.3, a.4) == (b.1, b.2, b.3, b.4)) {
+                let total = group.len();
+                for (nth, &(k, ..)) in group.iter().enumerate() {
+                    loop_slots[k] = (nth, total);
+                }
+            }
+        }
     }
     // A deferred box must also clear ordinary dummy-chain strokes, which are already final.
     // Segment envelopes conservatively include the monotone curve between two route knots.
@@ -782,7 +976,17 @@ pub(super) fn finish(
         }
         let result = if is_loop && pair[0].side == pair[1].side {
             let depth = loop_depth(edge);
-            loops::draw(edge, pair, spec, depth, &options.spacing, &blockers, work)
+            let slot = loop_slots[i - c.links.len()];
+            loops::draw_slotted(
+                edge,
+                pair,
+                spec,
+                depth,
+                slot,
+                &options.spacing,
+                &blockers,
+                work,
+            )
         } else {
             redraw(edge, pair, spec, label.as_slice(), gap, &blockers, work)
         };

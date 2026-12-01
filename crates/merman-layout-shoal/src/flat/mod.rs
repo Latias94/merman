@@ -1,7 +1,6 @@
 //! Component-local topology and geometry in the canonical top-to-bottom coordinate space.
 
 mod acyclic;
-mod boundary;
 mod bus;
 mod component_cache;
 mod crossings;
@@ -13,7 +12,8 @@ pub(crate) mod lanes;
 pub(crate) use extras::{BoundaryRoutes, NO_CORRIDOR};
 mod label_place;
 mod order;
-pub(crate) use order::LevelOrder;
+pub(crate) use order::FlatOrder;
+pub(crate) use order::cache::LevelOrder;
 mod pack;
 mod position;
 mod rank;
@@ -192,6 +192,8 @@ pub(crate) struct Expanded {
     routing_scratch: routing::RoutingScratch,
     hub_scratch: hub::HubScratch,
     pub(crate) component_cache: component_cache::ComponentCache,
+    generation: u64,
+    component_cache_unmeasured: bool,
 }
 
 struct Loop {
@@ -532,14 +534,15 @@ pub(crate) fn rank_spans_with_constraints(
             );
         }
     }
-    let direction = boundary::orient(nodes, &links, boundaries, options, work)?;
+    let direction = rank::orient(nodes, &links, boundaries, options, work)?;
     let arcs = expand::oriented(Cow::Borrowed(&links), &direction.reversed, work)?;
     let ranks = rank::assign(
         nodes.len(),
         &arcs,
         &direction.topo,
         options.rank_policy,
-        boundaries.then_some(nodes),
+        Some(nodes),
+        boundaries,
         work,
     )?;
     work.charge(edges.len())?;
@@ -634,6 +637,56 @@ pub(crate) fn run_with_detail(
     run_packed(graph, options, g, detail, None, work).map(|(drawing, _)| drawing)
 }
 
+pub(crate) fn run_with_order(
+    graph: &Graph,
+    options: &Options,
+    g: &mut Expanded,
+    detail: crate::LayoutDetail,
+    order: &mut Option<FlatOrder>,
+    work: &mut Work<'_>,
+) -> LayoutResult<LayoutOutput> {
+    run_packed_with_order(
+        graph,
+        options,
+        g,
+        detail,
+        None,
+        OrderSlot::Flat(order),
+        work,
+    )
+    .map(|(drawing, _)| drawing)
+}
+
+pub(crate) fn routed_crossings(output: &LayoutOutput, work: &mut Work<'_>) -> LayoutResult<u64> {
+    if output.edges.len() < 2 {
+        return Ok(0);
+    }
+    work.charge(output.edges.len())?;
+    let mut compress_shared = false;
+    let mut edges = crate::work::reserved(output.edges.len())?;
+    for (id, edge) in output.edges.iter().enumerate() {
+        work.visit(1)?;
+        compress_shared |= edge.shared_bus;
+        work.charge(edge.points.len())?;
+        let mut points = crate::work::reserved(edge.points.len())?;
+        points.extend_from_slice(&edge.points);
+        edges.push((
+            u32::try_from(id).map_err(|_| WorkError::ArithmeticOverflow)?,
+            EdgeGeometry {
+                points,
+                ports: edge.ports,
+                label_center: None,
+                start_label_center: None,
+                end_label_center: None,
+                corridor_clearance: 0.0,
+                shared_bus: edge.shared_bus,
+                reversed_for_ranking: false,
+            },
+        ));
+    }
+    crossings::pairs(&edges, compress_shared, work)
+}
+
 pub(crate) fn longitudinal_width_floor(
     graph: &Graph,
     options: &Options,
@@ -652,7 +705,7 @@ pub(crate) fn longitudinal_width_floor(
     for component in components {
         let nodes = &component.nodes;
         let links = &component.links;
-        let orientation = boundary::orient(nodes, links, component.boundaries, options, work)?;
+        let orientation = rank::orient(nodes, links, component.boundaries, options, work)?;
         let oriented = |i: usize| {
             let link = links[i];
             if orientation.reversed[i] {
@@ -764,6 +817,64 @@ struct SolveMode {
     measure_crossings: bool,
 }
 
+enum OrderSlot<'a> {
+    None,
+    Leaf(&'a mut Option<order::Prepared>),
+    Flat(&'a mut Option<FlatOrder>),
+}
+
+enum ComponentSlot<'a> {
+    None,
+    Leaf(&'a mut Option<order::Prepared>),
+    FlatReuse(&'a mut order::ComponentOrder),
+    FlatCapture(&'a mut Vec<order::ComponentOrder>, bool),
+}
+
+fn has_edge_labels(c: &Component, graph: &Graph) -> bool {
+    c.links
+        .iter()
+        .any(|link| graph.edges[link.edge as usize].label.is_some())
+}
+
+fn inline_admission_matches(
+    c: &Component,
+    orientation: &acyclic::Orientation,
+    graph: &Graph,
+    cached_spacing: crate::Spacing,
+    current_spacing: crate::Spacing,
+    routing: crate::RoutingStyle,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    if cached_spacing.rank == current_spacing.rank && cached_spacing.edge == current_spacing.edge {
+        return Ok(true);
+    }
+    let old_policy = label_place::GapPolicy {
+        spacing: cached_spacing,
+        restored: &[],
+        nodes: &c.nodes,
+        reversed: &orientation.reversed,
+        routing,
+    };
+    let new_policy = label_place::GapPolicy {
+        spacing: current_spacing,
+        restored: &[],
+        nodes: &c.nodes,
+        reversed: &orientation.reversed,
+        routing,
+    };
+    for (index, link) in c.links.iter().enumerate() {
+        work.visit(1)?;
+        let spec = &graph.edges[link.edge as usize];
+        if let Some(size) = spec.label
+            && old_policy.admits(size, spec, graph.direction, index, link.from)
+                != new_policy.admits(size, spec, graph.direction, index, link.from)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn run_packed(
     graph: &Graph,
     options: &Options,
@@ -772,7 +883,7 @@ fn run_packed(
     fold_at: Option<f64>,
     work: &mut Work<'_>,
 ) -> LayoutResult<(LayoutOutput, bool)> {
-    run_packed_with_order(graph, options, g, detail, fold_at, None, work)
+    run_packed_with_order(graph, options, g, detail, fold_at, OrderSlot::None, work)
 }
 
 fn run_packed_with_order(
@@ -781,15 +892,32 @@ fn run_packed_with_order(
     g: &mut Expanded,
     detail: crate::LayoutDetail,
     fold_at: Option<f64>,
-    retained: Option<&mut Option<order::Prepared>>,
+    order_slot: OrderSlot<'_>,
     work: &mut Work<'_>,
 ) -> LayoutResult<(LayoutOutput, bool)> {
-    let (components, has_editor_hints) = validate::partition(graph, options, false, work)?;
-    let mut retained = retained.filter(|_| components.len() == 1);
-    // A hint in a later component can trigger a comparison of the entire drawing.
+    let (components, _has_editor_hints) = validate::partition(graph, options, false, work)?;
+    let single_component = components.len() == 1;
     let mode = SolveMode {
         fold_at,
-        measure_crossings: detail == crate::LayoutDetail::Full || has_editor_hints,
+        measure_crossings: detail == crate::LayoutDetail::Full,
+    };
+    let (mut leaf_slot, flat_slot, mut flat_reuse, mut flat_capture) = match order_slot {
+        OrderSlot::None => (None, None, None, None),
+        OrderSlot::Leaf(slot) => (single_component.then_some(slot), None, None, None),
+        OrderSlot::Flat(slot) if fold_at.is_none() => {
+            let hash = order::graph_hash(graph, work)?;
+            let matched = slot
+                .as_ref()
+                .is_some_and(|cached| cached.matches(graph, options, hash, components.len()));
+            if matched {
+                let cached = slot.take();
+                (None, Some(slot), cached, None)
+            } else {
+                let fresh = FlatOrder::new(graph, options, hash, components.len())?;
+                (None, Some(slot), None, Some(fresh))
+            }
+        }
+        OrderSlot::Flat(_) => (None, None, None, None),
     };
     let mut stats = LayoutStats {
         components: components.len(),
@@ -797,13 +925,13 @@ fn run_packed_with_order(
     };
     let mut tiles = crate::work::reserved(components.len())?;
     let mut folded = false;
-    for c in components {
+    for (comp_index, c) in components.into_iter().enumerate() {
         let mut local = *options;
         local.caps.max_dummies -= stats.dummy_nodes;
         local.inline_labels &= fold_at.is_none();
         let cache = fold_at.is_none() && g.component_cache.active_for(&c);
         let previous_choice = work.editor_choice;
-        let cached = if cache {
+        let cached = if cache && (!mode.measure_crossings || !g.component_cache_unmeasured) {
             work.editor_choice = false;
             g.component_cache.reuse(&c, graph, local, work)?
         } else {
@@ -811,9 +939,21 @@ fn run_packed_with_order(
         };
         let (solution, folded_component) = match cached {
             Some(solution) => (solution, false),
-            None => solve_component(g, &c, graph, options, local, (mode, retained.take()), work)?,
+            None => {
+                let slot = if let Some(leaf) = leaf_slot.take() {
+                    ComponentSlot::Leaf(leaf)
+                } else if let Some(cached_flat) = flat_reuse.as_mut() {
+                    ComponentSlot::FlatReuse(&mut cached_flat.components[comp_index])
+                } else if let Some(capturing) = flat_capture.as_mut() {
+                    ComponentSlot::FlatCapture(&mut capturing.components, single_component)
+                } else {
+                    ComponentSlot::None
+                };
+                solve_component(g, &c, graph, options, local, (mode, slot), work)?
+            }
         };
         if cache {
+            g.component_cache_unmeasured |= !mode.measure_crossings;
             g.component_cache
                 .remember(&c, graph, local, &solution, work)?;
         }
@@ -846,6 +986,15 @@ fn run_packed_with_order(
             work,
         )?);
     }
+    if let Some(slot) = flat_slot {
+        if let Some(reused) = flat_reuse {
+            *slot = Some(reused);
+        } else if let Some(captured) = flat_capture
+            && captured.components.len() == stats.components
+        {
+            *slot = Some(captured);
+        }
+    }
     Ok((pack::assemble(tiles, graph, options, stats, work)?, folded))
 }
 
@@ -855,58 +1004,106 @@ fn solve_component(
     graph: &Graph,
     options: &Options,
     mut local: Options,
-    (mode, retained): (SolveMode, Option<&mut Option<order::Prepared>>),
+    (mode, mut component_slot): (SolveMode, ComponentSlot<'_>),
     work: &mut Work<'_>,
 ) -> LayoutResult<(component_cache::LocalLayout, bool)> {
     let mut restored_labels = Vec::new();
     let mut prior_order: Option<order::CaptionOrder> = None;
-    let mut slot = retained;
-    let mut prepared = slot.as_deref_mut().and_then(Option::take);
-    let mut ranking = if let Some(prepared) = &prepared {
-        work.editor_choice |= prepared.rank_editor_choice;
-        None
-    } else {
-        let (ranking, chosen) =
-            work.capture_editor_choice(|work| expand::Ranking::new(c, &local, work))?;
-        work.editor_choice |= chosen;
-        Some((ranking, chosen))
+    let mut leaf_prepared = match &mut component_slot {
+        ComponentSlot::Leaf(slot) => slot.take(),
+        _ => None,
     };
+    let mut flat_reused_order = false;
+    let mut flat_hot_expanded = false;
+    let mut flat_cached_crossings = 0u64;
+    let mut flat_cached_order_choice = false;
+    let mut flat_saved_before_exterior: Option<order::CaptionOrder> = None;
+    let mut ranking = match &mut component_slot {
+        ComponentSlot::Leaf(_) if leaf_prepared.is_some() => {
+            work.editor_choice |= leaf_prepared.as_ref().unwrap().rank_editor_choice;
+            None
+        }
+        ComponentSlot::FlatReuse(cached) if cached.ranking.is_some() => {
+            let saved = cached.ranking.take().unwrap();
+            let ranking = saved.into_ranking(c);
+            work.editor_choice |= cached.rank_editor_choice;
+            let dummy_ok = cached.dummy_cap == local.caps.max_dummies
+                || (!cached.has_direct && cached.dummies <= local.caps.max_dummies);
+            let inline_active = local.inline_labels
+                && graph.groups.is_empty()
+                && !c.boundaries
+                && !c.pinned
+                && !c.group_proxies
+                && has_edge_labels(c, graph);
+            let inline_ok = match (cached.inline_spacing, inline_active) {
+                (None, false) => true,
+                (Some(old_spacing), true) => inline_admission_matches(
+                    c,
+                    &ranking.orientation,
+                    graph,
+                    old_spacing,
+                    local.spacing,
+                    local.routing,
+                    work,
+                )?,
+                _ => false,
+            };
+            if dummy_ok && inline_ok {
+                flat_reused_order = true;
+                flat_hot_expanded =
+                    g.generation != 0 && cached.expanded_generation == Some(g.generation);
+                flat_cached_crossings = cached.crossings;
+                flat_cached_order_choice = cached.order_editor_choice;
+                flat_saved_before_exterior = cached
+                    .before_exterior
+                    .as_ref()
+                    .map(|seed| seed.try_clone(work))
+                    .transpose()?;
+            }
+            Some((ranking, cached.rank_editor_choice))
+        }
+        _ => {
+            let (ranking, chosen) =
+                work.capture_editor_choice(|work| expand::Ranking::new(c, &local, work))?;
+            work.editor_choice |= chosen;
+            Some((ranking, chosen))
+        }
+    };
+    let mut flat_capture_data: Option<order::ComponentOrder> = None;
+    let mut attempt = 0usize;
     // Ranking survives a caption retry. Discard only the abandoned ordering and placement.
     let editor_choice = work.editor_choice;
     loop {
-        let positioned = prepared
+        let positioned = leaf_prepared
             .as_mut()
             .and_then(|retained| retained.positioned.take());
-        let orientation = if let Some((ranking, _)) = &ranking {
-            expand::build(c, ranking, graph, &local, (&restored_labels, &[]), work, g)?;
-            &ranking.orientation
-        } else {
-            &prepared.as_ref().unwrap().orientation
-        };
         let mut before_exterior = None;
-        let may_reuse_order = if restored_labels.is_empty()
-            && !g.inline_labels.is_empty()
-            && c.constraints.is_empty()
-        {
-            work.visit(c.nodes.len())?;
-            c.nodes
-                .iter()
-                .all(|node| node.effective_cross_key().is_none())
-        } else {
-            false
-        };
-        let (crossings, order_choice) = if let Some(retained) = &prepared {
-            (retained.crossings, retained.order_editor_choice)
-        } else {
-            work.capture_editor_choice(|work| {
-                let seeded = match prior_order.take().filter(|_| !g.inline_labels.is_empty()) {
-                    Some(prior) => prior.restore(g, c.nodes.len(), work)?,
-                    None => None,
-                };
-                if let Some(seed) = seeded {
-                    g.exterior_lanes.clear();
-                    order_exterior(g, c, orientation, &local, seed, None, work)
+        let reused_this_iter = attempt == 0 && flat_reused_order;
+        let (crossings, order_choice) = if reused_this_iter {
+            let (ranking_ref, _) = ranking.as_ref().unwrap();
+            let restored = if flat_hot_expanded {
+                true
+            } else {
+                expand::build(c, ranking_ref, graph, &local, (&[], &[]), work, g)?;
+                match &component_slot {
+                    ComponentSlot::FlatReuse(cached) => cached.restore_layers(g, work)?,
+                    _ => false,
+                }
+            };
+            if restored {
+                before_exterior = flat_saved_before_exterior.take();
+                (flat_cached_crossings, flat_cached_order_choice)
+            } else {
+                let orientation = &ranking.as_ref().unwrap().0.orientation;
+                let may_reuse_order = if !g.inline_labels.is_empty() && c.constraints.is_empty() {
+                    work.visit(c.nodes.len())?;
+                    c.nodes
+                        .iter()
+                        .all(|node| node.effective_cross_key().is_none())
                 } else {
+                    false
+                };
+                work.capture_editor_choice(|work| {
                     order_component(
                         g,
                         c,
@@ -916,8 +1113,89 @@ fn solve_component(
                         may_reuse_order.then_some(&mut before_exterior),
                         work,
                     )
-                }
-            })?
+                })?
+            }
+        } else {
+            let orientation = if let Some((ranking, _)) = &ranking {
+                expand::build(c, ranking, graph, &local, (&restored_labels, &[]), work, g)?;
+                &ranking.orientation
+            } else {
+                &leaf_prepared.as_ref().unwrap().orientation
+            };
+            let may_reuse_order = if restored_labels.is_empty()
+                && !g.inline_labels.is_empty()
+                && c.constraints.is_empty()
+            {
+                work.visit(c.nodes.len())?;
+                c.nodes
+                    .iter()
+                    .all(|node| node.effective_cross_key().is_none())
+            } else {
+                false
+            };
+            if let Some(retained) = &leaf_prepared {
+                (retained.crossings, retained.order_editor_choice)
+            } else {
+                work.capture_editor_choice(|work| {
+                    let seeded = match prior_order.take().filter(|_| !g.inline_labels.is_empty()) {
+                        Some(prior) => prior.restore(g, c.nodes.len(), work)?,
+                        None => None,
+                    };
+                    if let Some(seed) = seeded {
+                        g.exterior_lanes.clear();
+                        order_exterior(g, c, orientation, &local, seed, None, work)
+                    } else {
+                        order_component(
+                            g,
+                            c,
+                            orientation,
+                            graph,
+                            &local,
+                            may_reuse_order.then_some(&mut before_exterior),
+                            work,
+                        )
+                    }
+                })?
+            }
+        };
+        if attempt == 0
+            && let ComponentSlot::FlatCapture(_, single_component) = component_slot
+        {
+            let inline_spacing = (local.inline_labels
+                && graph.groups.is_empty()
+                && !c.boundaries
+                && !c.pinned
+                && !c.group_proxies
+                && has_edge_labels(c, graph))
+            .then_some(local.spacing);
+            let dummies = g.rank.len() - c.nodes.len();
+            let has_direct = g.direct.contains(&true);
+            let layers = order::ComponentOrder::capture_layers(g, work)?;
+            let captured_before_exterior = before_exterior
+                .as_ref()
+                .map(|seed| seed.try_clone(work))
+                .transpose()?;
+            flat_capture_data = Some(order::ComponentOrder {
+                ranking: None,
+                rank_editor_choice: false,
+                order_editor_choice: order_choice,
+                crossings,
+                inline_spacing,
+                dummy_cap: local.caps.max_dummies,
+                dummies,
+                has_direct,
+                expanded_generation: single_component.then_some(g.generation),
+                ordered_vertices: layers.ordered_vertices,
+                layer_lens: layers.layer_lens,
+                exterior_lanes: layers.exterior_lanes,
+                before_exterior: captured_before_exterior,
+            });
+        }
+        attempt += 1;
+        let orientation = if let Some((ranking, _)) = &ranking {
+            &ranking.orientation
+        } else {
+            &leaf_prepared.as_ref().unwrap().orientation
         };
         work.editor_choice |= order_choice;
         let reversed = orientation
@@ -927,11 +1205,12 @@ fn solve_component(
             .count();
         // Positioning constructs fresh offsets. Keep the authored offsets with the ranks so
         // a later pass can rerun ordering without using any physical port placements.
+        let is_leaf_slot = matches!(component_slot, ComponentSlot::Leaf(_));
         let (offsets, positioned) = if let Some(positioned) = positioned {
             (Some(positioned.offsets), Some(positioned.x))
         } else {
             (
-                slot.is_some().then(|| {
+                is_leaf_slot.then(|| {
                     [
                         std::mem::take(&mut g.source_offset),
                         std::mem::take(&mut g.target_offset),
@@ -996,6 +1275,15 @@ fn solve_component(
                     if let label_place::Placement::Restore(gaps) = retry
                         && restored_labels.is_empty()
                     {
+                        let may_reuse_order =
+                            if !g.inline_labels.is_empty() && c.constraints.is_empty() {
+                                work.visit(c.nodes.len())?;
+                                c.nodes
+                                    .iter()
+                                    .all(|node| node.effective_cross_key().is_none())
+                            } else {
+                                false
+                            };
                         if let Some(seed) = before_exterior {
                             prior_order = Some(seed);
                         } else if may_reuse_order && g.exterior_lanes.is_empty() {
@@ -1031,23 +1319,48 @@ fn solve_component(
             },
             ..LayoutStats::default()
         };
-        if let Some((slot, [source, target])) = slot.zip(offsets) {
-            g.source_offset = source;
-            g.target_offset = target;
-            let (orientation, rank_editor_choice) = match ranking.take() {
-                Some((ranking, choice)) => (ranking.orientation, choice),
-                None => {
-                    let retained = prepared.take().unwrap();
-                    (retained.orientation, retained.rank_editor_choice)
+        match component_slot {
+            ComponentSlot::Leaf(slot) => {
+                if let Some([source, target]) = offsets {
+                    g.source_offset = source;
+                    g.target_offset = target;
+                    let (orientation, rank_editor_choice) = match ranking.take() {
+                        Some((ranking, choice)) => (ranking.orientation, choice),
+                        None => {
+                            let retained = leaf_prepared.take().unwrap();
+                            (retained.orientation, retained.rank_editor_choice)
+                        }
+                    };
+                    *slot = Some(order::Prepared {
+                        orientation,
+                        rank_editor_choice,
+                        crossings,
+                        order_editor_choice: order_choice,
+                        positioned: None,
+                    });
                 }
-            };
-            *slot = Some(order::Prepared {
-                orientation,
-                rank_editor_choice,
-                crossings,
-                order_editor_choice: order_choice,
-                positioned: None,
-            });
+            }
+            ComponentSlot::FlatReuse(cached) => {
+                if let Some((ranking, _)) = ranking.take() {
+                    cached.ranking = Some(order::SavedRanking::from_ranking(ranking));
+                }
+                if attempt == 1 && flat_reused_order && cached.expanded_generation.is_some() {
+                    cached.expanded_generation = Some(g.generation);
+                }
+            }
+            ComponentSlot::FlatCapture(sink, _) => {
+                if let (Some((ranking, rank_editor_choice)), Some(mut captured)) =
+                    (ranking.take(), flat_capture_data.take())
+                {
+                    captured.ranking = Some(order::SavedRanking::from_ranking(ranking));
+                    captured.rank_editor_choice = rank_editor_choice;
+                    captured.expanded_generation = captured
+                        .expanded_generation
+                        .filter(|&epoch| epoch == g.generation);
+                    sink.push(captured);
+                }
+            }
+            ComponentSlot::None => {}
         }
         return Ok((
             component_cache::LocalLayout {
