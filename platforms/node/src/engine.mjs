@@ -1,5 +1,9 @@
 import { BoundedExecutor } from "./bounded-executor.mjs";
-import { supportsDirectNativeSvg, takeVersionCheckedRuntimeCatalog } from "./native-loader.mjs";
+import {
+  getInstalledWasmSvgResponseSync,
+  supportsDirectNativeSvg,
+  takeVersionCheckedRuntimeCatalog,
+} from "./native-loader.mjs";
 import { nodeWireContract } from "./transport-contract.mjs";
 import {
   MermanInvalidTransportError,
@@ -142,14 +146,14 @@ export async function createNodeEngine(
     const catalog = takeVersionCheckedRuntimeCatalog(transport, catalogText) ??
       parseRuntimeCatalogJsonText(catalogText);
     const runtimeCatalog = validateParsedRuntimeCatalog(catalog, localLayout);
-    const directSvg = supportsDirectNativeSvg(transport) &&
-      runtimeCatalog.capabilities.operation_ids.includes("svg");
+    const supportsSvg = runtimeCatalog.capabilities.operation_ids.includes("svg");
     return new MermanEngine(
       MERMAN_ENGINE_CONSTRUCTION_TOKEN,
       transport,
       runtimeCatalog,
       { concurrency, maxQueue },
-      directSvg,
+      supportsSvg && supportsDirectNativeSvg(transport),
+      supportsSvg ? getInstalledWasmSvgResponseSync(transport) : undefined,
     );
   } catch (error) {
     await disposeUnusableTransport(transport);
@@ -229,6 +233,7 @@ export function normalizeBindingOptions(value = {}) {
 
 export class MermanEngine {
   #directSvg;
+  #executeWasmSvgResponseSync;
   #disposePromise = null;
   #executor;
   #metadataIds;
@@ -236,7 +241,10 @@ export class MermanEngine {
   #runtimeCatalog;
   #transport;
 
-  constructor(constructionToken, transport, runtimeCatalog, queueOptions, directSvg) {
+  constructor(
+    constructionToken, transport, runtimeCatalog, queueOptions,
+    directSvg, executeWasmSvgResponseSync = undefined,
+  ) {
     if (constructionToken !== MERMAN_ENGINE_CONSTRUCTION_TOKEN) {
       throw new MermanInvalidTransportError(
         "MermanEngine instances must be created with createNodeEngine().",
@@ -244,6 +252,7 @@ export class MermanEngine {
     }
     this.#transport = transport;
     this.#directSvg = directSvg;
+    this.#executeWasmSvgResponseSync = executeWasmSvgResponseSync;
     this.#runtimeCatalog = runtimeCatalog;
     this.#metadataIds = new Set(
       runtimeCatalog.metadata_ids.filter((id) => METADATA_SPEC_BY_ID.has(id)),
@@ -399,7 +408,7 @@ export class MermanEngine {
           }
           return this.#decodeOperationResponse(response, expectation, {
             includeMetadata,
-            directSvg,
+            directSvgResponse: directSvg,
             signal,
             timeoutMs,
           });
@@ -426,12 +435,16 @@ export class MermanEngine {
     if (!useTypedId) {
       payload = directSvg ? prepareDirectSvgOptions(prepared, timeoutMs) : operationRequestJson(prepared, includeMetadata);
     }
+    const wasmSvgResponse = this.#executeWasmSvgResponseSync !== undefined &&
+      !includeMetadata && prepared.expectation.operation_id === "svg";
     let response;
     try {
       if (directSvg) {
         response = useTypedId
           ? this.#transport.executeSvgWithIdSync(request.source, payload, timeoutMs)
           : this.#transport.executeSvgSync(request.source, payload, timeoutMs);
+      } else if (wasmSvgResponse) {
+        response = this.#executeWasmSvgResponseSync(payload, timeoutMs);
       } else {
         response = this.#transport.executeSync(payload, timeoutMs);
       }
@@ -440,7 +453,7 @@ export class MermanEngine {
     }
     return this.#decodeOperationResponse(response, prepared.expectation, {
       includeMetadata,
-      directSvg,
+      directSvgResponse: directSvg || wasmSvgResponse,
       timeoutMs,
     });
   }
@@ -449,17 +462,17 @@ export class MermanEngine {
     return this.#directSvg && !includeMetadata && request.operationId === "svg";
   }
 
-  #decodeOperationResponse(response, expectation, { includeMetadata, directSvg, signal, timeoutMs }) {
-    if (directSvg) {
+  #decodeOperationResponse(response, expectation, { includeMetadata, directSvgResponse, signal, timeoutMs }) {
+    if (directSvgResponse) {
       if (typeof response === "string") return response;
       if (response === null || typeof response !== "object" || !Object.hasOwn(response, "errorJson")) {
-        throw new MermanInvalidTransportError("The native SVG operation returned an invalid result.");
+        throw new MermanInvalidTransportError("The direct SVG operation returned an invalid result.");
       }
       response = response.errorJson;
     }
     return decodeWireResponse(response, expectation, {
       includeMetadata,
-      requireError: directSvg,
+      requireError: directSvgResponse,
       allowedCancellationReasons: invocationCancellationReasons(signal, timeoutMs),
       requireUnavailable: !this.#operationIds.has(expectation.operation_id),
       availableCapabilityIds: this.#runtimeCatalog.capabilities.capability_ids,

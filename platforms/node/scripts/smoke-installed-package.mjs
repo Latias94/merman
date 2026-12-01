@@ -55,14 +55,12 @@ async function main() {
     const withId = engine.renderSvgSync(source, { diagramId });
     assert.match(withId, /<svg\b[^>]*\bid="installed-diagram-id"/);
     assert.equal(await engine.renderSvg(source, { diagramId }), withId);
-    if (expectedTarget !== "node-wasm") {
-      assert.throws(() => engine.renderSvgSync(source, { timeoutMs: 0 }), (error) =>
-        error instanceof module.MermanOperationError &&
-        error.codeName === "MERMAN_CANCELLED" &&
-        error.cancellationDetails?.reason === "deadline_exceeded" &&
-        error.cancellationDetails?.phase === "admission",
-      );
-    }
+    assert.throws(() => engine.renderSvgSync(source, { timeoutMs: 0 }), (error) =>
+      error instanceof module.MermanOperationError &&
+      error.codeName === "MERMAN_CANCELLED" &&
+      error.cancellationDetails?.reason === "deadline_exceeded" &&
+      error.cancellationDetails?.phase === "admission",
+    );
     const theme = await runThemeAuthoringSmoke(module, engine);
     const iconRegistry = await runIconRegistrySmoke(module);
     await runMathSmoke(module, engine);

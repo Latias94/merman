@@ -12,6 +12,7 @@ compile_error!("the Node candidates require the static layout-elk capability rec
 
 use std::borrow::Cow;
 use std::str::Utf8Error;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -35,13 +36,13 @@ pub(crate) use contract::{NodeTransportKind, runtime_catalog_wire, transport_ide
 pub(crate) use direct_svg::{
     DirectSvgOptions, direct_svg_field_limits, execute_svg_with_admitted_control,
 };
+#[cfg(feature = "transport-napi")]
+use json::OPERATION_OPTIONS_JSON_LABEL;
 use json::{
     NodeOperationRequest, decode_operation_request_options, deserialize_bounded_json, ensure_field,
-    parse_operation_request_framing, serialize_bounded_json, validate_binding_options,
-    validate_bounded_json_text,
+    parse_operation_request_framing, scan_bounded_json_text, serialize_bounded_json,
+    validate_binding_options, validate_bounded_json_text, validate_document_bytes,
 };
-#[cfg(feature = "transport-napi")]
-use json::{OPERATION_OPTIONS_JSON_LABEL, scan_bounded_json_text, validate_document_bytes};
 #[cfg(feature = "transport-napi")]
 pub(crate) use json::{caller_options_error, ensure_field_bytes};
 
@@ -155,11 +156,35 @@ pub(crate) fn execute_wire_with_admitted_control(
     admitted_timeout_ms: Option<u32>,
 ) -> String {
     match binding_boundary(|| {
-        execute_wire_inner(engine, request_json, control, admitted_timeout_ms)
+        execute_wire_inner(
+            engine,
+            request_json,
+            control,
+            admitted_timeout_ms,
+            SuccessResponse::Envelope,
+        )
     }) {
         Ok(response) => response,
         Err(error) => error_envelope(&error),
     }
+}
+
+#[cfg(any(feature = "transport-wasm", test))]
+pub(crate) fn execute_svg_response_with_admitted_control(
+    engine: &BindingEngine,
+    request_json: &str,
+    control: OperationControl,
+    admitted_timeout_ms: Option<u32>,
+) -> Result<String, BindingError> {
+    binding_boundary(|| {
+        execute_wire_inner(
+            engine,
+            request_json,
+            control,
+            admitted_timeout_ms,
+            SuccessResponse::Svg,
+        )
+    })
 }
 
 pub(crate) fn admitted_operation_control(timeout_ms: Option<u32>) -> OperationControl {
@@ -168,11 +193,18 @@ pub(crate) fn admitted_operation_control(timeout_ms: Option<u32>) -> OperationCo
     })
 }
 
+enum SuccessResponse {
+    Envelope,
+    #[cfg(any(feature = "transport-wasm", test))]
+    Svg,
+}
+
 fn execute_wire_inner(
     engine: &BindingEngine,
     request_json: &str,
     control: OperationControl,
     admitted_timeout_ms: Option<u32>,
+    success_response: SuccessResponse,
 ) -> Result<String, BindingError> {
     let request = parse_operation_request_framing(request_json)?;
     let operation_request = request.binding_request();
@@ -182,16 +214,27 @@ fn execute_wire_inner(
     control
         .checkpoint_at(OperationPhase::Admission)
         .map_err(BindingError::cancelled)?;
+    #[cfg(any(feature = "transport-wasm", test))]
+    if matches!(success_response, SuccessResponse::Svg)
+        && (request.include_metadata || operation.key() != OperationKey::Svg)
+    {
+        return Err(BindingError::invalid_argument(
+            "Node direct SVG response requires a data-only SVG request",
+        ));
+    }
     let operation_request = operation_request.with_control(control);
     if request.include_metadata {
-        success_envelope(&engine.execute_with_decoded_options(operation_request, options)?)
-    } else {
-        let key = operation.key();
-        let data =
-            engine.execute_data_text_with_decoded_options(operation_request, options, |error| {
-                response_data_utf8_error(key, error)
-            })?;
-        success_data_envelope(key, &data, None)
+        return success_envelope(&engine.execute_with_decoded_options(operation_request, options)?);
+    }
+    let key = operation.key();
+    let data =
+        engine.execute_data_text_with_decoded_options(operation_request, options, |error| {
+            response_data_utf8_error(key, error)
+        })?;
+    match success_response {
+        SuccessResponse::Envelope => success_data_envelope(key, &data, None),
+        #[cfg(any(feature = "transport-wasm", test))]
+        SuccessResponse::Svg => direct_svg_response(data),
     }
 }
 
@@ -318,6 +361,55 @@ fn validate_response_data_field(data: &str) -> Result<(), BindingError> {
         node_wire_contract().fields.data_utf8_bytes,
     )
     .map_err(producer_error)
+}
+
+fn direct_svg_response(data: String) -> Result<String, BindingError> {
+    validate_response_data_field(&data)?;
+    static EMPTY_ENVELOPE: LazyLock<(usize, Result<(), String>)> = LazyLock::new(|| {
+        let envelope = serde_json::to_string(&SuccessEnvelope::new(OperationKey::Svg, "", None))
+            .expect("the fixed SVG response envelope is serializable");
+        let shape = scan_bounded_json_text(
+            &envelope,
+            "response",
+            node_wire_contract().documents.response,
+        );
+        (envelope.len(), shape)
+    });
+    let (envelope_bytes, shape) = &*EMPTY_ENVELOPE;
+    let limits = node_wire_contract().documents.response;
+    // serde_json emits at most six bytes per UTF-8 byte (an ASCII control becomes \u00XX).
+    // The raw data field already fits the decoded-string ceiling, and its escaped content
+    // cannot change the fixed envelope shape.
+    const MAX_JSON_BYTES_PER_INPUT_BYTE: usize = 6;
+    if envelope_bytes.saturating_add(data.len().saturating_mul(MAX_JSON_BYTES_PER_INPUT_BYTE))
+        > limits.max_utf8_bytes
+    {
+        let mut count = JsonByteCount(0);
+        serde_json::to_writer(
+            &mut count,
+            &SuccessEnvelope::new(OperationKey::Svg, &data, None),
+        )
+        .map_err(|error| producer_error(format!("failed to serialize Node response: {error}")))?;
+        validate_document_bytes(count.0, "response", limits.max_utf8_bytes)
+            .map_err(producer_error)?;
+    }
+    shape
+        .as_ref()
+        .map_err(|reason| producer_error(reason.clone()))?;
+    Ok(data)
+}
+
+struct JsonByteCount(usize);
+
+impl std::io::Write for JsonByteCount {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn try_error_envelope(error: &BindingError) -> Result<String, String> {

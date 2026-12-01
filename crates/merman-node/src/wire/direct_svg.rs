@@ -1,16 +1,12 @@
 //! Direct N-API SVG execution and its equivalent JSON wire limits.
 
-use std::sync::LazyLock;
-
-use merman_bindings_core::{
-    BindingEngine, BindingError, OperationControl, OperationKey, OperationPhase,
-};
+use merman_bindings_core::{BindingEngine, BindingError, OperationControl, OperationPhase};
 use serde::Serialize;
 
 use super::{
-    OPERATION_OPTIONS_JSON_LABEL, SuccessEnvelope, binding_boundary, caller_options_error,
-    decode_operation_request_options, ensure_field, ensure_field_bytes, node_wire_contract,
-    producer_error, scan_bounded_json_text, validate_document_bytes, validate_response_data_field,
+    JsonByteCount, OPERATION_OPTIONS_JSON_LABEL, binding_boundary, caller_options_error,
+    decode_operation_request_options, direct_svg_response, ensure_field, ensure_field_bytes,
+    node_wire_contract, validate_document_bytes,
 };
 
 #[derive(Clone, Copy)]
@@ -181,55 +177,6 @@ pub(super) fn validate_direct_svg_framing(
         validate_document_bytes(count.0, "operation request", max).map_err(caller_options_error)?;
     }
     Ok(())
-}
-
-pub(super) fn direct_svg_response(data: String) -> Result<String, BindingError> {
-    validate_response_data_field(&data)?;
-    static EMPTY_ENVELOPE: LazyLock<(usize, Result<(), String>)> = LazyLock::new(|| {
-        let envelope = serde_json::to_string(&SuccessEnvelope::new(OperationKey::Svg, "", None))
-            .expect("the fixed SVG response envelope is serializable");
-        let shape = scan_bounded_json_text(
-            &envelope,
-            "response",
-            node_wire_contract().documents.response,
-        );
-        (envelope.len(), shape)
-    });
-    let (envelope_bytes, shape) = &*EMPTY_ENVELOPE;
-    let limits = node_wire_contract().documents.response;
-    // serde_json emits at most six bytes per UTF-8 byte (an ASCII control becomes \u00XX).
-    // The raw data field already fits the decoded-string ceiling, and its escaped content
-    // cannot change the fixed envelope shape.
-    const MAX_JSON_BYTES_PER_INPUT_BYTE: usize = 6;
-    if envelope_bytes.saturating_add(data.len().saturating_mul(MAX_JSON_BYTES_PER_INPUT_BYTE))
-        > limits.max_utf8_bytes
-    {
-        let mut count = JsonByteCount(0);
-        serde_json::to_writer(
-            &mut count,
-            &SuccessEnvelope::new(OperationKey::Svg, &data, None),
-        )
-        .map_err(|error| producer_error(format!("failed to serialize Node response: {error}")))?;
-        validate_document_bytes(count.0, "response", limits.max_utf8_bytes)
-            .map_err(producer_error)?;
-    }
-    shape
-        .as_ref()
-        .map_err(|reason| producer_error(reason.clone()))?;
-    Ok(data)
-}
-
-struct JsonByteCount(usize);
-
-impl std::io::Write for JsonByteCount {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 += bytes.len();
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 #[derive(Default)]

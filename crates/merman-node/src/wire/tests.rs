@@ -1,17 +1,14 @@
 #[cfg(feature = "transport-napi")]
 use super::direct_svg::{
-    direct_svg_id_fits, direct_svg_response, prepare_direct_svg_id_fallback,
-    validate_direct_svg_framing,
+    direct_svg_id_fits, prepare_direct_svg_id_fallback, validate_direct_svg_framing,
 };
 #[cfg(feature = "transport-napi")]
+use super::{DirectSvgOptions, execute_svg_with_admitted_control, parse_operation_request_framing};
 use super::{
-    DirectSvgOptions, SuccessEnvelope, execute_svg_with_admitted_control,
-    parse_operation_request_framing, success_data_envelope,
-};
-use super::{
-    admitted_operation_control, create_engine, create_engine_with_icon_packs, error_envelope,
-    execute_wire, execute_wire_with_admitted_control, execute_wire_with_control,
-    metadata_wire_for_engine, node_artifact_contract, node_wire_contract, runtime_catalog_wire,
+    SuccessEnvelope, admitted_operation_control, create_engine, create_engine_with_icon_packs,
+    direct_svg_response, error_envelope, execute_svg_response_with_admitted_control, execute_wire,
+    execute_wire_with_admitted_control, execute_wire_with_control, metadata_wire_for_engine,
+    node_artifact_contract, node_wire_contract, runtime_catalog_wire, success_data_envelope,
 };
 
 #[cfg(feature = "math")]
@@ -141,7 +138,6 @@ fn direct_svg_input_matches_the_escaped_wire_boundary() {
     assert!(direct.message().contains("wire limit"));
 }
 
-#[cfg(feature = "transport-napi")]
 #[test]
 fn direct_svg_response_matches_escaped_envelope_and_field_limits() {
     use merman_bindings_core::OperationKey;
@@ -299,8 +295,17 @@ fn data_only_wire_omits_metadata_and_preserves_result_bytes_and_errors() {
         assert_eq!(data["result"]["data"], full["result"]["data"]);
         assert!(data["result"].get("metadata_json").is_none());
 
-        #[cfg(feature = "transport-napi")]
         if operation == "svg" {
+            let raw_response = execute_svg_response_with_admitted_control(
+                &engine,
+                &request.to_string(),
+                admitted_operation_control(None),
+                None,
+            )
+            .unwrap();
+            assert_eq!(raw_response, data["result"]["data"].as_str().unwrap());
+
+            #[cfg(feature = "transport-napi")]
             let direct = execute_svg_with_admitted_control(
                 &engine,
                 source,
@@ -309,6 +314,7 @@ fn data_only_wire_omits_metadata_and_preserves_result_bytes_and_errors() {
                 None,
             )
             .unwrap();
+            #[cfg(feature = "transport-napi")]
             assert_eq!(direct, data["result"]["data"].as_str().unwrap());
         }
     }
@@ -346,6 +352,112 @@ fn data_only_wire_omits_metadata_and_preserves_result_bytes_and_errors() {
                 data
             );
         }
+    }
+}
+
+#[test]
+fn svg_response_wire_preserves_request_error_precedence() {
+    let engine = create_engine("").unwrap();
+    for (request, timeout, code_name) in [
+        ("{", Some(0), "MERMAN_OPTIONS_JSON_ERROR"),
+        (
+            r#"{"operation_id":"svg","source":"flowchart TD\nA","uri":"file:///diagram.mmd","include_metadata":false,"options_json":"{"}"#,
+            Some(0),
+            "MERMAN_INVALID_ARGUMENT",
+        ),
+        (
+            r#"{"operation_id":"svg","source":"flowchart TD\nA","include_metadata":false,"options_json":"{","operation_control":{"timeout_ms":0}}"#,
+            Some(0),
+            "MERMAN_CANCELLED",
+        ),
+        (
+            r#"{"operation_id":"svg","source":"flowchart TD\nA","operation_control":{"timeout_ms":0}}"#,
+            Some(0),
+            "MERMAN_CANCELLED",
+        ),
+        (
+            r#"{"operation_id":"svg","source":"flowchart TD\nA","include_metadata":false,"options_json":"{"}"#,
+            Some(60_000),
+            "MERMAN_INVALID_ARGUMENT",
+        ),
+        (
+            r#"{"operation_id":"svg","source":"flowchart TD\nA","include_metadata":false,"options_json":"{"}"#,
+            None,
+            "MERMAN_OPTIONS_JSON_ERROR",
+        ),
+        (
+            r#"{"operation_id":"svg","source":"flowchart TD\nA","options_json":"{"}"#,
+            None,
+            "MERMAN_OPTIONS_JSON_ERROR",
+        ),
+        (
+            r#"{"operation_id":"svg","source":"flowchart TD\nA","include_metadata":false,"options_json":"{\"resources\":{\"limits\":{\"max_source_bytes\":4}}}"}"#,
+            None,
+            "MERMAN_RESOURCE_LIMIT_EXCEEDED",
+        ),
+        (
+            r#"{"operation_id":"svg","source":"flowchart TD\nA --> ]","include_metadata":false}"#,
+            None,
+            "MERMAN_PARSE_ERROR",
+        ),
+    ] {
+        let envelope = execute_wire_with_admitted_control(
+            &engine,
+            request,
+            admitted_operation_control(timeout),
+            timeout,
+        );
+        let error = execute_svg_response_with_admitted_control(
+            &engine,
+            request,
+            admitted_operation_control(timeout),
+            timeout,
+        )
+        .unwrap_err();
+        assert_eq!(error.status().code_name(), code_name, "{request}");
+        assert_eq!(error_envelope(&error), envelope, "{request}");
+    }
+
+    for (request, wire_error) in [
+        (r#"{"operation_id":"svg","source":"flowchart TD\nA"}"#, None),
+        (
+            r#"{"operation_id":"semantic-json","source":"flowchart TD\nA","include_metadata":false}"#,
+            None,
+        ),
+        (
+            r#"{"operation_id":"svg","source":"flowchart TD\nA --> ]","include_metadata":true}"#,
+            Some("MERMAN_PARSE_ERROR"),
+        ),
+        (
+            r#"{"operation_id":"semantic-json","source":"flowchart TD\nA --> ]","include_metadata":false}"#,
+            Some("MERMAN_PARSE_ERROR"),
+        ),
+    ] {
+        let envelope: serde_json::Value =
+            serde_json::from_str(&execute_wire(&engine, request)).unwrap();
+        assert_eq!(envelope["ok"], wire_error.is_none(), "{request}");
+        assert_eq!(
+            envelope["error"]["code_name"].as_str(),
+            wire_error,
+            "{request}"
+        );
+        let error = execute_svg_response_with_admitted_control(
+            &engine,
+            request,
+            admitted_operation_control(None),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.status().code_name(),
+            "MERMAN_INVALID_ARGUMENT",
+            "{request}"
+        );
+        assert_eq!(
+            error.message(),
+            "Node direct SVG response requires a data-only SVG request",
+            "{request}"
+        );
     }
 }
 
