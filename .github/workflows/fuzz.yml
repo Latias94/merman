@@ -319,6 +319,7 @@ jobs:
             esac
             cargo +"$FUZZ_NIGHTLY" fuzz build \
               --fuzz-dir fuzz \
+              --target x86_64-unknown-linux-gnu \
               --no-default-features --features "$features" \
               --sanitizer address \
               "$target"
@@ -370,6 +371,7 @@ jobs:
 
             cargo +"$FUZZ_NIGHTLY" fuzz run \
               --fuzz-dir fuzz \
+              --target x86_64-unknown-linux-gnu \
               --no-default-features --features "$features" \
               --sanitizer address \
               --jobs 1 \
@@ -423,6 +425,7 @@ jobs:
           set -o pipefail
           cargo +"$FUZZ_NIGHTLY" fuzz run \
             --fuzz-dir fuzz \
+            --target x86_64-unknown-linux-gnu \
             --no-default-features --features "${{ matrix.features }}" \
             --sanitizer address \
             --jobs 1 \

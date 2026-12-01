@@ -502,7 +502,7 @@ fn scan_yaml_events_controlled(
     let mut parser = Parser::new_from_str_with_options(input, options);
     let mut index = 0usize;
     while let Some(event) = parser.next_event() {
-        if index % 64 == 0 {
+        if index.is_multiple_of(64) {
             control.checkpoint()?;
         }
         index += 1;

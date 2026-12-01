@@ -304,6 +304,7 @@ class FuzzConfigTests(unittest.TestCase):
         ):
             with self.subTest(step=name):
                 step = workflow_named_step(name)
+                self.assertIn("--target x86_64-unknown-linux-gnu", step)
                 self.assertIn("--no-default-features", step)
                 self.assertIn("--features ", step)
                 self.assertIn("--sanitizer address", step)
