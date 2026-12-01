@@ -14,7 +14,7 @@ However, visual quality evolved primarily through post-hoc passes targeting indi
 2. Solver and painter operate under a fractured contract: unmarked endpoints report synthetic `LEAD` length during layout, `route_paint` speculatively strips solver guards via `expand_terminal_sweeps`, and shape contour insets (notably diamonds and ellipses) are invisible during label and curve placement.
 3. Local heuristics conflict on basic flowcharts (for example, `inline_labels` left off on Flowchart splits twin branches into single-gap `Free` vs. multi-gap `SuperGap`/`GapBoundary` curves with mismatched launch tangents and heights, while `sweep_handle_fraction` overshoots `0.50` up to `0.56` and causes vertical control-point inversion).
 4. Completed aesthetic capabilities remain partially unwired (`CurveTerminals::Smooth` only on Flowchart; `inline_labels` and `compact_ranks` only on C4; `bus_routing` unused), and `spacing.edge = 4.0` forces ad-hoc `.max(12.0)` floors throughout the solver.
-5. High-fan curved graphs (`fan-in-500`, `fan-out-500`) regress behind Node.js Pele because `Curved` gaps exceeding `max_weighed_gap_pieces` fall into `greedy_tracks` (flattening radial curves onto a shared shelf and doubling cubics) and `route_paint` runs full BVH cubic-obstacle subdivision on mathematically clear inter-rank gaps.
+5. High-fan curved graphs (`fan-in-500`, `fan-out-500`) incur avoidable latency because `Curved` gaps exceeding `max_weighed_gap_pieces` fall into `greedy_tracks` (flattening radial curves onto a shared shelf and doubling cubics) and `route_paint` runs full BVH cubic-obstacle subdivision on mathematically clear inter-rank gaps.
 6. Non-flowchart families (Architecture, Swimlane, C4) rely on layered Sugiyama placement plus post-projection patches instead of domain-native placement models.
 
 ## Decision
@@ -78,22 +78,23 @@ Keep one public Shoal IR, `WorkControl`, geometry verifier, and `route_paint` co
 - **Lane Core**: Swimlane keeps global ranks and port order while solving horizontal blocks and
   spacing within each lane. Cross-lane handoffs prefer a single corner and can use a lane-edge
   bypass when both elbows are blocked. Proper shaft crossings and shared terminal tracks are
-  eligible. Label boxes and foreign marker footprints remain hard obstacles. A bounded redraw can
-  release virtual waypoints from accepted handoffs. It commits only if every deferred handoff is
-  routed again and the frame fits the baseline extent. Empty flow-depth bands close against the
-  final routes, captions, and terminal runways. An overflowing vertical FitWidth result with
-  top-level lanes can also reclaim unused handoff padding. A cut can shorten a level shaft while
-  keeping each bend, caption, node and terminal runway intact. The solver checks the moved title
-  and retains the original frame when the cut or its work budget is unavailable.
+  eligible. Label boxes and foreign marker footprints remain hard obstacles. `compound/lanes.rs`
+  runs FitWidth-native in-root `(plain, margins)` convergence across bounded rounds: it retires
+  virtual waypoints from accepted cross-lane handoffs (replacing deferred handoffs with oriented
+  rank constraints) and adjusts lane-edge margins to match actual handoff demand, committing only
+  when every deferred handoff routes again and either more handoffs succeed or the frame fits
+  within the current extent. Overflowing `FitWidth` trials defer handoff refinement and
+  convergence until width selection picks the winning root. Empty flow-depth bands close against
+  the final routes, captions, and terminal runways in `compound/lanes/compact.rs`.
 - **Card-Grid Core**: C4 (compact in-boundary card grid with straight-first and elbow-detour routing).
 
 ### 5. Complexity Control, Budget Consistency, Performance, and Geometry Validation
 
-- **Correctness and Crossings Edge Cases**: preserve dense layer sentinel semantics (`u32::MAX`) in `prepare_layers` so dropped label sublayers never corrupt `g.inserted_ranks` monotonicity; canonicalize undirected segment endpoints `(a, b)` / `(b, a)` in `flat/crossings.rs` so reverse-collinear segments deduplicate under `compress_shared`; prevent `O(E^2)` degradation on unbundled high-fan edges under `SolveMode::Full`.
-- **Proportional `WorkControl` Accounting**: index-accelerated sweeps and queries (`ActiveIntervals::sweep` in `flat/crossings/index.rs`, `hub::Clearance::allows`, and shared BVH traversals) charge `WorkControl` proportional to actual tree nodes visited and hits reported rather than legacy linear/quadratic full-scan counts, so large sparse graphs retain the full benefit of indexing under bounded budgets.
+- **Correctness and Crossings Edge Cases**: preserve dense layer sentinel semantics (`u32::MAX`) in `prepare_layers` so dropped label sublayers never corrupt `g.inserted_ranks` monotonicity; canonicalize undirected segment endpoints `(a, b)` / `(b, a)` in `flat/crossings.rs` so reverse-collinear segments deduplicate under `compress_shared`; prevent `O(E^2)` degradation on unbundled high-fan edges under `LayoutDetail::Full`.
+- **Proportional `WorkControl` Accounting**: index-accelerated sweeps and queries (`BvhIndex::sweep` in `flat/crossings.rs`, `hub::Clearance::allows`, and shared BVH traversals) charge `WorkControl` proportional to actual tree nodes visited and hits reported rather than legacy linear/quadratic full-scan counts, so large sparse graphs retain the full benefit of indexing under bounded budgets.
 - **High-Fan Routing by Grammar**: when `RoutingStyle::Curved` encounters `ids.len() > max_weighed_gap_pieces`, skip `greedy_tracks` and emit single-cubic radial S-curves. For `RoutingStyle::Orthogonal` / `Rounded` unlabelled high-degree fans (degree >= 6), refactor `flat/bus.rs` onto shared `geom::Bvh<T>` and `face_reach` and enable it by default as the orthogonal comb-bus path (also serving Grid Core architecture buses).
 - **Shared Read-Only BVH and Scratch Buffers**. Consolidate the four static obstacle indexes in
-  `label_place/clearance.rs`, `ortho/visibility.rs`, `hub.rs`, and `route_paint/clearance.rs` onto
+  `flat/route_scene.rs`, `ortho/visibility.rs`, `flat/hub.rs`, and `route_paint/clearance.rs` onto
   `merman_layout_shoal::geom::Bvh<T>`. The standalone `route-paint` feature uses a linear scan.
   Use `FxHashMap` for adapter endpoint lookup and defer edge identity materialization on the SVG
   path. Pool `refine`, `routing`, and `hub` scratch buffers in `LayoutScratch` and set the default
@@ -167,17 +168,18 @@ Keep one public Shoal IR, `WorkControl`, geometry verifier, and `route_paint` co
 - A serial chain of directly stitched groups orders its forward ports separately from long
   feedback edges. The forward bundles retain their measured caption sizes in the frame solve,
   and the returns reserve exterior corridors. Nested seams retain the measured proxy order.
-  Straight stitches share a frame obstacle index. A redraw can reuse a child frame when its
-  inputs and flow-face order agree. The crossing score and successive redraws share one
-  optional trial with headroom for required work. The score can spend up to the cost of the
-  baseline solve. A redraw can then spend up to the combined solve and score cost. Nested
-  comparisons inherit the enclosing allowance. Editor hints follow the selected geometry.
+  Straight stitches share a frame obstacle index. A redraw reuses a child frame through `LevelMemo`
+  when its inputs, child port positions, and dummy budget match. The crossing score and successive
+  redraws share one optional trial with headroom for required work. The score can spend up to the
+  cost of the baseline solve. A redraw can then spend up to the combined solve and score cost.
+  Nested comparisons inherit the enclosing allowance. Editor hints follow the selected geometry.
 - Width fitting uses the same initial geometric solve as natural layout. It retains the local frames
-  of the narrowest candidate. A candidate that meets the width target can refine its port order
-  within that width. A width fallback keeps the selected frames and can still repair seams within
-  their existing footprints. Geometry and full output use the same refinement schedule. Crossing
-  counts used only for reporting are measured after selection. Width trials that differ only in
-  spacing share the compound hierarchy and port sides. A change in orientation builds a new hierarchy.
+  of the narrowest candidate. A candidate that meets the width target can refine its border port
+  order within that width using `port_turn_hints` and `LevelMemo` frame reuse. A width-overflow
+  fallback keeps the selected frames without post-hoc seam mutation. Geometry and full output use
+  the same refinement schedule. Crossing counts used only for reporting are measured after
+  selection. Width trials that differ only in spacing share the compound hierarchy and port sides.
+  A change in orientation builds a new hierarchy.
   Small stateless Swimlane roots also reuse their rank order when the reconstructed rank-order
   inputs match exactly. Column widths, terminal clearances, and routes are solved for each width.
   A natural Swimlane redraw preserves the relative order of surviving waypoints in each lane
@@ -189,9 +191,15 @@ Keep one public Shoal IR, `WorkControl`, geometry verifier, and `route_paint` co
   independent flat and compound solves.
   Preview frames own their editor state separately.
 - Grid auto titles score corner and center anchors against the actual border slots, favoring a
-  clear column through a group when its terminals are already aligned. Curved compound routes can
-  move automatic group contacts into peer order when the move preserves clearance and reduces
-  crossings.
+  clear column through a group when its terminals are already aligned. For compound graphs,
+  cross-level `port_turn_hints` in `compound/mod.rs` detects outer turn inversions on each group's
+  flow faces (trying both faces together and each face polarity individually to break opposing-face
+  inversions) and inner peer-order inversions on mixed-direction groups, redrawing with `LevelMemo`
+  frame reuse when crossings decrease within budget and without striking previously clear group
+  titles. Within a single solved level, `straighten_group_contacts` in `compound/solve/routes.rs`
+  straightens unpinned group-proxy contacts whose flat route immediately jogs onto a clear corridor
+  already within the group face while respecting `port_pitch`, marker runways, and obstacle
+  clearance.
 - For Neo masking, the canonical Flowchart, Class, and State painters measure lines and cubics in
   memory as they emit them, with the same integration tolerance and float conversion as SVG path parsing.
   Rounded paths and rewritten paths retain the SVG-based length calculation where needed.
@@ -210,4 +218,4 @@ Keep one public Shoal IR, `WorkControl`, geometry verifier, and `route_paint` co
 ## Consequences
 
 - Changes to rendered geometry require a deliberate refresh of the affected Shoal SVG and visual snapshots.
-- Large fan-in/fan-out SVG rendering (`fan-in-500`, `fan-out-500`) is expected to eliminate redundant cubics and BVH traversals, targeting full performance parity or superiority over Node.js Pele across all corpus scales while shrinking solver complexity.
+- Large fan-in/fan-out SVG rendering (`fan-in-500`, `fan-out-500`) is expected to eliminate redundant cubics and BVH traversals across all corpus scales while shrinking solver complexity.
