@@ -195,10 +195,13 @@ impl StdinInterruptHandle {
         }
     }
 
-    fn enable(&self) {
+    fn set(
+        &self,
+        #[cfg_attr(not(any(feature = "svg", feature = "ascii")), allow(unused_variables))] enabled: bool,
+    ) {
         #[cfg(any(feature = "svg", feature = "ascii"))]
         if let Some(flag) = &self.flag {
-            flag.store(true, Ordering::Release);
+            flag.store(enabled, Ordering::Release);
         }
     }
 }
@@ -246,13 +249,13 @@ impl RunContext {
         &mut self,
         invocation: &crate::invocation::ResolvedInvocation,
     ) -> Result<(), crate::error::CliError> {
-        if self.operation.begin_for(invocation)? {
-            self.stdin_interruptible.enable();
-        }
+        let interruptible = self.operation.begin_for(invocation)?;
+        self.stdin_interruptible.set(interruptible);
         Ok(())
     }
 
     pub(crate) fn finish_operation(&mut self) {
+        self.stdin_interruptible.set(false);
         self.operation.finish();
     }
 

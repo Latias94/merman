@@ -285,7 +285,7 @@ pub fn create_projected_directory(
 #[cfg(all(feature = "journal", windows))]
 pub fn create_projected_directory(
     anchor_path: &Path,
-    _anchor_identity: &DirectoryIdentity,
+    anchor_identity: &DirectoryIdentity,
     expected: &Path,
     components: &[OsString],
 ) -> Result<Arc<DirectoryIdentity>, ProjectedDirectoryError> {
@@ -294,8 +294,39 @@ pub fn create_projected_directory(
             path: expected.to_path_buf(),
         });
     }
+
+    // Verify and pin the preflight anchor before creating any child directory so a swapped
+    // anchor path cannot redirect `create_dir` into a different directory.
+    let anchor_metadata =
+        std::fs::symlink_metadata(anchor_path).map_err(|source| ProjectedDirectoryError::Io {
+            path: anchor_path.to_path_buf(),
+            source,
+        })?;
+    if anchor_metadata.file_type().is_symlink() || !anchor_metadata.is_dir() {
+        return Err(ProjectedDirectoryError::IdentityChanged {
+            path: anchor_path.to_path_buf(),
+        });
+    }
+    let current_anchor = Arc::new(DirectoryIdentity::open(anchor_path).map_err(|source| {
+        ProjectedDirectoryError::Io {
+            path: anchor_path.to_path_buf(),
+            source,
+        }
+    })?);
+    let canonical_anchor =
+        std::fs::canonicalize(anchor_path).map_err(|source| ProjectedDirectoryError::Io {
+            path: anchor_path.to_path_buf(),
+            source,
+        })?;
+    if canonical_anchor != anchor_path || !current_anchor.same_file(anchor_identity) {
+        return Err(ProjectedDirectoryError::IdentityChanged {
+            path: anchor_path.to_path_buf(),
+        });
+    }
+
     let mut current_path = anchor_path.to_path_buf();
-    let mut ancestors = Vec::with_capacity(components.len());
+    let mut ancestors = Vec::with_capacity(components.len() + 1);
+    ancestors.push(current_anchor);
 
     for component in components {
         current_path.push(component);
@@ -374,4 +405,46 @@ pub fn create_projected_directory(
     Err(ProjectedDirectoryError::UnsupportedTarget {
         path: expected.to_path_buf(),
     })
+}
+
+#[cfg(all(test, feature = "journal", windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_projected_directory_rejects_swapped_anchor_without_writing() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir_a = temp.path().join("anchor-a");
+        let dir_b = temp.path().join("anchor-b");
+        std::fs::create_dir(&dir_a).expect("create anchor-a");
+        std::fs::create_dir(&dir_b).expect("create anchor-b");
+        let dir_a = std::fs::canonicalize(&dir_a).expect("canonicalize anchor-a");
+        let dir_b = std::fs::canonicalize(&dir_b).expect("canonicalize anchor-b");
+
+        let wrong_identity = DirectoryIdentity::open(&dir_b).expect("open anchor-b");
+        let expected = dir_a.join("child").join("leaf");
+        let components = [OsString::from("child"), OsString::from("leaf")];
+
+        let err = create_projected_directory(&dir_a, &wrong_identity, &expected, &components)
+            .expect_err("mismatched anchor identity must fail before creating directories");
+        assert!(
+            matches!(err, ProjectedDirectoryError::IdentityChanged { ref path } if path == &dir_a),
+            "expected IdentityChanged for anchor-a, got {err:?}"
+        );
+        assert!(
+            !dir_a.join("child").exists(),
+            "anchor-a must not receive any created subdirectory"
+        );
+        assert!(
+            !dir_b.join("child").exists(),
+            "anchor-b must not receive any created subdirectory"
+        );
+
+        let matching_identity = DirectoryIdentity::open(&dir_a).expect("open anchor-a");
+        let created =
+            create_projected_directory(&dir_a, &matching_identity, &expected, &components)
+                .expect("matching anchor identity should create projected directory");
+        let actual = DirectoryIdentity::open(&expected).expect("open created leaf");
+        assert!(created.same_file(&actual));
+    }
 }

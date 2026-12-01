@@ -230,6 +230,7 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
 
     let urls = std::mem::take(&mut requested.urls);
     if let Err(error) = crate::operation::checkpoint(&control, merman::OperationPhase::Layout) {
+        drop(artifact_slots);
         drop(manifest_slot);
         drop(document_slot);
         return abort_staging(context, staging, error);
