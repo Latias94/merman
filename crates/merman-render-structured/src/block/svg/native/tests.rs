@@ -45,6 +45,7 @@ fn hand_drawn_d(geometry: &BlockShapeGeometry, seed: f64) -> String {
     hand_drawn_shape_path(geometry, &randomness, &context)
         .unwrap()
         .expect("hand-drawn cylinder path")
+        .d
 }
 
 #[test]
@@ -101,7 +102,7 @@ fn cylinder_svg_preserves_the_mermaid_path() {
 }
 
 #[test]
-fn rough_subpath_omits_move_only_geometry() {
+fn rough_outline_omits_move_only_geometry() {
     let path = BezPath::from_svg("M12 34").unwrap();
     let operation = RuntimePolicy::deterministic().begin_operation().unwrap();
     let randomness = operation_randomness(&operation, 43.0, "render.block.roughjs");
@@ -111,8 +112,8 @@ fn rough_subpath_omits_move_only_geometry() {
         .unwrap();
     let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
     let d = controlled::generate(&meter, merman_model::OperationPhase::Emit, |control| {
-        rough_subpath(&path, true, &mut options, control)
+        compact_rough_bez_outline(&path, true, &mut options, control)
     })
     .unwrap();
-    assert_eq!(d, None);
+    assert!(d.is_none());
 }

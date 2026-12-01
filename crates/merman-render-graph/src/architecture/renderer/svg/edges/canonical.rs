@@ -1,18 +1,16 @@
 use super::super::{ArchitectureCanonicalEdge, ArchitectureCanonicalSvg};
 use super::{
     ArchitectureArrowGeometry, ArchitectureArrowPoints, ArchitectureArrowTransform,
-    ArchitectureEdgeLabelPlan, SvgDiagramId, SvgOutput, bounds_from_rect, fmt,
-    write_architecture_edge_id_attr,
+    ArchitectureCaptionPlate, ArchitectureEdgeLabelPlan, EdgeArrows, SvgDiagramId, SvgOutput,
+    bounds_from_rect, fmt, write_architecture_edge_id_attr,
 };
 use crate::architecture::ArchitectureDiagramLayout;
 use crate::architecture::metrics::ARCHITECTURE_SHOAL_CAPTION_PADDING;
 use base64::Engine as _;
 use merman_render_core::resources::OperationWorkMeter;
-use merman_render_core::rough_svg::{
-    RoughCenterlineAttribute, RoughRandomness, constrained_rough_edge_path,
-};
-use merman_render_core::svg_bounds::svg_path_bounds_from_d;
+use merman_render_core::rough_svg::{RoughCenterlineAttribute, RoughRandomness};
 use merman_render_core::svg_output::cutout;
+use merman_render_core::theme_svg::marker::CanonicalMarkerSpec;
 use merman_render_core::xml::escape_attr_into;
 use merman_render_core::{Bounds, Error, Result};
 use merman_render_core::{LayoutEdge, LayoutPoint, route_paint::CanonicalPaintScratch};
@@ -22,7 +20,6 @@ pub(super) struct Shaft<'a> {
     pub(super) edge: &'a LayoutEdge,
     pub(super) painted: ArchitectureCanonicalEdge<'a>,
     endpoints: [&'a str; 2],
-    centerline: Option<String>,
 }
 
 impl<'a> Shaft<'a> {
@@ -31,6 +28,7 @@ impl<'a> Shaft<'a> {
         layout: &'a ArchitectureDiagramLayout,
         ordinal: usize,
         work_meter: &merman_render_core::resources::OperationWorkMeter,
+        randomness: Option<&RoughRandomness>,
         scratch: &'a mut CanonicalPaintScratch,
     ) -> Result<Self> {
         let edge = layout
@@ -39,7 +37,7 @@ impl<'a> Shaft<'a> {
             .ok_or_else(|| Error::InvalidModel {
                 message: format!("Missing Architecture route edge-{ordinal}"),
             })?;
-        let painted = geometry.paint_edge(edge, work_meter, scratch)?;
+        let painted = geometry.paint_edge(edge, work_meter, randomness, scratch)?;
         let [source_wire, target_wire] = geometry.junction_wire_ends(&edge.id);
         let endpoints = [
             edge.from_cluster
@@ -55,44 +53,7 @@ impl<'a> Shaft<'a> {
             edge,
             painted,
             endpoints,
-            centerline: None,
         })
-    }
-
-    pub(super) fn sketch(
-        &mut self,
-        work: &OperationWorkMeter,
-        randomness: &RoughRandomness,
-    ) -> Result<()> {
-        let path = &mut self.painted.path;
-        // The canonical painter emits the exterior shaft first, then each unmarked junction wire.
-        let mut ends = path.d.match_indices('M').skip(1).map(|(at, _)| at);
-        let mut start = ends.next().unwrap_or(path.d.len());
-        let mut d =
-            constrained_rough_edge_path(&path.d[..start], self.painted.markers, work, randomness)?;
-        if start < path.d.len() {
-            for end in ends.chain(std::iter::once(path.d.len())) {
-                d.push_str(&constrained_rough_edge_path(
-                    &path.d[start..end],
-                    Default::default(),
-                    work,
-                    randomness,
-                )?);
-                start = end;
-            }
-        }
-        work.charge(d.len())?;
-        let bounds = svg_path_bounds_from_d(&d).ok_or_else(|| Error::InvalidModel {
-            message: format!("Architecture edge `{}` has no sketch bounds", self.edge.id),
-        })?;
-        self.centerline = Some(std::mem::replace(&mut path.d, d));
-        path.bounds = Bounds {
-            min_x: bounds.min_x,
-            min_y: bounds.min_y,
-            max_x: bounds.max_x,
-            max_y: bounds.max_y,
-        };
-        Ok(())
     }
 
     pub(super) fn write(
@@ -132,11 +93,8 @@ impl<'a> Shaft<'a> {
             out.push('"');
         }
         let _ = write!(out, r#" data-points="{points_base64}""#);
-        let _ = write!(
-            out,
-            "{}",
-            RoughCenterlineAttribute(self.centerline.as_deref())
-        );
+        let centerline = self.painted.sketch.as_ref().map(|(d, _)| d.as_str());
+        let _ = write!(out, "{}", RoughCenterlineAttribute(centerline));
         if let Some(id) = clip_id {
             cutout::write_reference(out, id);
         }
@@ -146,24 +104,41 @@ impl<'a> Shaft<'a> {
 
     pub(super) fn arrows<'points>(
         &self,
-        points: &'points ArchitectureArrowPoints,
-    ) -> (
-        Option<ArchitectureArrowGeometry<'points>>,
-        Option<ArchitectureArrowGeometry<'points>>,
-    ) {
-        let arrow = |size, tip, lead| (size > 0.0).then(|| arrow_at(tip, lead, size, points));
+        native: Option<CanonicalMarkerSpec>,
+        points: Option<&'points ArchitectureArrowPoints>,
+    ) -> EdgeArrows<'points> {
         let painted = &self.painted;
         let ends = &painted.marker_points;
-        (
-            painted
-                .data_points
-                .first()
-                .and_then(|tip| arrow(painted.markers.0.width, tip, &ends[1])),
-            painted
-                .data_points
-                .last()
-                .and_then(|tip| arrow(painted.markers.1.width, tip, &ends[2])),
-        )
+        if let Some(spec) = native {
+            let native_contact = |size: f64, reference: &LayoutPoint, lead: &LayoutPoint| {
+                (size > 0.0)
+                    .then(|| spec.at_reference([reference.x, reference.y], [lead.x, lead.y]))
+                    .flatten()
+            };
+            return EdgeArrows::Native(
+                spec,
+                [
+                    native_contact(painted.markers.0.width, &ends[0], &ends[1]),
+                    native_contact(painted.markers.1.width, &ends[3], &ends[2]),
+                ],
+            );
+        }
+        let contacts = [
+            (
+                painted.data_points.first(),
+                &ends[1],
+                painted.markers.0.width,
+            ),
+            (
+                painted.data_points.last(),
+                &ends[2],
+                painted.markers.1.width,
+            ),
+        ];
+        EdgeArrows::Classic(contacts.map(|(tip, lead, size)| {
+            let tip = tip.filter(|_| size > 0.0)?;
+            Some(arrow_at(tip, lead, size, points?))
+        }))
     }
 
     pub(super) fn label<'text>(
@@ -183,10 +158,13 @@ impl<'a> Shaft<'a> {
         .inflate(pad_x, pad_y);
         Some(ArchitectureEdgeLabelPlan {
             lines: Cow::Borrowed(text.lines),
-            bounds: bounds_from_rect(rect.x0, rect.y0, rect.width(), rect.height()),
+            bounds: text.bounds,
             dominant_baseline: "middle",
             transform: format!("translate({}, {})", fmt(anchor.x), fmt(anchor.y)),
-            backplate: Some(rect - kurbo::Vec2::new(anchor.x, anchor.y)),
+            backplate: Some(ArchitectureCaptionPlate {
+                bounds: rect,
+                origin: kurbo::Vec2::new(anchor.x, anchor.y),
+            }),
         })
     }
 }
@@ -195,12 +173,12 @@ pub(super) fn write_shaft_cutouts(
     out: &mut impl SvgOutput,
     diagram_id: SvgDiagramId<'_>,
     ordinal: usize,
-    shaft: &Bounds,
+    shaft: kurbo::Rect,
     gaps: &[kurbo::Rect],
     work_meter: &OperationWorkMeter,
 ) -> Result<String> {
     let id = format!("{diagram_id}-architecture-edge-caption-{ordinal}");
-    cutout::write_defs(out, &id, ink_rect(shaft), 1.0, gaps, work_meter)?;
+    cutout::write_defs(out, &id, shaft, 1.0, gaps, work_meter)?;
     Ok(id)
 }
 
@@ -228,5 +206,6 @@ fn arrow_at<'a>(
         points: points.get(side),
         transform: ArchitectureArrowTransform::Translate { x, y },
         bounds: bounds_from_rect(x, y, size, size),
+        classic_port_bounds: None,
     }
 }

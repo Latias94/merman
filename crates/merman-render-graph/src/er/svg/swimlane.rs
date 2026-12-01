@@ -12,10 +12,10 @@ pub(super) fn render_cluster(
     out: &mut impl SvgOutput,
     cluster: &LayoutCluster,
     dom_id: &str,
-    lane: &SwimlaneLaneLayout,
-    paint: &ErSwimlanePaintLayout,
+    (lane, paint): (&SwimlaneLaneLayout, &ErSwimlanePaintLayout),
     subgraph: Option<&ErSubgraph>,
     context: ErSubgraphRenderContext<'_>,
+    relationship_ink: Option<&mut RelationshipInk<'_>>,
 ) -> Result<()> {
     let binding = context.theme.css_binding();
     let source = subgraph
@@ -87,6 +87,16 @@ pub(super) fn render_cluster(
         )
     };
     let source_fill = source.and_then(|source| source.fill());
+    let title_fill = source_fill.unwrap_or(&binding.cluster_bkg);
+    if let Some(ink) = relationship_ink {
+        // The stylesheet fills ordinary lane rectangles. Hand-drawn bodies need a backing rect.
+        let body_fill =
+            source_fill.or((context.data_look != "handDrawn").then_some(&binding.cluster_bkg));
+        if let Some(fill) = body_fill {
+            ink.add_surface(body_rect, fill, source)?;
+        }
+        ink.add_surface(title_rect, title_fill, source)?;
+    }
     write_lane_rect(
         out,
         ("swimlane-body", &lane.id),
@@ -100,7 +110,7 @@ pub(super) fn render_cluster(
         out,
         ("swimlane-title", &lane.id),
         title_rect,
-        Some(source_fill.unwrap_or(&binding.cluster_bkg)),
+        Some(title_fill),
         style_attr,
         source,
         context,

@@ -124,6 +124,7 @@ struct FlowchartEdgeSvgEmission<'a> {
     data_points_b64: &'a str,
     data_look: DiagramLook<'a>,
     hand_drawn: bool,
+    hand_drawn_attrs: &'a str,
     class_declarations: &'a [Arc<FlowchartStyleDeclaration>],
     class_attr: &'a str,
     marker_attrs: &'a str,
@@ -270,7 +271,7 @@ impl FlowchartEdgeSvgEmission<'_> {
                 path.write_paint_style(out, Some(ink))?;
             }
             if path.hand_drawn {
-                out.write_str(HAND_DRAWN_ATTRIBUTES)?;
+                out.write_str(path.hand_drawn_attrs)?;
                 out.write_char('"')
             } else {
                 out.write_str(r#"" fill="none""#)
@@ -290,12 +291,7 @@ impl FlowchartEdgeSvgEmission<'_> {
         projected_style_bytes: usize,
         work_meter: &OperationWorkMeter,
     ) -> Result<usize> {
-        let fixed_bytes = FIXED_PATH_BYTES
-            + if self.hand_drawn {
-                HAND_DRAWN_ATTRIBUTES.len()
-            } else {
-                0
-            };
+        let fixed_bytes = FIXED_PATH_BYTES + self.hand_drawn_attrs.len();
         let bytes = fixed_bytes
             .checked_add(self.d.len())
             .and_then(|bytes| bytes.checked_add(self.centerline.serialized_len()))
@@ -352,7 +348,7 @@ impl FlowchartEdgeSvgEmission<'_> {
 
     fn write_suffix_to(&self, out: &mut impl fmt::Write) -> fmt::Result {
         if self.hand_drawn {
-            out.write_str(HAND_DRAWN_ATTRIBUTES)?;
+            out.write_str(self.hand_drawn_attrs)?;
         }
         out.write_str(DATA_ID_ATTRIBUTE)?;
         write!(out, "{}", escape_attr_display(&self.edge.id))?;
@@ -425,12 +421,12 @@ impl FlowchartNeoEdgeMaskPlan {
         path_length: f64,
         edge: &FlowEdge,
         line_hop_applied: bool,
-        anchor_open: bool,
+        canonical_points: bool,
         work_meter: &OperationWorkMeter,
     ) -> Result<Self> {
         let (arrow_type_start, arrow_type_end) = arrow_types_for_edge(edge.edge_type.as_deref());
         let offset = |arrow| {
-            if anchor_open && arrow == Some("arrow_point") {
+            if canonical_points && arrow == Some("arrow_point") {
                 0.0
             } else {
                 neo_marker_mask_offset(arrow)
@@ -691,6 +687,7 @@ mod tests {
             data_points_b64: "W3sieCI6MH1d",
             data_look: DiagramLook::from_raw(Some("neo")),
             hand_drawn: false,
+            hand_drawn_attrs: "",
             class_declarations: emitted_styles.emitted_edge_class_declarations(),
 
             class_attr: "edge-thickness-normal edge-pattern-dotted edge-thickness-normal edge-pattern-solid flowchart-link",
@@ -785,6 +782,7 @@ mod tests {
 
         let hand_drawn = FlowchartEdgeSvgEmission {
             hand_drawn: true,
+            hand_drawn_attrs: HAND_DRAWN_ATTRIBUTES,
             data_look: DiagramLook::from_raw(Some("handDrawn")),
             neo_edge_mask: None,
             ..emission

@@ -9,6 +9,7 @@ use super::block_steps::{
 };
 use super::message_metrics::{SequenceMessageMetricView, SequenceMessageOwner};
 use super::messages::{SequenceMessageLayoutContext, layout_sequence_message};
+use super::native_theme::SequenceOpenMarkerLayout;
 use super::notes::{SequenceNoteLayoutContext, layout_sequence_note};
 use super::rect::SequenceRectOpen;
 use super::{SEQUENCE_FRAME_SIDE_PAD_PX, SequenceLayoutCheckpoints};
@@ -49,6 +50,7 @@ pub(super) struct SequenceLayoutGraphContext<'a> {
     pub(super) block_label_box_width: f64,
     pub(super) right_angles: bool,
     pub(super) is_neo: bool,
+    pub(super) open_marker: Option<SequenceOpenMarkerLayout>,
     pub(super) wrap_padding: f64,
     pub(super) mirror_actors: bool,
     pub(super) activation_width: f64,
@@ -498,6 +500,7 @@ fn handle_sequence_message(
             box_margin: ctx.box_margin,
             wrap_padding: ctx.wrap_padding,
             is_neo: ctx.is_neo,
+            open_marker: ctx.open_marker,
             right_angles: ctx.right_angles,
             message_font_size: ctx.msg_text_style.font_size,
             cursor_y: state.cursor_y,
@@ -606,6 +609,7 @@ pub(super) fn build_sequence_layout_graph(
         wrap_padding: ctx.wrap_padding,
         note_margin: ctx.note_margin,
         is_neo: ctx.is_neo,
+        open_marker: ctx.open_marker,
         measurer: ctx.measurer,
         msg_text_style: ctx.msg_text_style,
         note_text_style: ctx.note_text_style,

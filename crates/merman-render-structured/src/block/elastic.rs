@@ -4,17 +4,16 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::f64::consts::TAU;
 
+use super::{
+    BlockCssThemeBinding, BlockEdgeMarkerGeometry, BlockEdgeMarkerTheme, BlockRectangleKind,
+    BlockShapeBoundary, BlockShapeGeometry, MeasuredBlockEdge, SizedBlock,
+    calculate_block_position, filled_columns,
+};
 use merman_model::families::block::{BlockEdge, BlockEdgeThickness};
 use merman_render_core::{
     Result,
     resources::OperationWorkMeter,
     route_types::{MIN_MARKER_LEAD, Marker, Side},
-};
-use merman_theme_contract::v2::MarkerStyle;
-
-use super::{
-    BlockCssThemeBinding, BlockEdgeMarkerGeometry, BlockRectangleKind, BlockShapeBoundary,
-    BlockShapeGeometry, MeasuredBlockEdge, SizedBlock, calculate_block_position, filled_columns,
 };
 
 #[path = "elastic_placement.rs"]
@@ -35,7 +34,9 @@ impl BlockLoopPorts {
     }
 
     pub fn pitch(self, margin: f64) -> f64 {
-        self.marker_width.max(2.0 * margin) + margin
+        // Keep neighboring marker boxes from rounding across their shared clearance boundary
+        // when the marker has a fractional width. Placement and routing use the same pitch.
+        (self.marker_width.max(2.0 * margin) + margin).ceil()
     }
 
     pub fn inset(self, margin: f64) -> f64 {
@@ -87,7 +88,7 @@ impl BlockLoopFootprint {
         stroke: f64,
         next_outset: f64,
     ) -> Self {
-        let [start, end] = markers.map(marker_runway);
+        let [start, end] = markers.map(|marker| marker.trim + marker.depth.max(MIN_MARKER_LEAD));
         let minimum =
             start.max(end) + 2.0 * Self::RADIUS + Self::visible_length(has_caption) + margin;
         Self {
@@ -109,24 +110,12 @@ impl BlockLoopFootprint {
     }
 }
 
-fn marker_runway(marker: Marker) -> f64 {
-    marker.trim + marker.depth.max(MIN_MARKER_LEAD)
-}
-
-fn routing_markers(edge: &BlockEdge, style: MarkerStyle) -> [Marker; 2] {
-    [true, false].map(|start| {
-        BlockEdgeMarkerGeometry::for_edge(edge, start, style)
-            .map(|marker| marker.routing)
-            .unwrap_or_default()
-    })
-}
-
 pub(super) struct Spacing {
     padding: f64,
     pitch: f64,
     margin: f64,
     native_radii: Option<(f64, f64)>,
-    marker_style: MarkerStyle,
+    marker_theme: BlockEdgeMarkerTheme,
 }
 
 impl Spacing {
@@ -135,7 +124,7 @@ impl Spacing {
         edge_spacing: f64,
         css: &BlockCssThemeBinding,
         native_radii: Option<(f64, f64)>,
-        marker_style: MarkerStyle,
+        marker_theme: BlockEdgeMarkerTheme,
     ) -> Self {
         let stroke = css.edge_stroke_width_px.unwrap_or(2.0).max(0.0);
         Self {
@@ -143,7 +132,7 @@ impl Spacing {
             pitch: edge_spacing.max(stroke + 6.0),
             margin: stroke.max(super::SHOAL_CAPTION_OUTSET),
             native_radii,
-            marker_style,
+            marker_theme,
         }
     }
 }
@@ -857,7 +846,10 @@ pub(super) fn place(
         work.charge(1)?;
         let [a, b] = edge.endpoints;
         let authored = &edges[edge.occurrence];
-        let markers = routing_markers(authored, spacing.marker_style);
+        let terminals = [true, false]
+            .map(|start| BlockEdgeMarkerGeometry::for_edge(authored, start, spacing.marker_theme));
+        let markers =
+            terminals.map(|marker| marker.map(|marker| marker.routing).unwrap_or_default());
         let [start, end] = markers;
         let marker_width = start.width.max(end.width);
         if a == b {
@@ -969,7 +961,11 @@ pub(super) fn place(
                 caption: edge
                     .caption
                     .map_or(0.0, |size| size[channel.gap.axis as usize]),
-                runway: marker_runway(start) + marker_runway(end) + 2.0 * spacing.margin,
+                runway: terminals
+                    .map(|marker| marker.map_or(MIN_MARKER_LEAD, BlockEdgeMarkerGeometry::runway))
+                    .into_iter()
+                    .sum::<f64>()
+                    + 2.0 * spacing.margin,
                 pitch: spacing.pitch.max(marker_width + spacing.margin),
             });
         }

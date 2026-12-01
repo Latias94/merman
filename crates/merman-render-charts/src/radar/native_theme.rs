@@ -25,23 +25,14 @@ impl RadarNativeStyle {
         let roles = &theme.roles;
         let typography = &theme.typography;
         let owns = |path: &str| config.explicit_config_owns_path(path);
-        let scoped = |key: &str| {
-            owns(&format!("radar.{key}")) || owns(&format!("themeVariables.radar.{key}"))
-        };
-        let owns_fill = |key: &str| owns(&format!("themeVariables.{key}"));
-        if !owns_fill("textColor") {
-            binding.text_color = roles.text_primary.to_string();
-        }
-        if !owns_fill("titleColor") {
-            binding.title_color = roles.text_title.to_string();
-        }
+        let scoped = |key: &str| owns(&format!("radar.{key}"));
+        binding.text_color = roles.text_primary.to_string();
+        binding.title_color = roles.text_title.to_string();
         if !scoped("axisColor") {
             binding.axis_color = roles.stroke_border.to_string();
         }
         binding.axis_label_color = Some(if scoped("axisColor") {
             binding.axis_color.clone()
-        } else if owns_fill("textColor") {
-            binding.text_color.clone()
         } else {
             roles.text_muted.to_string()
         });
@@ -68,7 +59,7 @@ impl RadarNativeStyle {
         if !scoped("legendFontSize") {
             binding.legend_font_size = RadarRoleFontSize::resolve(role_size);
         }
-        let theme_font = !owns("fontFamily") && !owns("themeVariables.fontFamily");
+        let theme_font = !owns("fontFamily");
         Self {
             body_family: theme_font
                 .then(|| font_family_css(typography.stack(typography.body_family))),

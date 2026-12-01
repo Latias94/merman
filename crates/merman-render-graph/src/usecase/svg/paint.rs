@@ -1,11 +1,14 @@
 use super::super::{UsecaseEdgePlan, theme::UsecaseCssPaint};
-use super::{Color, FamilyTheme, Paint, Rect, Result, UsecasePaintedEdge};
+use super::{Color, FamilyTheme, Paint, Rect, Result, UsecasePaintedEdge, marker_ink};
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
-    mermaid_style::{CssCascadedValue, CssDeclarationWinner, visit_parsed_style_declarations},
+    mermaid_style::{CssCascadedValue, CssDeclarationWinner, parse_authored_style},
     resources::OperationWorkMeter,
+    svg_edge_parity::edge_path::PaintedShaft,
     theme_svg::{
-        contrast::{self, Backdrop as ContrastBackdrop, GRAPHIC_CONTRAST},
+        contrast::{
+            self, Backdrop as ContrastBackdrop, GRAPHIC_CONTRAST, InkResolver, SurfaceStack,
+        },
         edge_label_background::{adaptive_text_ink, literal_fill, literal_opacity},
     },
 };
@@ -36,12 +39,8 @@ impl ShapeFill {
             "transform",
             "mix-blend-mode",
         ];
-        let mut winners = [None; PROPERTIES.len()];
         let mut has_geometry = false;
-        visit_parsed_style_declarations(style, |declaration| {
-            for (property, winner) in PROPERTIES.into_iter().zip(&mut winners) {
-                CssDeclarationWinner::observe(winner, property, &declaration);
-            }
+        let winners = parse_authored_style(style, PROPERTIES, |declaration| {
             has_geometry |= matches!(
                 declaration.property(),
                 "x" | "y" | "width" | "height" | "rx" | "ry" | "cx" | "cy" | "d"
@@ -148,9 +147,14 @@ pub(super) fn label_ink(
     Ok(backdrop.and_then(|backdrop| adaptive_text_ink(backdrop, ink)))
 }
 
+pub(super) const USECASE_CASING_OUTSET: f64 = 1.0;
+
 pub(super) struct PanelSurfaces<'a> {
     canvas: Color,
     panels: Vec<(Rect, Option<ShapeFill>)>,
+    surfaces: SurfaceStack<'a>,
+    surface_samples: Vec<ContrastBackdrop>,
+    resolver: InkResolver,
     has_authored_fill: bool,
     work: &'a OperationWorkMeter,
 }
@@ -170,23 +174,48 @@ impl<'a> PanelSurfaces<'a> {
         Self {
             canvas,
             panels: Vec::new(),
+            surfaces: SurfaceStack::new(ContrastBackdrop::new(canvas, false), work),
+            surface_samples: Vec::new(),
+            resolver: InkResolver::default(),
             has_authored_fill: false,
             work,
         }
     }
 
-    pub(super) fn push(&mut self, body: Rect, tab: Option<Rect>, fill: Option<ShapeFill>) {
+    pub(super) fn push(
+        &mut self,
+        body: Rect,
+        tab: Option<Rect>,
+        fill: Option<ShapeFill>,
+    ) -> Result<()> {
         if fill.is_some_and(ShapeFill::is_clear) {
-            return;
+            return Ok(());
         }
         self.has_authored_fill |= fill.is_some_and(|fill| fill.authored);
         self.panels.push((body, fill));
+        let mut push_surface = |rect: Rect| -> Result<()> {
+            let contour = rect.to_rounded_rect(0.0);
+            if let Some(fill) = fill {
+                self.surfaces.push_fill_or_unknown(
+                    contour,
+                    fill.color,
+                    fill.opacity,
+                    fill.authored,
+                    &mut self.surface_samples,
+                )
+            } else {
+                self.surfaces.push_unknown(contour, true)
+            }
+        };
+        push_surface(body)?;
         // A translucent package tab is painted over its body and changes the local backdrop.
         if let Some(tab) = tab
             && fill.is_some_and(|fill| fill.opaque_color().is_none())
         {
             self.panels.push((tab, fill));
+            push_surface(tab)?;
         }
+        Ok(())
     }
 
     pub(super) fn backdrop(&self, bounds: Rect) -> Result<Option<Color>> {
@@ -225,25 +254,20 @@ impl<'a> PanelSurfaces<'a> {
     }
 
     pub(super) fn edge_paint<'paint>(
-        &self,
+        &mut self,
         edge: &UsecasePaintedEdge,
         plan: &'paint UsecaseEdgePlan,
         role: &'paint UsecaseCssPaint,
         common_stroke: &UsecaseCssPaint,
         config: &PresentationConfig,
     ) -> Result<EdgePaint<'paint>> {
-        let mut winners = [None; 4];
         self.work
             .charge_emit_work(plan.source_style.len().div_ceil(16))?;
-        visit_parsed_style_declarations(&plan.source_style, |declaration| {
-            for (property, winner) in ["stroke", "stroke-dasharray", "stroke-opacity", "opacity"]
-                .into_iter()
-                .zip(&mut winners)
-            {
-                CssDeclarationWinner::observe(winner, property, &declaration);
-            }
-        });
-        let [stroke, dash, stroke_opacity, opacity] = winners;
+        let [stroke, stroke_opacity, opacity] = parse_authored_style(
+            &plan.source_style,
+            ["stroke", "stroke-opacity", "opacity"],
+            |_| {},
+        );
         let full_opacity =
             [(stroke_opacity, true), (opacity, false)]
                 .into_iter()
@@ -252,21 +276,17 @@ impl<'a> PanelSurfaces<'a> {
                 });
         let preferred =
             (stroke.is_none() && full_opacity && !role.is_authored(config)).then(|| role.css());
-        let marker_stroke = if stroke.is_some() {
-            paint_value(stroke, "none", true).filter(|value| literal_fill(value).is_some())
+        let marker_stroke = if let Some(stroke) = stroke {
+            marker_ink(stroke)
         } else {
             (role.css() != common_stroke.css()).then(|| role.css())
         };
         let mut paint = EdgePaint {
             stroke: None,
+            shaft_outline: None,
             markers: [MarkerPaint {
                 stroke: marker_stroke,
                 extension_fill: None,
-                solid_stem_width: (plan.dotted
-                    && !plan.animated
-                    && dash.is_none()
-                    && edge.stroke_radius > 0.0)
-                    .then_some(2.0 * edge.stroke_radius),
             }; 2],
         };
 
@@ -279,7 +299,23 @@ impl<'a> PanelSurfaces<'a> {
         } else {
             None
         };
-        paint.stroke = surface.and_then(|surface| surface.stroke_ink(preferred));
+        if let Some(surface) = surface {
+            paint.stroke = surface.stroke_ink(preferred);
+        } else if sample_stroke
+            && let Some(preferred) = preferred
+            && self.surfaces.has_authored_surface(edge.paint_bounds)
+            && let Some(shaft) = PaintedShaft::prepare(&edge.path, &[], self.work)?
+            && let Some((ink, outline)) = self.resolver.paint(
+                &self.surfaces,
+                edge.paint_bounds,
+                preferred,
+                GRAPHIC_CONTRAST,
+                &mut |rect| shaft.touches(rect, edge.stroke_radius, self.work),
+            )?
+        {
+            paint.stroke = (ink != preferred).then_some(ink);
+            paint.shaft_outline = outline;
+        }
         for ((marker, contact), style) in edge
             .markers
             .iter()
@@ -328,6 +364,7 @@ impl Backdrop {
 
 pub(super) struct EdgePaint<'a> {
     pub(super) stroke: Option<&'a str>,
+    pub(super) shaft_outline: Option<Color>,
     pub(super) markers: [MarkerPaint<'a>; 2],
 }
 
@@ -335,7 +372,6 @@ pub(super) struct EdgePaint<'a> {
 pub(super) struct MarkerPaint<'a> {
     pub(super) stroke: Option<&'a str>,
     pub(super) extension_fill: Option<Color>,
-    pub(super) solid_stem_width: Option<f64>,
 }
 
 #[cfg(test)]

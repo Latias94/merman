@@ -1,13 +1,13 @@
 use kurbo::{Point, Rect, Shape};
 use merman_model::OperationPhase;
 use merman_render_core::{
-    Error, Result,
+    Result,
     resources::OperationWorkMeter,
-    rough_svg::{controlled, ops_to_compact_svg_path_d},
-    svg_bounds::svg_path_bounds_from_d,
+    rough_svg::{controlled, ops_to_compact_svg_path_d, paths::compact_rough_bez_outline},
     svg_output::SvgOutput,
 };
-use roughr::core::{OpType, OptionsBuilder, RoughRandomness};
+use roughr::core::{OptionsBuilder, RoughRandomness};
+use roughr::work::WorkError;
 
 pub(super) struct HandDrawn<'a> {
     pub(super) work_meter: &'a OperationWorkMeter,
@@ -36,29 +36,14 @@ impl HandDrawn<'_> {
             .disable_multi_stroke(true)
             .build()
             .expect("valid ER hand-drawn outline options");
-        let d = controlled::generate(self.work_meter, OperationPhase::Emit, |control| {
-            let segments =
-                roughr::points_on_path::normalized_path_with_control(&base.to_svg(), control)?;
-            let mut outline = roughr::renderer::svg_normalized_segments_with_control::<f64>(
-                &segments,
-                &mut options,
-                control,
-            )?;
+        let outline = controlled::generate(self.work_meter, OperationPhase::Emit, |control| {
             // Use the same closed contour to fill, clip rows and stroke the table frame.
-            let mut first = true;
-            outline
-                .ops
-                .retain(|op| std::mem::take(&mut first) || op.op != OpType::Move);
-            let mut d = ops_to_compact_svg_path_d(&outline);
-            d.push('Z');
-            Ok(d)
+            compact_rough_bez_outline(&base, true, &mut options, control)?
+                .ok_or(WorkError::InvalidGeometry)
         })?;
-        self.work_meter.charge_emit_work(d.len())?;
-        let bounds = svg_path_bounds_from_d(&d).ok_or_else(|| Error::InvalidModel {
-            message: "ER entity has no hand-drawn paint bounds".into(),
-        })?;
+        let bounds = outline.bounds;
         Ok(Outline {
-            d,
+            d: outline.d,
             bounds: Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
         })
     }

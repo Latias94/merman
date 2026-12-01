@@ -15,7 +15,7 @@ pub(in crate::svg) fn render_swimlane_cluster(
     origin_x: f64,
     origin_y: f64,
     pass: FlowchartClusterPass,
-) -> merman_render_core::Result<()> {
+) -> merman_render_core::Result<Option<kurbo::Rect>> {
     let struck = ctx
         .layout
         .route_contract
@@ -26,7 +26,7 @@ pub(in crate::svg) fn render_swimlane_cluster(
     } else if pass.draws_swimlane() {
         FlowchartClusterPass::Complete
     } else {
-        return Ok(());
+        return Ok(None);
     };
     ctx.checkpoint_emit()?;
     if !super::is_lane_or_pool_cluster(ctx, lane.id.as_str()) {

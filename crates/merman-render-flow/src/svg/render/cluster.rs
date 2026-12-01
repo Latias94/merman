@@ -168,6 +168,7 @@ pub fn render_flowchart_cluster(
         origin_y,
         FlowchartClusterPass::Complete,
     )
+    .map(|_| ())
 }
 
 pub(in crate::svg) fn render_flowchart_cluster_pass(
@@ -177,7 +178,7 @@ pub(in crate::svg) fn render_flowchart_cluster_pass(
     origin_x: f64,
     origin_y: f64,
     pass: FlowchartClusterPass,
-) -> merman_render_core::Result<()> {
+) -> merman_render_core::Result<Option<kurbo::Rect>> {
     if let Some(lane) = ctx.swimlane_lanes_by_id.get(cluster.id.as_str())
         && super::super::swimlane::is_lane_or_pool_cluster(ctx, cluster.id.as_str())
     {
@@ -205,7 +206,7 @@ pub(in crate::svg) fn render_flowchart_cluster_pass(
     if !ctx.subgraph_has_children(cluster.id.as_str())
         && !super::flowchart_renders_empty_subgraph_as_cluster(ctx)
     {
-        return Ok(());
+        return Ok(None);
     }
 
     let terminal = ctx.prepared_nodes.cluster(cluster.id.as_str())?;

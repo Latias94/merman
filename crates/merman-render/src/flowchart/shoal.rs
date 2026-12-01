@@ -385,7 +385,8 @@ fn measure(
         let label = measurement.edge_label(edge, key)?;
         let markers =
             edge_styles.themed_marker_metrics_for(key, edge, look_is_neo, marker_style)?;
-        let (start_marker, end_marker) = edge_styles.reserve_marker_stroke(key, markers)?;
+        let (start_marker, end_marker) =
+            edge_styles.reserve_marker_stroke(key, edge, look_is_neo, markers)?;
         graph.edges.push(MeasuredEdge {
             source,
             target,

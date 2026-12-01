@@ -32,6 +32,7 @@ pub(super) struct StateGridEdgePaint {
     pub(super) points: Vec<LayoutPoint>,
     pub(super) path: String,
     pub(super) hopped: Option<String>,
+    native_shaft: Option<Vec<LayoutPoint>>,
 }
 
 pub(super) fn prepare_edges<'a>(
@@ -78,23 +79,39 @@ pub(super) fn prepare_edges<'a>(
         points.extend(clipped.iter().map(|p| LayoutPoint { x: p.x, y: p.y }));
         let arrow = Some(edge.arrow_type_end.as_str());
         work.charge_emit_work(points.len())?;
-        let path = match settings.curve {
-            "rounded" => curve_rounded_path_d(
-                &state_rounded_end_marker_offset_points(&points, arrow),
-                settings.corner_radius,
-            ),
-            "linear" => {
-                curve_linear_path_d(&state_line_with_end_marker_offset_points(&points, arrow))
+        let native = state_transition_marker_trim(ctx, &edge.arrow_type_end);
+        let (path, native_shaft) = if let Some(trim) = native {
+            let mut painted = buffer(points.len())?;
+            painted.extend_from_slice(&points);
+            if !matches!(settings.curve, "linear" | "rounded") {
+                maybe_fix_corners(&mut painted);
             }
-            name => {
-                let mut adjusted = buffer(points.len())?;
-                adjusted.extend_from_slice(&points);
-                maybe_fix_corners(&mut adjusted);
-                interpolated_path_d(
-                    &state_line_with_end_marker_offset_points(&adjusted, arrow),
-                    name,
-                )
-            }
+            state_trim_native_end(&mut painted, trim, settings.curve);
+            let path = match settings.curve {
+                "rounded" => curve_rounded_path_d(&painted, settings.corner_radius),
+                curve => interpolated_path_d(&painted, curve),
+            };
+            (path, Some(painted))
+        } else {
+            let path = match settings.curve {
+                "rounded" => curve_rounded_path_d(
+                    &state_rounded_end_marker_offset_points(&points, arrow),
+                    settings.corner_radius,
+                ),
+                "linear" => {
+                    curve_linear_path_d(&state_line_with_end_marker_offset_points(&points, arrow))
+                }
+                name => {
+                    let mut adjusted = buffer(points.len())?;
+                    adjusted.extend_from_slice(&points);
+                    maybe_fix_corners(&mut adjusted);
+                    interpolated_path_d(
+                        &state_line_with_end_marker_offset_points(&adjusted, arrow),
+                        name,
+                    )
+                }
+            };
+            (path, None)
         };
         work.charge_emit_work(path.len())?;
         edges.insert(
@@ -103,6 +120,7 @@ pub(super) fn prepare_edges<'a>(
                 points,
                 path,
                 hopped: None,
+                native_shaft,
             },
         );
     }
@@ -119,10 +137,13 @@ pub(super) fn prepare_edges<'a>(
                 painted.push(GridPaintedEdge {
                     geometry: LineHopEdge {
                         id: &edge.id,
-                        points: &paint.points,
+                        points: paint.native_shaft.as_deref().unwrap_or(&paint.points),
                         curve: Some(settings.curve),
                         arrow_type_start: None,
-                        arrow_type_end: Some(edge.arrow_type_end.as_str()),
+                        arrow_type_end: paint
+                            .native_shaft
+                            .is_none()
+                            .then_some(edge.arrow_type_end.as_str()),
                     },
                     corner_radius: Some(settings.corner_radius),
                     original_path: &paint.path,

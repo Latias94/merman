@@ -28,7 +28,7 @@ diagram-c4 = [
     "dep:merman-render-core", "dep:merman-theme-contract", "dep:roughr", "dep:ryu-js",
     "dep:serde", "dep:serde_json", "dep:unicode-segmentation", "merman-model/diagram-c4",
     "merman-render-core/html", "merman-render-core/root-svg", "merman-render-core/rough-svg",
-    "merman-render-core/svg-edge-parity", "merman-render-core/text-layout",
+    "merman-render-core/svg-edge-parity", "merman-render-core/text-layout", "merman-render-core/theme-svg",
 ]
 diagram-class = [
     "dep:base64", "dep:indexmap", "dep:kurbo", "dep:merman-markup", "dep:merman-model", "dep:merman-render-core",
@@ -37,7 +37,7 @@ diagram-class = [
     "merman-render-core/graph-layout", "merman-render-core/inline-raster-size",
     "merman-render-core/markdown-labels", "merman-render-core/math-labels",
     "merman-render-core/resources-class", "merman-render-core/root-svg", "merman-render-core/rough-svg", "merman-render-core/styled-html-labels",
-    "merman-render-core/svg-edge-parity",
+    "merman-render-core/svg-edge-parity", "merman-render-core/theme-label-background",
 ]
 diagram-er = [
     "dep:base64", "dep:cssparser", "dep:indexmap", "dep:kurbo", "dep:merman-markup", "dep:merman-model",
@@ -46,12 +46,13 @@ diagram-er = [
     "merman-render-core/css-style", "merman-render-core/graph-layout", "merman-render-core/layout-swimlane",
     "merman-render-core/markdown-labels", "merman-render-core/native-typography",
     "merman-render-core/root-svg", "merman-render-core/rough-svg", "merman-render-core/svg-edge-parity",
-    "merman-render-core/svg-parse", "merman-render-core/theme-svg",
+    "merman-render-core/svg-parse", "merman-render-core/theme-label-background",
 ]
 diagram-git-graph = [
     "dep:cssparser", "dep:euclid", "dep:merman-model", "dep:merman-render-core",
     "dep:merman-theme-contract", "dep:serde", "dep:serde_json", "merman-model/diagram-git-graph",
     "merman-render-core/root-svg", "merman-render-core/svg-bounds", "merman-render-core/text-layout",
+    "merman-render-core/theme-svg",
 ]
 diagram-mindmap = [
     "dep:base64", "dep:merman-markup", "dep:merman-model", "dep:merman-render-core",
@@ -67,7 +68,7 @@ diagram-requirement = [
     "merman-model/diagram-requirement", "merman-render-core/graph-layout",
     "merman-render-core/markdown-labels", "merman-render-core/native-typography", "merman-render-core/root-svg",
     "merman-render-core/rough-svg", "merman-render-core/svg-edge-parity",
-    "merman-render-core/theme-svg",
+    "merman-render-core/theme-label-background",
 ]
 diagram-state = [
     "dep:base64", "dep:cssparser", "dep:euclid", "dep:indexmap", "dep:kurbo", "dep:merman-markup",

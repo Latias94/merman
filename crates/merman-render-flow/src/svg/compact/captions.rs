@@ -10,7 +10,7 @@ use merman_render_core::{
         SceneTextAnchor, SceneTextBaseline, SceneTextRun, SceneTextRuns, SceneTextStyle,
     },
     resources::OperationWorkMeter,
-    svg_output::cutout::{CaptionCutouts, marker_overlaps},
+    svg_output::cutout::CaptionCutouts,
     text::{
         literal_label::FlowchartSvgWidthMode, svg_label::SVG_SOURCE_WORD_LINE_HEIGHT_EM,
         trim_html_collapsible_ascii_whitespace,
@@ -29,8 +29,8 @@ use crate::{
 };
 
 use super::{
-    EdgeSpan, FlowchartRenderCtx, admit_token, canonicalize_number, command_endpoint, reserve,
-    resolved_color, scene_box, solid_color, text::RetainedRows, unsupported,
+    EdgeSpan, FlowchartRenderCtx, admit_token, canonicalize_number, reserve, resolved_color,
+    scene_box, solid_color, text::RetainedRows, unsupported,
 };
 
 pub(super) struct ShaftWindow {
@@ -66,18 +66,10 @@ pub(super) fn shaft_windows(
         shaft_geometry(commands, &mut path);
         let outset = canonicalize_number(edge.stroke_width) / 2.0;
         let holes = captions.path_holes(&path, outset, work)?;
-        let separate_markers = !holes.is_empty()
-            && [commands.first(), commands.last()]
-                .into_iter()
-                .zip(edge.marker_diameters)
-                .any(|(command, diameter)| {
-                    command
-                        .and_then(command_endpoint)
-                        .zip(diameter)
-                        .is_some_and(|(end, diameter)| {
-                            marker_overlaps(&holes, svg_point(end), diameter / 2.0 + outset)
-                        })
-                });
+        let separate_markers = edge.marker_ink.iter().flatten().any(|ink| {
+            let ink = ink.inflate(outset, outset);
+            holes.iter().any(|&hole| ink.overlaps(hole))
+        });
         if !holes.is_empty() {
             *elements = elements
                 .checked_add(3 + usize::from(separate_markers))
@@ -166,7 +158,13 @@ fn crossing_shaft_uses_foreign_caption_windows_and_preserves_its_arrow() {
             stroke_width: 2.0,
             dotted: false,
             marker_width: Default::default(),
-            marker_diameters: [None, Some(12.0)],
+            marker_ink: [
+                None,
+                Some(Rect::from_center_size(
+                    svg_point(ends[index].1),
+                    (12.0, 12.0),
+                )),
+            ],
             shaft: Rect::from_points(svg_point(ends[index].0), svg_point(ends[index].1)),
             caption,
         })

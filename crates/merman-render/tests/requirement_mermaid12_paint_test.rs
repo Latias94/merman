@@ -139,8 +139,8 @@ fn requirement_shoal_paints_sketch_edges_and_native_arrowheads() {
     };
     let arrow_paths = [
         ("open", "M1 1L10 5L1 9", Some("none")),
-        ("filled", "M0 0.75L10 5L0 9.25Z", None),
-        ("stealth", "M0 1L10 5L0 9L2.5 5Z", None),
+        ("filled", "M0 0.75L10 5L0 9.25Z", Some("#4E5E54")),
+        ("stealth", "M0 1L10 5L0 9L2.5 5Z", Some("#4E5E54")),
     ];
     for (style, path, fill) in arrow_paths {
         let rendered = render("sketch", style);

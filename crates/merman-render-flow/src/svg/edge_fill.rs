@@ -99,16 +99,15 @@ mod shoal {
     use super::*;
     use kurbo::{BezPath, Line, ParamCurve, ParamCurveExtrema, PathSeg, Point, Rect, Shape, Vec2};
     use merman_model::OperationPhase;
-    use merman_model::css_color::{RgbaChannels, hsl_to_rgb, rgb_to_hsl};
     use merman_model::families::flowchart::FlowEdgeVisibility;
     use merman_render_core::graph_layout::spatial::{Bounds as SpatialBounds, Bvh, BvhEntry};
+    use merman_render_core::mermaid_style::{
+        CssCascadedValue, CssDeclarationWinner, parse_authored_style,
+    };
+    use merman_render_core::theme_svg::contrast::{GRAPHIC_CONTRAST, graphic_ink};
     use merman_render_core::theme_svg::edge_label_background::{literal_fill, literal_opacity};
     use merman_theme_contract::v2::Texture;
     use std::ops::ControlFlow::{Break, Continue};
-
-    const EDGE_CONTRAST: f64 = 3.0;
-    const WHITE: Color = Color::rgb(255, 255, 255);
-    const BLACK: Color = Color::rgb(0, 0, 0);
 
     #[derive(Clone, Copy)]
     struct Surface {
@@ -371,7 +370,7 @@ mod shoal {
                 .into_iter()
                 .filter_map(|surface| surface.fill)
                 .chain(surfaces.canvas)
-                .any(|fill| default_ink.contrast(fill) < EDGE_CONTRAST);
+                .any(|fill| default_ink.contrast(fill) < GRAPHIC_CONTRAST);
             let hand_drawn = ctx.compatibility.look.is_hand_drawn();
             for (index, &edge) in hierarchy.ordered_edges().iter().enumerate() {
                 ctx.checkpoint_emit()?;
@@ -423,7 +422,7 @@ mod shoal {
                     .filter(|surface| contains_rect(surface.frame, ink.bounds))
                     .and_then(|surface| surface.fill)
                     .or(surfaces.canvas);
-                let surface_ink = |fill| adapt(source_ink, fill, source.is_some());
+                let surface_ink = |fill| graphic_ink(source_ink, fill, source.is_some());
                 let base = background.map_or(source_ink, surface_ink);
                 if base != source_ink {
                     plan.inks.insert(edge.key, base);
@@ -463,44 +462,6 @@ mod shoal {
         }
     }
 
-    fn adapt(ink: Color, fill: Color, authored: bool) -> Color {
-        if ink.contrast(fill) >= EDGE_CONTRAST {
-            return ink;
-        }
-        let extreme = if WHITE.contrast(fill) >= BLACK.contrast(fill) {
-            WHITE
-        } else {
-            BLACK
-        };
-        let [red, green, blue, _] = ink.channels();
-        if !authored || (red == green && green == blue) {
-            return extreme;
-        }
-
-        let mut hsl = rgb_to_hsl(RgbaChannels {
-            red: f64::from(red),
-            green: f64::from(green),
-            blue: f64::from(blue),
-            alpha: 1.0,
-        });
-        let mut failing = hsl.lightness_percent;
-        let mut passing = if extreme == WHITE { 100.0 } else { 0.0 };
-        let mut color = extreme;
-        // Check the quantized paint so the emitted hex itself meets the contrast threshold.
-        for _ in 0..10 {
-            hsl.lightness_percent = failing.midpoint(passing);
-            let [r, g, b, _] = hsl_to_rgb(hsl).to_rgba8();
-            let candidate = Color::rgb(r, g, b);
-            if candidate.contrast(fill) >= EDGE_CONTRAST {
-                passing = hsl.lightness_percent;
-                color = candidate;
-            } else {
-                failing = hsl.lightness_percent;
-            }
-        }
-        color
-    }
-
     fn solid_canvas(
         ctx: &FlowchartRenderCtx<'_>,
         services: &FlowchartSvgServices<'_>,
@@ -518,28 +479,45 @@ mod shoal {
 
     fn rect_surface_paint(
         ctx: &FlowchartRenderCtx<'_>,
-        mut fill: Option<Color>,
+        theme_fill: Option<Color>,
         rect_style: &str,
     ) -> Result<Option<(Option<Color>, f64)>> {
         ctx.work_meter
             .charge_work(rect_style.len().div_ceil(64) + 1, ctx.work_phase)?;
-        let mut opacity = Some(1.0);
-        let mut fill_opacity = Some(1.0);
         let mut proven_frame = true;
-        // The rectangle appends this prepared inline style after the theme fill. Its emitted order
-        // is authoritative when source spellings normalize to the same CSS property.
-        merman_render_core::mermaid_style::visit_parsed_style_declarations(rect_style, |decl| {
-            match decl.property() {
-                "fill" => fill = literal_fill(decl.value()),
-                "opacity" => opacity = literal_opacity(decl.value()),
-                "fill-opacity" => fill_opacity = literal_opacity(decl.value()),
-                "stroke" | "stroke-width" | "stroke-opacity" | "stroke-dasharray"
-                | "stroke-dashoffset" | "stroke-linejoin" | "stroke-linecap"
-                | "stroke-miterlimit" => {}
-                _ => proven_frame = false,
-            }
-        });
-        let opacity = opacity.zip(fill_opacity).map(|(a, b)| a * b);
+        let [fill, opacity, fill_opacity] =
+            parse_authored_style(rect_style, ["fill", "opacity", "fill-opacity"], |decl| {
+                proven_frame &= matches!(
+                    decl.property(),
+                    "fill"
+                        | "opacity"
+                        | "fill-opacity"
+                        | "stroke"
+                        | "stroke-width"
+                        | "stroke-opacity"
+                        | "stroke-dasharray"
+                        | "stroke-dashoffset"
+                        | "stroke-linejoin"
+                        | "stroke-linecap"
+                        | "stroke-miterlimit"
+                );
+            });
+        let fill = match fill.map(|winner| winner.value(true)) {
+            None => theme_fill,
+            Some(CssCascadedValue::Initial) => Some(Color::rgb(0, 0, 0)),
+            Some(CssCascadedValue::Specified(value)) => literal_fill(value),
+            Some(CssCascadedValue::Inherited | CssCascadedValue::Unresolved) => None,
+        };
+        let alpha = |winner: Option<CssDeclarationWinner<'_>>, inherits| match winner
+            .map(|winner| winner.value(inherits))
+        {
+            None | Some(CssCascadedValue::Initial) => Some(1.0),
+            Some(CssCascadedValue::Specified(value)) => literal_opacity(value),
+            Some(CssCascadedValue::Inherited | CssCascadedValue::Unresolved) => None,
+        };
+        let opacity = alpha(opacity, false)
+            .zip(alpha(fill_opacity, true))
+            .map(|(a, b)| a * b);
         Ok(proven_frame.then(|| {
             (
                 fill.filter(|_| opacity.is_some()),

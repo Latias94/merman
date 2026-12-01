@@ -85,8 +85,8 @@ pub(super) fn paint_edges(
         let mut path = layered_route::path(
             &route_points,
             routes.curve,
-            layered_route::marker_trim(plan.start_marker.as_deref()),
-            layered_route::marker_trim(plan.end_marker.as_deref()),
+            marker_trim(plan, true, css.marker_style),
+            marker_trim(plan, false, css.marker_style),
             work,
         )?;
         if let Some(randomness) = &randomness {
@@ -118,20 +118,29 @@ pub(super) fn paint_edges(
         && let Some(style) = layered_route::line_hop_style(config.pointer("/layered/lineHops"))
     {
         work.charge_emit_work(edges.len())?;
-        let mut inputs = buffer(edges.len())?;
-        inputs.extend(
-            edges
-                .iter()
-                .zip(&painted)
-                .map(|(edge, item)| line_hops::LineHopEdge {
-                    id: &edge.id,
-                    points: &item.points,
-                    curve: Some(routes.curve.as_str()),
-                    arrow_type_start: edge.start_marker.as_deref(),
-                    arrow_type_end: edge.end_marker.as_deref(),
-                }),
-        );
-        for (index, path) in layered_route::line_hops(&inputs, style, work)? {
+        let replacements =
+            {
+                let mut hop_points = buffer(edges.len())?;
+                for (plan, paint) in prepared.measured.edges.iter().zip(&painted) {
+                    hop_points.push(plan.points_with_themed_trim(
+                        &paint.points,
+                        css.marker_style,
+                        work,
+                    )?);
+                }
+                let mut inputs = buffer(edges.len())?;
+                inputs.extend(prepared.measured.edges.iter().zip(&hop_points).map(
+                    |(plan, points)| line_hops::LineHopEdge {
+                        id: &plan.id,
+                        points,
+                        curve: Some(routes.curve.as_str()),
+                        arrow_type_start: plan.legacy_marker_name(true, css.marker_style),
+                        arrow_type_end: plan.legacy_marker_name(false, css.marker_style),
+                    },
+                ));
+                layered_route::line_hops(&inputs, style, work)?
+            };
+        for (index, path) in replacements {
             work.charge_emit_work(path.len())?;
             painted[index].path = path;
             painted[index].hopped = true;
@@ -161,6 +170,13 @@ pub(super) fn paint_edges(
     Ok(painted)
 }
 
+fn marker_trim(plan: &UsecaseEdgePlan, start: bool, style: MarkerStyle) -> f64 {
+    plan.themed_arrow(start, style).map_or_else(
+        || layered_route::marker_trim(plan.marker_name(start)),
+        |marker| marker.routing().trim,
+    )
+}
+
 pub(super) fn boundary_height(node: &LayoutNode, plan: &UsecaseNodePlan) -> f64 {
     if plan.package {
         node.height
@@ -177,7 +193,6 @@ pub(super) fn write_marker_variants(
     edges: &[UsecaseEdgePlan],
     work: &OperationWorkMeter,
 ) -> Result<Vec<[Option<String>; 2]>> {
-    use BaseEdgeMarkerKind::*;
     use merman_render_core::mermaid_style::is_safe_browser_css_color_value;
     use std::collections::HashSet;
 
@@ -207,6 +222,9 @@ pub(super) fn write_marker_variants(
                 (true, edge.start_marker.as_deref()),
                 (false, edge.end_marker.as_deref()),
             ] {
+                if edge.themed_arrow(start, css.marker_style).is_some() {
+                    continue;
+                }
                 let (base, extension) = match (arrow, start, margin) {
                     (Some("extension"), true, false) => ("extensionStart", true),
                     (Some("extension"), false, false) => ("extensionEnd", true),
@@ -218,15 +236,8 @@ pub(super) fn write_marker_variants(
                 let marker = if extension {
                     None
                 } else {
-                    let kind = match (BaseEdgeMarkerKind::from_arrow(arrow, start), margin) {
-                        (Some(PointEnd), true) => PointEndMargin,
-                        (Some(PointStart), true) => PointStartMargin,
-                        (Some(CircleEnd), true) => CircleEndMargin,
-                        (Some(CircleStart), true) => CircleStartMargin,
-                        (Some(CrossEnd), true) => CrossEndMargin,
-                        (Some(CrossStart), true) => CrossStartMargin,
-                        (Some(kind), _) => kind,
-                        (None, _) => continue,
+                    let Some(kind) = base_marker_variant(arrow, start, margin) else {
+                        continue;
                     };
                     Some(kind)
                 };
@@ -238,14 +249,7 @@ pub(super) fn write_marker_variants(
                         out.push_str("<defs>");
                     }
                     if let Some(kind) = marker {
-                        write_base_marker(
-                            out,
-                            diagram_id,
-                            css.marker_style,
-                            kind,
-                            &suffix,
-                            safe_stroke,
-                        );
+                        write_base_marker(out, diagram_id, kind, &suffix, safe_stroke);
                     } else {
                         write_extension_marker(
                             out,
@@ -274,29 +278,20 @@ pub(super) fn write_marker_variants(
 pub(super) fn path_style(
     plan: &UsecaseEdgePlan,
     paint: &PaintedEdge,
+    marker_style: MarkerStyle,
     work: &OperationWorkMeter,
 ) -> Result<String> {
     work.charge_emit_work(plan.source_style.len().max(1))?;
     let mut style = String::new();
     if let Some(length) = paint.length {
-        let units = if plan.dotted {
-            (length / 4.0).max(0.0) as usize
-        } else {
-            1
-        };
-        work.charge_emit_work(
-            units
-                .checked_mul(4)
-                .ok_or_else(|| work.arithmetic_overflow())?,
-        )?;
-        edge_path::write_neo_edge_mask(
+        edge_path::write_metered_neo_edge_mask(
             &mut style,
             length,
-            plan.start_marker.as_deref(),
-            plan.end_marker.as_deref(),
+            [true, false].map(|start| plan.legacy_marker_name(start, marker_style)),
             plan.dotted,
             false,
-        );
+            work,
+        )?;
     } else if plan.dotted {
         style.push_str("stroke-dasharray:3;");
     }

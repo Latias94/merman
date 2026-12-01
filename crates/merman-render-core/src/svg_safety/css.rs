@@ -302,11 +302,12 @@ pub fn validate_resvg_css_declaration_list(css: &str) -> std::result::Result<(),
     let mut parser = Parser::new(css);
     let mut probe = || true;
     let mut control = CssParseControl::new(&mut probe);
-    rewrite_declaration_list::<false>(
+    rewrite_declaration_list(
         &mut parser,
         CssProcessingMode::Validate,
         CssNestingDepth::default(),
         &mut control,
+        false,
     )
     .map(|_| ())
     .map_err(format_parse_error)
@@ -318,11 +319,12 @@ pub fn validate_resvg_css_declaration_list_with_checkpoints<E>(
 ) -> std::result::Result<(), CssValidationError<E>> {
     run_with_css_control(checkpoint, |control| {
         let mut parser = Parser::new(css);
-        rewrite_declaration_list::<false>(
+        rewrite_declaration_list(
             &mut parser,
             CssProcessingMode::Validate,
             CssNestingDepth::default(),
             control,
+            false,
         )
         .map(|_| ())
         .map_err(format_parse_error)
@@ -419,6 +421,7 @@ enum CssViolation {
     Animation,
     BadToken,
     Cancelled,
+    CssVariable,
     Degrees,
     EmptyDeclaration,
     ExternalBinding,
@@ -439,6 +442,7 @@ impl fmt::Display for CssViolation {
             Self::Animation => f.write_str("CSS animation is not part of the resvg-safe contract"),
             Self::BadToken => f.write_str("malformed CSS token"),
             Self::Cancelled => f.write_str("CSS processing was cancelled"),
+            Self::CssVariable => f.write_str("CSS var() is not part of the resvg-safe contract"),
             Self::Degrees => {
                 f.write_str("CSS angle units are not accepted by the resvg-safe contract")
             }
@@ -563,7 +567,7 @@ impl<'i> AtRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_> {
 
         let body = match body {
             AtRuleBody::Declarations => {
-                rewrite_declaration_list::<false>(input, self.mode, depth, self.control)?
+                rewrite_declaration_list(input, self.mode, depth, self.control, false)?
             }
             AtRuleBody::RuleList => {
                 rewrite_rule_list(input, self.source, self.mode, depth, self.control)?
@@ -610,7 +614,7 @@ impl<'i> QualifiedRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_> {
         // Stop at the first top-level block in this declaration list. A selector and block
         // must never be interpreted as part of a declaration or recovered as a nested rule.
         let declarations = input.parse_until_before(Delimiter::CurlyBracketBlock, |body| {
-            rewrite_declaration_list::<true>(body, self.mode, depth, self.control)
+            rewrite_declaration_list(body, self.mode, depth, self.control, true)
         })?;
         if !input.is_exhausted() {
             return Err(ParseError::custom(CssViolation::NestedRule));
@@ -716,11 +720,13 @@ fn require_rule_close(
     }
 }
 
-fn rewrite_declaration_list<const QUALIFIED_RULE: bool>(
+#[inline(never)]
+fn rewrite_declaration_list(
     input: &mut Parser<'_>,
     mode: CssProcessingMode,
     depth: CssNestingDepth,
     control: &mut CssParseControl<'_>,
+    qualified_rule: bool,
 ) -> std::result::Result<String, ParseError<CssViolation>> {
     let mut output = Vec::new();
 
@@ -729,7 +735,7 @@ fn rewrite_declaration_list<const QUALIFIED_RULE: bool>(
         let declaration_start = input.position();
         if input.is_exhausted() {
             if mode == CssProcessingMode::Validate {
-                process_component_values::<false>(input, mode, depth, control, &mut String::new())?;
+                process_component_values(input, mode, depth, control, &mut String::new(), false)?;
                 return Ok(String::new());
             }
             output.push((
@@ -743,7 +749,7 @@ fn rewrite_declaration_list<const QUALIFIED_RULE: bool>(
             let prefix_start = declaration.position();
             let property = match declaration.next()? {
                 Token::Ident(property) => property.clone(),
-                Token::AtKeyword(_) if QUALIFIED_RULE => {
+                Token::AtKeyword(_) if qualified_rule => {
                     return Err(ParseError::custom(CssViolation::NestedRule));
                 }
                 _ => return Err(ParseError::unexpected_token()),
@@ -772,12 +778,13 @@ fn rewrite_declaration_list<const QUALIFIED_RULE: bool>(
             }
 
             if mode == CssProcessingMode::Validate {
-                process_component_values::<false>(
+                process_component_values(
                     declaration,
                     mode,
                     depth,
                     control,
                     &mut String::new(),
+                    false,
                 )?;
                 // The only successful rewrite in Validate mode replaces a trailing escape
                 // with U+FFFD. Both are non-whitespace, so the source answers this check.
@@ -836,16 +843,18 @@ fn rewrite_component_values(
     control: &mut CssParseControl<'_>,
 ) -> std::result::Result<String, ParseError<CssViolation>> {
     let mut output = String::new();
-    process_component_values::<true>(input, mode, depth, control, &mut output)?;
+    process_component_values(input, mode, depth, control, &mut output, true)?;
     Ok(output)
 }
 
-fn process_component_values<const EMIT: bool>(
+#[inline(never)]
+fn process_component_values(
     input: &mut Parser<'_>,
     mode: CssProcessingMode,
     depth: CssNestingDepth,
     control: &mut CssParseControl<'_>,
     output: &mut String,
+    emit: bool,
 ) -> std::result::Result<(), ParseError<CssViolation>> {
     loop {
         control.step()?;
@@ -853,7 +862,7 @@ fn process_component_values<const EMIT: bool>(
         let token = match input.next_including_whitespace_and_comments() {
             Ok(token) => token.clone(),
             Err(error) if matches!(error.kind, BasicParseErrorKind::EndOfInput) => {
-                if EMIT {
+                if emit {
                     output.push_str(input.slice_from(token_start));
                 }
                 return Ok(());
@@ -886,7 +895,7 @@ fn process_component_values<const EMIT: bool>(
                 if mode == CssProcessingMode::Validate {
                     return Err(ParseError::custom(CssViolation::Degrees));
                 }
-                if EMIT {
+                if emit {
                     output.push_str(
                         &Token::Number {
                             value,
@@ -901,7 +910,7 @@ fn process_component_values<const EMIT: bool>(
                 if is_unsafe_render_resource_url_value(&url) {
                     return Err(ParseError::custom(CssViolation::UnsafeUrl));
                 }
-                if EMIT {
+                if emit {
                     output.push_str(input.slice(token_start..token_end));
                 }
             }
@@ -911,46 +920,44 @@ fn process_component_values<const EMIT: bool>(
                         name.to_string(),
                     )));
                 }
+                if mode == CssProcessingMode::Validate && name.eq_ignore_ascii_case("var") {
+                    return Err(ParseError::custom(CssViolation::CssVariable));
+                }
                 let nested_depth = depth.descend()?;
-                if EMIT {
+                if emit {
                     output.push_str(input.slice(token_start..token_end));
                 }
                 parse_closed_css_block(
                     input,
                     |nested| {
                         if name.eq_ignore_ascii_case("url") {
-                            process_quoted_url::<EMIT>(nested, mode, nested_depth, control, output)
+                            process_quoted_url(nested, mode, nested_depth, control, output, emit)
                         } else {
-                            process_component_values::<EMIT>(
+                            process_component_values(
                                 nested,
                                 mode,
                                 nested_depth,
                                 control,
                                 output,
+                                emit,
                             )
                         }
                     },
                     CssViolation::UnclosedBlock,
                 )?;
-                if EMIT {
+                if emit {
                     output.push(')');
                 }
             }
             Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock => {
                 let nested_depth = depth.descend()?;
-                if EMIT {
+                if emit {
                     output.push_str(input.slice(token_start..token_end));
                 }
                 parse_closed_css_block(
                     input,
                     |nested| {
-                        process_component_values::<EMIT>(
-                            nested,
-                            mode,
-                            nested_depth,
-                            control,
-                            output,
-                        )
+                        process_component_values(nested, mode, nested_depth, control, output, emit)
                     },
                     CssViolation::UnclosedBlock,
                 )?;
@@ -960,7 +967,7 @@ fn process_component_values<const EMIT: bool>(
                     Token::CurlyBracketBlock => '}',
                     _ => unreachable!(),
                 };
-                if EMIT {
+                if emit {
                     output.push(close);
                 }
             }
@@ -972,12 +979,12 @@ fn process_component_values<const EMIT: bool>(
                 // backslash would instead escape a delimiter appended by the enclosing rule.
                 // The decoded suffix distinguishes this from a literal paired backslash;
                 // retaining the raw prefix also preserves dimension numeric precision.
-                if EMIT {
+                if emit {
                     output.push_str(&raw[..raw.len() - 1]);
                     output.push('\u{FFFD}');
                 }
             }
-            _ if EMIT => output.push_str(input.slice(token_start..token_end)),
+            _ if emit => output.push_str(input.slice(token_start..token_end)),
             _ => {}
         }
     }
@@ -1002,12 +1009,13 @@ pub fn matches_external_image_function(name: &str) -> bool {
     .any(|forbidden| name.eq_ignore_ascii_case(forbidden))
 }
 
-fn process_quoted_url<const EMIT: bool>(
+fn process_quoted_url(
     input: &mut Parser<'_>,
     mode: CssProcessingMode,
     depth: CssNestingDepth,
     control: &mut CssParseControl<'_>,
     output: &mut String,
+    emit: bool,
 ) -> std::result::Result<(), ParseError<CssViolation>> {
     control.step()?;
     let url_start = input.position();
@@ -1019,7 +1027,7 @@ fn process_quoted_url<const EMIT: bool>(
 
     let raw = input.slice_from(url_start);
     let mut raw_parser = Parser::new(raw);
-    process_component_values::<EMIT>(&mut raw_parser, mode, depth, control, output)
+    process_component_values(&mut raw_parser, mode, depth, control, output, emit)
 }
 
 fn consume_component_values(
@@ -1608,6 +1616,23 @@ mod tests {
         assert!(validate_resvg_css_stylesheet(".a{transform:rotate(45deg)}").is_err());
         assert!(validate_resvg_css_stylesheet(".a{fill:url(javascript:x)}").is_err());
         assert!(validate_resvg_css_stylesheet(".a{content:\"45deg\"}").is_ok());
+    }
+
+    #[test]
+    fn css_validation_rejects_unresolved_css_variables() {
+        for css in [
+            ".a{fill:var(--ink)}",
+            ".a{color:VAR(--ink, #ffffff)}",
+            r".a{stroke:\76 ar(--edge)}",
+        ] {
+            let error = validate_resvg_css_stylesheet(css)
+                .expect_err("unresolved var() must fail resvg-safe CSS validation");
+            assert!(error.contains("CSS var()"), "{css}: {error}");
+        }
+        let decl_error = validate_resvg_css_declaration_list("fill:var(--ink)")
+            .expect_err("inline var() must fail resvg-safe CSS validation");
+        assert!(decl_error.contains("CSS var()"), "{decl_error}");
+        assert!(validate_resvg_css_stylesheet(r#".a{content:"var(--ink)"}"#).is_ok());
     }
 
     #[test]
