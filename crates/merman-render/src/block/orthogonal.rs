@@ -2042,17 +2042,40 @@ fn prepare(
     prepare_with_shafts(model, layout, typography, meter, None)
 }
 
+type EdgeLayoutUpdate = (usize, Option<Vec<LayoutPoint>>, Option<LayoutLabel>);
+
 pub(super) fn prepare_with_shafts(
     model: &BlockDiagramRenderModel,
     layout: &mut BlockDiagramLayout,
     typography: &BlockTypographyThemePlan,
     meter: &Arc<OperationWorkMeter>,
-    mut recorded: Option<&mut Vec<Vec<PathSeg>>>,
+    recorded: Option<&mut Vec<Vec<PathSeg>>>,
 ) -> Result<Vec<Option<BlockOrthogonalRoute>>> {
     if layout.edges.is_empty() || layout.nodes.len() != layout.shape_geometries.len() {
         return Ok(Vec::new());
     }
-    let mut work = OperationLayoutWorkControl::new(Arc::clone(meter));
+    let (routes, updates) = OperationLayoutWorkControl::scope(Arc::clone(meter), |work| {
+        prepare_with_shafts_in_scope(model, layout, typography, recorded, work)
+    })?;
+    for (index, points, caption) in updates {
+        let edge = &mut layout.edges[index];
+        if let Some(points) = points {
+            edge.points = points;
+        }
+        if let Some(caption) = caption {
+            edge.label = Some(caption);
+        }
+    }
+    Ok(routes)
+}
+
+fn prepare_with_shafts_in_scope(
+    model: &BlockDiagramRenderModel,
+    layout: &BlockDiagramLayout,
+    typography: &BlockTypographyThemePlan,
+    mut recorded: Option<&mut Vec<Vec<PathSeg>>>,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<(Vec<Option<BlockOrthogonalRoute>>, Vec<EdgeLayoutUpdate>)> {
     work.charge_adapter(work.checked_add(layout.nodes.len(), layout.edges.len())?)?;
     let mut bodies: HashMap<_, _> = work.try_hash_map(layout.shape_geometries.len())?;
     for (ordinal, shape) in layout.shape_geometries.iter().enumerate() {
@@ -2069,7 +2092,7 @@ pub(super) fn prepare_with_shafts(
     );
     // Duplicate ids retain the renderer's historical first match.
     if bodies.len() != layout.nodes.len() || edge_indices.len() != layout.edges.len() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     work.charge_adapter(model.edges.len())?;
     let marker_theme = typography.edge_marker_theme();
@@ -2098,7 +2121,7 @@ pub(super) fn prepare_with_shafts(
     );
     let is_composite_body = |body: u32| is_composite(&layout.shape_geometries[body as usize]);
     if layout.shape_geometries.iter().any(is_composite) {
-        let ancestry = containment::ancestry(model, &bodies, &mut work)?;
+        let ancestry = containment::ancestry(model, &bodies, work)?;
         work.charge_adapter(placements.len())?;
         for placement in &mut placements {
             placement.enclosing_slot = ancestry
@@ -2106,7 +2129,7 @@ pub(super) fn prepare_with_shafts(
                 .filter(|&slot| is_composite_body(placement.bodies[slot]));
             if placement.enclosing_slot.is_none() && !placement.is_loop() {
                 placement.shared_enclosure =
-                    ancestry.shared_enclosure(placement.bodies, is_composite_body, &mut work)?;
+                    ancestry.shared_enclosure(placement.bodies, is_composite_body, work)?;
                 placement.exterior_composites = placement
                     .bodies
                     .map(|body| is_composite_body(body).then_some(body));
@@ -2124,9 +2147,8 @@ pub(super) fn prepare_with_shafts(
         work.charge_adapter(contact_work(shape))?;
         bounds.push(shape_box(shape));
     }
-    let Some(mut walls) = fixed_walls(model, layout, &bounds, typography.padding(), &mut work)?
-    else {
-        return Ok(Vec::new());
+    let Some(mut walls) = fixed_walls(model, layout, &bounds, typography.padding(), work)? else {
+        return Ok((Vec::new(), Vec::new()));
     };
     let mut group_title_wall = work.try_filled(layout.nodes.len(), None)?;
     for wall in &walls {
@@ -2141,7 +2163,7 @@ pub(super) fn prepare_with_shafts(
         .max(0.0);
     let edge_sep = 2.0 * stroke_width.max(SHOAL_CAPTION_OUTSET);
     if !edge_sep.is_finite() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let margin = edge_sep / 2.0;
     let mut frames = Vec::new();
@@ -2175,7 +2197,7 @@ pub(super) fn prepare_with_shafts(
         &mut captions,
         &mut solved,
         (margin, typography.padding()),
-        &mut work,
+        work,
     )?;
     let loop_plans = loops::place(
         &placements,
@@ -2184,7 +2206,7 @@ pub(super) fn prepare_with_shafts(
         &bounds,
         &walls,
         (margin, route_style),
-        &mut work,
+        work,
     )?;
     let mut placed_loops = work.try_filled(model.edges.len(), false)?;
     for (placement, plan) in &loop_plans {
@@ -2197,7 +2219,7 @@ pub(super) fn prepare_with_shafts(
             walls.push(wall);
         }
     }
-    let fixed_index = WallSearch::build(&walls, &mut work)?;
+    let fixed_index = WallSearch::build(&walls, work)?;
     let mut grid = fallback::LazyGridEdges::new(
         model,
         layout,
@@ -2206,7 +2228,7 @@ pub(super) fn prepare_with_shafts(
         &fixed_index,
         &captions,
         edge_style,
-        &mut work,
+        work,
     )?;
     let choose_request = |placement: EdgePlacement,
                           label: Option<&LayoutLabel>,
@@ -2421,7 +2443,7 @@ pub(super) fn prepare_with_shafts(
                 WallSearch::with_index(&walls, &fixed_index),
                 None,
                 false,
-                &mut work,
+                work,
             )?
         {
             candidate[placement.occurrence] = true;
@@ -2432,7 +2454,7 @@ pub(super) fn prepare_with_shafts(
     work.charge_adapter(model.edges.len())?;
     for (occurrence, (is_candidate, route)) in candidate.into_iter().zip(&solved).enumerate() {
         if !is_candidate && route.is_none() && grid.has_placement(occurrence) {
-            let fallback_edge = grid.get(occurrence, &mut work)?;
+            let fallback_edge = grid.get(occurrence, work)?;
             work.try_reserve_vec(&mut seating_walls, 3)?;
             seating_walls.extend(fallback_edge.safe_walls());
         }
@@ -2443,7 +2465,7 @@ pub(super) fn prepare_with_shafts(
         &bounds,
         WallSearch::with_index(&seating_walls, &fixed_index),
         margin,
-        &mut work,
+        work,
     )?;
     let mut admitted = work.try_vec_with_capacity(requests.len())?;
     let mut rejected = Vec::new();
@@ -2453,9 +2475,9 @@ pub(super) fn prepare_with_shafts(
                 .with_exterior(request.placement, &bounds),
             &reserved,
             margin,
-            &mut work,
+            work,
         )? {
-            reserved.reserve(&request, margin, &mut work)?;
+            reserved.reserve(&request, margin, work)?;
             admitted.push(request);
         } else {
             work.try_reserve_vec(&mut rejected, 1)?;
@@ -2469,12 +2491,12 @@ pub(super) fn prepare_with_shafts(
             WallSearch::with_index(&seating_walls, &fixed_index),
             Some(&reserved),
             false,
-            &mut work,
+            work,
         )? {
-            reserved.reserve(&request, margin, &mut work)?;
+            reserved.reserve(&request, margin, work)?;
             admitted.push(request);
         } else {
-            let fallback_edge = grid.get(original.placement.occurrence, &mut work)?;
+            let fallback_edge = grid.get(original.placement.occurrence, work)?;
             work.try_reserve_vec(&mut seating_walls, 3)?;
             seating_walls.extend(fallback_edge.safe_walls());
         }
@@ -2506,7 +2528,7 @@ pub(super) fn prepare_with_shafts(
             )
         });
         let defer = faces.iter().any(|face| bypass_faces.contains(face))
-            || grid.is_blocked(request.placement.occurrence, &mut work)?;
+            || grid.is_blocked(request.placement.occurrence, work)?;
         if defer {
             bypass_faces.extend(faces);
             work.try_reserve_vec(&mut bypasses, 1)?;
@@ -2528,7 +2550,7 @@ pub(super) fn prepare_with_shafts(
         false,
         (&frames, &bounds),
         &mut solved,
-        &mut work,
+        work,
     )?;
     seating_walls.truncate(draft_wall_start);
     let solved_markers = work.checked_mul(solved.len(), 2)?;
@@ -2549,10 +2571,10 @@ pub(super) fn prepare_with_shafts(
         true,
         (&frames, &bounds),
         &mut solved,
-        &mut work,
+        work,
     )?;
     seating_walls.truncate(draft_wall_start);
-    fallback::restore(&mut solved, &mut grid, margin, &mut work)?;
+    fallback::restore(&mut solved, &mut grid, margin, work)?;
     let rounded = matches!(route_style, RouteStyle::Rounded(_));
     let active_walls = |solved: &[Option<SolvedRequest>],
                         captions: &[Option<LayoutLabel>],
@@ -2625,14 +2647,14 @@ pub(super) fn prepare_with_shafts(
         }
         Ok(walls)
     };
-    let mut label_walls = active_walls(&solved, &captions, &mut grid, false, &mut work)?;
+    let mut label_walls = active_walls(&solved, &captions, &mut grid, false, work)?;
     // Settle shaft positions before measuring caption seats against them.
     let mut wall_index = separation::separate(
         &mut solved,
         &label_walls,
         (&frames, &bounds),
         (route_style, margin),
-        &mut work,
+        work,
     )?;
     let mut shafts = Vec::new();
     for route in solved.iter().flatten() {
@@ -2659,7 +2681,7 @@ pub(super) fn prepare_with_shafts(
                 &shafts,
                 true,
                 (margin, frame),
-                &mut work,
+                work,
             )? {
                 work.try_reserve_vec(&mut label_walls, 1)?;
                 label_walls.push(Wall::label(&displaced, occurrence));
@@ -2668,7 +2690,7 @@ pub(super) fn prepare_with_shafts(
             continue;
         }
         let blocked_grid = if solved[occurrence].is_none() {
-            grid.is_blocked(occurrence, &mut work)?
+            grid.is_blocked(occurrence, work)?
         } else {
             false
         };
@@ -2676,11 +2698,11 @@ pub(super) fn prepare_with_shafts(
             let Some(label) = &edge.label else { continue };
             let wall_index = match &wall_index {
                 Some(index) => index,
-                None => wall_index.insert(WallSearch::build(&label_walls, &mut work)?),
+                None => wall_index.insert(WallSearch::build(&label_walls, work)?),
             };
             let shaft_index = match &shaft_index {
                 Some(index) => index,
-                None => shaft_index.insert(WallSearch::build(&shafts, &mut work)?),
+                None => shaft_index.insert(WallSearch::build(&shafts, work)?),
             };
             if let Some(caption) = captions::seat_on_route(
                 &route.points,
@@ -2689,7 +2711,7 @@ pub(super) fn prepare_with_shafts(
                 WallSearch::with_index(&label_walls, wall_index).with_exterior(placement, &bounds),
                 WallSearch::with_index(&shafts, shaft_index),
                 (margin, frame),
-                &mut work,
+                work,
             )? {
                 work.try_reserve_vec(&mut label_walls, 1)?;
                 label_walls.push(Wall::label(&caption, occurrence));
@@ -2710,7 +2732,7 @@ pub(super) fn prepare_with_shafts(
                 &shafts,
                 false,
                 (margin, frame),
-                &mut work,
+                work,
             )?;
             label_walls.truncate(base);
             if let Some(displaced) = displaced {
@@ -2734,12 +2756,12 @@ pub(super) fn prepare_with_shafts(
         let mut reserved = Reservations::default();
         for route in solved.iter().flatten() {
             if route.request.placement.occurrence != occurrence {
-                reserved.reserve(&route.request, margin, &mut work)?;
+                reserved.reserve(&route.request, margin, work)?;
             }
         }
         let base = repair_walls.len();
         repair_walls.extend(placement.exterior_walls(&bounds).into_iter().flatten());
-        let caption = captions::seat(edge, placement, &bounds, &repair_walls, margin, &mut work)?
+        let caption = captions::seat(edge, placement, &bounds, &repair_walls, margin, work)?
             .filter(|label| {
                 frame.is_none_or(|frame| {
                     containment::encloses(frame, label_box(label).inflate(margin, margin))
@@ -2747,20 +2769,20 @@ pub(super) fn prepare_with_shafts(
             });
         repair_walls.truncate(base);
         let label = caption.as_ref().or(edge.label.as_ref());
-        let repair_index = WallSearch::build(&repair_walls, &mut work)?;
+        let repair_index = WallSearch::build(&repair_walls, work)?;
         if let Some(request) = choose_request(
             placement,
             label,
             WallSearch::with_index(&repair_walls, &repair_index),
             Some(&reserved),
             true,
-            &mut work,
+            work,
         )? {
             repair_walls.extend(label.map(|label| Wall::label(label, occurrence)));
             let draft = solved[occurrence].take();
             let mut single = work.try_vec_with_capacity(1)?;
             single.push(request);
-            let prefer_clearance = grid.is_blocked(occurrence, &mut work)?;
+            let prefer_clearance = grid.is_blocked(occurrence, work)?;
             solve_requests(
                 single,
                 &repair_walls,
@@ -2768,7 +2790,7 @@ pub(super) fn prepare_with_shafts(
                 prefer_clearance,
                 (&frames, &bounds),
                 &mut solved,
-                &mut work,
+                work,
             )?;
             if let Some(route) = &solved[occurrence] {
                 captions[occurrence] = caption.or_else(|| edge.label.clone());
@@ -2798,7 +2820,7 @@ pub(super) fn prepare_with_shafts(
                 &shafts,
                 false,
                 (margin, frame),
-                &mut work,
+                work,
             )?;
             label_walls.truncate(base);
             if let Some(label) = displaced.as_ref().or(edge.label.as_ref()) {
@@ -2812,7 +2834,7 @@ pub(super) fn prepare_with_shafts(
             // Genuine fallback path: preserve the semantic edge on its grid path, while
             // keeping its rendered markers and displaced caption registered in the shared scene.
             let fallback_markers = if grid.has_placement(occurrence) {
-                grid.get(occurrence, &mut work)?.rendered_markers()
+                grid.get(occurrence, work)?.rendered_markers()
             } else {
                 [None; 2]
             };
@@ -2829,7 +2851,7 @@ pub(super) fn prepare_with_shafts(
                 &shafts,
                 blocked_grid,
                 (margin, frame),
-                &mut work,
+                work,
             )?;
             label_walls.truncate(base);
             if let Some(label) = displaced.as_ref().or(edge.label.as_ref()) {
@@ -2842,7 +2864,7 @@ pub(super) fn prepare_with_shafts(
         }
     }
     let clearance = if rounded {
-        let active = active_walls(&solved, &captions, &mut grid, true, &mut work)?;
+        let active = active_walls(&solved, &captions, &mut grid, true, work)?;
         let mut walls = work.try_vec_with_capacity(active.len())?;
         walls.extend(active.into_iter().map(|wall| (wall.rect, wall.owner)));
         let levels = walls.len().checked_ilog2().map_or(0, |n| n as usize + 1);
@@ -2902,7 +2924,7 @@ pub(super) fn prepare_with_shafts(
         routes[placement.occurrence] = painted;
     }
     if paint_declined {
-        fallback::restore(&mut solved, &mut grid, margin, &mut work)?;
+        fallback::restore(&mut solved, &mut grid, margin, work)?;
         // Any route declined during paint or evicted by fallback restore now renders via its
         // grid path; reset its route-seated caption and re-seat if its grid caption collides.
         work.charge_adapter(placements.len())?;
@@ -2912,7 +2934,7 @@ pub(super) fn prepare_with_shafts(
                 captions[occurrence] = None;
             }
         }
-        let mut fallback_walls = active_walls(&solved, &captions, &mut grid, true, &mut work)?;
+        let mut fallback_walls = active_walls(&solved, &captions, &mut grid, true, work)?;
         let mut fallback_shafts = Vec::new();
         for route in solved.iter().flatten() {
             work.charge_adapter(route.points.len())?;
@@ -2932,7 +2954,7 @@ pub(super) fn prepare_with_shafts(
             let blocked_grid = if placement.is_loop() {
                 true
             } else {
-                grid.is_blocked(occurrence, &mut work)?
+                grid.is_blocked(occurrence, work)?
             };
             let frame = placement.enclosure().map(|body| frames[body as usize]);
             let base = fallback_walls.len();
@@ -2946,7 +2968,7 @@ pub(super) fn prepare_with_shafts(
                 &fallback_shafts,
                 blocked_grid,
                 (margin, frame),
-                &mut work,
+                work,
             )?;
             fallback_walls.truncate(base);
             if let Some(displaced) = displaced {
@@ -2989,15 +3011,5 @@ pub(super) fn prepare_with_shafts(
         updates.push((placement.index, Some(plan.points), plan.caption));
     }
     work.charge_adapter(updates.len())?;
-    work.finish()?;
-    for (index, points, caption) in updates {
-        let edge = &mut layout.edges[index];
-        if let Some(points) = points {
-            edge.points = points;
-        }
-        if let Some(caption) = caption {
-            edge.label = Some(caption);
-        }
-    }
-    Ok(routes)
+    Ok((routes, updates))
 }

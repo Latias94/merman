@@ -74,47 +74,42 @@ pub fn layout(
     effective_config: &PresentationConfig,
     execution: FlowchartElkLayoutExecution<'_>,
 ) -> Result<FlowchartElkProjection> {
-    let mut work_control = OperationLayoutWorkControl::new(execution.work_meter);
-    let mut graph = build_flowchart_elk_graph_with_render_labels_and_work_control(
-        model,
-        render_label_sources,
-        class_defs,
-        effective_config,
-        execution.algorithm,
-        execution.measurer,
-        execution.math_renderer,
-        execution.svg_label_sidecar,
-        execution.edge_style_plan,
-        Some(&mut work_control),
-    )?;
-    let render_model = FlowchartRenderModelRef::new(model, render_label_sources);
-    let orientation = prepare_provider_graph(
-        render_model,
-        effective_config,
-        &mut graph,
-        &mut Some(&mut work_control),
-    )?;
-    let solved = {
-        #[cfg(feature = "benchmark-stages")]
-        let _stage = merman_model::benchmark_stages::enter(
-            merman_model::benchmark_stages::Stage::LayoutSolve,
-        );
-        elk::layout_with_operation_seed_and_work_control(
-            orientation.graph(),
-            execution.operation_seed,
-            &mut work_control,
-        )
-    };
-    let mut layout = solved.map_err(|error| work_control.map_elk_error(error))?;
-    orientation.restore(&mut layout, &mut Some(&mut work_control))?;
-    let settings = FlowchartConfigView::new(effective_config).layout_settings();
-    project_layout(
-        render_model,
-        settings,
-        &graph,
-        layout,
-        Some(&mut work_control),
-    )
+    OperationLayoutWorkControl::scope(execution.work_meter, |work_control| {
+        let mut graph = build_flowchart_elk_graph_with_render_labels_and_work_control(
+            model,
+            render_label_sources,
+            class_defs,
+            effective_config,
+            execution.algorithm,
+            execution.measurer,
+            execution.math_renderer,
+            execution.svg_label_sidecar,
+            execution.edge_style_plan,
+            Some(work_control),
+        )?;
+        let render_model = FlowchartRenderModelRef::new(model, render_label_sources);
+        let orientation = prepare_provider_graph(
+            render_model,
+            effective_config,
+            &mut graph,
+            &mut Some(&mut *work_control),
+        )?;
+        let solved = {
+            #[cfg(feature = "benchmark-stages")]
+            let _stage = merman_model::benchmark_stages::enter(
+                merman_model::benchmark_stages::Stage::LayoutSolve,
+            );
+            elk::layout_with_operation_seed_and_work_control(
+                orientation.graph(),
+                execution.operation_seed,
+                work_control,
+            )
+        };
+        let mut layout = solved.map_err(|error| work_control.map_elk_error(error))?;
+        orientation.restore(&mut layout, &mut Some(&mut *work_control))?;
+        let settings = FlowchartConfigView::new(effective_config).layout_settings();
+        project_layout(render_model, settings, &graph, layout, Some(work_control))
+    })
 }
 
 /// Solves an already measured diagnostic graph with the provider's raw seed policy.

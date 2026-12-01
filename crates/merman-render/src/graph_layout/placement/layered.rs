@@ -1,12 +1,12 @@
 use super::{anchors, frame, hints, previous_frame};
-use crate::graph_layout::ir::{Axis, Direction, MeasuredGraph, SolvedGraph};
+use crate::graph_layout::ir::{Direction, MeasuredGraph, SolvedGraph};
 use crate::graph_layout::shoal_bridge::{self, GroupDirectionHint};
 use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::{
     DiagramFamilyId, Error, LayoutAdaptation, LayoutAdaptationObservation, LayoutExecution, Result,
 };
-use merman_layout_shoal::{LayoutScratch, RankConstraint, ShapeContourHint};
+use merman_layout_shoal::{Axis, LayoutScratch, RankConstraint};
 use merman_render_core::graph_layout::shoal::{
     Constraints as BridgeConstraints, Placement, WidthPolicy, project_input, project_output,
 };
@@ -32,82 +32,10 @@ pub(crate) struct Constraints<'a> {
     /// Locks the solve to a previously settled flow direction without re-trying cross-axis turns.
     ///
     /// Under `FitWidth`, this preserves spacing tightening, group tightening, and rank folding
-    /// (`WidthPolicy::FitWidth { allow_turn: false, .. }`) while transforming upright port spans,
-    /// flow-relative contours, and horizontal child groups to match `adaptive::turn_down`. Callers
-    /// supply `edge_ports` already expressed in the locked direction.
+    /// (`WidthPolicy::FitWidth { allow_turn: false, .. }`) while delegating cross-axis direction
+    /// rotation to `merman_layout_shoal::turn_graph_to_direction`. Callers supply `edge_ports`
+    /// already expressed in the locked direction.
     pub(crate) locked_direction: Option<Direction>,
-}
-
-fn direction_axis(direction: Direction) -> Axis {
-    match direction {
-        Direction::Down | Direction::Up => Axis::Vertical,
-        Direction::Right | Direction::Left => Axis::Horizontal,
-    }
-}
-
-fn align_node_flow(node: &mut merman_layout_shoal::NodeSpec, direction: Direction) {
-    let axis = direction_axis(direction);
-    if node
-        .flow_relative_axis
-        .is_some_and(|measured| measured != axis)
-    {
-        std::mem::swap(&mut node.size.width, &mut node.size.height);
-        std::mem::swap(&mut node.port_span, &mut node.perpendicular_port_span);
-        if let ShapeContourHint::Rounded { rx, ry } = &mut node.contour {
-            std::mem::swap(rx, ry);
-        }
-        if let ShapeContourHint::OffsetDiamond { x, y } = &mut node.contour {
-            std::mem::swap(x, y);
-        }
-        node.flow_relative_axis = Some(axis);
-    }
-}
-
-fn opposite_direction(direction: Direction) -> Direction {
-    match direction {
-        Direction::Down => Direction::Up,
-        Direction::Up => Direction::Down,
-        Direction::Right => Direction::Left,
-        Direction::Left => Direction::Right,
-    }
-}
-
-fn authored_group_directions(
-    graph: &merman_layout_shoal::Graph,
-    work: &mut OperationLayoutWorkControl,
-) -> Result<Vec<Direction>> {
-    let count = graph.groups.len();
-    work.charge_adapter(count)?;
-    let mut resolved = work.try_vec_with_capacity(count)?;
-    resolved.extend(graph.groups.iter().map(|group| group.direction));
-    for lane in &graph.lane_order {
-        work.charge_adapter(1)?;
-        if let Some(slot) = resolved.get_mut(lane.0 as usize) {
-            *slot = Some(graph.direction);
-        }
-    }
-    let mut output = work.try_vec_with_capacity(count)?;
-    for start in 0..count {
-        work.charge_adapter(1)?;
-        let mut cursor = Some(start);
-        let mut direction = graph.direction;
-        for _ in 0..=count {
-            let Some(index) = cursor else {
-                break;
-            };
-            if let Some(explicit) = resolved.get(index).copied().flatten() {
-                direction = explicit;
-                break;
-            }
-            cursor = graph
-                .groups
-                .get(index)
-                .and_then(|group| group.parent)
-                .map(|parent| parent.0 as usize);
-        }
-        output.push(direction);
-    }
-    Ok(output)
 }
 
 fn apply_locked_direction(
@@ -116,93 +44,8 @@ fn apply_locked_direction(
     direction: Direction,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
-    let original = projected.direction;
-    if direction == original {
-        return Ok(());
-    }
-    let cross_axis = direction_axis(direction) != direction_axis(original);
-    if !cross_axis {
-        projected.direction = direction;
-        return Ok(());
-    }
-    options.group_policy.inherit_crossed_direction = false;
-    let flat = projected.groups.is_empty();
-    let group_directions = if flat {
-        Vec::new()
-    } else {
-        authored_group_directions(projected, work)?
-    };
-    let node_axis = |node: &merman_layout_shoal::NodeSpec| {
-        direction_axis(
-            node.parent
-                .and_then(|id| group_directions.get(id.0 as usize).copied())
-                .unwrap_or(original),
-        )
-    };
-    projected.direction = direction;
-    work.charge_adapter(projected.nodes.len())?;
-    for node in &mut projected.nodes {
-        work.charge_adapter(0)?;
-        let primary = node.port_span;
-        node.port_span = node.perpendicular_port_span.or(primary);
-        node.perpendicular_port_span = primary.or_else(|| {
-            node.port_span
-                .filter(|_| node_axis(node) == direction_axis(original))
-                .map(|_| {
-                    let extent = match direction_axis(direction) {
-                        Axis::Vertical => node.size.height,
-                        Axis::Horizontal => node.size.width,
-                    };
-                    (extent - 2.0 * options.spacing.corner_clearance).max(0.0)
-                })
-        });
-        if flat {
-            align_node_flow(node, direction);
-        }
-    }
-    let lanes = !projected.lane_order.is_empty();
-    let opposite = opposite_direction(direction);
-    work.charge_adapter(projected.groups.len())?;
-    for group in &mut projected.groups {
-        work.charge_adapter(0)?;
-        if lanes && group.parent.is_none() {
-            if let Some(title) = &mut group.title {
-                std::mem::swap(&mut title.width, &mut title.height);
-            }
-            std::mem::swap(&mut group.min_size.width, &mut group.min_size.height);
-            let merman_layout_shoal::Insets {
-                top,
-                right,
-                bottom,
-                left,
-            } = group.padding;
-            let (before, after) = if original == Direction::Right {
-                (left, right)
-            } else {
-                (right, left)
-            };
-            group.padding = merman_layout_shoal::Insets {
-                top: before,
-                right: bottom,
-                bottom: after,
-                left: top,
-            };
-            group.direction = Some(direction);
-            continue;
-        }
-        if let Some(width_turn) = group.width_turn_direction {
-            group.direction = Some(width_turn);
-        } else if let Some(group_dir) = group.direction
-            && direction_axis(group_dir) == direction_axis(original)
-        {
-            group.direction = Some(if group_dir == original {
-                direction
-            } else {
-                opposite
-            });
-        }
-    }
-    Ok(())
+    merman_layout_shoal::turn_graph_to_direction(projected, options, direction, work)
+        .map_err(|error| work.map_shoal_error(error))
 }
 
 fn solve_with_optional_lock(
@@ -216,9 +59,19 @@ fn solve_with_optional_lock(
     let Some(direction) = locked_direction else {
         return shoal_bridge::solve(graph, placement, scope_hints, scratch, work);
     };
+    let edge_ports = placement.constraints.edge_ports;
+    if !edge_ports.is_empty() && edge_ports.len() != graph.edges.len() {
+        return Err(Error::InvalidModel {
+            message: "Shoal port hints do not match measured edge occurrences".into(),
+        });
+    }
     let mut options = placement.options_for(graph);
     options.group_policy.adaptive_centered_titles = scope_hints.adaptive_centered_titles;
-    let mut projected = project_input(graph, &placement, work)?;
+    // Project with Auto edge ports first so `turn_graph_to_direction` does not double-rotate
+    // caller-supplied `edge_ports` that are already expressed in `direction`.
+    let mut placement_without_ports = placement;
+    placement_without_ports.constraints.edge_ports = &[];
+    let mut projected = project_input(graph, &placement_without_ports, work)?;
     if !scope_hints.split_incoming_ports.is_empty() {
         work.charge_adapter(scope_hints.split_incoming_ports.len())?;
         for &index in scope_hints.split_incoming_ports {
@@ -250,6 +103,14 @@ fn solve_with_optional_lock(
         }
     }
     apply_locked_direction(&mut projected, &mut options, direction, work)?;
+    if !edge_ports.is_empty() {
+        work.charge_adapter(edge_ports.len())?;
+        for (edge, &(source, target)) in projected.edges.iter_mut().zip(edge_ports) {
+            work.charge_adapter(0)?;
+            edge.source_port = source;
+            edge.target_port = target;
+        }
+    }
     let solved = crate::layout_work::measure_layout_solve!(
         merman_layout_shoal::layout_geometry_with_control(&projected, &options, scratch, work)
     )
@@ -472,92 +333,339 @@ mod tests {
     use crate::environment::RenderEnvironment;
     use crate::family::FamilyExecutionView;
     use crate::graph_layout::ir::{
-        Endpoint, Marker, MeasuredEdge, MeasuredNode, RoutingStyle, Size,
+        Endpoint, Marker, MeasuredEdge, MeasuredGroup, MeasuredNode, RoutingStyle, Size,
+        TitlePosition,
     };
     use crate::layout_backend::GraphLayoutBackend;
-    use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
+    use crate::resources::{OperationWorkMeter, RenderResourcePolicy, ResourceLimitId};
     use crate::{LayoutAdaptation, LayoutOptions};
+    use merman_layout_shoal::{GroupId, Insets, PortSideHint, ShapeContourHint, Side};
 
     #[test]
     fn locked_direction_cross_axis_swaps_port_spans_aligns_flow_and_turns_groups() {
         let meter = Arc::new(OperationWorkMeter::new(
             RenderResourcePolicy::unbounded_for_trusted_input(),
         ));
-        let mut work = OperationLayoutWorkControl::new(meter);
+        OperationLayoutWorkControl::scope(meter, |work| {
+            // Flat graph: upright box swaps port spans; flow-relative bar swaps size & contour and
+            // preserves its primary port span along the rotated contour.
+            let mut upright = merman_layout_shoal::NodeSpec::new(
+                Size {
+                    width: 120.0,
+                    height: 40.0,
+                },
+                0,
+            );
+            upright.port_span = Some(40.0);
+            upright.perpendicular_port_span = Some(120.0);
 
-        // Flat graph: upright box swaps port spans; flow-relative bar swaps size & contour and
-        // preserves its primary port span along the rotated contour.
-        let mut upright = merman_layout_shoal::NodeSpec::new(
-            Size {
-                width: 120.0,
-                height: 40.0,
-            },
-            0,
+            let mut bar = merman_layout_shoal::NodeSpec::new(
+                Size {
+                    width: 10.0,
+                    height: 80.0,
+                },
+                1,
+            );
+            bar.port_span = Some(80.0);
+            bar.perpendicular_port_span = Some(10.0);
+            bar.flow_relative_axis = Some(Axis::Horizontal);
+            bar.contour = ShapeContourHint::Rounded { rx: 2.0, ry: 5.0 };
+
+            let mut flat = merman_layout_shoal::Graph::default();
+            flat.direction = Direction::Right;
+            flat.nodes = vec![upright, bar];
+            let mut options = merman_layout_shoal::Options::default();
+            options.group_policy.inherit_crossed_direction = true;
+
+            apply_locked_direction(&mut flat, &mut options, Direction::Down, work)?;
+            assert_eq!(flat.direction, Direction::Down);
+            assert!(!options.group_policy.inherit_crossed_direction);
+            assert_eq!(flat.nodes[0].port_span, Some(120.0));
+            assert_eq!(flat.nodes[0].perpendicular_port_span, Some(40.0));
+            assert_eq!(
+                flat.nodes[1].size,
+                Size {
+                    width: 80.0,
+                    height: 10.0
+                }
+            );
+            assert_eq!(flat.nodes[1].port_span, Some(80.0));
+            assert_eq!(flat.nodes[1].perpendicular_port_span, Some(10.0));
+            assert_eq!(flat.nodes[1].flow_relative_axis, Some(Axis::Vertical));
+            assert_eq!(
+                flat.nodes[1].contour,
+                ShapeContourHint::Rounded { rx: 5.0, ry: 2.0 }
+            );
+
+            // Compound graph: horizontal child groups turn with/opposite root; vertical stays
+            // vertical; explicit width_turn_direction takes precedence.
+            let mut same_h = merman_layout_shoal::GroupSpec::new(0);
+            same_h.direction = Some(Direction::Right);
+            let mut opp_h = merman_layout_shoal::GroupSpec::new(1);
+            opp_h.direction = Some(Direction::Left);
+            let mut vertical = merman_layout_shoal::GroupSpec::new(2);
+            vertical.direction = Some(Direction::Up);
+            let mut overridden = merman_layout_shoal::GroupSpec::new(3);
+            overridden.direction = Some(Direction::Right);
+            overridden.width_turn_direction = Some(Direction::Right);
+
+            let mut compound = merman_layout_shoal::Graph::default();
+            compound.direction = Direction::Right;
+            compound.nodes = vec![upright];
+            compound.groups = vec![same_h, opp_h, vertical, overridden];
+            let mut options = merman_layout_shoal::Options::default();
+            apply_locked_direction(&mut compound, &mut options, Direction::Down, work)?;
+            assert_eq!(compound.groups[0].direction, Some(Direction::Down));
+            assert_eq!(compound.groups[1].direction, Some(Direction::Up));
+            assert_eq!(compound.groups[2].direction, Some(Direction::Up));
+            assert_eq!(compound.groups[3].direction, Some(Direction::Right));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn locked_direction_down_to_right_transposes_swimlane_padding_and_preserves_locked_edge_ports()
+    {
+        // Unit check: Down -> Right swimlane shell padding maps (top, bottom, left, right)
+        // semantically onto (left, right, top, bottom) and swaps title/min_size.
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        ));
+        OperationLayoutWorkControl::scope(meter, |work| {
+            let mut lane = merman_layout_shoal::GroupSpec::new(0);
+            lane.title = Some(Size {
+                width: 90.0,
+                height: 24.0,
+            });
+            lane.min_size = Size {
+                width: 140.0,
+                height: 60.0,
+            };
+            lane.padding = Insets {
+                top: 10.0,
+                right: 20.0,
+                bottom: 30.0,
+                left: 40.0,
+            };
+            let mut graph = merman_layout_shoal::Graph::default();
+            graph.direction = Direction::Down;
+            graph.groups = vec![lane];
+            graph.lane_order = vec![GroupId(0)];
+            let mut options = merman_layout_shoal::Options::default();
+
+            apply_locked_direction(&mut graph, &mut options, Direction::Right, work)?;
+            assert_eq!(graph.direction, Direction::Right);
+            assert_eq!(graph.groups[0].direction, Some(Direction::Right));
+            assert_eq!(
+                graph.groups[0].title,
+                Some(Size {
+                    width: 24.0,
+                    height: 90.0,
+                })
+            );
+            assert_eq!(
+                graph.groups[0].min_size,
+                Size {
+                    width: 60.0,
+                    height: 140.0,
+                }
+            );
+            assert_eq!(
+                graph.groups[0].padding,
+                Insets {
+                    top: 40.0,
+                    right: 30.0,
+                    bottom: 20.0,
+                    left: 10.0,
+                }
+            );
+            Ok(())
+        })
+        .unwrap();
+
+        // Integration check: `solve` with `locked_direction: Some(Direction::Right)` on a
+        // Down-authored swimlane preserves caller-supplied `edge_ports` already expressed in the
+        // locked `Right` direction without double-rotating them.
+        let node_size = Size {
+            width: 80.0,
+            height: 40.0,
+        };
+        let graph = MeasuredGraph {
+            direction: Direction::Down,
+            routing: RoutingStyle::Orthogonal,
+            node_spacing: 40.0,
+            rank_spacing: 48.0,
+            component_spacing: 50.0,
+            inherit_crossed_group_direction: true,
+            nodes: vec![
+                MeasuredNode::new(node_size, 0, Some(0)),
+                MeasuredNode::new(node_size, 1, Some(0)),
+                MeasuredNode::new(node_size, 2, Some(1)),
+            ],
+            groups: vec![
+                MeasuredGroup {
+                    seq: 0,
+                    parent: None,
+                    direction: None,
+                    padding: kurbo::Insets::new(12.0, 10.0, 18.0, 22.0),
+                    min_size: Size {
+                        width: 100.0,
+                        height: 60.0,
+                    },
+                    title: Some(Size {
+                        width: 64.0,
+                        height: 20.0,
+                    }),
+                    title_position: TitlePosition::TopCenter,
+                },
+                MeasuredGroup {
+                    seq: 1,
+                    parent: None,
+                    direction: None,
+                    padding: kurbo::Insets::new(12.0, 10.0, 18.0, 22.0),
+                    min_size: Size {
+                        width: 100.0,
+                        height: 60.0,
+                    },
+                    title: Some(Size {
+                        width: 64.0,
+                        height: 20.0,
+                    }),
+                    title_position: TitlePosition::TopCenter,
+                },
+            ],
+            edges: vec![
+                MeasuredEdge {
+                    source: Endpoint::Node(0),
+                    target: Endpoint::Node(1),
+                    min_rank_span: 1,
+                    weight: 1.0,
+                    label: None,
+                    start_label: None,
+                    end_label: None,
+                    start_marker: Marker::default(),
+                    end_marker: Marker::default(),
+                },
+                MeasuredEdge {
+                    source: Endpoint::Node(1),
+                    target: Endpoint::Node(2),
+                    min_rank_span: 1,
+                    weight: 1.0,
+                    label: None,
+                    start_label: None,
+                    end_label: None,
+                    start_marker: Marker::default(),
+                    end_marker: Marker::default(),
+                },
+            ],
+        };
+        let node_ids = ["A", "B", "C"];
+        let group_ids = ["Lane0", "Lane1"];
+        let locked_ports = [
+            (
+                PortSideHint::Side(Side::Right),
+                PortSideHint::Side(Side::Left),
+            ),
+            (PortSideHint::Auto, PortSideHint::Auto),
+        ];
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        ));
+        let (solved, _) = OperationLayoutWorkControl::scope(meter, |work| {
+            solve(
+                &graph,
+                node_ids.iter().copied(),
+                group_ids.iter().copied(),
+                None,
+                Constraints {
+                    edge_ports: &locked_ports,
+                    lane_order: &[0, 1],
+                    locked_direction: Some(Direction::Right),
+                    ..Default::default()
+                },
+                work,
+            )
+        })
+        .unwrap();
+        assert_eq!(solved.direction, Direction::Right);
+        assert_eq!(solved.edges[0].ports, (Side::Right, Side::Left));
+        assert!(
+            solved.nodes[1].x > solved.nodes[0].x,
+            "Right-locked swimlane must advance same-lane flow along +X ({} > {})",
+            solved.nodes[1].x,
+            solved.nodes[0].x
         );
-        upright.port_span = Some(40.0);
-        upright.perpendicular_port_span = Some(120.0);
+    }
 
-        let mut bar = merman_layout_shoal::NodeSpec::new(
-            Size {
-                width: 10.0,
-                height: 80.0,
-            },
-            1,
+    #[test]
+    fn locked_direction_deep_nested_namespaces_is_linearly_metered_and_cancellable() {
+        let build_nested = |depth: usize| {
+            let mut graph = merman_layout_shoal::Graph::default();
+            graph.direction = Direction::Right;
+            graph.groups = (0..depth)
+                .map(|i| {
+                    let mut group = merman_layout_shoal::GroupSpec::new(i as u32);
+                    group.parent = i.checked_sub(1).map(|p| GroupId(p as u32));
+                    group
+                })
+                .collect();
+            let mut leaf = merman_layout_shoal::NodeSpec::new(
+                Size {
+                    width: 80.0,
+                    height: 36.0,
+                },
+                0,
+            );
+            leaf.parent = Some(GroupId((depth - 1) as u32));
+            graph.nodes = vec![leaf];
+            graph
+        };
+
+        let measure_turn = |depth: usize| {
+            let mut graph = build_nested(depth);
+            let mut options = merman_layout_shoal::Options::default();
+            let meter = Arc::new(OperationWorkMeter::new(
+                RenderResourcePolicy::unbounded_for_trusted_input(),
+            ));
+            OperationLayoutWorkControl::scope(Arc::clone(&meter), |work| {
+                apply_locked_direction(&mut graph, &mut options, Direction::Down, work)
+            })
+            .unwrap();
+            assert_eq!(graph.direction, Direction::Down);
+            meter.used()
+        };
+
+        let used_64 = measure_turn(64);
+        let used_256 = measure_turn(256);
+        assert!(
+            used_64 > 0 && used_256 > used_64,
+            "expected positive metered work growing with depth (64 -> {used_64}, 256 -> {used_256})"
         );
-        bar.port_span = Some(80.0);
-        bar.perpendicular_port_span = Some(10.0);
-        bar.flow_relative_axis = Some(Axis::Horizontal);
-        bar.contour = ShapeContourHint::Rounded { rx: 2.0, ry: 5.0 };
+        // Memoized `authored_directions` scales linearly (~4x for 4x depth); an O(depth^2)
+        // ancestor walk would exceed 12x.
+        assert!(
+            used_256 <= used_64 * 6,
+            "deep nested namespace locked-direction turn must stay linear in depth (64 -> {used_64}, 256 -> {used_256})"
+        );
 
-        let mut flat = merman_layout_shoal::Graph::default();
-        flat.direction = Direction::Right;
-        flat.nodes = vec![upright, bar];
+        // A budget below the observed turn cost must cancel cleanly with ResourceLimitExceeded.
+        let mut graph = build_nested(256);
         let mut options = merman_layout_shoal::Options::default();
-        options.group_policy.inherit_crossed_direction = true;
-
-        apply_locked_direction(&mut flat, &mut options, Direction::Down, &mut work).unwrap();
-        assert_eq!(flat.direction, Direction::Down);
-        assert!(!options.group_policy.inherit_crossed_direction);
-        assert_eq!(flat.nodes[0].port_span, Some(120.0));
-        assert_eq!(flat.nodes[0].perpendicular_port_span, Some(40.0));
-        assert_eq!(
-            flat.nodes[1].size,
-            Size {
-                width: 80.0,
-                height: 10.0
-            }
+        let tight_limit = (used_256 / 2).max(1);
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, tight_limit)
+                .unwrap(),
+        ));
+        let err = OperationLayoutWorkControl::scope(meter, |work| {
+            apply_locked_direction(&mut graph, &mut options, Direction::Down, work)
+        })
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::ResourceLimitExceeded { .. }),
+            "expected ResourceLimitExceeded under tight work budget ({tight_limit}), got {err:?}"
         );
-        assert_eq!(flat.nodes[1].port_span, Some(80.0));
-        assert_eq!(flat.nodes[1].perpendicular_port_span, Some(10.0));
-        assert_eq!(flat.nodes[1].flow_relative_axis, Some(Axis::Vertical));
-        assert_eq!(
-            flat.nodes[1].contour,
-            ShapeContourHint::Rounded { rx: 5.0, ry: 2.0 }
-        );
-
-        // Compound graph: horizontal child groups turn with/opposite root; vertical stays vertical;
-        // explicit width_turn_direction takes precedence.
-        let mut same_h = merman_layout_shoal::GroupSpec::new(0);
-        same_h.direction = Some(Direction::Right);
-        let mut opp_h = merman_layout_shoal::GroupSpec::new(1);
-        opp_h.direction = Some(Direction::Left);
-        let mut vertical = merman_layout_shoal::GroupSpec::new(2);
-        vertical.direction = Some(Direction::Up);
-        let mut overridden = merman_layout_shoal::GroupSpec::new(3);
-        overridden.direction = Some(Direction::Right);
-        overridden.width_turn_direction = Some(Direction::Right);
-
-        let mut compound = merman_layout_shoal::Graph::default();
-        compound.direction = Direction::Right;
-        compound.nodes = vec![upright];
-        compound.groups = vec![same_h, opp_h, vertical, overridden];
-        let mut options = merman_layout_shoal::Options::default();
-        apply_locked_direction(&mut compound, &mut options, Direction::Down, &mut work).unwrap();
-        assert_eq!(compound.groups[0].direction, Some(Direction::Down));
-        assert_eq!(compound.groups[1].direction, Some(Direction::Up));
-        assert_eq!(compound.groups[2].direction, Some(Direction::Up));
-        assert_eq!(compound.groups[3].direction, Some(Direction::Right));
-        work.finish().unwrap();
     }
 
     #[test]
@@ -610,20 +718,20 @@ mod tests {
             let meter = Arc::new(OperationWorkMeter::new(
                 RenderResourcePolicy::unbounded_for_trusted_input(),
             ));
-            let mut work = OperationLayoutWorkControl::new(meter);
-            let (solved, _) = solve(
-                &graph,
-                node_ids.iter().copied(),
-                std::iter::empty(),
-                Some(&execution),
-                Constraints {
-                    locked_direction,
-                    ..Default::default()
-                },
-                &mut work,
-            )
+            let (solved, _) = OperationLayoutWorkControl::scope(meter, |work| {
+                solve(
+                    &graph,
+                    node_ids.iter().copied(),
+                    std::iter::empty(),
+                    Some(&execution),
+                    Constraints {
+                        locked_direction,
+                        ..Default::default()
+                    },
+                    work,
+                )
+            })
             .unwrap();
-            work.finish().unwrap();
             solved
         };
 

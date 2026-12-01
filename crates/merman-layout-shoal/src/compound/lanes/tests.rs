@@ -1337,3 +1337,198 @@ fn three_lane_td_fit_width_420_never_exceeds_natural() {
         natural.bounds.width
     );
 }
+
+#[test]
+fn apron_gate_table_preserves_declarative_priority_and_classifications() {
+    use super::apron::{APRON_GATES, GateKind, GatePass, GateSide};
+
+    let base_gates: Vec<_> = APRON_GATES
+        .iter()
+        .copied()
+        .filter(|g| g.is_base())
+        .collect();
+    assert_eq!(base_gates.len(), 3);
+    assert_eq!(base_gates[0].side, GateSide::EndWall);
+    assert_eq!(base_gates[0].kind, GateKind::DirectEndCenter);
+    assert_eq!(base_gates[1].side, GateSide::LaneBefore);
+    assert_eq!(base_gates[1].kind, GateKind::LateralOuterCenter);
+    assert_eq!(base_gates[2].side, GateSide::LaneAfter);
+    assert_eq!(base_gates[2].kind, GateKind::LateralOuterCenter);
+
+    // Priority rank must be non-decreasing across the table:
+    // EndWall (0) -> LateralOuter (1) -> LateralInner (2).
+    let mut prev_tier = 0usize;
+    for gate in APRON_GATES {
+        let tier = if !gate.is_lateral() {
+            assert!(!gate.uses_inner_track());
+            assert!(gate.lateral_inset_factor().is_none());
+            0
+        } else if !gate.uses_inner_track() {
+            assert_eq!(gate.lateral_inset_factor(), Some(0.5));
+            1
+        } else {
+            assert_eq!(gate.lateral_inset_factor(), Some(1.02));
+            assert_eq!(gate.pass, GatePass::Retry);
+            2
+        };
+        assert!(
+            tier >= prev_tier,
+            "APRON_GATES priority tier regressed at {gate:?}: {tier} < {prev_tier}"
+        );
+        prev_tier = tier;
+    }
+}
+
+#[test]
+fn lane_scene_incremental_replace_and_rollback_handles_chunked_live_bvh() {
+    use super::scene::{LaneScene, Owner, Paint};
+    use crate::geom::Bounds;
+
+    let graph = Graph::default();
+    let spacing = crate::Spacing::default();
+    let nodes = [
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 40.0,
+            height: 20.0,
+        },
+        Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 40.0,
+            height: 20.0,
+        },
+    ];
+    let base_y = 60.0;
+    let moved_y = 140.0;
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+
+    let mut scene = LaneScene::for_test(
+        &graph,
+        &nodes,
+        &spacing,
+        3,
+        &[(
+            0,
+            Point { x: 20.0, y: base_y },
+            Point {
+                x: 220.0,
+                y: base_y,
+            },
+        )],
+        &mut work,
+    )
+    .unwrap();
+
+    let probe = |scene: &LaneScene<'_>, y: f64, work: &mut Work<'_>| {
+        let a = Point { x: 40.0, y };
+        let b = Point { x: 200.0, y };
+        scene
+            .route_clearance(
+                (Bounds::between(a, b), Paint::segment(a, b, [None, None])),
+                &[],
+                |o| o == Owner::Wire(2),
+                true,
+                work,
+            )
+            .unwrap()
+            .is_some()
+    };
+
+    // Initially base wire 0 blocks `base_y` and leaves `moved_y` clear.
+    assert!(!probe(&scene, base_y, &mut work));
+    assert!(probe(&scene, moved_y, &mut work));
+
+    // Replacing wire 0 supersedes its base footprint atomically.
+    let snap0 = scene
+        .replace_wire(
+            0,
+            [(
+                Bounds::between(
+                    Point {
+                        x: 20.0,
+                        y: moved_y,
+                    },
+                    Point {
+                        x: 220.0,
+                        y: moved_y,
+                    },
+                ),
+                Paint::segment(
+                    Point {
+                        x: 20.0,
+                        y: moved_y,
+                    },
+                    Point {
+                        x: 220.0,
+                        y: moved_y,
+                    },
+                    [None, None],
+                ),
+            )],
+            &mut work,
+        )
+        .unwrap();
+    assert!(scene.is_wire_live(0));
+    assert!(probe(&scene, base_y, &mut work));
+    assert!(!probe(&scene, moved_y, &mut work));
+
+    // Replace wire 1 with 80 footprints (> LIVE_CHUNK_SIZE=64) to exercise chunked live BVH
+    // freezing, querying, and rollback.
+    let chunk_y = 300.0;
+    let mark = scene.live_mark();
+    let many_fps = (0..80).map(|i| {
+        let y = chunk_y + i as f64 * 20.0;
+        let a = Point { x: 20.0, y };
+        let b = Point { x: 220.0, y };
+        (Bounds::between(a, b), Paint::segment(a, b, [None, None]))
+    });
+    let snap1 = scene.replace_wire(1, many_fps, &mut work).unwrap();
+    assert!(!probe(&scene, chunk_y, &mut work));
+    assert!(!probe(&scene, chunk_y + 79.0 * 20.0, &mut work));
+    let since_blocked = !scene
+        .live_clearance_since(
+            mark,
+            (
+                Bounds::between(
+                    Point {
+                        x: 40.0,
+                        y: chunk_y,
+                    },
+                    Point {
+                        x: 200.0,
+                        y: chunk_y,
+                    },
+                ),
+                Paint::segment(
+                    Point {
+                        x: 40.0,
+                        y: chunk_y,
+                    },
+                    Point {
+                        x: 200.0,
+                        y: chunk_y,
+                    },
+                    [None, None],
+                ),
+            ),
+            2,
+            &mut work,
+        )
+        .unwrap();
+    assert!(since_blocked);
+
+    // Rolling back wire 1 clears the frozen chunk and tail completely.
+    scene.rollback(snap1);
+    assert!(!scene.is_wire_live(1));
+    assert!(probe(&scene, chunk_y, &mut work));
+    assert!(probe(&scene, chunk_y + 79.0 * 20.0, &mut work));
+
+    // Rolling back wire 0 restores its original base footprint.
+    scene.rollback(snap0);
+    assert!(!scene.is_wire_live(0));
+    assert!(!probe(&scene, base_y, &mut work));
+    assert!(probe(&scene, moved_y, &mut work));
+}

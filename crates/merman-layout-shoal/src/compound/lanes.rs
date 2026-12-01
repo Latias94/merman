@@ -1,7 +1,9 @@
 //! FitWidth-native swimlane layout with in-root `(plain, margins)` convergence.
 
+mod apron;
 mod compact;
 mod route;
+mod scene;
 #[cfg(test)]
 mod tests;
 
