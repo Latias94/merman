@@ -415,7 +415,8 @@ fn derive_roles(
     mode: Appearance,
 ) -> Roles {
     let dark = mode == Appearance::Dark;
-    let [l, c, h] = canvas.oklch();
+    let effective_canvas = canvas.composite(backdrop(mode), 1.0);
+    let [l, c, h] = effective_canvas.oklch();
     let surface = seed.surface.unwrap_or_else(|| {
         let l = if dark {
             l + 0.055
@@ -436,10 +437,10 @@ fn derive_roles(
         surface_callout: callout,
         surface_emphasis: emphasis,
         stroke_border: surface.mix_oklab(ink, if dark { 0.28 } else { 0.24 }),
-        stroke_connector: canvas.mix_oklab(ink, if dark { 0.62 } else { 0.56 }),
-        stroke_guide: canvas.mix_oklab(ink, if dark { 0.16 } else { 0.14 }),
+        stroke_connector: effective_canvas.mix_oklab(ink, if dark { 0.62 } else { 0.56 }),
+        stroke_guide: effective_canvas.mix_oklab(ink, if dark { 0.16 } else { 0.14 }),
         text_primary: ink,
-        text_muted: canvas.mix_oklab(ink, if dark { 0.72 } else { 0.68 }),
+        text_muted: effective_canvas.mix_oklab(ink, if dark { 0.72 } else { 0.68 }),
         text_title: ink,
         text_callout: ink,
         text_on_emphasis: ink,
@@ -732,18 +733,64 @@ impl ContrastChecks<'_> {
         authored_text: AuthoredTextRoles,
     ) {
         let roles = &mut family.roles;
+        {
+            let canvas = ("canvas", &roles.canvas, None);
+            let node = (
+                "surface.node",
+                &Paint::Solid(roles.surface_node),
+                Some(&roles.canvas),
+            );
+            let container = (
+                "surface.container",
+                &Paint::Solid(roles.surface_container),
+                Some(&roles.canvas),
+            );
+
+            self.check(
+                "text.primary",
+                &mut roles.text_primary,
+                &[canvas, node, container],
+                1.0,
+                TEXT_CONTRAST,
+            );
+            self.check(
+                "text.muted",
+                &mut roles.text_muted,
+                &[canvas, node],
+                1.0,
+                TEXT_CONTRAST,
+            );
+            let title_backgrounds = [canvas, container];
+            if !authored_text.title {
+                let readable = |color, (_, paint, canvas): ContrastBackground<'_>| {
+                    Paint::Solid(color).minimum_contrast_over(paint, 1.0, canvas, self.appearance)
+                        >= TEXT_CONTRAST
+                };
+                let accent_on_canvas = readable(accent, canvas);
+                let primary_on_both = || {
+                    title_backgrounds
+                        .into_iter()
+                        .all(|background| readable(roles.text_primary, background))
+                };
+                // If neither can satisfy both surfaces, keep the canvas preference and report the
+                // remaining contrast violation through the ordinary title check.
+                roles.text_title =
+                    if accent_on_canvas && (readable(accent, container) || !primary_on_both()) {
+                        accent
+                    } else {
+                        roles.text_primary
+                    };
+            }
+            self.check(
+                "text.title",
+                &mut roles.text_title,
+                &title_backgrounds,
+                1.0,
+                TEXT_CONTRAST,
+            );
+        }
         authored_text.resolve_surface_ink(roles, self.appearance);
         let canvas = ("canvas", &roles.canvas, None);
-        let node = (
-            "surface.node",
-            &Paint::Solid(roles.surface_node),
-            Some(&roles.canvas),
-        );
-        let container = (
-            "surface.container",
-            &Paint::Solid(roles.surface_container),
-            Some(&roles.canvas),
-        );
         let callout = (
             "surface.callout",
             &Paint::Solid(roles.surface_callout),
@@ -753,49 +800,6 @@ impl ContrastChecks<'_> {
             "surface.emphasis",
             &Paint::Solid(roles.surface_emphasis),
             Some(&roles.canvas),
-        );
-
-        self.check(
-            "text.primary",
-            &mut roles.text_primary,
-            &[canvas, node, container],
-            1.0,
-            TEXT_CONTRAST,
-        );
-        self.check(
-            "text.muted",
-            &mut roles.text_muted,
-            &[canvas, node],
-            1.0,
-            TEXT_CONTRAST,
-        );
-        let title_backgrounds = [canvas, container];
-        if !authored_text.title {
-            let readable = |color, (_, paint, canvas): ContrastBackground<'_>| {
-                Paint::Solid(color).minimum_contrast_over(paint, 1.0, canvas, self.appearance)
-                    >= TEXT_CONTRAST
-            };
-            let accent_on_canvas = readable(accent, canvas);
-            let primary_on_both = || {
-                title_backgrounds
-                    .into_iter()
-                    .all(|background| readable(roles.text_primary, background))
-            };
-            // If neither can satisfy both surfaces, keep the canvas preference and report the
-            // remaining contrast violation through the ordinary title check.
-            roles.text_title =
-                if accent_on_canvas && (readable(accent, container) || !primary_on_both()) {
-                    accent
-                } else {
-                    roles.text_primary
-                };
-        }
-        self.check(
-            "text.title",
-            &mut roles.text_title,
-            &title_backgrounds,
-            1.0,
-            TEXT_CONTRAST,
         );
         self.check(
             "text.callout",
@@ -896,5 +900,94 @@ fn resolve_elevation(elevation: &ElevationSpec, mode: Appearance) -> Elevation {
             blur: *blur,
             opacity: *opacity,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn light_mode_transparent_canvas_derives_light_surfaces_and_preserves_transparent_canvas() {
+        let document = br##"{
+            "schema_version": 2,
+            "appearances": {
+                "light": {
+                    "seed": {
+                        "canvas": "#00000000",
+                        "ink": "#1E293B",
+                        "accent": "#2563EB"
+                    }
+                }
+            }
+        }"##;
+        let theme = ThemeCompiler::new()
+            .compile_json(document, Some(Appearance::Light))
+            .unwrap();
+        let roles = theme.roles();
+
+        assert_eq!(roles.canvas, Paint::Solid(Color::TRANSPARENT));
+        assert_eq!(roles.canvas.first_color().to_string(), "#00000000");
+
+        let node_lightness = roles.surface_node.oklch()[0];
+        let container_lightness = roles.surface_container.oklch()[0];
+        assert!(
+            node_lightness > 0.85,
+            "expected light-mode surface_node, got {} (oklch L = {node_lightness})",
+            roles.surface_node
+        );
+        assert!(
+            container_lightness > 0.85,
+            "expected light-mode surface_container, got {} (oklch L = {container_lightness})",
+            roles.surface_container
+        );
+    }
+
+    #[test]
+    fn auto_fixed_primary_text_feeds_unauthored_surface_ink_roles() {
+        let authored_primary = Color::rgb(136, 162, 214);
+        let document = br##"{
+            "schema_version": 2,
+            "appearances": {
+                "light": {
+                    "seed": {
+                        "canvas": "#FFFFFF",
+                        "ink": "#1E293B",
+                        "accent": "#2563EB",
+                        "surface": "#FFFFFF",
+                        "callout": "#FFFBEB"
+                    },
+                    "roles": {
+                        "surface.container": "#E2E8F0",
+                        "surface.emphasis": "#EFF6FF",
+                        "text.primary": "#88A2D6"
+                    }
+                }
+            }
+        }"##;
+        let theme = ThemeCompiler::new()
+            .with_strict_contrast(true)
+            .with_auto_fix_contrast(true)
+            .compile_json(document, Some(Appearance::Light))
+            .unwrap();
+        let roles = theme.roles();
+
+        assert_ne!(roles.text_primary, authored_primary);
+        assert_ne!(roles.text_primary, DARK_INK);
+        assert_eq!(roles.text_callout, roles.text_primary);
+        assert_eq!(roles.text_on_emphasis, roles.text_primary);
+        assert!(roles.text_callout.contrast(roles.surface_callout) >= TEXT_CONTRAST);
+        assert!(roles.text_on_emphasis.contrast(roles.surface_emphasis) >= TEXT_CONTRAST);
+        assert!(theme.notices().iter().any(|notice| matches!(
+            notice,
+            ThemeNotice::ContrastAdjusted { foreground, color }
+                if foreground == "text.primary" && *color == roles.text_primary
+        )));
+        assert!(!theme.notices().iter().any(|notice| matches!(
+            notice,
+            ThemeNotice::ContrastAdjusted { foreground, .. }
+                | ThemeNotice::LowContrast { foreground, .. }
+                if matches!(foreground.as_str(), "text.callout" | "text.on_emphasis")
+        )));
     }
 }
