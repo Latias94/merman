@@ -2198,3 +2198,25 @@ fn er_hand_drawn_group_style_preserves_hex_colors_without_entity_decoding() {
         "CSS hex colors must never undergo Mermaid #entity; decoding: {svg}"
     );
 }
+
+#[test]
+fn er_classic_redux_divider_keeps_theme_border_on_authored_dark_fill() {
+    let source = "---\nconfig:\n  theme: redux\n  layout: dagre\n---\nerDiagram\n\
+        A {\n  int id\n}\n\
+        style A fill:#111111\n";
+    let svg = render_er_svg_from_text(source, &SvgRenderOptions::default());
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let divider_path = document
+        .descendants()
+        .find(|n| {
+            n.has_tag_name("path")
+                && n.parent()
+                    .is_some_and(|p| p.attribute("class") == Some("divider"))
+        })
+        .expect("ER entity attribute divider path");
+    let style = divider_path.attribute("style").unwrap_or_default();
+    assert!(
+        !style.contains("#FFFFFF"),
+        "Classic Dagre Redux ER divider must not adapt stroke ink: {style}"
+    );
+}

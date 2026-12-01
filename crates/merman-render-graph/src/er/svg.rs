@@ -2323,7 +2323,8 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                 divider_stroke,
                 source_style.opaque_fill().filter(|_| {
                     source_style.stroke().is_none()
-                        && (native.is_some() || binding.source_fill_owns_odd_rows())
+                        && (native.is_some()
+                            || (uses_canonical_routes && binding.source_fill_owns_odd_rows()))
                 }),
             );
             let divider_fill_css = "";
