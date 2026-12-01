@@ -2462,7 +2462,12 @@ class Merman {
       execute(MermanOperation.pdf, source, optionsJson: optionsJson);
 
   String renderAscii(String source, {String? optionsJson}) =>
-      execute(MermanOperation.ascii, source, optionsJson: optionsJson).utf8Text;
+      renderAsciiResult(source, optionsJson: optionsJson).utf8Text;
+
+  MermanOperationResult renderAsciiResult(
+    String source, {
+    String? optionsJson,
+  }) => execute(MermanOperation.ascii, source, optionsJson: optionsJson);
 
   Map<String, Object?> parseJson(String source, {String? optionsJson}) =>
       _json(MermanOperation.semanticJson, source, optionsJson: optionsJson);
@@ -2737,7 +2742,12 @@ class MermanEngine {
       execute(MermanOperation.pdf, source, optionsJson: optionsJson);
 
   String renderAscii(String source, {String? optionsJson}) =>
-      execute(MermanOperation.ascii, source, optionsJson: optionsJson).utf8Text;
+      renderAsciiResult(source, optionsJson: optionsJson).utf8Text;
+
+  MermanOperationResult renderAsciiResult(
+    String source, {
+    String? optionsJson,
+  }) => execute(MermanOperation.ascii, source, optionsJson: optionsJson);
 
   Map<String, Object?> parseJson(String source, {String? optionsJson}) =>
       _json(MermanOperation.semanticJson, source, optionsJson: optionsJson);
