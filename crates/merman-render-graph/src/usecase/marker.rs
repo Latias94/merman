@@ -4,9 +4,8 @@ use kurbo::{BezPath, Point, Rect, Vec2};
 #[cfg(any(feature = "layout-grid", feature = "layout-layered"))]
 use merman_render_core::resources::OperationWorkMeter;
 use merman_render_core::{
-    Bounds, Error, LayoutPoint, Result, number_format::canonical_number as number,
-    route_types::Marker, svg_output::SvgOutput, theme_svg::marker::CanonicalMarkerSpec,
-    xml::escape_attr,
+    Bounds, LayoutPoint, Result, route_types::Marker, svg_output::SvgOutput,
+    theme_svg::marker::CanonicalMarkerSpec,
 };
 use merman_theme_contract::v2::MarkerStyle;
 #[cfg(any(feature = "layout-grid", feature = "layout-layered"))]
@@ -14,7 +13,6 @@ use std::borrow::Cow;
 
 pub(super) const RELATIONSHIP_DASH: u8 = 3;
 const ARROW_SIZE: f64 = 8.0;
-const GLYPH_SIZE: f64 = 10.0;
 
 #[derive(Clone, Copy)]
 pub(super) struct ThemedArrow {
@@ -56,31 +54,12 @@ impl ThemedArrow {
         id: &str,
         ink: &str,
     ) -> Result<()> {
-        let marker_start = out.len();
-        self.spec.write_definition(out, id, ink)?;
         if let Some(radius) = self.stem_radius {
-            // Insert the dependency's solid stroke behind the shared arrowhead, in the same
-            // marker so it follows both the arrow orientation and caption cutouts.
-            let header = out.as_str()[marker_start..]
-                .find('>')
-                .map(|position| position + 1)
-                .ok_or_else(|| Error::InvalidModel {
-                    message: "missing Usecase marker element".into(),
-                })?;
-            out.observe_scanned_work(header)?;
-            let scale = ARROW_SIZE / GLYPH_SIZE;
-            let x = |setback| number(GLYPH_SIZE - setback / scale);
-            let width = number(2.0 * radius / scale);
-            let from = x(stem_back(radius));
-            let to = x(radius);
-            let ink = escape_attr(ink);
-            let stem = format!(
-                r#"<path d="M{from} 5H{to}" fill="none" stroke="{ink}" stroke-width="{width}" stroke-linecap="butt" stroke-dasharray="none"/>"#
-            );
-            let insertion = marker_start + header;
-            out.replace_range(insertion..insertion, &stem)?;
+            self.spec
+                .write_definition_with_solid_stem(out, id, ink, stem_back(radius))
+        } else {
+            self.spec.write_definition(out, id, ink)
         }
-        Ok(())
     }
 }
 

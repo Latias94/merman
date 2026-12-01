@@ -310,27 +310,55 @@ impl CanonicalMarkerSpec {
         id: impl std::fmt::Display,
         ink: &str,
     ) -> Result<()> {
-        self.write_definition_layers(out, id, ink, None)
+        self.write_definition_layers(out, &id, ink, MarkerLayer::None)
     }
 
-    fn write_definition_layers(
+    /// Keep the end of a dashed connector solid immediately behind the open chevron.
+    #[doc(hidden)]
+    pub fn write_definition_with_solid_stem(
         self,
         out: &mut impl SvgOutput,
         id: impl std::fmt::Display,
         ink: &str,
-        casing: Option<(MarkerCasing, &str)>,
+        back: f64,
+    ) -> Result<()> {
+        self.write_definition_layers(out, &id, ink, MarkerLayer::SolidStem(back))
+    }
+
+    fn write_definition_layers(
+        self,
+        out: &mut dyn SvgOutput,
+        id: &dyn std::fmt::Display,
+        ink: &str,
+        layer: MarkerLayer<'_>,
     ) -> Result<()> {
         let _ = write!(out, r#"<marker id="{}""#, escape_attr_display(id));
-        self.write_viewport(out, casing.is_some());
-        if let Some((casing, color)) = casing {
-            let _ = write!(
-                out,
-                r#"<path d="{}" transform="translate({})" fill="none" stroke="{}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"/>"#,
-                self.glyph.path(),
-                number(-casing.setback / self.scale),
-                escape_attr_display(color),
-                number((casing.radius / self.scale) * 2.0),
-            );
+        self.write_viewport(out, matches!(layer, MarkerLayer::Casing(..)));
+        match layer {
+            MarkerLayer::None => {}
+            MarkerLayer::Casing(casing, color) => {
+                let _ = write!(
+                    out,
+                    r#"<path d="{}" transform="translate({})" fill="none" stroke="{}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"/>"#,
+                    self.glyph.path(),
+                    number(-casing.setback / self.scale),
+                    escape_attr_display(color),
+                    number((casing.radius / self.scale) * 2.0),
+                );
+            }
+            MarkerLayer::SolidStem(back) => {
+                if let Some(radius) = self.stroke_radius {
+                    let x = |setback| number(self.glyph.reference_x() - setback / self.scale);
+                    let _ = write!(
+                        out,
+                        r#"<path d="M{} 5H{}" fill="none" stroke="{}" stroke-width="{}" stroke-linecap="butt" stroke-dasharray="none"/>"#,
+                        x(back),
+                        x(radius),
+                        escape_attr_display(ink),
+                        number(self.svg_stroke_width()),
+                    );
+                }
+            }
         }
         let _ = write!(out, r#"<path d="{}""#, self.glyph.path(),);
         if self.stroke_radius.is_some() {
@@ -347,7 +375,7 @@ impl CanonicalMarkerSpec {
         out.checkpoint()
     }
 
-    fn write_viewport(self, out: &mut impl std::fmt::Write, has_casing: bool) {
+    fn write_viewport(self, out: &mut (impl std::fmt::Write + ?Sized), has_casing: bool) {
         let size = number(self.size);
         let overflow = if self.stroke_radius.is_some() || has_casing {
             r#" overflow="visible""#
@@ -470,8 +498,14 @@ impl MarkerCasing {
         casing: &str,
     ) -> Result<()> {
         self.marker
-            .write_definition_layers(out, id, ink, Some((self, casing)))
+            .write_definition_layers(out, &id, ink, MarkerLayer::Casing(self, casing))
     }
+}
+
+enum MarkerLayer<'a> {
+    None,
+    Casing(MarkerCasing, &'a str),
+    SolidStem(f64),
 }
 
 #[cfg(test)]
