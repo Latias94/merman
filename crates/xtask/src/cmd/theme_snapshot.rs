@@ -1493,16 +1493,17 @@ mod tests {
             values: &[JsonValue],
         ) -> JsonValue {
             let entries = encoded.as_array().expect("compact object is an array");
-            assert_eq!(entries.len() % 2, 0);
+            let (pairs, remainder) = entries.as_chunks::<2>();
+            assert!(remainder.is_empty());
             let mut map = JsonMap::new();
-            for pair in entries.chunks_exact(2) {
-                let key = keys[pair[0].as_u64().unwrap() as usize]
+            for [key_token, value_token] in pairs {
+                let key = keys[key_token.as_u64().unwrap() as usize]
                     .as_str()
                     .unwrap()
                     .to_string();
-                let value = match &pair[1] {
+                let value = match value_token {
                     JsonValue::Number(idx) => values[idx.as_u64().unwrap() as usize].clone(),
-                    JsonValue::Array(_) => decode_compact_object(&pair[1], keys, values),
+                    JsonValue::Array(_) => decode_compact_object(value_token, keys, values),
                     other => panic!("unexpected compact value: {other}"),
                 };
                 map.insert(key, value);

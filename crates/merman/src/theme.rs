@@ -348,9 +348,13 @@ mod tests {
 
     #[test]
     fn theme_contract_family_constants_match_model_family_catalog() {
+        let selectable_families = merman_model::family::FAMILY_CATALOG
+            .iter()
+            .filter(|family| family.selector.is_some())
+            .count();
         assert_eq!(
             merman_theme_contract::v2::MAX_FAMILIES_PER_OVERRIDE,
-            merman_model::family::DiagramFamilyId::ALL.len()
+            selectable_families
         );
         assert_eq!(
             merman_theme_contract::v2::PIE_FAMILY_ID,

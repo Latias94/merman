@@ -64,10 +64,8 @@ fn marked_section<'source>(
                     return Err(invalid_markers());
                 }
             }
-            marker if marker == end => {
-                if end_offset.replace(offset).is_some() {
-                    return Err(invalid_markers());
-                }
+            marker if marker == end && end_offset.replace(offset).is_some() => {
+                return Err(invalid_markers());
             }
             _ => {}
         }

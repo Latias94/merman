@@ -141,17 +141,18 @@ fn decode_compact_entries(
     keys: &[Box<str>],
     values: &[Value],
 ) -> Map<String, Value> {
+    let (pairs, remainder) = entries.as_chunks::<2>();
     assert!(
-        entries.len().is_multiple_of(2),
+        remainder.is_empty(),
         "generated compact theme entries must be key/value pairs"
     );
-    let mut map = Map::with_capacity(entries.len() / 2);
-    for pair in entries.chunks_exact(2) {
-        let CompactToken::Index(key_idx) = pair[0] else {
+    let mut map = Map::with_capacity(pairs.len());
+    for [key_token, value_token] in pairs {
+        let CompactToken::Index(key_idx) = key_token else {
             panic!("generated compact theme key must be a key-table index");
         };
-        let key = keys[key_idx].as_ref().to_owned();
-        let value = match &pair[1] {
+        let key = keys[*key_idx].as_ref().to_owned();
+        let value = match value_token {
             CompactToken::Index(val_idx) => values[*val_idx].clone(),
             CompactToken::Object(nested) => {
                 Value::Object(decode_compact_entries(nested, keys, values))

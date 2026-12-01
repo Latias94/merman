@@ -2877,12 +2877,13 @@ fn usecase_svg_accepts_exact_output_byte_limit() {
     };
 
     let source = "usecase-beta\nA(\"Login\") <<Human>>\nA ..> : include B\n";
-    for backend in [
+    const BACKENDS: &[&str] = &[
         #[cfg(feature = "layout-dagre")]
         "dagre",
         #[cfg(feature = "layout-shoal")]
         "shoal",
-    ] {
+    ];
+    for &backend in BACKENDS {
         let engine = MermaidEngine::new().with_site_config(
             merman_core::presentation::SourcePresentationConfig::from_value(
                 json!({"layout":backend}),
