@@ -1424,3 +1424,38 @@ fn explicit_ascii_request_is_independent_of_terminal_environment() {
     assert_eq!(reports[0], reports[1]);
     assert_eq!(reports[0], reports[2]);
 }
+
+#[test]
+fn renderer_builder_applies_ascii_viewport_and_rejects_unbounded_ascii_policy() {
+    let unbounded = AsciiResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput);
+    let err = Renderer::builder()
+        .with_ascii_resource_policy(unbounded)
+        .build()
+        .expect_err("RendererBuilder must reject unbounded ASCII resource policies");
+    assert!(matches!(
+        err,
+        merman::RendererBuilderError::UnboundedAsciiPolicy
+    ));
+
+    let mut tight_resources = AsciiResourcePolicy::default();
+    tight_resources
+        .apply_limit(AsciiResourceLimitId::MaxGridCells, 200_000)
+        .expect("bounded grid cell override");
+    let renderer = Renderer::builder()
+        .with_ascii_viewport(
+            AsciiViewportPolicy::with_max_width(12).overflow(OverflowPolicy::Fallback),
+        )
+        .with_ascii_resource_policy(tight_resources)
+        .build()
+        .expect("bounded ASCII builder defaults should succeed");
+
+    let rendered = renderer
+        .render_ascii("graph LR\nAlphaNode --> BetaNode --> GammaNode")
+        .expect("bounded fallback render should succeed");
+    assert_eq!(rendered.outcome, AsciiOutputOutcome::Fallback);
+    assert!(
+        rendered.emitted_extent.width <= 12,
+        "expected fallback within configured builder viewport width, got {}",
+        rendered.emitted_extent.width
+    );
+}

@@ -168,7 +168,7 @@ function createFacade(measureText: HostTextMeasurer): MermanDomainFacade {
       }
     },
 
-    renderAscii(input) {
+    renderAscii(input, asciiOptions) {
       if (input.configurationError) {
         return {
           ascii: null,
@@ -176,15 +176,39 @@ function createFacade(measureText: HostTextMeasurer): MermanDomainFacade {
           status: "failure",
         };
       }
+      const wantsColor =
+        asciiOptions?.color_mode !== undefined && asciiOptions.color_mode !== "plain";
+      const asciiPayload =
+        asciiOptions && Object.keys(asciiOptions).length > 0
+          ? {
+              ...(asciiOptions.charset ? { charset: asciiOptions.charset } : {}),
+              ...(asciiOptions.color_mode ? { color_mode: asciiOptions.color_mode } : {}),
+              ...(asciiOptions.layout_profile
+                ? { layout_profile: asciiOptions.layout_profile }
+                : {}),
+              ...(asciiOptions.max_width !== undefined
+                ? { max_width: asciiOptions.max_width }
+                : {}),
+            }
+          : undefined;
       try {
         return {
-          ascii: renderAscii(input.source, encodeMermanOptions({
-            version: BINDING_OPTIONS_SCHEMA_VERSION,
-            site_config: input.bindingOptions.site_config,
-            fixed_unix_millis: input.bindingOptions.fixed_unix_millis,
-            fixed_local_offset_minutes: input.bindingOptions.fixed_local_offset_minutes,
-            theme: input.bindingOptions.theme,
-          }, input.themeDocumentJson)),
+          ascii: renderAscii(
+            input.source,
+            encodeMermanOptions(
+              {
+                version: BINDING_OPTIONS_SCHEMA_VERSION,
+                site_config: input.bindingOptions.site_config,
+                fixed_unix_millis: input.bindingOptions.fixed_unix_millis,
+                fixed_local_offset_minutes: input.bindingOptions.fixed_local_offset_minutes,
+                ...(wantsColor ? { theme: input.bindingOptions.theme } : {}),
+                ...(asciiPayload && Object.keys(asciiPayload).length > 0
+                  ? { ascii: asciiPayload }
+                  : {}),
+              },
+              wantsColor ? input.themeDocumentJson : null,
+            ),
+          ),
           error: null,
           status: "success",
         };

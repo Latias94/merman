@@ -16,7 +16,9 @@ use super::{PdfOutput, PdfRequest};
 #[cfg(feature = "svg")]
 use super::{SvgEnvironment, SvgOutput, SvgRequest};
 #[cfg(feature = "ascii")]
-use crate::ascii::AsciiRenderOptions;
+use crate::ascii::{
+    AsciiRenderOptions, AsciiResourceLimitId, AsciiResourcePolicy, AsciiViewportPolicy,
+};
 #[cfg(feature = "svg")]
 use crate::svg::{
     RenderResourceLimitId, RenderResourcePolicy, ResourceLimitId, SvgOutputProfile,
@@ -70,6 +72,17 @@ pub enum RendererBuilderError {
     #[cfg(feature = "svg")]
     #[error("unbounded graphical limits must be selected on an explicit render operation")]
     UnboundedRenderPolicy,
+    #[cfg(feature = "ascii")]
+    #[error("unbounded ASCII limits must be selected on an explicit render operation")]
+    UnboundedAsciiPolicy,
+}
+
+#[cfg(feature = "ascii")]
+fn ascii_policy_is_unbounded(policy: AsciiResourcePolicy) -> bool {
+    policy.profile() == ResourceProfile::UnboundedForTrustedInput
+        || AsciiResourceLimitId::ALL
+            .into_iter()
+            .any(|id| matches!(policy.value(id), None | Some(usize::MAX)))
 }
 
 #[cfg(any(feature = "svg", feature = "ascii"))]
@@ -106,6 +119,10 @@ pub struct RendererBuilder {
     text_measurement: Option<TextMeasurementPolicy>,
     #[cfg(feature = "ascii")]
     ascii_options: Option<AsciiRenderOptions>,
+    #[cfg(feature = "ascii")]
+    ascii_viewport: Option<AsciiViewportPolicy>,
+    #[cfg(feature = "ascii")]
+    ascii_resources: Option<AsciiResourcePolicy>,
 }
 
 #[cfg(any(feature = "svg", feature = "ascii"))]
@@ -215,6 +232,20 @@ impl RendererBuilder {
         self
     }
 
+    /// Sets the terminal viewport policy for the one-argument ASCII method.
+    #[cfg(feature = "ascii")]
+    pub fn with_ascii_viewport(mut self, viewport: AsciiViewportPolicy) -> Self {
+        self.ascii_viewport = Some(viewport);
+        self
+    }
+
+    /// Overrides the ASCII resource profile and limits for the one-argument ASCII method.
+    #[cfg(feature = "ascii")]
+    pub fn with_ascii_resource_policy(mut self, policy: AsciiResourcePolicy) -> Self {
+        self.ascii_resources = Some(policy);
+        self
+    }
+
     /// Builds one reusable renderer without initializing its presentation engine.
     ///
     /// Defaults require a bounded profile and effective ceilings below `usize::MAX`. Use an
@@ -266,11 +297,21 @@ impl RendererBuilder {
         };
 
         #[cfg(feature = "ascii")]
-        let ascii = if self.ascii_options.is_some() || self.theme.is_some() {
+        if self.ascii_resources.is_some_and(ascii_policy_is_unbounded) {
+            return Err(RendererBuilderError::UnboundedAsciiPolicy);
+        }
+
+        #[cfg(feature = "ascii")]
+        let ascii = if self.ascii_options.is_some()
+            || self.ascii_viewport.is_some()
+            || self.ascii_resources.is_some()
+            || self.theme.is_some()
+        {
             Some(Box::new(AsciiRequest {
                 options: self.ascii_options.unwrap_or_default(),
+                resources: self.ascii_resources.unwrap_or_default(),
+                viewport: self.ascii_viewport.unwrap_or_default(),
                 native_theme: self.theme,
-                ..AsciiRequest::default()
             }))
         } else {
             None

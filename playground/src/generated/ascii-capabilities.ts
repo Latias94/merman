@@ -3,7 +3,9 @@
 
 import type { AsciiCapability } from "@mermanjs/web";
 
-export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
+export type PlaygroundAsciiCapability = Omit<AsciiCapability, "supported_semantics" | "evidence">;
+
+export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] = [
   {
     "diagram_type": "agentflow",
     "display_name": "Agentflow",
@@ -32,30 +34,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "distinct task, tool, input, reference-document, action, decision, and connector roles",
-      "sequence arrows, headless dotted references, and failure cross markers",
-      "expanded flow containers, nesting, local directions, and global node ownership",
-      "complete keyed original entities and relationships for rich or collapsed reading records",
-      "metadata types, authored styles, diagnostics, source configuration, and quoted identities in records"
-    ],
     "limits": [
-      "semantic metadata, collapsed views, unsupported shapes, and ambiguous containment use StructuredText primaries",
-      "collapsed reading records disclose authored children and relationships rather than claiming browser-visible geometry",
-      "terminal shapes approximate browser geometry and do not execute tools or resolve connectorRef metadata",
-      "dense spatial routes remain bounded; Adaptive can select complete Plain records"
-    ],
-    "evidence": [
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/agentflow_model.rs",
-        "note": "parser-backed roles, operators, scopes, metadata, viewport, resource and cancellation coverage"
-      },
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ascii/AGENTFLOW_SUPPORT.md",
-        "note": "family-owned spatial admission and complete keyed reading records"
-      }
+      "semantic metadata, collapsed views, unsupported shapes, and ambiguous containment use StructuredText primaries"
     ]
   },
   {
@@ -85,30 +65,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "canonical services, junctions, nested groups, and typed relationships",
-      "independent declared source and target sides and arrow ownership",
-      "group endpoints anchored to their owning service rather than arbitrary group members",
-      "ordered row and column alignment constraints with explicit conflict classification",
-      "complete keyed node, group, edge, layout-hint, accessibility, and source records"
-    ],
     "limits": [
-      "terminal roles and frames approximate browser geometry; icons and authored metadata remain records",
-      "invalid or conflicting detached geometry uses complete StructuredText primaries",
-      "Canonical layout and Strict graph presentation only; no universal spatial extent guarantee",
-      "strict routing, resources, cancellation, and deadlines remain errors; Plain width fallback retains complete records"
-    ],
-    "evidence": [
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/architecture_model.rs",
-        "note": "family-local identity, declared sides, group anchors, alignment, records, and operation boundaries"
-      },
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ascii/ARCHITECTURE_SUPPORT.md",
-        "note": "family-owned spatial semantics and complete Architecture reading records"
-      }
+      "terminal roles and frames approximate browser geometry; icons and authored metadata remain records"
     ]
   },
   {
@@ -138,30 +96,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "family-owned terminal columns and authored column spans",
-      "ordered rows and explicit spacer cells",
-      "nested composite block frames",
-      "independent source and target markers, strokes, and edge labels",
-      "complete keyed hierarchy and relationship records for width fallback"
-    ],
     "limits": [
-      "terminal geometry approximates browser shapes",
-      "non-spatial numeric columns and spans require explicit diagnostics",
-      "bounded routing may reject dense or colliding fixed-grid relationships",
-      "styling and accessibility metadata are retained by fallback rather than browser painting"
-    ],
-    "evidence": [
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/block_model.rs",
-        "note": "parser-backed terminal column, span, nesting, edge, and resource contracts"
-      },
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ascii/BLOCK_SUPPORT.md",
-        "note": "family-owned fixed-grid support and diagnostic boundaries"
-      }
+      "terminal geometry approximates browser shapes"
     ]
   },
   {
@@ -191,33 +127,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "Context, Container, Component, Dynamic, and Deployment views",
-      "declaration-order rows with family-owned shape and boundary column counts",
-      "distinct shape aliases, role-labelled rectangles, and nested boundary frames",
-      "shape-first alias resolution and explicit boundary relationship endpoints",
-      "independent source and target arrowheads and final-order Dynamic numbering",
-      "short spatial relationship keys with complete labels, technologies, and descriptions in records",
-      "complete keyed shape, boundary, relationship, layout, accessibility, style, and source metadata"
-    ],
     "limits": [
-      "terminal role rectangles approximate browser C4 shapes; icons and authored styles remain records",
-      "synthetic global boundaries are hidden spatially and retained in the reading inventory",
-      "ambiguous, unresolved, cyclic, or non-spatial detached models use complete StructuredText primaries",
-      "direction-suffixed relation names do not force cardinal ports in the pinned C4 renderer",
-      "bounded strict routing can reject dense fixed-row scenes; Plain width fallback retains complete records"
-    ],
-    "evidence": [
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/c4_model.rs",
-        "note": "parser-backed views, identity, row layout, nesting, markers, reading records, resources and cancellation"
-      },
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ascii/C4_SUPPORT.md",
-        "note": "family-owned spatial admission and complete keyed C4 reading records"
-      }
+      "terminal role rectangles approximate browser C4 shapes; icons and authored styles remain records"
     ]
   },
   {
@@ -247,58 +158,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "class boxes",
-      "members and methods",
-      "annotations and notes",
-      "common relationship markers",
-      "independent source and target relationship markers",
-      "endpoint labels",
-      "top-down, bottom-up, left-right, and right-left directions",
-      "namespace containers",
-      "namespace-qualified endpoint aliases",
-      "namespace-internal class and note relationship routing",
-      "readable sibling namespace, namespace-to-root, and nested namespace facade routing",
-      "length-framed namespace facade member identity",
-      "self-relation loops",
-      "bounded iterative relation-layer sweeps",
-      "directed component ranks and private channels for bounded cycles and DAG diamonds",
-      "routed relation lanes",
-      "independent relation components",
-      "lossless crossing, port-fit, route, and overlay collision summaries"
-    ],
     "limits": [
-      "dense or colliding cross-namespace relationships render as lossless relation summaries",
-      "parallel relationship lanes whose ports do not fit render as lossless relation summaries",
-      "dense or collision-prone relation scenes can summarize",
-      "bounded private-channel search does not guarantee a route for every topology"
-    ],
-    "evidence": [
-      {
-        "kind": "beautiful_mermaid_prior_art",
-        "source": "docs/rendering/ascii/ASCII_REFERENCE_COMPARISON.md#family-comparison",
-        "note": "class compartments, annotations, and relationship coverage are capability prior art"
-      },
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/testdata/local-semantic/class/",
-        "note": "local fixtures assert typed class semantics instead of copied reference spacing"
-      },
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/class_model.rs",
-        "note": "class_directed_cycles_share_topology_across_directions_and_declaration_order and class_diamond_uses_directed_ranks_in_every_direction cover directed rings and DAG ranks"
-      },
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/src/relation_graph/tests/",
-        "note": "shared topology and private-channel tests retain declaration-order stability, disjoint routes, exact/N-1 work admission, and fallback ledger ownership"
-      },
-      {
-        "kind": "gap_registry",
-        "source": "docs/rendering/ascii/ASCII_GAP_REGISTRY.md#a-classer-010",
-        "note": "shared relation_graph gap owner records routed and summary boundaries"
-      }
+      "dense or colliding cross-namespace relationships render as lossless relation summaries"
     ]
   },
   {
@@ -313,16 +174,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
     "encodings": [],
     "fallback_encodings": [],
     "support_level": "unsupported",
-    "supported_semantics": [],
     "limits": [
       "no terminal projection is available"
-    ],
-    "evidence": [
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ASCII_SUPPORT_MATRIX.md#unsupported-families",
-        "note": "the total capability matrix records this typed family as unsupported"
-      }
     ]
   },
   {
@@ -352,59 +205,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "entity boxes",
-      "attributes, key tokens, and attribute comments",
-      "relationship labels",
-      "cardinality markers",
-      "parent diamond cardinality markers",
-      "nested ER group frames and typed group endpoints",
-      "actual member identity disclosure for group facade routes",
-      "identifying relationships",
-      "top-down, bottom-up, left-right, and right-left directions",
-      "self-relationship loops",
-      "bounded iterative relation-layer sweeps",
-      "directed component ranks and private channels for bounded cycles and DAG diamonds",
-      "routed relation lanes",
-      "independent relation components",
-      "lossless crossing, port-fit, route, and overlay collision summaries"
-    ],
     "limits": [
-      "parallel relationship lanes whose ports do not fit render as lossless relation summaries",
-      "complex cyclic or collision-prone topology can summarize",
-      "bounded private-channel search does not guarantee a route for every topology",
-      "unknown cardinality markers are unsupported",
-      "unknown relationship identity kinds are unsupported",
-      "ancestor/member relationships use typed summaries alongside group geometry",
-      "duplicate groups, ambiguous ownership, and shadowed forward-reference endpoints are unsupported",
-      "accessibility, Mermaid diagram source comments, and styling metadata are intentionally omitted from terminal output"
-    ],
-    "evidence": [
-      {
-        "kind": "beautiful_mermaid_prior_art",
-        "source": "docs/rendering/ascii/ASCII_REFERENCE_COMPARISON.md#family-comparison",
-        "note": "ER attributes, relationships, and cardinalities are capability prior art"
-      },
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/testdata/local-semantic/er/",
-        "note": "local fixtures assert entity, attribute, cardinality, and summary semantics"
-      },
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/er_model.rs",
-        "note": "er_directed_cycles_share_topology_across_directions_and_declaration_order and er_diamond_uses_directed_ranks_and_private_relationship_labels cover directed rings and DAG ranks"
-      },
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/src/relation_graph/tests/",
-        "note": "shared topology and private-channel tests retain declaration-order stability, disjoint routes, exact/N-1 work admission, and fallback ledger ownership"
-      },
-      {
-        "kind": "gap_registry",
-        "source": "docs/rendering/ascii/ASCII_GAP_REGISTRY.md#a-classer-010",
-        "note": "shared relation_graph gap owner records routed and summary boundaries"
-      }
+      "parallel relationship lanes whose ports do not fit render as lossless relation summaries"
     ]
   },
   {
@@ -419,16 +221,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
     "encodings": [],
     "fallback_encodings": [],
     "support_level": "unsupported",
-    "supported_semantics": [],
     "limits": [
       "no terminal projection is available"
-    ],
-    "evidence": [
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ASCII_SUPPORT_MATRIX.md#unsupported-families",
-        "note": "the total capability matrix records this typed family as unsupported"
-      }
     ]
   },
   {
@@ -461,45 +255,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "root directions",
-      "boxed nodes and common shapes",
-      "explicit type compartments for admitted uncommon shapes",
-      "icon and image metadata as complete terminal text",
-      "terminal-cell wrapped node labels",
-      "edge labels",
-      "open dotted and thick edges",
-      "subgraphs and nested groups",
-      "boundary-aware routes",
-      "terminal color roles"
-    ],
     "limits": [
-      "icon glyphs and image pixels are not rendered; asset metadata is disclosed as text",
-      "fixed control shapes reject asset metadata rather than hiding it",
-      "callbacks and links are not terminal output",
-      "some uncommon route shapes are approximate"
-    ],
-    "evidence": [
-      {
-        "kind": "mermaid_ascii_oracle",
-        "source": "crates/merman-ascii/tests/testdata/mermaid-ascii/",
-        "note": "copied graph fixtures preserve an exact subset plus named renderable semantic differences"
-      },
-      {
-        "kind": "beautiful_mermaid_prior_art",
-        "source": "docs/rendering/ascii/ASCII_REFERENCE_COMPARISON.md#family-comparison",
-        "note": "graph ASCII shape and disconnected-layout tests are capability prior art"
-      },
-      {
-        "kind": "local_advantage",
-        "source": "docs/rendering/ascii/ASCII_REFERENCE_COMPARISON.md#intentional-differences",
-        "note": "true RL/BT handling is a local semantic target, not a beautiful-mermaid capability"
-      },
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/testdata/local-semantic/flowchart/issue_53_long_node_labels.mmd",
-        "note": "Issue #53 verifies terminal-cell wrapping before node sizing while preserving labels and topology"
-      }
+      "icon glyphs and image pixels are not rendered; asset metadata is disclosed as text"
     ]
   },
   {
@@ -529,41 +286,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "titles",
-      "sections",
-      "tasks",
-      "stable task ids",
-      "typed start and end constraints with dependency ids",
-      "resolved and adjusted end times",
-      "dates",
-      "tags",
-      "time-of-day precision",
-      "deterministic date formatting",
-      "quoted authored report fields",
-      "shared elapsed-time axis over resolved task intervals",
-      "scheduled-midpoint milestones and visible-end task bars",
-      "independent done, active and critical status badges",
-      "complete source-ordered keyed task and metadata records"
-    ],
     "limits": [
-      "terminal endpoints are rounded to cells; collapsed intervals use a marker",
-      "compact, vertical markers, unprocessed tasks, noncanonical order and zero-span domains retain complete records",
-      "calendar tick styling, today markers and dependency arrows are records rather than terminal geometry",
-      "links and click callbacks are retained as non-executable records",
-      "duplicate or empty task ids are rejected"
-    ],
-    "evidence": [
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/gantt_timeline.rs",
-        "note": "parser-backed aligned time axis, milestones, excludes, complete records, viewport and resource contracts"
-      },
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ascii/GANTT_SUPPORT.md",
-        "note": "bounded family-owned timeline admission and complete reading records"
-      }
+      "terminal endpoints are rounded to cells; collapsed intervals use a marker"
     ]
   },
   {
@@ -593,36 +317,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "commits",
-      "branches",
-      "merges",
-      "tags",
-      "cherry-picks",
-      "parent topology",
-      "explicit merge id and type overrides",
-      "ordering",
-      "fixed branch tracks in LR, TB, and BT directions",
-      "crossings distinct from ancestry junctions",
-      "source-index commit and branch records"
-    ],
     "limits": [
-      "parallel commits and ambiguous or non-tip routes use complete record primaries",
-      "cherry-pick sources are records rather than ancestry lines",
-      "branch heads and creation points absent from the model are not inferred",
-      "unknown direct-model commit types are rejected"
-    ],
-    "evidence": [
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/git_graph_tracks.rs",
-        "note": "parser-backed direction, topology, identity, width, and encoding probes"
-      },
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ascii/GITGRAPH_SUPPORT.md",
-        "note": "bounded branch tracks and complete records own the spatial admission contract"
-      }
+      "parallel commits and ambiguous or non-tip routes use complete record primaries"
     ]
   },
   {
@@ -637,16 +333,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
     "encodings": [],
     "fallback_encodings": [],
     "support_level": "unsupported",
-    "supported_semantics": [],
     "limits": [
       "no terminal projection is available"
-    ],
-    "evidence": [
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ASCII_SUPPORT_MATRIX.md#unsupported-families",
-        "note": "the total capability matrix records this typed family as unsupported"
-      }
     ]
   },
   {
@@ -661,16 +349,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
     "encodings": [],
     "fallback_encodings": [],
     "support_level": "unsupported",
-    "supported_semantics": [],
     "limits": [
       "no terminal projection is available"
-    ],
-    "evidence": [
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ASCII_SUPPORT_MATRIX.md#unsupported-families",
-        "note": "the total capability matrix records this typed family as unsupported"
-      }
     ]
   },
   {
@@ -700,27 +380,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "summary",
-    "supported_semantics": [
-      "sections",
-      "tasks",
-      "actors",
-      "scores",
-      "length-framed authored report fields"
-    ],
     "limits": [
       "does not draw Mermaid journey chart geometry"
-    ],
-    "evidence": [
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/new_family_models.rs",
-        "note": "typed-model tests preserve actor and score data in stable, injectively framed rows"
-      },
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ASCII_SUPPORT_MATRIX.md#structured-text-outputs",
-        "note": "support matrix classifies Journey as structured-text output"
-      }
     ]
   },
   {
@@ -750,33 +411,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "summary",
-    "supported_semantics": [
-      "columns",
-      "cards",
-      "stable card and group ids",
-      "independent repeated card occurrences",
-      "assignments",
-      "metadata",
-      "deterministic Unassigned grouping",
-      "group parent ownership disclosure",
-      "length-framed authored report fields"
-    ],
     "limits": [
-      "drag and board presentation metadata are not terminal output",
-      "group parent ownership is disclosed without nested board geometry",
-      "duplicate group ids and empty ids are rejected"
-    ],
-    "evidence": [
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/new_family_models.rs",
-        "note": "typed-model tests preserve column-first card order and metadata with injective authored-field framing"
-      },
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ASCII_SUPPORT_MATRIX.md#structured-text-outputs",
-        "note": "support matrix classifies Kanban as structured-text output"
-      }
+      "drag and board presentation metadata are not terminal output"
     ]
   },
   {
@@ -806,33 +442,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "summary",
-    "supported_semantics": [
-      "hierarchical nodes",
-      "stable authored node ids",
-      "labels",
-      "nesting",
-      "wrapped text",
-      "shape, icon, and section disclosure",
-      "disconnected components and cycles",
-      "validated edge endpoints",
-      "ASCII and Unicode tree connectors",
-      "length-framed authored report fields"
-    ],
     "limits": [
-      "icons and rich browser node shapes are disclosed as text rather than styled",
-      "duplicate internal or authored ids, missing authored ids, parallel edges, and missing endpoints are rejected"
-    ],
-    "evidence": [
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/new_family_models.rs",
-        "note": "typed-model tests preserve hierarchy with charset-aware connectors and injective authored-field framing"
-      },
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ASCII_SUPPORT_MATRIX.md#structured-text-outputs",
-        "note": "support matrix classifies Mindmap as structured-text output"
-      }
+      "icons and rich browser node shapes are disclosed as text rather than styled"
     ]
   },
   {
@@ -862,38 +473,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "fixed two-terminal-cell bit grid",
-      "exact bit positions, gaps, and cross-row field splitting",
-      "ascending and descending bit order",
-      "optional bit-number display",
-      "source packet.bitsPerRow, packet.bitOrder, and packet.showBits configuration",
-      "length-framed authored labels and raw start/end/bits records after the plot"
-    ],
     "limits": [
-      "spatial admission requires integer packet.bitsPerRow in 1..=64; this is a terminal bound, not a Mermaid syntax limit",
-      "borrowed render_model defaults to 32 bits per row, ascending order, and visible bit numbers",
-      "row widths outside the spatial domain, coordinates outside exact nonnegative integers, fractional/non-finite/negative DB bits, overlaps, or out-of-order blocks retain complete structured records and report StructuredText",
-      "narrow field labels may use '*' with an explicit legend and complete detail records; labels never widen fields",
-      "stored DB bits can differ from inclusive range width after upstream row splitting and are preserved without correction",
-      "visual styling beyond terminal borders is not represented"
-    ],
-    "evidence": [
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/packet_grid.rs",
-        "note": "owns bounded spatial admission, bit positions, configuration, exact records, viewport, encoding, and resource checks"
-      },
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/new_family_models.rs",
-        "note": "typed-model compatibility tests retain packet ranges, DB bit counts, and injective labels"
-      },
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ASCII_SUPPORT_MATRIX.md#packet-bit-grid",
-        "note": "support matrix bounds Packet's partial spatial projection and complete record-only cases"
-      }
+      "spatial admission requires integer packet.bitsPerRow in 1..=64; this is a terminal bound, not a Mermaid syntax limit"
     ]
   },
   {
@@ -923,34 +504,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "family-owned percent bars on one shared 0..100% scale with 50 terminal cells",
-      "all categories in source order with stable P1, P2, and subsequent reading keys",
-      "complete keyed labels and exact numeric values, including non-finite direct-model values",
-      "showData controls raw values beside bars; exact values always remain in records",
-      "title, accessibility metadata, source title, and source configuration in records",
-      "upstream first-duplicate-label wins for parsed input; direct-model duplicates retain separate keys",
-      "complete keyed reading records for non-spatial data and narrow width fallback"
-    ],
     "limits": [
-      "percent bars approximate Pie proportions rather than browser slice geometry",
-      "diagrammatic admission requires nonempty finite nonnegative values with a positive total",
-      "empty, all-zero, non-finite, or negative data use complete StructuredText primaries with an explicit reason",
-      "positive values quantized below one bar cell are explicitly marked; no category is filtered",
-      "narrow fallback reflows complete keyed records without truncation and requires Plain encoding",
-      "only Canonical layout and Strict graph presentation are admitted"
-    ],
-    "evidence": [
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/pie_model.rs",
-        "note": "parser-backed percent bars, exact records, direct-model admission, viewports, encodings, and resource coverage"
-      },
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ascii/PIE_SUPPORT.md",
-        "note": "family-owned percent-bar admission and complete keyed Pie reading records"
-      }
+      "percent bars approximate Pie proportions rather than browser slice geometry"
     ]
   },
   {
@@ -965,16 +520,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
     "encodings": [],
     "fallback_encodings": [],
     "support_level": "unsupported",
-    "supported_semantics": [],
     "limits": [
       "no terminal projection is available"
-    ],
-    "evidence": [
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ASCII_SUPPORT_MATRIX.md#unsupported-families",
-        "note": "the total capability matrix records this typed family as unsupported"
-      }
     ]
   },
   {
@@ -989,16 +536,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
     "encodings": [],
     "fallback_encodings": [],
     "support_level": "unsupported",
-    "supported_semantics": [],
     "limits": [
       "no terminal projection is available"
-    ],
-    "evidence": [
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ASCII_SUPPORT_MATRIX.md#unsupported-families",
-        "note": "the total capability matrix records this typed family as unsupported"
-      }
     ]
   },
   {
@@ -1013,16 +552,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
     "encodings": [],
     "fallback_encodings": [],
     "support_level": "unsupported",
-    "supported_semantics": [],
     "limits": [
       "no terminal projection is available"
-    ],
-    "evidence": [
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ASCII_SUPPORT_MATRIX.md#unsupported-families",
-        "note": "the total capability matrix records this typed family as unsupported"
-      }
     ]
   },
   {
@@ -1053,34 +584,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "one shared endpoint graph with R requirement and N element reading keys",
-      "all six requirement types with id, text, risk, and verifyMethod records",
-      "element type and docRef records",
-      "full contains, copies, derives, satisfies, verifies, refines, and traces labels",
-      "solid contains relationships with a source circle and no target arrow",
-      "dotted non-contains relationships with a target arrow",
-      "top-down, bottom-up, left-right, and right-left directions",
-      "complete keyed declarations and source/target relationship records following topology",
-      "classes, styles, accessibility, source title, and source configuration in records"
-    ],
     "limits": [
-      "ambiguous or duplicate names, unresolved endpoints, and unknown relation kinds or directions use StructuredText primaries",
-      "terminal geometry approximates browser nodes and does not paint CSS or resolve document references",
-      "dense spatial planning failures remain diagnostics; Adaptive can select complete Plain records",
-      "reading primaries use a natural width of 80; narrow fallback reflows complete keyed records without truncation"
-    ],
-    "evidence": [
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/requirement_model.rs",
-        "note": "parser-backed shared endpoints, typed relations, complete fields, record primaries, viewports, and resource coverage"
-      },
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ascii/REQUIREMENT_SUPPORT.md",
-        "note": "family-owned spatial admission and complete keyed Requirement reading records"
-      }
+      "ambiguous or duplicate names, unresolved endpoints, and unknown relation kinds or directions use StructuredText primaries"
     ]
   },
   {
@@ -1095,16 +600,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
     "encodings": [],
     "fallback_encodings": [],
     "support_level": "unsupported",
-    "supported_semantics": [],
     "limits": [
       "no terminal projection is available"
-    ],
-    "evidence": [
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ASCII_SUPPORT_MATRIX.md#unsupported-families",
-        "note": "the total capability matrix records this typed family as unsupported"
-      }
     ]
   },
   {
@@ -1136,40 +633,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "participants",
-      "Mermaid-valid spaced and Unicode participant identifiers",
-      "headless, filled, cross, point, bidirectional, and half-arrow messages",
-      "central endpoint decorations",
-      "notes",
-      "lifecycles",
-      "actor boxes",
-      "participant-bounded nested control frames",
-      "diagram-wide empty boxes",
-      "sequence box inner padding",
-      "all-participant boxes around dynamic lifecycle content",
-      "optional mirrored actors",
-      "terminal color roles"
-    ],
     "limits": [
       "actor presentation metadata and links are accepted but intentionally omitted"
-    ],
-    "evidence": [
-      {
-        "kind": "mermaid_ascii_oracle",
-        "source": "crates/merman-ascii/tests/testdata/mermaid-ascii/sequence/",
-        "note": "copied sequence fixtures keep the admitted byte-level oracle stable"
-      },
-      {
-        "kind": "beautiful_mermaid_prior_art",
-        "source": "docs/rendering/ascii/ASCII_REFERENCE_COMPARISON.md#family-comparison",
-        "note": "sequence parser and block-layout cases are capability prior art"
-      },
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/testdata/local-semantic/sequence/",
-        "note": "local fixtures assert message, frame, and note semantics"
-      }
     ]
   },
   {
@@ -1200,35 +665,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "states",
-      "start and end nodes",
-      "transitions",
-      "notes",
-      "choice fork and join-like nodes",
-      "composite groups",
-      "terminal color roles"
-    ],
     "limits": [
-      "some presentation metadata is omitted",
-      "future state shape variants need explicit support rules"
-    ],
-    "evidence": [
-      {
-        "kind": "beautiful_mermaid_prior_art",
-        "source": "docs/rendering/ascii/ASCII_REFERENCE_COMPARISON.md#family-comparison",
-        "note": "state-oriented ASCII shape ideas are prior art, not a byte oracle"
-      },
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/testdata/local-semantic/state/",
-        "note": "local fixtures assert composite and wide-label state behavior"
-      },
-      {
-        "kind": "gap_registry",
-        "source": "docs/rendering/ascii/ASCII_GAP_REGISTRY.md#a-state-010",
-        "note": "remaining state presentation metadata is explicitly tracked"
-      }
+      "some presentation metadata is omitted"
     ]
   },
   {
@@ -1261,45 +699,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "root directions",
-      "boxed nodes and common shapes",
-      "explicit type compartments for admitted uncommon shapes",
-      "icon and image metadata as complete terminal text",
-      "terminal-cell wrapped node labels",
-      "edge labels",
-      "open dotted and thick edges",
-      "subgraphs and nested groups",
-      "boundary-aware routes",
-      "terminal color roles"
-    ],
     "limits": [
-      "icon glyphs and image pixels are not rendered; asset metadata is disclosed as text",
-      "fixed control shapes reject asset metadata rather than hiding it",
-      "callbacks and links are not terminal output",
-      "some uncommon route shapes are approximate"
-    ],
-    "evidence": [
-      {
-        "kind": "mermaid_ascii_oracle",
-        "source": "crates/merman-ascii/tests/testdata/mermaid-ascii/",
-        "note": "copied graph fixtures preserve an exact subset plus named renderable semantic differences"
-      },
-      {
-        "kind": "beautiful_mermaid_prior_art",
-        "source": "docs/rendering/ascii/ASCII_REFERENCE_COMPARISON.md#family-comparison",
-        "note": "graph ASCII shape and disconnected-layout tests are capability prior art"
-      },
-      {
-        "kind": "local_advantage",
-        "source": "docs/rendering/ascii/ASCII_REFERENCE_COMPARISON.md#intentional-differences",
-        "note": "true RL/BT handling is a local semantic target, not a beautiful-mermaid capability"
-      },
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/testdata/local-semantic/flowchart/issue_53_long_node_labels.mmd",
-        "note": "Issue #53 verifies terminal-cell wrapping before node sizing while preserving labels and topology"
-      }
+      "swimlane diagrams render through the Flowchart terminal graph projection rather than fixed-band lane headers"
     ]
   },
   {
@@ -1329,28 +730,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "summary",
-    "supported_semantics": [
-      "sections",
-      "events",
-      "direction",
-      "ordered grouped text",
-      "length-framed authored report fields"
-    ],
     "limits": [
-      "does not draw Mermaid timeline geometry",
-      "parser bookkeeping score is intentionally omitted"
-    ],
-    "evidence": [
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/new_family_models.rs",
-        "note": "typed-model tests keep section and event order stable with injective authored-field framing"
-      },
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ASCII_SUPPORT_MATRIX.md#structured-text-outputs",
-        "note": "support matrix classifies Timeline as structured-text output"
-      }
+      "does not draw Mermaid timeline geometry"
     ]
   },
   {
@@ -1380,31 +761,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "summary",
-    "supported_semantics": [
-      "hierarchical outline order",
-      "root and node identities with authored levels",
-      "directory and file distinction",
-      "ASCII and Unicode tree connectors",
-      "icons classes and descriptions as text disclosure",
-      "length-framed authored report fields"
-    ],
     "limits": [
-      "outline output does not claim two-dimensional diagram geometry",
-      "browser icons and CSS classes are disclosed rather than styled",
-      "duplicate node ids are rejected",
-      "unknown node types are rejected"
-    ],
-    "evidence": [
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/new_family_models.rs",
-        "note": "typed-model tests preserve hierarchy and annotations with injective authored-field framing"
-      },
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ASCII_SUPPORT_MATRIX.md#structured-text-outputs",
-        "note": "support matrix classifies TreeView as structured outline output"
-      }
+      "outline output does not claim two-dimensional diagram geometry"
     ]
   },
   {
@@ -1419,16 +777,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
     "encodings": [],
     "fallback_encodings": [],
     "support_level": "unsupported",
-    "supported_semantics": [],
     "limits": [
       "no terminal projection is available"
-    ],
-    "evidence": [
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ASCII_SUPPORT_MATRIX.md#unsupported-families",
-        "note": "the total capability matrix records this typed family as unsupported"
-      }
     ]
   },
   {
@@ -1458,32 +808,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "distinct actor, use-case, boundary, package, and note roles",
-      "association, include, extend, and generalization relationship identity",
-      "independent endpoint markers and dotted relationships",
-      "top-down, bottom-up, left-right, and right-left directions",
-      "boundary membership and note attachment",
-      "ordered JSON tables with typed paths, literal values, and non-finite number metadata",
-      "complete keyed entity and relationship records for width fallback"
-    ],
     "limits": [
-      "terminal role presentation approximates browser actor and ellipse geometry",
-      "JSON tables retain indexed array paths and quoted strings rather than browser cell geometry",
-      "bounded routing may reject dense or colliding compound relationships",
-      "styling, animation, and accessibility metadata are retained by fallback rather than browser painting"
-    ],
-    "evidence": [
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/usecase_model.rs",
-        "note": "parser-backed family roles, relationship identity, scopes, viewports, and resources"
-      },
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ascii/USECASE_SUPPORT.md",
-        "note": "family-owned role projection and bounded route admission"
-      }
+      "terminal role presentation approximates browser actor and ellipse geometry"
     ]
   },
   {
@@ -1498,16 +824,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
     "encodings": [],
     "fallback_encodings": [],
     "support_level": "unsupported",
-    "supported_semantics": [],
     "limits": [
       "no terminal projection is available"
-    ],
-    "evidence": [
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ASCII_SUPPORT_MATRIX.md#unsupported-families",
-        "note": "the total capability matrix records this typed family as unsupported"
-      }
     ]
   },
   {
@@ -1522,16 +840,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
     "encodings": [],
     "fallback_encodings": [],
     "support_level": "unsupported",
-    "supported_semantics": [],
     "limits": [
       "no terminal projection is available"
-    ],
-    "evidence": [
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ASCII_SUPPORT_MATRIX.md#unsupported-families",
-        "note": "the total capability matrix records this typed family as unsupported"
-      }
     ]
   },
   {
@@ -1561,44 +871,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "model-owned x/y sample coordinates and point labels",
-      "parser-produced x coordinates derived from typed axes, categories, and sample order",
-      "band and linear axes with compact scale-aware ticks",
-      "grouped bar, topology-resolved line, and mixed plots",
-      "horizontal and vertical orientation",
-      "titles and axes",
-      "legends",
-      "length-framed exact data labels and semantic disclosure",
-      "record-oriented disclosure after the plot",
-      "joint line topology with distinct series markers and shared sample cells",
-      "length-framed empty-chart metadata disclosure",
-      "configurable plot dimensions"
-    ],
     "limits": [
-      "browser hover tooltips are replaced by deterministic terminal disclosure",
-      "typed chart coordinates are independently quantized by the terminal plan",
-      "quantized shared line samples use X plus exact disclosure; line markers repeat after six series",
-      "line paths overlay bars; quantized bar and line overlap still requires exact disclosure",
-      "unknown direct-model orientations and band y-axes are rejected",
-      "accessibility title and description metadata are intentionally omitted from terminal output"
-    ],
-    "evidence": [
-      {
-        "kind": "beautiful_mermaid_prior_art",
-        "source": "docs/rendering/ascii/ASCII_REFERENCE_COMPARISON.md#family-comparison",
-        "note": "XYChart ASCII and legend behavior are capability prior art"
-      },
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/xychart_model.rs",
-        "note": "semantic tests assert model-owned coordinates, parser-derived x positions, grouped lanes, missing-sample gaps, connected horizontal paths, precision, injective disclosure, empty-chart reports, clipping, collisions, direct-model validation, labels, and resource extents"
-      },
-      {
-        "kind": "gap_registry",
-        "source": "docs/rendering/ascii/ASCII_GAP_REGISTRY.md#a-xy-010",
-        "note": "shared line topology retains sample ownership; terminal quantization, dense bars, and marker reuse remain explicit compact-layout limits"
-      }
+      "browser hover tooltips are replaced by deterministic terminal disclosure"
     ]
   },
   {
@@ -1628,35 +902,8 @@ export const GENERATED_ASCII_CAPABILITIES: readonly AsciiCapability[] = [
       "plain"
     ],
     "support_level": "partial",
-    "supported_semantics": [
-      "declaration-ordered keyed participants and depth-first keyed statements",
-      "synchronous, asynchronous, return, self, creation, and nested call paths",
-      "nested control frames with sections, participant group heading bands, references, and dividers",
-      "complete appended ZenUML records retain identities, metadata, spans, and source configuration",
-      "iterative flat serialization preserves nested statement and section ownership"
-    ],
     "limits": [
-      "missing references, duplicate identities, invalid groups, and invalid lifecycles use complete StructuredText primaries",
-      "terminal lifelines and frames approximate browser geometry; presentation metadata remains records",
-      "Canonical layout and Strict graph presentation only; no universal dense-scene or spatial extent guarantee",
-      "resource/allocation failures, cancellation, and deadlines remain errors under unchanged budgets; width fallback is Plain-only"
-    ],
-    "evidence": [
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman-ascii/tests/zenuml_model.rs",
-        "note": "family-local message, control, identity, record, viewport, resource, and cancellation contracts"
-      },
-      {
-        "kind": "local_semantic_probe",
-        "source": "crates/merman/tests/ascii_api.rs",
-        "note": "basic ZenUML scene and complete Plain fallback agree across canonical and presentation adapters"
-      },
-      {
-        "kind": "support_matrix",
-        "source": "docs/rendering/ascii/ZENUML_SUPPORT.md",
-        "note": "family-owned borrowed ZenUML projection, complete records, and explicit admission boundaries"
-      }
+      "missing references, duplicate identities, invalid groups, and invalid lifecycles use complete StructuredText primaries"
     ]
   }
 ];

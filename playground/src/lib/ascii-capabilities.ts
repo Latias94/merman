@@ -54,13 +54,17 @@ export function useAsciiSupport() {
 
 function normalizeCapability(capability: AsciiCapability): AsciiCapability {
   return {
-    ...capability,
+    diagram_type: capability.diagram_type,
+    display_name: capability.display_name,
+    semantic_coverage: capability.semantic_coverage,
+    primary_projection: capability.primary_projection,
+    structured_text_fallback: capability.structured_text_fallback,
     layout_profiles: [...capability.layout_profiles],
+    graph_presentations: [...capability.graph_presentations],
     width_profiles: [...capability.width_profiles],
     encodings: [...capability.encodings],
     fallback_encodings: [...capability.fallback_encodings],
-    supported_semantics: [...capability.supported_semantics],
+    support_level: capability.support_level,
     limits: [...capability.limits],
-    evidence: capability.evidence.map((evidence) => ({ ...evidence })),
   };
 }

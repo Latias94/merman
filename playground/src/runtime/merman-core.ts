@@ -23,6 +23,7 @@ export {
   MERMAN_SVG_PIPELINES,
 } from "./merman-operation-input.ts";
 export type {
+  ConfiguredMermanOperationInput,
   MermanLayoutEnvironment,
   MermanSvgPipeline,
   MermanTextMeasurementMode,
@@ -57,6 +58,13 @@ export type MermanRenderResult =
       readonly status: "failure";
     };
 
+export interface PlaygroundAsciiRenderOptions {
+  readonly charset?: "unicode" | "ascii";
+  readonly color_mode?: "plain" | "html";
+  readonly layout_profile?: "canonical" | "compact" | "auto";
+  readonly max_width?: number;
+}
+
 export type MermanAsciiResult =
   | {
       readonly ascii: string;
@@ -83,7 +91,10 @@ export interface MermanDomainFacade {
   parseJson(input: ConfiguredMermanOperationInput): string;
   svgPlan(input: ConfiguredMermanOperationInput): SvgPlanResult;
   render(input: ConfiguredMermanOperationInput, detection?: DiagramDetectionFacts): MermanRenderResult;
-  renderAscii(input: ConfiguredMermanOperationInput): MermanAsciiResult;
+  renderAscii(
+    input: ConfiguredMermanOperationInput,
+    asciiOptions?: PlaygroundAsciiRenderOptions,
+  ): MermanAsciiResult;
   validate(code: string): ValidationResult;
 }
 

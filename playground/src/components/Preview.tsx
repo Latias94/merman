@@ -1,8 +1,10 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -10,13 +12,18 @@ import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 import {
+  selectMermanFacade,
   selectMermanFailure,
   selectMermanLoadStage,
   selectMermanStatus,
   useMermanRuntime,
 } from "@/src/runtime/use-merman-runtime";
 import { retryMermanRuntime } from "@/src/runtime/merman";
-import type { MermanRuntimeFailure } from "@/src/runtime/merman-core";
+import type {
+  ConfiguredMermanOperationInput,
+  MermanRuntimeFailure,
+  PlaygroundAsciiRenderOptions,
+} from "@/src/runtime/merman-core";
 import { useAsciiSupport } from "@/src/lib/ascii-capabilities";
 import {
   SVG_PRESENTATION_MODES,
@@ -624,10 +631,12 @@ export function Preview({ active = true, className }: PreviewProps) {
             {previewMode === "ascii" && (
               <AsciiArtifactView
                 result={asciiResult}
+                operation={currentBatch?.snapshot.operation ?? null}
                 rendering={renderingCurrent}
                 capability={asciiCapability}
                 supportLabel={asciiSupportLabel}
                 supportLimit={asciiSupportLimit}
+                canvasTone={canvasTone}
                 editorTheme={editorTheme}
                 t={t}
               />
@@ -738,23 +747,127 @@ function TabBar({
   );
 }
 
+const SAFE_ASCII_CSS_COLOR =
+  /^(?:#[0-9a-fA-F]{3,8}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\))$/;
+const ASCII_HTML_SPAN_PATTERN = /<span\s+style="([^"]*)">([\s\S]*?)<\/span>/g;
+
+function decodeAsciiHtmlEntities(text: string): string {
+  return text
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", "\"")
+    .replaceAll("&#39;", "'")
+    .replaceAll("&amp;", "&");
+}
+
+function parseSafeAsciiSpanStyle(rawStyle: string): CSSProperties | undefined {
+  const style: CSSProperties = {};
+  for (const decl of rawStyle.split(";")) {
+    const colon = decl.indexOf(":");
+    if (colon <= 0) continue;
+    const prop = decl.slice(0, colon).trim().toLowerCase();
+    const val = decl.slice(colon + 1).trim();
+    if (!SAFE_ASCII_CSS_COLOR.test(val)) continue;
+    if (prop === "color") {
+      style.color = val;
+    } else if (prop === "background-color" || prop === "background") {
+      style.backgroundColor = val;
+    }
+  }
+  return style.color || style.backgroundColor ? style : undefined;
+}
+
+function renderColoredAsciiHtml(html: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  let cursor = 0;
+  let key = 0;
+  ASCII_HTML_SPAN_PATTERN.lastIndex = 0;
+  for (const match of html.matchAll(ASCII_HTML_SPAN_PATTERN)) {
+    const index = match.index ?? 0;
+    if (index > cursor) {
+      nodes.push(decodeAsciiHtmlEntities(html.slice(cursor, index)));
+    }
+    const style = parseSafeAsciiSpanStyle(match[1] ?? "");
+    const content = decodeAsciiHtmlEntities(match[2] ?? "");
+    nodes.push(
+      <span key={key++} style={style}>
+        {content}
+      </span>,
+    );
+    cursor = index + match[0].length;
+  }
+  if (cursor < html.length) {
+    nodes.push(decodeAsciiHtmlEntities(html.slice(cursor)));
+  }
+  return nodes;
+}
+
 function AsciiArtifactView({
   result,
+  operation,
   rendering,
   capability,
   supportLabel,
   supportLimit,
+  canvasTone,
   editorTheme,
   t,
 }: {
   result: MermanAsciiBatchResult | null;
+  operation: ConfiguredMermanOperationInput | null;
   rendering: boolean;
   capability: AsciiCapability | null;
   supportLabel: string;
   supportLimit: string;
+  canvasTone?: "light" | "dark";
   editorTheme: WorkbenchEditorThemeName;
   t: (key: string) => string;
 }) {
+  const facade = useMermanRuntime(selectMermanFacade);
+  const [charset, setCharset] = useState<"unicode" | "ascii">("unicode");
+  const [colorMode, setColorMode] = useState<"plain" | "html">("plain");
+  const [layoutProfile, setLayoutProfile] = useState<
+    "canonical" | "compact" | "auto"
+  >("canonical");
+  const [maxWidth, setMaxWidth] = useState<number | undefined>(undefined);
+
+  const supportsLayoutProfiles =
+    (capability?.layout_profiles.length ?? 0) > 1;
+  const effectiveLayoutProfile = supportsLayoutProfiles
+    ? layoutProfile
+    : "canonical";
+  const effectiveMaxWidth =
+    effectiveLayoutProfile === "auto" ? (maxWidth ?? 80) : maxWidth;
+  const usesCustomOptions =
+    charset !== "unicode" ||
+    colorMode !== "plain" ||
+    effectiveLayoutProfile !== "canonical" ||
+    effectiveMaxWidth !== undefined;
+
+  const customRender = useMemo(() => {
+    if (!usesCustomOptions || !facade || !operation || result?.status !== "success") {
+      return null;
+    }
+    const asciiOptions: PlaygroundAsciiRenderOptions = {
+      charset,
+      color_mode: colorMode,
+      layout_profile: effectiveLayoutProfile,
+      ...(effectiveMaxWidth !== undefined
+        ? { max_width: effectiveMaxWidth }
+        : {}),
+    };
+    return facade.renderAscii(operation, asciiOptions);
+  }, [
+    usesCustomOptions,
+    facade,
+    operation,
+    result?.status,
+    charset,
+    colorMode,
+    effectiveLayoutProfile,
+    effectiveMaxWidth,
+  ]);
+
   if (rendering) {
     return (
       <CenteredMessage icon={<Loader2 className="size-8 animate-spin" />}>
@@ -800,38 +913,81 @@ function AsciiArtifactView({
       </CenteredMessage>
     );
   }
+  const activeArtifact =
+    customRender?.status === "success" ? customRender.ascii : result.artifact;
+  const customError =
+    customRender?.status === "failure" ? customRender.error : null;
+
   return (
     <div className="flex h-full flex-col">
       <AsciiSupportBanner
         capability={capability}
         label={supportLabel}
         limit={supportLimit}
+        charset={charset}
+        colorMode={colorMode}
+        layoutProfile={effectiveLayoutProfile}
+        supportsLayoutProfiles={supportsLayoutProfiles}
+        maxWidth={effectiveMaxWidth}
+        onCharsetChange={setCharset}
+        onColorModeChange={setColorMode}
+        onLayoutProfileChange={(next) => {
+          setLayoutProfile(next);
+          if (next === "auto" && maxWidth === undefined) {
+            setMaxWidth(80);
+          }
+        }}
+        onMaxWidthChange={setMaxWidth}
         t={t}
       />
-      <div
-        data-testid="ascii-artifact-editor"
-        className="min-h-0 flex-1"
-      >
-        <ReadOnlyEditor
-          feature={t("preview.asciiMode")}
-          height="100%"
-          language="plaintext"
-          value={result.artifact}
-          theme={editorTheme}
-          options={{
-            minimap: { enabled: false },
-            fontSize: 13,
-            fontFamily: "'JetBrains Mono', 'Fira Code', 'Consolas', monospace",
-            lineNumbers: "off",
-            scrollBeyondLastLine: false,
-            wordWrap: "off",
-            renderLineHighlight: "none",
-            selectionHighlight: false,
-            folding: false,
-            padding: { top: 16, bottom: 16 },
-          }}
+      {customError ? (
+        <RenderError
+          engine={t("preview.mermanEngine")}
+          stage="ascii-render"
+          message={customError.summary}
+          detail={customError.detail}
+          t={t}
+          compact
         />
-      </div>
+      ) : colorMode === "html" ? (
+        <div
+          data-testid="ascii-artifact-colored"
+          className={`min-h-0 flex-1 overflow-auto p-4 font-mono text-[13px] leading-snug ${
+            canvasTone === "dark"
+              ? "bg-zinc-950 text-zinc-100"
+              : "bg-background text-foreground"
+          }`}
+        >
+          <pre className="m-0 whitespace-pre font-mono">
+            {renderColoredAsciiHtml(activeArtifact)}
+          </pre>
+        </div>
+      ) : (
+        <div
+          data-testid="ascii-artifact-editor"
+          className="min-h-0 flex-1"
+        >
+          <ReadOnlyEditor
+            feature={t("preview.asciiMode")}
+            height="100%"
+            language="plaintext"
+            value={activeArtifact}
+            theme={editorTheme}
+            options={{
+              minimap: { enabled: false },
+              fontSize: 13,
+              fontFamily: "'JetBrains Mono', 'Fira Code', 'Consolas', monospace",
+              lineNumbers: "off",
+              scrollBeyondLastLine: false,
+              wordWrap: "off",
+              renderLineHighlight: "none",
+              selectionHighlight: false,
+              folding: false,
+              padding: { top: 16, bottom: 16 },
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -840,11 +996,29 @@ function AsciiSupportBanner({
   capability,
   label,
   limit,
+  charset,
+  colorMode,
+  layoutProfile,
+  supportsLayoutProfiles,
+  maxWidth,
+  onCharsetChange,
+  onColorModeChange,
+  onLayoutProfileChange,
+  onMaxWidthChange,
   t,
 }: {
   capability: AsciiCapability | null;
   label: string;
   limit: string;
+  charset: "unicode" | "ascii";
+  colorMode: "plain" | "html";
+  layoutProfile: "canonical" | "compact" | "auto";
+  supportsLayoutProfiles: boolean;
+  maxWidth: number | undefined;
+  onCharsetChange: (charset: "unicode" | "ascii") => void;
+  onColorModeChange: (colorMode: "plain" | "html") => void;
+  onLayoutProfileChange: (profile: "canonical" | "compact" | "auto") => void;
+  onMaxWidthChange: (width: number | undefined) => void;
   t: (key: string) => string;
 }) {
   if (!capability) {
@@ -852,14 +1026,72 @@ function AsciiSupportBanner({
   }
 
   return (
-    <div className="flex shrink-0 items-center gap-2 border-b bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-      <span className="rounded bg-background px-2 py-0.5 text-foreground">
-        {label}
-      </span>
-      {capability.structured_text_fallback && (
-        <span>{t("asciiSupport.summaryFallback")}</span>
-      )}
-      {limit && <span className="truncate">{limit}</span>}
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="rounded bg-background px-2 py-0.5 text-foreground">
+          {label}
+        </span>
+        {capability.structured_text_fallback && (
+          <span>{t("asciiSupport.summaryFallback")}</span>
+        )}
+        {limit && <span className="truncate">{limit}</span>}
+      </div>
+      <div
+        data-testid="ascii-options-toolbar"
+        className="flex shrink-0 items-center gap-1.5"
+      >
+        <select
+          aria-label="ASCII charset"
+          value={charset}
+          onChange={(event) =>
+            onCharsetChange(event.target.value as "unicode" | "ascii")
+          }
+          className="h-6 rounded border bg-background px-1.5 text-xs text-foreground"
+        >
+          <option value="unicode">Unicode</option>
+          <option value="ascii">ASCII</option>
+        </select>
+        <select
+          aria-label="ASCII color mode"
+          value={colorMode}
+          onChange={(event) =>
+            onColorModeChange(event.target.value as "plain" | "html")
+          }
+          className="h-6 rounded border bg-background px-1.5 text-xs text-foreground"
+        >
+          <option value="plain">Plain</option>
+          <option value="html">Color</option>
+        </select>
+        {supportsLayoutProfiles && (
+          <select
+            aria-label="ASCII layout profile"
+            value={layoutProfile}
+            onChange={(event) =>
+              onLayoutProfileChange(
+                event.target.value as "canonical" | "compact" | "auto",
+              )
+            }
+            className="h-6 rounded border bg-background px-1.5 text-xs text-foreground"
+          >
+            <option value="canonical">Canonical</option>
+            <option value="compact">Compact</option>
+            <option value="auto">Auto</option>
+          </select>
+        )}
+        <select
+          aria-label="ASCII max width"
+          value={maxWidth === undefined ? "" : String(maxWidth)}
+          onChange={(event) => {
+            const raw = event.target.value;
+            onMaxWidthChange(raw ? Number(raw) : undefined);
+          }}
+          className="h-6 rounded border bg-background px-1.5 text-xs text-foreground"
+        >
+          <option value="">Width: Auto</option>
+          <option value="80">80 cols</option>
+          <option value="120">120 cols</option>
+        </select>
+      </div>
     </div>
   );
 }
