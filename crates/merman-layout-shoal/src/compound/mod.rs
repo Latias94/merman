@@ -530,7 +530,9 @@ fn compute_flat_order(
             let mut edge = orig;
             edge.source = a.into();
             edge.target = b.into();
-            (edge.label, edge.start_label, edge.end_label) = (None, None, None);
+            if root_returns.is_some() {
+                edge.label = None;
+            }
             proxy.edges.push(edge);
         } else {
             proxy_edge.push(None);
@@ -552,8 +554,15 @@ fn compute_flat_order(
             }
         }
     }
-    let (across, flat_crossings) =
-        flat::compound_order(&proxy, &groups, &parents, options, true, expanded, work)?;
+    let (across, flat_crossings) = flat::compound_order(
+        &proxy,
+        &groups,
+        &parents,
+        options,
+        root_returns.is_some(),
+        expanded,
+        work,
+    )?;
     let (ranks, chains) = (expanded.order_ranks(), expanded.order_chains());
     work.charge(items + hierarchy.levels.len())?;
     let (mut keys, mut leaves) = (
@@ -644,12 +653,20 @@ fn compute_flat_order(
     }))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FaceFilter {
+    All,
+    Start,
+    End,
+}
+
 fn port_turn_hints(
     ctx: &Pass<'_>,
     output: &LayoutOutput,
     inner: bool,
+    filter: FaceFilter,
     work: &mut Work<'_>,
-) -> LayoutResult<Option<Vec<Option<f64>>>> {
+) -> LayoutResult<Option<(Vec<Option<f64>>, bool)>> {
     let stitches = &output.border_stitches;
     if stitches.len() < 2 {
         return Ok(None);
@@ -660,9 +677,9 @@ fn port_turn_hints(
     let key = |&i: &usize| (stitches[i].group.0 as usize, stitches[i].edge.0 as usize);
     work.sort(&mut by_border, |a, b| key(a).cmp(&key(b)))?;
     let lookup_cost = 1 + by_border.len().ilog2() as usize;
-    let mut next_ports = reserved(ctx.ports.len())?;
-    next_ports.extend_from_slice(ctx.ports);
-    let (mut any, mut entries, mut order) = (false, Vec::new(), Vec::new());
+    let mut next_ports: Option<Vec<Option<f64>>> = None;
+    let (mut inv_start, mut inv_end, mut entries, mut order) =
+        (false, false, Vec::new(), Vec::new());
     for level_id in 0..ctx.graph.groups.len() {
         work.visit(1)?;
         let level = &ctx.hierarchy.levels[level_id];
@@ -684,6 +701,11 @@ fn port_turn_hints(
         }
         let (start, end) = sides::flow_sides(level.direction);
         'face: for face_side in [start, end] {
+            if (filter == FaceFilter::Start && face_side != start)
+                || (filter == FaceFilter::End && face_side != end)
+            {
+                continue;
+            }
             entries.clear();
             order.clear();
             let mut dirs = [false; 2];
@@ -773,14 +795,27 @@ fn port_turn_hints(
                 cur_max = cur_max.max(hint);
             }
             if inverted {
-                any = true;
+                if face_side == start {
+                    inv_start = true;
+                } else {
+                    inv_end = true;
+                }
+                let out = match next_ports.as_mut() {
+                    Some(out) => out,
+                    None => {
+                        work.charge(ctx.ports.len())?;
+                        let mut cloned = reserved(ctx.ports.len())?;
+                        cloned.extend_from_slice(ctx.ports);
+                        next_ports.insert(cloned)
+                    }
+                };
                 for &idx in &order {
-                    next_ports[entries[idx].2] = Some(entries[idx].1);
+                    out[entries[idx].2] = Some(entries[idx].1);
                 }
             }
         }
     }
-    Ok(any.then_some(next_ports))
+    Ok(next_ports.map(|ports| (ports, inv_start && inv_end)))
 }
 
 pub(super) struct Topology {
@@ -1186,18 +1221,27 @@ impl Prepared {
                     {
                         break;
                     }
-                    let current = Pass {
-                        ports: port_hints.as_deref().unwrap_or(baseline.ports),
-                        ..*baseline
-                    };
-                    let mut improved = false;
-                    for inner in [false, true] {
-                        if inner && !mixed_dir {
-                            break;
-                        }
-                        if let Some(next_ports) =
-                            port_turn_hints(&current, &drawing.output, inner, trial)?
-                            && try_alt(
+                    let mut updated = None;
+                    {
+                        let current = Pass {
+                            ports: port_hints.as_deref().unwrap_or(baseline.ports),
+                            ..*baseline
+                        };
+                        for inner in [false, true] {
+                            if inner && !mixed_dir {
+                                break;
+                            }
+                            let Some((next_ports, both_faces)) = port_turn_hints(
+                                &current,
+                                &drawing.output,
+                                inner,
+                                FaceFilter::All,
+                                trial,
+                            )?
+                            else {
+                                continue;
+                            };
+                            if try_alt(
                                 &Pass {
                                     ports: &next_ports,
                                     ..current
@@ -1205,16 +1249,43 @@ impl Prepared {
                                 drawing,
                                 inner,
                                 trial,
-                            )?
-                        {
-                            port_hints = Some(next_ports);
-                            improved = true;
-                            break;
+                            )? {
+                                updated = Some(next_ports);
+                                break;
+                            }
+                            // When opposing exit and entry faces invert each other, flipping both
+                            // simultaneously mirrors the bowtie; try each face polarity alone.
+                            if !inner && both_faces {
+                                for filter in [FaceFilter::Start, FaceFilter::End] {
+                                    if let Some((half_ports, _)) = port_turn_hints(
+                                        &current,
+                                        &drawing.output,
+                                        false,
+                                        filter,
+                                        trial,
+                                    )? && try_alt(
+                                        &Pass {
+                                            ports: &half_ports,
+                                            ..current
+                                        },
+                                        drawing,
+                                        false,
+                                        trial,
+                                    )? {
+                                        updated = Some(half_ports);
+                                        break;
+                                    }
+                                }
+                                if updated.is_some() {
+                                    break;
+                                }
+                            }
                         }
                     }
-                    if !improved {
+                    let Some(next) = updated else {
                         break;
-                    }
+                    };
+                    port_hints = Some(next);
                 }
                 Ok(())
             };

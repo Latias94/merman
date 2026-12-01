@@ -660,3 +660,73 @@ fn p09b_six_cluster_compound_projects_flow_ports_cleanly_with_low_crossings() {
     let fit_out = layout(&graph, &fitted).unwrap();
     assert_eq!(fit_out.edges.len(), graph.edges.len());
 }
+
+#[test]
+fn nested_mixed_direction_clusters_keep_parallel_handoffs_uncrossed() {
+    use merman_layout_shoal::MarkerMetrics;
+
+    let mut graph = Graph::default();
+    graph.direction = Direction::Down;
+    let mut group = |seq: u32, parent: Option<u32>, dir: Direction| {
+        let mut g = GroupSpec::new(seq);
+        g.parent = parent.map(GroupId);
+        g.direction = Some(dir);
+        g.padding = Insets {
+            top: 24.0,
+            right: 12.0,
+            bottom: 12.0,
+            left: 12.0,
+        };
+        g.title = Some(size(64.0, 16.0));
+        graph.groups.push(g);
+    };
+    // 0: RegionA (LR), 1: AZ1 (TB), 2: AZ2 (TB), 3: RegionB (LR), 4: AZ3 (TB), 5: AZ4 (TB)
+    group(0, None, Direction::Right);
+    group(1, Some(0), Direction::Down);
+    group(2, Some(0), Direction::Down);
+    group(3, None, Direction::Right);
+    group(4, Some(3), Direction::Down);
+    group(5, Some(3), Direction::Down);
+
+    for (az_idx, group_id) in [1_u32, 2, 4, 5].into_iter().enumerate() {
+        for k in 0..3_u32 {
+            let mut n = node(az_idx as u32 * 3 + k, Some(group_id));
+            n.size = size(100.0, 36.0);
+            graph.nodes.push(n);
+        }
+        let base = az_idx as u32 * 3;
+        for (a, b) in [(base, base + 1), (base + 1, base + 2)] {
+            let mut e = edge(NodeId(a), NodeId(b));
+            e.end_marker = MarkerMetrics {
+                length: 8.0,
+                width: 8.0,
+            };
+            graph.edges.push(e);
+        }
+    }
+    for (a, b, labeled) in [
+        (1, 4, false),
+        (2, 5, false),
+        (7, 10, false),
+        (8, 11, false),
+        (4, 7, true),
+        (5, 8, true),
+        (10, 1, true),
+    ] {
+        let mut e = edge(NodeId(a), NodeId(b));
+        if labeled {
+            e.label = Some(size(56.0, 16.0));
+        }
+        e.end_marker = MarkerMetrics {
+            length: 8.0,
+            width: 8.0,
+        };
+        graph.edges.push(e);
+    }
+
+    let out = layout(&graph, &Options::default()).unwrap();
+    assert_eq!(
+        out.stats.routed_crossings, 0,
+        "nested parallel cluster handoffs should not cross"
+    );
+}
