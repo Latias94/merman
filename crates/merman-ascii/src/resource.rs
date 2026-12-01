@@ -191,6 +191,7 @@ impl AsciiResourcePolicy {
         self.profile
     }
 
+    #[inline]
     pub const fn value(self, id: AsciiResourceLimitId) -> Option<usize> {
         match self.explicit_overrides[id.index()] {
             Some(value) => Some(value),
@@ -198,6 +199,7 @@ impl AsciiResourcePolicy {
         }
     }
 
+    #[inline]
     pub const fn base_value(self, id: AsciiResourceLimitId) -> Option<usize> {
         PROFILE_VALUES[id.index()][self.profile as usize]
     }
@@ -254,8 +256,13 @@ impl AsciiResourcePolicy {
         Ok(self)
     }
 
-    pub(crate) fn check(self, id: AsciiResourceLimitId, actual: usize) -> Result<()> {
-        if let Some(max) = self.value(id)
+    #[inline]
+    pub(crate) fn check(&self, id: AsciiResourceLimitId, actual: usize) -> Result<()> {
+        let max = match self.explicit_overrides[id.index()] {
+            Some(value) => Some(value),
+            None => PROFILE_VALUES[id.index()][self.profile as usize],
+        };
+        if let Some(max) = max
             && actual > max
         {
             return Err(AsciiResourceLimitExceeded {
@@ -588,17 +595,21 @@ impl ResourceContext {
             .map(|max| max.saturating_sub(self.inner.retained_output_bytes))
     }
 
+    #[inline]
     pub(crate) fn check(&self, id: AsciiResourceLimitId, actual: usize) -> Result<()> {
         self.resource_checkpoint()?;
         self.check_after_checkpoint(id, actual)
     }
 
+    #[cold]
+    #[inline(never)]
     pub(crate) fn overflow(&self, id: AsciiResourceLimitId) -> AsciiError {
         self.resource_checkpoint()
             .err()
             .unwrap_or_else(|| self.overflow_after_checkpoint(id))
     }
 
+    #[inline]
     pub(crate) fn layout_work_used(&self) -> usize {
         self.inner.layout_work_cell().get()
     }
@@ -608,6 +619,7 @@ impl ResourceContext {
         self.inner.document_cells_cell().get()
     }
 
+    #[inline]
     pub(crate) fn grid_extent(&self, width: usize, height: usize) -> Result<LogicalExtent> {
         self.resource_checkpoint()?;
         let cells = width
@@ -621,30 +633,35 @@ impl ResourceContext {
         })
     }
 
+    #[inline]
     pub(crate) fn checked_grid_add(&self, left: usize, right: usize) -> Result<usize> {
         self.resource_checkpoint()?;
         left.checked_add(right)
             .ok_or_else(|| self.overflow_after_checkpoint(AsciiResourceLimitId::MaxGridCells))
     }
 
+    #[inline]
     pub(crate) fn checked_grid_mul(&self, left: usize, right: usize) -> Result<usize> {
         self.resource_checkpoint()?;
         left.checked_mul(right)
             .ok_or_else(|| self.overflow_after_checkpoint(AsciiResourceLimitId::MaxGridCells))
     }
 
+    #[inline]
     pub(crate) fn checked_work_add(&self, left: usize, right: usize) -> Result<usize> {
         self.resource_checkpoint()?;
         left.checked_add(right)
             .ok_or_else(|| self.overflow_after_checkpoint(AsciiResourceLimitId::MaxLayoutWorkUnits))
     }
 
+    #[inline]
     pub(crate) fn checked_work_mul(&self, left: usize, right: usize) -> Result<usize> {
         self.resource_checkpoint()?;
         left.checked_mul(right)
             .ok_or_else(|| self.overflow_after_checkpoint(AsciiResourceLimitId::MaxLayoutWorkUnits))
     }
 
+    #[inline]
     pub(crate) fn charge_layout_work(&self, delta: usize) -> Result<()> {
         self.resource_checkpoint()?;
         let actual = self.checked_total(
@@ -656,6 +673,7 @@ impl ResourceContext {
         Ok(())
     }
 
+    #[inline]
     pub(crate) fn charge_layout_work_product(&self, left: usize, right: usize) -> Result<()> {
         self.resource_checkpoint()?;
         let work = left.checked_mul(right).ok_or_else(|| {
@@ -670,6 +688,7 @@ impl ResourceContext {
         Ok(())
     }
 
+    #[inline]
     pub(crate) fn charge_document_cells(&self, delta: usize) -> Result<()> {
         self.resource_checkpoint()?;
         let actual = self.checked_total(
@@ -682,6 +701,7 @@ impl ResourceContext {
     }
 
     /// Checks one compound work/document admission without mutating either shared ledger.
+    #[inline]
     pub(crate) fn check_usage(
         &self,
         layout_work_delta: usize,
@@ -706,6 +726,7 @@ impl ResourceContext {
     ///
     /// Keeping the writes together prevents a document failure from leaving work debited, or a
     /// work failure from leaving document cells debited, when a caller materializes from a plan.
+    #[inline]
     pub(crate) fn charge_usage(
         &self,
         layout_work_delta: usize,
@@ -798,6 +819,7 @@ impl ResourceContext {
         self.overflow(AsciiResourceLimitId::MaxNestingDepth)
     }
 
+    #[inline]
     pub(crate) fn checkpoint(&self) -> Result<()> {
         self.inner.operation.as_ref().map_or(Ok(()), |operation| {
             operation
@@ -807,10 +829,12 @@ impl ResourceContext {
         })
     }
 
+    #[inline]
     fn resource_checkpoint(&self) -> Result<()> {
         self.checkpoint()
     }
 
+    #[inline]
     fn check_after_checkpoint(&self, id: AsciiResourceLimitId, actual: usize) -> Result<()> {
         let retained = match id {
             AsciiResourceLimitId::MaxOutputBytes => self.inner.retained_output_bytes,
@@ -826,10 +850,14 @@ impl ResourceContext {
             .map_err(|error| self.terminate_resource_error(error))
     }
 
+    #[cold]
+    #[inline(never)]
     fn overflow_after_checkpoint(&self, id: AsciiResourceLimitId) -> AsciiError {
         self.terminate_resource_error(self.inner.policy.overflow(id))
     }
 
+    #[cold]
+    #[inline(never)]
     fn terminate_resource_error(&self, error: AsciiError) -> AsciiError {
         let Some(operation) = self.inner.operation.as_ref() else {
             return error;
@@ -876,10 +904,13 @@ impl ResourceContext {
         self.operation_error(terminal)
     }
 
+    #[cold]
+    #[inline(never)]
     fn operation_error(&self, error: OperationLedgerError) -> AsciiError {
         operation_terminal_error(error)
     }
 
+    #[inline]
     fn checked_total(
         &self,
         id: AsciiResourceLimitId,
@@ -893,6 +924,7 @@ impl ResourceContext {
         Ok(actual)
     }
 
+    #[inline]
     fn checked_public_total(
         &self,
         id: AsciiResourceLimitId,
@@ -906,6 +938,7 @@ impl ResourceContext {
         Ok(actual)
     }
 
+    #[inline]
     fn check_planning_work(&self, actual: usize) -> Result<()> {
         if self.inner.planning_work_end.is_some_and(|end| actual > end) {
             return Err(AsciiError::PlanningWorkAllowanceExhausted);
@@ -1130,7 +1163,19 @@ impl CheckedOutput {
         Ok(())
     }
 
+    #[inline]
     pub(crate) fn push_char(&mut self, value: char) -> Result<()> {
+        if value.is_ascii()
+            && self.expected_len.is_none()
+            && !self.admit_each_append
+            && self.output.len() < self.output.capacity()
+            && self
+                .remaining_ceiling
+                .is_none_or(|ceiling| self.output.len() < ceiling)
+        {
+            self.output.push(value);
+            return Ok(());
+        }
         let mut encoded = [0; 4];
         self.push_str(value.encode_utf8(&mut encoded))
     }

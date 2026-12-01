@@ -8,10 +8,18 @@ use merman_model::OperationPhase;
 
 #[derive(Clone, Copy)]
 pub(super) struct CompoundRouteGeometry<'a> {
-    pub(super) layout: &'a GraphLayout,
-    pub(super) from: &'a NodeLayout,
-    pub(super) to: &'a NodeLayout,
-    pub(super) attachments: Option<NodeAttachments>,
+    layout: &'a GraphLayout,
+    from: &'a NodeLayout,
+    to: &'a NodeLayout,
+    attachments: Option<NodeAttachments>,
+    has_containers: bool,
+    owns_start_group: Option<u32>,
+    owns_end_group: Option<u32>,
+    /// Precomputed `(contains_from_mask, contains_to_mask)` bitsets when `layout.groups.len() <= 64`.
+    fast_masks: Option<(u64, u64)>,
+    /// Precomputed bitset of strictly impassable `Container` groups (neither endpoint inside nor
+    /// owning the group) when `layout.groups.len() <= 64`.
+    impassable_mask: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,7 +29,72 @@ pub(super) enum FrameSegment {
     Boundary,
 }
 
-impl CompoundRouteGeometry<'_> {
+impl<'a> CompoundRouteGeometry<'a> {
+    pub(super) fn new(
+        layout: &'a GraphLayout,
+        from: &'a NodeLayout,
+        to: &'a NodeLayout,
+        attachments: Option<NodeAttachments>,
+    ) -> Self {
+        let mut has_containers = false;
+        let mut owns_start_group = None;
+        let mut owns_end_group = None;
+        let use_masks = layout.groups.len() <= 64;
+        let mut contains_from_mask = 0u64;
+        let mut contains_to_mask = 0u64;
+        let mut impassable_mask = 0u64;
+        for (index, group) in layout.groups.iter().enumerate() {
+            if group.kind != GraphGroupKind::Container {
+                continue;
+            }
+            has_containers = true;
+            let mut owned = false;
+            if owns_start_group.is_none() && group.id == from.id {
+                owns_start_group = Some(index as u32);
+                owned = true;
+            }
+            if owns_end_group.is_none() && group.id == to.id {
+                owns_end_group = Some(index as u32);
+                owned = true;
+            }
+            if use_masks {
+                let cf = group_contains_node(group, from);
+                let ct = group_contains_node(group, to);
+                if cf {
+                    contains_from_mask |= 1u64 << index;
+                }
+                if ct {
+                    contains_to_mask |= 1u64 << index;
+                }
+                if !owned && !cf && !ct {
+                    impassable_mask |= 1u64 << index;
+                }
+            }
+        }
+        Self {
+            layout,
+            from,
+            to,
+            attachments,
+            has_containers,
+            owns_start_group,
+            owns_end_group,
+            fast_masks: use_masks.then_some((contains_from_mask, contains_to_mask)),
+            impassable_mask: use_masks.then_some(impassable_mask),
+        }
+    }
+
+    #[inline]
+    pub(super) fn with_attachments(mut self, attachments: Option<NodeAttachments>) -> Self {
+        self.attachments = attachments;
+        self
+    }
+
+    #[inline]
+    pub(super) fn has_group_endpoint(self) -> bool {
+        self.owns_start_group.is_some() || self.owns_end_group.is_some()
+    }
+
     pub(super) fn endpoints_allow_plan(
         self,
         plan: &RoutePlan,
@@ -30,22 +103,116 @@ impl CompoundRouteGeometry<'_> {
         if self.attachments.is_none() {
             return Ok(false);
         }
-        for group in &self.layout.groups {
+        if !self.has_group_endpoint() {
+            return Ok(true);
+        }
+        for (index, group) in self.layout.groups.iter().enumerate() {
             resources.checkpoint()?;
             resources.charge_layout_work(1)?;
             if group.kind != GraphGroupKind::Container
-                || (group.id != self.from.id && group.id != self.to.id)
+                || (self.owns_start_group != Some(index as u32)
+                    && self.owns_end_group != Some(index as u32))
             {
                 continue;
             }
             for (_, cell) in plan.active_cells() {
                 resources.checkpoint()?;
                 resources.charge_layout_work(1)?;
-                if !self.group_allows_segment(group, cell.coord, cell.coord) {
+                if !self.group_allows_segment(index, group, cell.coord, cell.coord) {
                     return Ok(false);
                 }
             }
         }
+        Ok(true)
+    }
+
+    #[inline]
+    pub(super) fn has_impassable_containers(self) -> bool {
+        match self.impassable_mask {
+            Some(mask) => mask != 0,
+            None => self.has_containers,
+        }
+    }
+
+    /// Returns `true` when `[min_x..=max_x] × [min_y..=max_y]` lies strictly inside a closed
+    /// `Container` group that this route is forbidden from entering (`!owns && !contains_from &&
+    /// !contains_to`). Items strictly inside such a container cannot affect legality or turns
+    /// anywhere reachable by this route (the container's own border spans still supply its outer
+    /// channel margins).
+    #[inline]
+    pub(super) fn strictly_inside_impassable_container(
+        self,
+        min_x: usize,
+        max_x: usize,
+        min_y: usize,
+        max_y: usize,
+    ) -> bool {
+        if let Some(mut mask) = self.impassable_mask {
+            while mask != 0 {
+                let index = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                let group = &self.layout.groups[index];
+                if group.x < min_x
+                    && max_x < group.right()
+                    && group.y < min_y
+                    && max_y < group.bottom()
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if !self.has_containers {
+            return false;
+        }
+        for (index, group) in self.layout.groups.iter().enumerate() {
+            if group.kind != GraphGroupKind::Container
+                || self.owns_start_group == Some(index as u32)
+                || self.owns_end_group == Some(index as u32)
+            {
+                continue;
+            }
+            if group.x < min_x
+                && max_x < group.right()
+                && group.y < min_y
+                && max_y < group.bottom()
+                && !group_contains_node(group, self.from)
+                && !group_contains_node(group, self.to)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Fast boolean check equivalent to `self.segment(from, to, ..)? != FrameSegment::Blocked`,
+    /// batching group work admission and skipping unused perimeter classification.
+    pub(super) fn allows_segment(
+        self,
+        from: CanvasCoord,
+        to: CanvasCoord,
+        resources: &mut ResourceContext,
+        execution: AsciiExecution<'_>,
+    ) -> Result<bool> {
+        if !self.has_containers {
+            return Ok(true);
+        }
+        execution.checkpoint(OperationPhase::Layout)?;
+        let mut checked = 0usize;
+        for (index, group) in self.layout.groups.iter().enumerate() {
+            if index > 0 && index.is_multiple_of(64) {
+                execution.checkpoint(OperationPhase::Layout)?;
+            }
+            checked += 1;
+            if group.kind != GraphGroupKind::Container {
+                continue;
+            }
+            if !self.group_allows_segment(index, group, from, to) {
+                resources.charge_layout_work(checked)?;
+                return Ok(false);
+            }
+        }
+        resources.charge_layout_work(checked)?;
         Ok(true)
     }
 
@@ -56,6 +223,9 @@ impl CompoundRouteGeometry<'_> {
         resources: &mut ResourceContext,
         execution: AsciiExecution<'_>,
     ) -> Result<FrameSegment> {
+        if !self.has_containers {
+            return Ok(FrameSegment::Clear);
+        }
         let mut access = FrameSegment::Clear;
         for (index, group) in self.layout.groups.iter().enumerate() {
             execution.checkpoint_loop(OperationPhase::Layout, index)?;
@@ -63,7 +233,7 @@ impl CompoundRouteGeometry<'_> {
             if group.kind != GraphGroupKind::Container {
                 continue;
             }
-            if !self.group_allows_segment(group, from, to) {
+            if !self.group_allows_segment(index, group, from, to) {
                 return Ok(FrameSegment::Blocked);
             }
             if group_perimeter_contains(group, to) {
@@ -73,21 +243,33 @@ impl CompoundRouteGeometry<'_> {
         Ok(access)
     }
 
-    fn group_allows_segment(self, group: &GroupLayout, from: CanvasCoord, to: CanvasCoord) -> bool {
-        match (group.id == self.from.id, group.id == self.to.id) {
-            (false, false) => group_allows_segment(
-                group,
+    #[inline]
+    fn group_allows_segment(
+        self,
+        index: usize,
+        group: &GroupLayout,
+        from: CanvasCoord,
+        to: CanvasCoord,
+    ) -> bool {
+        let owns_start = self.owns_start_group == Some(index as u32);
+        let owns_end = self.owns_end_group == Some(index as u32);
+        let (contains_from, contains_to) = match self.fast_masks {
+            Some((from_mask, to_mask)) => {
+                ((from_mask >> index) & 1 != 0, (to_mask >> index) & 1 != 0)
+            }
+            None => (
                 group_contains_node(group, self.from),
                 group_contains_node(group, self.to),
-                from,
-                to,
             ),
+        };
+        match (owns_start, owns_end) {
+            (false, false) => group_allows_segment(group, contains_from, contains_to, from, to),
             (owns_start, owns_end) => self.attachments.is_some_and(|attachments| {
                 let contacts = [attachments.start, attachments.end];
                 let (interior, contacts) = match (owns_start, owns_end) {
                     (true, true) => (false, &contacts[..]),
-                    (true, false) => (group_contains_node(group, self.to), &contacts[..1]),
-                    _ => (group_contains_node(group, self.from), &contacts[1..]),
+                    (true, false) => (contains_to, &contacts[..1]),
+                    _ => (contains_from, &contacts[1..]),
                 };
                 group_allows_endpoint_segment(group, interior, contacts, from, to)
             }),

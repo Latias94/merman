@@ -4,7 +4,7 @@ use crate::graph::layout::CanvasCoord;
 use crate::graph::routing::PreparedRoute;
 use crate::graph::routing::label::RoutedLabelPlacement;
 use crate::graph::routing::layout_allocation_failed;
-use crate::graph::routing::plan::{LabelAnchor, PlannedRouteSegment, RoutePlan};
+use crate::graph::routing::plan::{LabelAnchor, RoutePlan};
 use crate::resource::ResourceContext;
 use rustc_hash::FxHashSet as HashSet;
 
@@ -133,13 +133,7 @@ pub(super) fn resolve_label_anchor(
         let distance = original.point_distance(cell.coord, resources)?;
         let hint_distance = resources
             .checked_work_add(cell.coord.x.abs_diff(hint.x), cell.coord.y.abs_diff(hint.y))?;
-        let key = (
-            distance,
-            hint_distance,
-            cell.coord.y,
-            cell.coord.x,
-            planned_segment_order(cell.segment),
-        );
+        let key = (distance, hint_distance, cell.coord.y, cell.coord.x);
         if selected.is_none_or(|(best_key, _)| key < best_key) {
             selected = Some((key, *cell));
         }
@@ -149,38 +143,21 @@ pub(super) fn resolve_label_anchor(
         return Ok(LabelAnchor::Segment {
             start: hint,
             end: hint,
-            route_segment: None,
         });
     };
     Ok(LabelAnchor::Segment {
         start: cell.coord,
         end: cell.coord,
-        route_segment: Some(cell.segment),
     })
-}
-
-const fn planned_segment_order(segment: PlannedRouteSegment) -> u8 {
-    match segment {
-        PlannedRouteSegment::Direct => 0,
-    }
 }
 
 pub(in crate::graph::routing) fn label_anchor_contains(
     anchor: LabelAnchor,
     coord: CanvasCoord,
-    route_segment: PlannedRouteSegment,
 ) -> bool {
-    let LabelAnchor::Segment {
-        start,
-        end,
-        route_segment: expected_segment,
-    } = anchor
-    else {
+    let LabelAnchor::Segment { start, end } = anchor else {
         return false;
     };
-    if expected_segment.is_some_and(|expected| expected != route_segment) {
-        return false;
-    }
     if start.y == end.y {
         return coord.y == start.y
             && coord.x >= start.x.min(end.x)
@@ -520,7 +497,6 @@ mod tests {
                 coord: CanvasCoord { x, y: 4 },
                 ch: '-',
                 kind: PlannedRouteCellKind::EdgeLine,
-                segment: PlannedRouteSegment::Direct,
                 stroke: GraphEdgeStroke::Normal,
                 directions: 0,
                 unicode: false,
@@ -544,7 +520,6 @@ mod tests {
         label.anchor = LabelAnchor::Segment {
             start: CanvasCoord { x: 0, y: 4 },
             end: CanvasCoord { x: 10, y: 4 },
-            route_segment: None,
         };
         let mut plan = RoutePlan::new_without_markers_for_test(cells, vec![label]);
         let mut owner = RouteOwner::for_test(1, "source", "second");
@@ -565,7 +540,6 @@ mod tests {
         plan.labels[0].anchor = LabelAnchor::Segment {
             start: CanvasCoord { x: 11, y: 4 },
             end: CanvasCoord { x: 20, y: 4 },
-            route_segment: None,
         };
         assert!(
             occupancy
@@ -598,7 +572,6 @@ mod tests {
                         coord: CanvasCoord { x: 3, y },
                         ch: '|',
                         kind: PlannedRouteCellKind::EdgeLine,
-                        segment: PlannedRouteSegment::Direct,
                         stroke: GraphEdgeStroke::Normal,
                         directions: DIR_UP | DIR_DOWN,
                         unicode: false,
@@ -710,7 +683,6 @@ mod tests {
             LabelAnchor::Segment {
                 start: CanvasCoord { x: 20, y: 10 },
                 end: CanvasCoord { x: 20, y: 20 },
-                route_segment: None,
             },
             None,
             &mut resources,

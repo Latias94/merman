@@ -267,8 +267,8 @@ fn issue_53_width_matrix_preserves_semantics_and_terminal_extent() {
     let source = local_semantic_input("flowchart/issue_53_long_node_labels.mmd");
     let model = parse_model(&source);
     let layouts = [
-        ("canonical", AsciiLayoutProfile::Canonical, (76, 40)),
-        ("compact", AsciiLayoutProfile::Compact, (59, 50)),
+        ("canonical", AsciiLayoutProfile::Canonical, (74, 40)),
+        ("compact", AsciiLayoutProfile::Compact, (57, 50)),
     ];
 
     for (layout_name, layout_profile, expected_extent) in layouts {
@@ -337,13 +337,13 @@ fn issue_53_compact_keeps_visible_turns_while_reducing_width() {
 
     assert_issue_53_semantics(&canonical);
     assert_issue_53_semantics(&compact);
-    assert_eq!(canonical_extent, (76, 40));
-    assert_eq!(compact_extent, (59, 50));
+    assert_eq!(canonical_extent, (74, 40));
+    assert_eq!(compact_extent, (57, 50));
     assert!(compact_extent.0 < canonical_extent.0);
     assert!(compact_extent.1 > canonical_extent.1);
     // Independent contours share the rank center without losing complete conditions or
-    // bends. This fixture now spends more rows but less width and area.
-    assert_eq!((canonical_blank_cells, compact_blank_cells), (2_099, 2_103));
+    // bends. This fixture now spends more rows but less width, area, and blank cells.
+    assert_eq!((canonical_blank_cells, compact_blank_cells), (2_078, 2_020));
     assert!(compact_extent.0 * compact_extent.1 < canonical_extent.0 * canonical_extent.1);
     assert!(compact_longest_blank_run < canonical_longest_blank_run);
 }
