@@ -50,7 +50,7 @@ pub(super) fn render_gantt_diagram(
     } else {
         AsciiProjection::StructuredText
     };
-    crate::output::render_reading_primary(
+    crate::output::render_reading_primary_preflighted(
         &AsciiDiagram::Gantt(model),
         source,
         options,

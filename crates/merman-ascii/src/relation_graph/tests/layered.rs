@@ -471,11 +471,11 @@ fn layered_relation_route_plan_draws_route_and_overlays() {
     assert_eq!(canvas.get(1, 3), Some('B'));
     assert_eq!(
         canvas.get_color(1, 1),
-        Some(crate::canvas::CanvasColor::Role(AsciiColorRole::EdgeArrow))
+        Some(crate::canvas::CanvasColor::role(AsciiColorRole::EdgeArrow))
     );
     assert_eq!(
         canvas.get_color(1, 2),
-        Some(crate::canvas::CanvasColor::Role(AsciiColorRole::EdgeLabel))
+        Some(crate::canvas::CanvasColor::role(AsciiColorRole::EdgeLabel))
     );
 }
 

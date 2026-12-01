@@ -4,10 +4,7 @@ use crate::canvas::Canvas;
 use crate::color::AsciiColorRole;
 use crate::options::TerminalWidthProfile;
 use crate::resource::{AsciiResourceLimitId, ResourceContext};
-use crate::safe_text::{
-    DeferredTextLine, DeferredTextLineMetrics, DeferredTextRegistry, NormalizedLabelMetrics,
-    NormalizedLabelPlan, try_plan_normalized_label_lines,
-};
+use crate::safe_text::SafeTextLine;
 use crate::text::StyledLine;
 use std::rc::Rc;
 
@@ -46,331 +43,127 @@ pub(crate) struct RelationGraphBoxStyle {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RelationGraphLabel {
-    lines: Rc<Vec<DeferredTextLine>>,
+    lines: Rc<Vec<SafeTextLine>>,
     width: usize,
     width_profile: TerminalWidthProfile,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct RelationGraphLabelPlan<'a> {
-    raw: &'a str,
-    normalized: Option<NormalizedLabelPlan>,
-    disclosure_prefix: &'static str,
-    preserve_empty_authored: bool,
-    disclose_authored: bool,
-    materialization_work_units: usize,
-    metrics: RelationGraphLabelMetrics,
-    width_profile: TerminalWidthProfile,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RelationGraphLabelMetrics {
+#[derive(Debug, Clone)]
+pub(crate) struct RelationGraphLabelPlan {
+    lines: Vec<SafeTextLine>,
     grid_cells: usize,
     document_cells: usize,
     plain_bytes: usize,
     html_bytes: usize,
-    line_count: usize,
-    width: usize,
+    width_profile: TerminalWidthProfile,
 }
 
-impl RelationGraphLabelMetrics {
-    const EMPTY: Self = Self {
-        grid_cells: 0,
-        document_cells: 0,
-        plain_bytes: 0,
-        html_bytes: 0,
-        line_count: 0,
-        width: 0,
-    };
-
-    fn try_from_normalized(
-        raw: &str,
-        plan: NormalizedLabelPlan,
-        html_bytes: usize,
-        disclosure: Option<DeferredTextLineMetrics>,
-        resources: &ResourceContext,
-    ) -> Result<Self> {
-        let NormalizedLabelMetrics {
-            materialized_bytes,
-            document_cells,
-            line_count,
-            max_width,
-        } = plan.metrics();
-        let mut metrics = Self {
-            grid_cells: 0,
-            document_cells,
-            plain_bytes: materialized_bytes,
-            html_bytes,
-            line_count,
-            width: max_width,
-        };
-        if let Some(disclosure) = disclosure {
-            metrics.try_include_line(disclosure, resources)?;
-        }
-        metrics.grid_cells =
-            resources.checked_grid_mul(metrics.width.max(1), metrics.line_count.max(1))?;
-        debug_assert!(!raw.is_empty() || line_count > 0);
-        Ok(metrics)
-    }
-
-    fn try_include_line(
-        &mut self,
-        line: DeferredTextLineMetrics,
-        resources: &ResourceContext,
-    ) -> Result<()> {
-        self.document_cells = self
-            .document_cells
-            .checked_add(line.width)
-            .ok_or_else(|| resources.overflow(AsciiResourceLimitId::MaxDocumentCells))?;
-        self.plain_bytes = self
-            .plain_bytes
-            .checked_add(line.plain_bytes)
-            .ok_or_else(|| resources.overflow(AsciiResourceLimitId::MaxOutputBytes))?;
-        self.html_bytes = self
-            .html_bytes
-            .checked_add(line.html_bytes)
-            .ok_or_else(|| resources.overflow(AsciiResourceLimitId::MaxOutputBytes))?;
-        self.line_count = resources.checked_grid_add(self.line_count, 1)?;
-        self.width = self.width.max(line.width);
-        Ok(())
-    }
-
-    const fn document_cells(self) -> usize {
-        self.document_cells
-    }
-
-    const fn grid_cells(self) -> usize {
-        self.grid_cells
-    }
-
-    const fn encoded_bytes(self, html: bool) -> usize {
-        if html {
-            self.html_bytes
-        } else {
-            self.plain_bytes
-        }
-    }
-
-    const fn line_count(self) -> usize {
-        self.line_count
-    }
-
-    const fn width(self) -> usize {
-        self.width
-    }
-}
-
-impl<'a> RelationGraphLabelPlan<'a> {
+impl RelationGraphLabelPlan {
     pub(crate) fn try_new(
-        raw: &'a str,
+        raw: &str,
         width_profile: TerminalWidthProfile,
-        deferred: &DeferredTextRegistry<'a>,
         resources: &ResourceContext,
     ) -> Result<Option<Self>> {
-        Self::try_new_with_presence(raw, width_profile, deferred, false, resources)
+        Self::try_new_with_disclosure(raw, "authored(bytes=", false, width_profile, resources)
     }
 
     pub(crate) fn try_new_present(
-        raw: &'a str,
+        raw: &str,
         width_profile: TerminalWidthProfile,
-        deferred: &DeferredTextRegistry<'a>,
         resources: &ResourceContext,
     ) -> Result<Self> {
-        Self::try_new_with_disclosure(
-            raw,
-            "authored(bytes=",
-            true,
-            width_profile,
-            deferred,
-            resources,
-        )?
-        .ok_or_else(layout_allocation_failed)
-    }
-
-    fn try_new_with_presence(
-        raw: &'a str,
-        width_profile: TerminalWidthProfile,
-        deferred: &DeferredTextRegistry<'a>,
-        preserve_empty_authored: bool,
-        resources: &ResourceContext,
-    ) -> Result<Option<Self>> {
-        Self::try_new_with_disclosure(
-            raw,
-            "authored(bytes=",
-            preserve_empty_authored,
-            width_profile,
-            deferred,
-            resources,
-        )
+        Self::try_new_with_disclosure(raw, "authored(bytes=", true, width_profile, resources)?
+            .ok_or_else(layout_allocation_failed)
     }
 
     fn try_new_with_disclosure(
-        raw: &'a str,
-        disclosure_prefix: &'static str,
+        raw: &str,
+        disclosure_prefix: &str,
         preserve_empty_authored: bool,
         width_profile: TerminalWidthProfile,
-        deferred: &DeferredTextRegistry<'a>,
         resources: &ResourceContext,
     ) -> Result<Option<Self>> {
         resources.transaction(|resources| {
-            let normalized =
-                try_plan_normalized_label_lines(raw, width_profile, true, None, resources)?;
-            let disclose_authored = normalized
-                .map(NormalizedLabelPlan::authored_projection_is_lossy)
-                .unwrap_or(preserve_empty_authored || !raw.is_empty());
-            if normalized.is_none() && !disclose_authored {
-                return Ok(None);
-            }
-            let disclosure = disclose_authored
-                .then(|| {
-                    deferred.try_measure_framed_value(
-                        disclosure_prefix,
-                        raw,
-                        width_profile,
-                        resources,
-                    )
-                })
-                .transpose()?;
-            let normalized_materialization_work = normalized
-                .map(NormalizedLabelPlan::materialization_work_units)
-                .unwrap_or_default();
-            let disclosure_materialization_work = disclosure
-                .map(|metrics| metrics.materialization_work_units)
-                .unwrap_or_default();
-            // Preserved empty labels register one empty static part in two producer/replay passes.
-            let empty_line_materialization_work = if normalized.is_none() {
-                resources.checked_work_mul(2, 2)?
-            } else {
-                0
-            };
-            let materialization_work_units = resources.checked_work_add(
-                normalized_materialization_work,
-                resources.checked_work_add(
-                    disclosure_materialization_work,
-                    empty_line_materialization_work,
-                )?,
-            )?;
-            let metrics = if let Some(plan) = normalized {
-                RelationGraphLabelMetrics::try_from_normalized(
-                    raw,
-                    plan,
-                    plan.try_encoded_bytes(raw, true, resources)?,
-                    disclosure,
-                    resources,
-                )?
-            } else {
-                let mut metrics = RelationGraphLabelMetrics::EMPTY;
-                metrics.try_include_line(
-                    DeferredTextLineMetrics {
-                        width: 0,
-                        plain_bytes: 0,
-                        html_bytes: 0,
-                        materialization_work_units: 0,
-                    },
-                    resources,
-                )?;
-                metrics.try_include_line(
-                    disclosure.ok_or_else(layout_allocation_failed)?,
-                    resources,
-                )?;
-                metrics.grid_cells =
-                    resources.checked_grid_mul(metrics.width.max(1), metrics.line_count.max(1))?;
-                metrics
-            };
-            resources.grid_extent(metrics.width().max(1), metrics.line_count().max(1))?;
-            Ok(Some(Self {
+            let Some(lines) = SafeTextLine::try_label_lines_with_authored_disclosure(
                 raw,
-                normalized,
-                disclosure_prefix,
+                Some(disclosure_prefix),
                 preserve_empty_authored,
-                disclose_authored,
-                materialization_work_units,
-                metrics,
+                width_profile,
+                resources,
+            )?
+            else {
+                return Ok(None);
+            };
+            let mut width = 0usize;
+            let mut document_cells = 0usize;
+            let mut plain_bytes = 0usize;
+            let mut html_bytes = 0usize;
+            for line in &lines {
+                width = width.max(line.width());
+                document_cells = document_cells
+                    .checked_add(line.width())
+                    .ok_or_else(|| resources.overflow(AsciiResourceLimitId::MaxDocumentCells))?;
+                plain_bytes = plain_bytes
+                    .checked_add(line.plain_bytes())
+                    .ok_or_else(|| resources.overflow(AsciiResourceLimitId::MaxOutputBytes))?;
+                html_bytes = html_bytes
+                    .checked_add(line.html_bytes(resources)?)
+                    .ok_or_else(|| resources.overflow(AsciiResourceLimitId::MaxOutputBytes))?;
+            }
+            let grid_cells = resources.checked_grid_mul(width.max(1), lines.len().max(1))?;
+            resources.grid_extent(width.max(1), lines.len().max(1))?;
+            Ok(Some(Self {
+                lines,
+                grid_cells,
+                document_cells,
+                plain_bytes,
+                html_bytes,
                 width_profile,
             }))
         })
     }
 
-    const fn metrics(self) -> RelationGraphLabelMetrics {
-        self.metrics
-    }
-
-    pub(crate) fn materialize(
-        self,
-        deferred: &mut DeferredTextRegistry<'a>,
-        resources: &ResourceContext,
-    ) -> Result<RelationGraphLabel> {
-        let lines = deferred.try_register_preplanned_label_lines(
-            self.raw,
-            self.normalized,
-            self.disclose_authored.then_some(self.disclosure_prefix),
-            self.preserve_empty_authored,
-            self.width_profile,
-            resources,
-        )?;
-        let label = RelationGraphLabel::try_from_lines(lines, self.width_profile, resources)?;
-        if label.width() != self.metrics.width() || label.line_count() != self.metrics.line_count()
-        {
-            return Err(grid_overflow(resources));
-        }
-        Ok(label)
+    pub(crate) fn materialize(self, resources: &ResourceContext) -> Result<RelationGraphLabel> {
+        RelationGraphLabel::try_from_lines(self.lines, self.width_profile, resources)
     }
 }
 
-pub(crate) struct RelationGraphLabelBatchPlan<'a> {
-    labels: Vec<Option<RelationGraphLabelPlan<'a>>>,
+pub(crate) struct RelationGraphLabelBatchPlan {
+    labels: Vec<Option<RelationGraphLabelPlan>>,
     grid_cells: usize,
-    materialization_work_units: usize,
     document_cells: usize,
     plain_bytes: usize,
     html_bytes: usize,
 }
 
-impl<'a> RelationGraphLabelBatchPlan<'a> {
+impl RelationGraphLabelBatchPlan {
     pub(crate) fn try_new(
-        labels: Vec<Option<RelationGraphLabelPlan<'a>>>,
+        labels: Vec<Option<RelationGraphLabelPlan>>,
         resources: &ResourceContext,
     ) -> Result<Self> {
-        let (grid_cells, materialization_work_units, document_cells, plain_bytes, html_bytes) =
+        let (grid_cells, document_cells, plain_bytes, html_bytes) =
             labels.iter().flatten().try_fold(
-                (0usize, 0usize, 0usize, 0usize, 0usize),
-                |(
-                    grid_cells,
-                    materialization_work_units,
-                    document_cells,
-                    plain_bytes,
-                    html_bytes,
-                ),
-                 label| {
-                    let metrics = label.metrics();
+                (0usize, 0usize, 0usize, 0usize),
+                |(grid_cells, document_cells, plain_bytes, html_bytes), label| {
                     Ok::<_, crate::AsciiError>((
-                        grid_cells.max(metrics.grid_cells()),
-                        resources.checked_work_add(
-                            materialization_work_units,
-                            label.materialization_work_units,
-                        )?,
+                        grid_cells.max(label.grid_cells),
                         document_cells
-                            .checked_add(metrics.document_cells())
+                            .checked_add(label.document_cells)
                             .ok_or_else(|| {
                                 resources.overflow(AsciiResourceLimitId::MaxDocumentCells)
                             })?,
-                        plain_bytes
-                            .checked_add(metrics.encoded_bytes(false))
-                            .ok_or_else(|| {
-                                resources.overflow(AsciiResourceLimitId::MaxOutputBytes)
-                            })?,
-                        html_bytes
-                            .checked_add(metrics.encoded_bytes(true))
-                            .ok_or_else(|| {
-                                resources.overflow(AsciiResourceLimitId::MaxOutputBytes)
-                            })?,
+                        plain_bytes.checked_add(label.plain_bytes).ok_or_else(|| {
+                            resources.overflow(AsciiResourceLimitId::MaxOutputBytes)
+                        })?,
+                        html_bytes.checked_add(label.html_bytes).ok_or_else(|| {
+                            resources.overflow(AsciiResourceLimitId::MaxOutputBytes)
+                        })?,
                     ))
                 },
             )?;
         Ok(Self {
             labels,
             grid_cells,
-            materialization_work_units,
             document_cells,
             plain_bytes,
             html_bytes,
@@ -380,12 +173,11 @@ impl<'a> RelationGraphLabelBatchPlan<'a> {
     pub(crate) fn materialize(
         self,
         html: bool,
-        deferred: &mut DeferredTextRegistry<'a>,
         resources: &ResourceContext,
     ) -> Result<Vec<Option<RelationGraphLabel>>> {
         resources.transaction(|resources| {
             resources.check(AsciiResourceLimitId::MaxGridCells, self.grid_cells)?;
-            resources.check_usage(self.materialization_work_units, self.document_cells)?;
+            resources.check_usage(0, self.document_cells)?;
             resources.check(
                 AsciiResourceLimitId::MaxOutputBytes,
                 if html {
@@ -394,33 +186,31 @@ impl<'a> RelationGraphLabelBatchPlan<'a> {
                     self.plain_bytes
                 },
             )?;
-            deferred.transaction(|deferred| {
-                let mut labels = Vec::new();
-                labels
-                    .try_reserve_exact(self.labels.len())
-                    .map_err(|_| layout_allocation_failed())?;
-                for label in self.labels {
-                    labels.push(
-                        label
-                            .map(|label| label.materialize(deferred, resources))
-                            .transpose()?,
-                    );
-                }
-                Ok(labels)
-            })
+            let mut labels = Vec::new();
+            labels
+                .try_reserve_exact(self.labels.len())
+                .map_err(|_| layout_allocation_failed())?;
+            for label in self.labels {
+                labels.push(
+                    label
+                        .map(|label| label.materialize(resources))
+                        .transpose()?,
+                );
+            }
+            Ok(labels)
         })
     }
 }
 
 impl RelationGraphLabel {
     pub(crate) fn try_from_lines(
-        lines: Vec<DeferredTextLine>,
+        lines: Vec<SafeTextLine>,
         width_profile: TerminalWidthProfile,
         resources: &ResourceContext,
     ) -> Result<Self> {
         let width = lines
             .iter()
-            .map(DeferredTextLine::width)
+            .map(SafeTextLine::width)
             .max()
             .unwrap_or_default();
         resources.grid_extent(width.max(1), lines.len().max(1))?;
@@ -431,11 +221,11 @@ impl RelationGraphLabel {
         })
     }
 
-    pub(crate) fn lines(&self) -> &[DeferredTextLine] {
+    pub(crate) fn lines(&self) -> &[SafeTextLine] {
         &self.lines
     }
 
-    pub(crate) fn shared_lines(&self) -> Rc<Vec<DeferredTextLine>> {
+    pub(crate) fn shared_lines(&self) -> Rc<Vec<SafeTextLine>> {
         Rc::clone(&self.lines)
     }
 
@@ -542,8 +332,8 @@ impl RelationGraphLine {
         Ok(Self::from_styled(line))
     }
 
-    pub(crate) fn deferred_box_content(
-        text: &DeferredTextLine,
+    pub(crate) fn safe_box_content(
+        text: &SafeTextLine,
         content_width: usize,
         padding: usize,
         style: RelationGraphBoxStyle,
@@ -558,7 +348,7 @@ impl RelationGraphLine {
         let mut line = StyledLine::with_resources(width_profile, resources);
         line.try_push_role_char(style.vertical, style.border_role)?;
         line.try_push_spaces(padding)?;
-        line.try_push_deferred_text(text, style.text_role)?;
+        line.try_push_safe_line(text, style.text_role)?;
         line.try_push_spaces(trailing)?;
         line.try_push_role_char(style.vertical, style.border_role)?;
         Ok(Self::from_styled(line))
@@ -646,9 +436,9 @@ impl RelationGraphBox {
         Ok(Self::new_with_lines(id, lines, width, width_profile))
     }
 
-    pub(crate) fn from_deferred_sections(
+    pub(crate) fn from_safe_sections(
         id: String,
-        sections: &[Vec<DeferredTextLine>],
+        sections: &[Vec<SafeTextLine>],
         padding: usize,
         style: RelationGraphBoxStyle,
         width_profile: TerminalWidthProfile,
@@ -657,7 +447,7 @@ impl RelationGraphBox {
         let max_line_width = sections
             .iter()
             .flat_map(|section| section.iter())
-            .map(DeferredTextLine::width)
+            .map(SafeTextLine::width)
             .max()
             .unwrap_or(0)
             .max(1);
@@ -701,7 +491,7 @@ impl RelationGraphBox {
                 )?);
             }
             for line in section {
-                lines.push(RelationGraphLine::deferred_box_content(
+                lines.push(RelationGraphLine::safe_box_content(
                     line,
                     content_width,
                     padding,

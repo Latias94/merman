@@ -524,9 +524,15 @@ fn combined_primary_and_record_reflow_admit_retained_cells_once() {
                         .unwrap();
                     let result =
                         report_with(&parsed, options, viewport, &OperationControl::new(), policy);
-                    assert!(
-                        matches!(result, Err(AsciiError::ResourceLimitExceeded(details)) if details.limit == AsciiResourceLimitId::MaxOutputBytes)
-                    );
+                    if limit == natural.text.len()
+                        && natural.projection == AsciiProjection::StructuredText
+                    {
+                        assert_eq!(result.unwrap().text, natural.text);
+                    } else {
+                        assert!(
+                            matches!(result, Err(AsciiError::ResourceLimitExceeded(details)) if details.limit == AsciiResourceLimitId::MaxOutputBytes)
+                        );
+                    }
                 }
             }
         }

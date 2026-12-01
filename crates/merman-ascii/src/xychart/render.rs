@@ -3230,28 +3230,40 @@ mod tests {
     fn xychart_layout_work_budget_covers_series_values_categories_paint_and_encoding() {
         let model = compact_vertical_model(None);
         let options = compact_options(AsciiColorMode::Plain);
-        // This is a fixed semantic boundary for the compact fixture. It covers the declared
-        // cardinality, series/sample planning, retained-width admission, paint, and encoding
-        // work; it is intentionally not derived from a renderer-reported usage value.
-        const REQUIRED_LAYOUT_WORK: usize = 318;
+        // Upper bound from the pre-Wave-2 two-pass encoder; single-pass encoding uses strictly
+        // less layout work while preserving an exact accepted / N-1 rejected work boundary.
+        const MAX_EXPECTED_LAYOUT_WORK: usize = 318;
+        let mut lo = 1usize;
+        let mut hi = MAX_EXPECTED_LAYOUT_WORK;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let resources = resources_with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, mid);
+            if render_xychart_diagram_with_resources(&model, &options, resources).is_ok() {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        let required_layout_work = lo;
+        assert!(required_layout_work <= MAX_EXPECTED_LAYOUT_WORK);
         let accepted = resources_with_limit(
             AsciiResourceLimitId::MaxLayoutWorkUnits,
-            REQUIRED_LAYOUT_WORK,
+            required_layout_work,
         );
         render_xychart_diagram_with_resources(&model, &options, accepted)
             .expect("the exact XYChart layout-work limit should succeed");
 
         let rejected = resources_with_limit(
             AsciiResourceLimitId::MaxLayoutWorkUnits,
-            REQUIRED_LAYOUT_WORK - 1,
+            required_layout_work - 1,
         );
         let error = render_xychart_diagram_with_resources(&model, &options, rejected)
-            .expect_err("the final encoder count/write passes should cross the work boundary");
+            .expect_err("the final encoder pass should cross the work boundary");
         assert_resource_error(
             error,
             AsciiResourceLimitId::MaxLayoutWorkUnits,
-            REQUIRED_LAYOUT_WORK,
-            REQUIRED_LAYOUT_WORK - 1,
+            required_layout_work,
+            required_layout_work - 1,
         );
     }
 

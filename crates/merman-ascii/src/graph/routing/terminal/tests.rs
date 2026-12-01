@@ -148,15 +148,15 @@ fn compound_forward_contacts_detect_the_sealed_compact_bt_entry() {
                     routes: &[],
                     owner: &owner,
                 },
-                groups: CompoundRouteGeometry {
-                    layout: &layout,
-                    from: request.from,
-                    to: request.to,
-                    attachments: Some(NodeAttachments {
+                groups: CompoundRouteGeometry::new(
+                    &layout,
+                    request.from,
+                    request.to,
+                    Some(NodeAttachments {
                         start: start.attachment,
                         end: end.attachment,
                     }),
-                },
+                ),
             };
             assert_eq!(
                 terminal_corridor_is_open(geometry, start, &mut resources, execution).unwrap(),
@@ -591,15 +591,15 @@ fn channel_search<'a>(
             end,
             bounds,
             obstacles,
-            groups: CompoundRouteGeometry {
-                layout: request.graph_layout,
-                from: request.from,
-                to: request.to,
-                attachments: Some(NodeAttachments {
+            groups: CompoundRouteGeometry::new(
+                request.graph_layout,
+                request.from,
+                request.to,
+                Some(NodeAttachments {
                     start: start.attachment,
                     end: end.attachment,
                 }),
-            },
+            ),
         },
         axes,
     ))
@@ -844,7 +844,7 @@ fn straight_occupant(start: CanvasCoord, end: CanvasCoord) -> PreparedRoute {
     use crate::graph::model::GraphEdgeStroke;
     use crate::graph::routing::plan::{
         MarkerAnchor, MarkerAnchors, PlannedCellId, PlannedRouteCell, PlannedRouteCellKind,
-        PlannedRoutePaint, PlannedRouteSegment,
+        PlannedRoutePaint,
     };
     let horizontal = start.y == end.y;
     let length = if horizontal {
@@ -860,7 +860,6 @@ fn straight_occupant(start: CanvasCoord, end: CanvasCoord) -> PreparedRoute {
             },
             ch: if horizontal { '-' } else { '|' },
             kind: PlannedRouteCellKind::EdgeLine,
-            segment: PlannedRouteSegment::Direct,
             stroke: GraphEdgeStroke::Normal,
             directions: if horizontal {
                 DIR_LEFT | DIR_RIGHT
@@ -1027,7 +1026,6 @@ fn compressed_search_preserves_materialized_markers_and_label_host_gaps() {
             label.anchor = LabelAnchor::Segment {
                 start: CanvasCoord { x: 14, y: 13 },
                 end: CanvasCoord { x: 36, y: 13 },
-                route_segment: None,
             };
             route.plan.labels.push(label);
             route
@@ -1441,7 +1439,10 @@ fn compressed_axes_segment_scans_and_winner_expansion_observe_cancellation() {
             .unwrap(),
         heading: StepDirection::Right,
     };
-    let parents = HashMap::from_iter([(goal, initial)]);
+    let table = AStarStateTable::Sparse {
+        costs: HashMap::default(),
+        parents: HashMap::from_iter([(goal, initial)]),
+    };
     let cost = Cost {
         total: 4_096,
         shared: 0,
@@ -1458,7 +1459,7 @@ fn compressed_axes_segment_scans_and_winner_expansion_observe_cancellation() {
                 priority: cost,
                 sequence: 0,
             },
-            &parents,
+            &table,
             &axes,
             &resources,
             AsciiExecution::new(&control, &policy),

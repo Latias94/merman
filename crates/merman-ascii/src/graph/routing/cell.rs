@@ -121,7 +121,7 @@ pub(super) fn set_route_cell_with_paint(
     } else {
         match (paint.color, role) {
             (CanvasColor::Role(_), AsciiColorRole::Junction | AsciiColorRole::EdgeArrow) => {
-                CanvasColor::Role(role)
+                CanvasColor::role(role)
             }
             (color, _) => color,
         }
@@ -373,7 +373,7 @@ mod tests {
                 directions: DIR_HORIZONTAL,
                 unicode: true,
                 diagram_type: "flowchart",
-                color: CanvasColor::Role(AsciiColorRole::EdgeLine),
+                color: CanvasColor::role(AsciiColorRole::EdgeLine),
             },
         )
         .expect("the first route owner should paint");
@@ -389,7 +389,7 @@ mod tests {
                 directions: DIR_HORIZONTAL,
                 unicode: true,
                 diagram_type: "flowchart",
-                color: CanvasColor::Role(AsciiColorRole::EdgeLine),
+                color: CanvasColor::role(AsciiColorRole::EdgeLine),
             },
         )
         .expect_err("mixed route strokes must not be silently merged");
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn crossing_survives_parallel_contributors_in_every_paint_permutation() {
-        let horizontal_color = CanvasColor::Role(AsciiColorRole::EdgeLine);
+        let horizontal_color = CanvasColor::role(AsciiColorRole::EdgeLine);
         let vertical_color = CanvasColor::Direct(AsciiRgb::new(20, 60, 210));
         for (horizontal, vertical, repeated_axis) in [
             (
@@ -555,7 +555,7 @@ mod tests {
                         directions,
                         unicode: true,
                         diagram_type: "flowchart",
-                        color: CanvasColor::Role(AsciiColorRole::EdgeLine),
+                        color: CanvasColor::role(AsciiColorRole::EdgeLine),
                     },
                 )
                 .expect("the two routes should cross");
@@ -567,7 +567,7 @@ mod tests {
                 x,
                 y,
                 marker,
-                CanvasColor::Role(AsciiColorRole::EdgeArrow),
+                CanvasColor::role(AsciiColorRole::EdgeArrow),
             )
             .expect("terminals should paint independently of the crossing");
         }
@@ -603,14 +603,14 @@ mod tests {
                             GraphEdgeStroke::Normal,
                             directions[index],
                             unicode,
-                            CanvasColor::Role(AsciiColorRole::EdgeLine),
+                            CanvasColor::role(AsciiColorRole::EdgeLine),
                         )
                         .expect("shared turns and real junctions should merge");
                     }
                     assert_eq!(canvas.get(0, 0), Some(if unicode { expected } else { '+' }));
                     assert_eq!(
                         canvas.get_color(0, 0),
-                        Some(CanvasColor::Role(AsciiColorRole::Junction))
+                        Some(CanvasColor::role(AsciiColorRole::Junction))
                     );
                     assert!(!route_cells[&(0, 0)].crossing);
                 }
@@ -650,7 +650,7 @@ mod tests {
                 stroke,
                 directions,
                 unicode,
-                CanvasColor::Role(AsciiColorRole::EdgeLine),
+                CanvasColor::role(AsciiColorRole::EdgeLine),
             )
             .expect_err("incompatible strokes and encodings must remain rejected");
             assert!(matches!(error, AsciiError::UnsupportedFeature { .. }));
@@ -677,7 +677,7 @@ mod tests {
                         GraphEdgeStroke::Normal,
                         DIR_VERTICAL,
                         true,
-                        CanvasColor::Role(AsciiColorRole::EdgeLine),
+                        CanvasColor::role(AsciiColorRole::EdgeLine),
                     )
                     .expect("the original route should paint");
                 }
@@ -689,11 +689,11 @@ mod tests {
                     GraphEdgeStroke::Normal,
                     DIR_HORIZONTAL,
                     true,
-                    CanvasColor::Role(AsciiColorRole::EdgeLine),
+                    CanvasColor::role(AsciiColorRole::EdgeLine),
                 )
                 .expect("existing markers and labels should be left untouched");
                 assert_eq!(canvas.get(0, 0), Some(glyph));
-                assert_eq!(canvas.get_color(0, 0), Some(CanvasColor::Role(role)));
+                assert_eq!(canvas.get_color(0, 0), Some(CanvasColor::role(role)));
                 assert_eq!(route_cells.get(&(0, 0)).copied(), original_state);
             }
         }

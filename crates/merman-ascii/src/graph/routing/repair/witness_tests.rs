@@ -509,11 +509,7 @@ fn four_label_cuts_require_complete_repair_and_preserve_strict_relationships() -
             labels.descriptor(index).unwrap(),
             RoutedLabelPlacement::new(x, y, 1),
         );
-        label.anchor = LabelAnchor::Segment {
-            start,
-            end,
-            route_segment: None,
-        };
+        label.anchor = LabelAnchor::Segment { start, end };
         label
     };
     let mut occupancy =
@@ -703,6 +699,7 @@ fn four_label_cuts_require_complete_repair_and_preserve_strict_relationships() -
     assert!(
         repair_blocked_scene(
             blocked,
+            None,
             None,
             &labels,
             &owner,

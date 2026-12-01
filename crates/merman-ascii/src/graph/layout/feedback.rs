@@ -123,6 +123,13 @@ impl LayoutFeedback {
                 Ok(changed)
             }
             AsciiError::RoutingSearchExhausted { edge_index, .. } => {
+                if self.component_ranks.is_none()
+                    && graph.groups.is_empty()
+                    && flat_layout_is_severely_elongated(graph, measured)
+                    && self.record_component_ranks_with_input(input, measured, resources)?
+                {
+                    return Ok(true);
+                }
                 self.reserve_corridor(input, measured, *edge_index, resources)
             }
             _ => Ok(false),
@@ -662,6 +669,28 @@ impl LayoutFeedback {
         let input = LayoutInput::prepare(graph, policy, &mut resources.clone())?;
         self.record_return_failure_with_input(&input, measured, miss, resources)
     }
+}
+
+/// Detects severely elongated uncondensed layouts (e.g. dozens of stacked flat cycles) where
+/// widening a single rank corridor would stretch an already tall tower further instead of
+/// condensing cyclic strongly connected components onto shared ranks.
+fn flat_layout_is_severely_elongated(graph: &AsciiGraph, measured: &MeasuredLayout) -> bool {
+    const SEVERE_MAIN_EXTENT_THRESHOLD: usize = 250;
+    const SEVERE_ASPECT_RATIO: usize = 3;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    for node in &measured.layout.nodes {
+        max_x = max_x.max(node.right());
+        max_y = max_y.max(node.bottom());
+    }
+    let horizontal = graph.direction.canonical() == GraphDirection::LeftRight;
+    let (main_extent, cross_extent) = if horizontal {
+        (max_x, max_y)
+    } else {
+        (max_y, max_x)
+    };
+    main_extent > SEVERE_MAIN_EXTENT_THRESHOLD
+        && main_extent > cross_extent.saturating_mul(SEVERE_ASPECT_RATIO)
 }
 
 fn fixed_terminal(shape: GraphNodeShape) -> bool {
