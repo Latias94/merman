@@ -1,12 +1,12 @@
 {
   "schema_version": 4,
   "source": {
-    "mermaid_version": "12.4.0",
+    "mermaid_version": "12.4.1",
     "mermaid_cli_version": "12.2.0",
-    "mermaid_source_tag": "mermaid@12.4.0",
-    "mermaid_source_commit": "9f93a44a36e46a36b1379f9de72fb1ee5684ee3f",
-    "package_json_sha256": "5f638289fd05a3f23e20ca18dfbba3d46d97d117d7471559e5802cc19cb83458",
-    "package_lock_sha256": "1f0ca38a5fb1a39125f887d17c8eb01965e69e002e13bdb1c2cea91987142cdf",
+    "mermaid_source_tag": "mermaid@12.4.1",
+    "mermaid_source_commit": "9667c1be1b0735890aa3d2663b4bc3a9cd5be613",
+    "package_json_sha256": "48acd5c6263ca16f446dcb7703c44875665f3dd5d1ebcc4fd71745dc56b8cb68",
+    "package_lock_sha256": "45c0c88a0e6423dff639be326af21ca009f2396e0c31d9aaf09d6254a67e7c86",
     "mermaid_config_sha256": "da34e9d1dae1882d3b32a479e6223bad495f31877e6d0a3f0a3e3a157832eacc",
     "renderer_revision": "xtask-upstream-svg-v5"
   },
@@ -29,13 +29,13 @@
         "release": "10.0.26300"
       },
       "mermaid_runtime": {
-        "mermaid_version": "12.4.0",
+        "mermaid_version": "12.4.1",
         "dompurify_version": "3.4.17",
         "compiler_version": "0.28.2",
-        "artifact_sha256": "1683f26875fc5ed4ce134b7c76252add15dbc5053d1301ff6eb22970971fb408",
+        "artifact_sha256": "097abdf37ec6964ed3038ca5a6c7ced06765ab637cb35dff919ac63eabb16e2b",
         "dompurify_package_sha256": "2a67a4d0cb2f51dbde8e63138391edd707e0d4bef608b1ad19c509d162e75bb6",
         "compiler_package_sha256": "0e4a34c8580ead6721d606c22db93fe468cec72ca21824be4dfe4c770e23100e",
-        "mermaid_package_sha256": "e104992b5e4a0c794dd7f3834757173583836a9ee0387ee7460032327bc2ce63",
+        "mermaid_package_sha256": "a454e1192d940651ab9eabc640f55aef3dd5a7652fb4810a33a73e945ea1072c",
         "mermaid_cli_package_sha256": "7d43b6fab89acc14a4d1164d59675ceccbdcfe5d68944229461597031688ac5d"
       },
       "font_probe": {
@@ -48,77 +48,77 @@
   "fixtures": {
     "upstream_cypress_statediagram_v2_spec_v2_should_render_a_simple_info_001": {
       "input_sha256": "68a75951352e5a172016721f9b23e17d75d6295ee25d6666e8d096d6aa9897a3",
-      "svg_sha256": "13fa3dcd2b65acaafc286223ca312e3bf2c6ecad2403c5e73b2d37f0868c39c6",
+      "svg_sha256": "b43cf72d56e5aecf56e36805fdfc3ef12742e57451eea5f1bd6886545b55e7cf",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_html_demos_info_info_diagram_demos_001": {
       "input_sha256": "c628bc44716c62978abfde7d75ad46ed08e261777f8ad7edbe6723ad8fa2c8f0",
-      "svg_sha256": "3693f63cb2ba884afd03fe9a483db083e36d95cc743083dae62294147a3ae582",
+      "svg_sha256": "bfc5156dacdb3eef29eaf151998c1252d1e740387ae6b4c9f034911526507d13",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_html_demos_info_info_diagram_demos_002": {
       "input_sha256": "d4e4fcd93f340df32049f954b782ebd2b86eb64c9380faf5182fec4259b7a93f",
-      "svg_sha256": "422a637657f2809ef7f971023f9211ec26eb418f7881058fd90784d9d9ad5317",
+      "svg_sha256": "213f7aecbdaf1c7bedf7b5b9f9befe59b7786405f83e9459b2bdf057d31dc1ac",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_info_empty_leading_newline_spec": {
       "input_sha256": "c99f07f7e8cf90c51cb48dc85bd350ea684421ab645fedd8d314a80e7bf8f125",
-      "svg_sha256": "e1150b9cc1c8155c3985f6a8ad60b659d61516f16d98dd083ecd6500aec7a35c",
+      "svg_sha256": "a888591aaa46c5ccf3c368ebd2a0a8fb4a2bc84f7c298560675b31a2440353e0",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_info_show_info_multiline_spec": {
       "input_sha256": "aeaec1a369df80786c4e2bb8366aa52e445d1b0d5d6bcff12a93806ba107ed5f",
-      "svg_sha256": "0fb996b90fd456e8f4ae41d424b37371e07d8153f4bc5efcd97caa2b94eb3d1d",
+      "svg_sha256": "ab1b333c01f2428c672f36e290dde17f84547eb1f0384f9497f6568555b06131",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_info_show_info_spec": {
       "input_sha256": "dbe1669f106bc61a4fac393605fe5198db59a66e5f6aa223022efc0b57c6dc4d",
-      "svg_sha256": "a423fb3398ab36ae874a59db58082993fbfac8ab5d8175c009f26adcc149a84b",
+      "svg_sha256": "62a49d022ba8f19cae025e888eeac7d0557776589fae55e18715e5afd925bdf8",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_info_spec": {
       "input_sha256": "a2478d2ad0f1ebb60419fe3e8e39bf5651aabe6dad20ae36f794780dcdda31a4",
-      "svg_sha256": "66319b545d63866e9ec11fddb15cc5e81fbaa0976e9ff9a0a54589f49ccdb93a",
+      "svg_sha256": "fff17409115554fffadce6ce10725b09f30b0e2eeeb975ce7c1e09990666eb7b",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_pkgtests_info_test_002": {
       "input_sha256": "1546868e62f1e7bfdc0a35814f6ca9d4f84c3cec02f152ba7c9664b0a900a83d",
-      "svg_sha256": "b8b526732b9f9f884e338955678d4d3900b9150844047a7ead436f4c4410f55d",
+      "svg_sha256": "c5b38e375d3a00b79bbcdb7ef6e5cb4b587e67a5bd075ac77374be424254b686",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_pkgtests_info_test_004": {
       "input_sha256": "5f9b65457e029ad5794a1bebaad39ee1e70ebec51f23874467e0b3838b07f8d9",
-      "svg_sha256": "4f566a529eadf50331afb947d48bf0aac32a0f00ffd66c760cb094f1e210ddf3",
+      "svg_sha256": "a04c0ef691d2f009e958f483412dc7d1abc1fda3cb838c62b1018e6f18b87e00",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_pkgtests_info_test_007": {
       "input_sha256": "5eb41428b71d0960f8863ca95f87334634d0e36f88a50f5909b190cb29748b05",
-      "svg_sha256": "09561aa0787d1af3f0710dd6c28a84f148459f3a4428f5affbfb70447b3dfc08",
+      "svg_sha256": "4d983322e74dec80460cda5b615c5417f09a010e503478864b45f4227029cf54",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_pkgtests_info_test_008": {
       "input_sha256": "c13a9c3c76401c3ff5de035781565a4807c4c677e8d06e867823eb523dba960e",
-      "svg_sha256": "e70e456b4ff974e84985e458306c34de42c46b0d22c64faf0aa02506af644fd0",
+      "svg_sha256": "8e95028235e802f039721cbd9712f9df418093f9ff4772a016616196d6fb3743",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_pkgtests_info_test_009": {
       "input_sha256": "6264a9bbe3c3b8ffb66cf7ac046fdb62c5425b478cf8fd80ca38baef24ed145a",
-      "svg_sha256": "d391e2ff7cabb775e46d2b880409741f9c7031b17a55028f36abb4eb2c0a87fa",
+      "svg_sha256": "a088cccd53008517c7e690672bd06098f428eae8f9772956ed90ea5a12928330",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_pkgtests_info_test_010": {
       "input_sha256": "a183bdad0f94681d82524d225e3fc82475a42cb09296f51409330f3d67ce1a70",
-      "svg_sha256": "b468c8d50bf1a1a58c53ed36650cee0ae5f74b6819cbacfa4f292d6e8acf69be",
+      "svg_sha256": "341b620c420156d3c62849b2a5e57c74bfc3ffdbc74b93462ce45344984b4fe0",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_pkgtests_info_test_011": {
       "input_sha256": "a65b9c4d5bf8580dd1d2005e0520f0b32030166434bc6af0d50d73f39fd3bc4f",
-      "svg_sha256": "a990f471b7a78ca783b2fa6c75ed2a562df381a2c093ac69bc3dccebcac9a451",
+      "svg_sha256": "82ea2cc71fb52128376f3ea81aa757fa689f3a56fa532247fa82a0e7d8fd84ec",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_pkgtests_info_test_012": {
       "input_sha256": "6ceebc0af77acff1ec6c5de464ca27bf5b95ca617c18e6b53f3248e2767863a3",
-      "svg_sha256": "be5ce3e2a5bb6f765f0454af4e0a6423661d1a3eed9de1b6f2181bf78ada1b59",
+      "svg_sha256": "a771bbd491310f7e9bfa625a1e2c4a8951fb85d1ba803e91f2a92b077fe1d100",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     }
   },

@@ -60,10 +60,11 @@ pub(super) fn layout(
         .iter()
         .map(|(name, entity)| (name.as_str(), entity.id.as_str()))
         .collect();
-    let mut parent_by_id = HashMap::new();
+    let mut parent_forest = merman_model::ContainmentForest::new();
     // ErDB.getData builds parentDB in reverse declaration order and translates entity source
     // names to renderer ids only when it projects entities. No Flowchart model is involved.
     for group in model.subgraphs.iter().rev() {
+        work_meter.charge(1).map_err(Error::from)?;
         for member in &group.nodes {
             let id = if subgraph_by_id.contains_key(member.as_str()) {
                 member.as_str()
@@ -72,9 +73,12 @@ pub(super) fn layout(
             } else {
                 continue;
             };
-            parent_by_id.insert(id, group.id.as_str());
+            parent_forest.try_set_parent(id, group.id.as_str(), || {
+                work_meter.charge(1).map_err(Error::from)
+            })?;
         }
     }
+    let parent_by_id = parent_forest.into_parents();
 
     let view = super::ErConfigView::new(config);
     let mut measured_nodes = Vec::with_capacity(model.entities.len() + model.subgraphs.len());

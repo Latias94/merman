@@ -1,12 +1,12 @@
 # Choosing Merman capabilities
 
 This guide describes the current source, including [Theme v2](rendering/custom-diagram-themes.md)
-and Mermaid `12.4.0` compatibility. Use the [host guide](release/PREBUILT_PRODUCTS.md) for
+and Mermaid `12.4.1` compatibility. Use the [host guide](release/PREBUILT_PRODUCTS.md) for
 published channel versions and the [upgrade index](release/README.md) for migration steps. Workspace
 path snippets are for source development. See the [Rust embedding guide](rendering/RUST_EMBEDDING.md)
 for host integration.
 
-The source candidate selects Mermaid `12.4.0`, with the exact `elkjs 0.12.1` behavior oracle,
+The source candidate selects Mermaid `12.4.1`, with the exact `elkjs 0.12.1` behavior oracle,
 Cytoscape `3.34.4`, and reference CLI `12.2.0`. The selected
 [reference graph](../tools/upstreams/MERMAID_REFERENCE_BUNDLE.json) and its generated constants
 own these reference identities; older artifacts retain their release baseline. See the
@@ -762,7 +762,7 @@ flowchart TD
 ```)
 ````
 
-The source build of wrapper `0.7.0` tracks current source (`Mermaid 12.4.0` compatibility,
+The source build of wrapper `0.7.0` tracks current source (`Mermaid 12.4.1` compatibility,
 SVG, analysis, Cytoscape, Dagre, ELK, and Theme v2 preset selection and authoring). It uses deterministic
 text measurement; Typst's actual glyph metrics are not measured automatically, and math
 rendering is unavailable. The package ships ELK's EPL-2.0 notices and defaults to

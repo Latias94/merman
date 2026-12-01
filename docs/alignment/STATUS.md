@@ -8,7 +8,7 @@ The [authority map](README.md#machine-authorities) identifies the structured own
 
 | Concern | Current boundary |
 | --- | --- |
-| Development reference | Mermaid `@12.4.0`, source `9f93a44a36e46a36b1379f9de72fb1ee5684ee3f` |
+| Development reference | Mermaid `@12.4.1`, source `9667c1be1b0735890aa3d2663b4bc3a9cd5be613` |
 | Published artifacts | Retain the source baseline and capabilities of their own release |
 | Primary SVG matrix | 37 families in the executable compare facts, with selected 12.4 upstream manifests |
 | External comparison | ZenUML uses its selected companion graph and a separate browser admission lane |

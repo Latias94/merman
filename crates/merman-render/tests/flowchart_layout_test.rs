@@ -2829,7 +2829,7 @@ classDef italic font-style:italic;
 }
 
 #[test]
-fn cyclic_subgraph_membership_reports_recoverable_error() {
+fn cyclic_subgraph_membership_drops_cycle_closing_edges_and_lays_out() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
         .begin_session()
         .unwrap();
@@ -2837,37 +2837,37 @@ fn cyclic_subgraph_membership_reports_recoverable_error() {
         (
             "two-node cycle",
             "flowchart TD\n  subgraph A\n    B\n  end\n  subgraph B\n    A\n  end",
-            "Setting B as parent of A would create a cycle",
+            vec!["A", "B"],
         ),
         (
             "three-node cycle",
             "flowchart TD\n  subgraph A\n    B\n  end\n  subgraph B\n    C\n  end\n  subgraph C\n    A\n  end",
-            "Setting C as parent of A would create a cycle",
+            vec!["A", "B", "C"],
         ),
         (
             "four-node cycle",
             "flowchart TD\n  subgraph A\n    B\n  end\n  subgraph B\n    C\n  end\n  subgraph C\n    D\n  end\n  subgraph D\n    A\n  end",
-            "Setting D as parent of A would create a cycle",
+            vec!["A", "B", "C", "D"],
         ),
         (
             "reverse-order override cycle",
             "flowchart TD\n  subgraph A\n    B\n  end\n  subgraph X\n    A\n  end\n  subgraph B\n    X\n  end",
-            "Setting X as parent of A would create a cycle",
+            vec!["A", "X", "B"],
         ),
         (
             "explicit-id title cycle",
             "flowchart TD\n  subgraph sgA[Outer A]\n    sgB\n  end\n  subgraph sgB[Inner B]\n    sgA\n  end",
-            "Setting sgB as parent of sgA would create a cycle",
+            vec!["sgA", "sgB"],
         ),
         (
             "cluster-edge cycle",
             "flowchart TD\n  subgraph A\n    B\n  end\n  subgraph B\n    A\n  end\n  A --> C",
-            "Setting B as parent of A would create a cycle",
+            vec!["A", "B"],
         ),
     ];
 
     let engine = MermaidEngine::new();
-    for (name, text, expected_message) in cases {
+    for (name, text, expected_clusters) in cases {
         let parsed = futures::executor::block_on(
             engine.parse_diagram_for_render_model(text, ParseOptions::default()),
         )
@@ -2875,18 +2875,18 @@ fn cyclic_subgraph_membership_reports_recoverable_error() {
         .unwrap_or_else(|| panic!("diagram detected for {name}"))
         .into_presentation();
 
-        let err = match layout_flowchart_render_model(&parsed, &LayoutOptions::default(), &_session)
-        {
-            Ok(_) => panic!("{name} should be a recoverable error"),
-            Err(err) => err,
-        };
-        let Error::InvalidModel { message } = err else {
-            panic!("expected InvalidModel for {name}");
-        };
-        assert_eq!(
-            message, expected_message,
-            "expected Mermaid-compatible subgraph-cycle error for {name}"
-        );
+        let layout = layout_flowchart_render_model(&parsed, &LayoutOptions::default(), &_session)
+            .unwrap_or_else(|err| panic!("mermaid 12.4.1 should recover {name}: {err}"));
+        for subgraph_id in expected_clusters {
+            assert!(
+                layout
+                    .clusters
+                    .iter()
+                    .any(|cluster| cluster.id == subgraph_id)
+                    || layout.nodes.iter().any(|node| node.id == subgraph_id),
+                "expected subgraph {subgraph_id} in {name}"
+            );
+        }
     }
 }
 

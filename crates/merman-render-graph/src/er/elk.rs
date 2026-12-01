@@ -289,8 +289,8 @@ fn er_elk_graph(
         .iter()
         .map(|(name, entity)| (name.as_str(), entity.id.as_str()))
         .collect();
-    let mut parent_by_member: HashMap<&str, &str> = HashMap::new();
-    for subgraph in &model.subgraphs {
+    let mut parent_forest = merman_model::ContainmentForest::new();
+    for subgraph in model.subgraphs.iter().rev() {
         for member in &subgraph.nodes {
             let member_id = if subgraph_ids.contains(member.as_str()) {
                 member.as_str()
@@ -299,9 +299,14 @@ fn er_elk_graph(
             } else {
                 continue;
             };
-            parent_by_member.insert(member_id, subgraph.id.as_str());
+            parent_forest.try_set_parent(member_id, subgraph.id.as_str(), || {
+                work_control
+                    .as_deref_mut()
+                    .map_or(Ok(()), |work| work.charge_adapter(1))
+            })?;
         }
     }
+    let parent_by_member = parent_forest.into_parents();
 
     let mut nodes = Vec::with_capacity(model.subgraphs.len() + model.entities.len());
     for subgraph in model.subgraphs.iter().rev() {

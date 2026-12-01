@@ -54,7 +54,7 @@ pub fn layout(
     slots
         .try_reserve(item_count)
         .map_err(|_| allocation_error())?;
-    let mut parents = FxHashMap::default();
+    let mut parent_forest = merman_model::ContainmentForest::new();
 
     // ErDB.getData fills parentDB and emits groups in reverse DB order. Membership is keyed by
     // the authored name, while the Grid forest uses generated entity IDs and original group IDs.
@@ -62,10 +62,10 @@ pub fn layout(
         work.charge(group.id.len().max(1))?;
         for member in &group.nodes {
             work.charge(member.len().max(1))?;
-            parents.try_reserve(1).map_err(|_| allocation_error())?;
-            parents.insert(member.as_str(), group.id.as_str());
+            parent_forest.try_set_parent(member.as_str(), group.id.as_str(), || work.charge(1))?;
         }
     }
+    let parents = parent_forest.into_parents();
     for group in model.subgraphs.iter().rev() {
         work.charge(group.title.len().max(1))?;
         let metrics = er_subgraph_title_metrics(

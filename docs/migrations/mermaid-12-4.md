@@ -1,7 +1,7 @@
 # Mermaid 12.4 development migration
 
-The selected development reference is Mermaid `12.4.0` at
-`9f93a44a36e46a36b1379f9de72fb1ee5684ee3f`. The 39 upstream built-in diagram IDs retain their
+The selected development reference is Mermaid `12.4.1` at
+`9667c1be1b0735890aa3d2663b4bc3a9cd5be613`. The 39 upstream built-in diagram IDs retain their
 order. Agentflow accepts `agentflow` as its stable header and continues to accept `agentflow-beta`.
 The independent Tree-sitter package keeps its own recorded source baseline. [Reference bundle](../../tools/upstreams/MERMAID_REFERENCE_BUNDLE.json)
 
@@ -46,3 +46,20 @@ The refreshed SVG reference manifests record the capture environment. Browser la
 vary with the font probe even when the Mermaid versions emit identical SVG on the same host.
 Reviewed comparison receipts bind the exact fixture, upstream SVG, local SVG signature, and
 comparison modes. [SVG parity contract](../development/CI.md)
+
+## Containment-cycle recovery (12.4.1)
+
+Mermaid `12.4.1` prevents containment-cycle layout hangs across State, Flowchart, ER, and Class
+diagrams instead of letting cyclic nesting reach layout engines:
+
+- **State**: composite states and generated note groups omit any parent link that would close a
+  containment cycle (including self-containment and ancestor-in-descendant references), leaving the
+  outer state at its existing scope.
+- **Flowchart and ER**: subgraph membership assignment walks subgraphs in reverse declaration order
+  and drops any membership edge that would close a containment cycle. Collapsed Flowchart subgraphs
+  also respect the resolved acyclic parent map so a collapsed descendant or mutually nested sibling
+  does not hide an expanded ancestor or sibling.
+- **Class**: when a namespace shares an identifier with a class, note, or lollipop interface,
+  layout disambiguates the namespace cluster ID to `{id}-namespace` (or `{id}-namespace-{n}` if
+  already taken) while keeping its displayed label unchanged. Direct malformed models with explicit
+  cyclic namespace parent pointers or aliased payload IDs remain rejected.

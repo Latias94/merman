@@ -42,7 +42,8 @@ fn shoal_preserves_a_class_sharing_its_name_with_a_namespace() {
             panic!("expected one namespace")
         };
         let class = layout.nodes.iter().find(|node| node.id == "Core").unwrap();
-        assert_eq!(namespace.id, "Core");
+        assert_eq!(namespace.id, "Core-namespace");
+        assert_eq!(namespace.title, "Core");
         assert_eq!(layout.nodes.len(), if belongs_to_core { 1 } else { 2 });
         let (x0, y0, x1, y1) = rect_from_cluster(namespace);
         let frame = Rect::new(x0, y0, x1, y1);
@@ -71,7 +72,7 @@ fn shoal_preserves_a_class_sharing_its_name_with_a_namespace() {
         let root_id = doc.root_element().attribute("id").unwrap();
         for id in [
             format!("{root_id}-{class_dom_id}"),
-            format!("{root_id}-Core"),
+            format!("{root_id}-Core-namespace"),
         ] {
             assert_eq!(
                 doc.descendants()
@@ -115,9 +116,9 @@ fn shoal_keeps_a_member_class_and_the_same_named_root_namespace_separate() {
             let (x0, y0, x1, y1) = rect_from_node(node);
             Rect::new(x0, y0, x1, y1)
         };
-        assert!(frame("A").intersect(frame("B")).is_zero_area());
+        assert!(frame("A").intersect(frame("B-namespace")).is_zero_area());
         assert!(frame("A").contains_rect(leaf("B")));
-        assert!(frame("B").contains_rect(leaf("D")));
+        assert!(frame("B-namespace").contains_rect(leaf("D")));
         for (edge, (from, to)) in layout.edges.iter().zip([("B", "D"), ("D", "B")]) {
             assert_eq!((edge.from.as_str(), edge.to.as_str()), (from, to));
             assert!(edge.from_cluster.is_none() && edge.to_cluster.is_none());

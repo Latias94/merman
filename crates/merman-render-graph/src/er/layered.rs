@@ -216,14 +216,15 @@ impl<'a> Input<'a> {
             .checked_add(node_count)
             .ok_or_else(|| work.arithmetic_overflow())?;
         let mut endpoints = table(total, work)?;
-        let mut parents = FxHashMap::default();
+        let mut parent_forest = merman_model::ContainmentForest::new();
         for group in model.subgraphs.iter().rev() {
             for member in &group.nodes {
                 work.charge(member.len().max(1))?;
-                parents.try_reserve(1).map_err(|_| allocation_error())?;
-                parents.insert(member.as_str(), group.id.as_str());
+                parent_forest
+                    .try_set_parent(member.as_str(), group.id.as_str(), || work.charge(1))?;
             }
         }
+        let parents = parent_forest.into_parents();
         let parent = |id: &str| {
             parents
                 .get(id)

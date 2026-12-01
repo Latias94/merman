@@ -165,11 +165,21 @@ fn project_collapsed_flowchart_model(
         .iter()
         .map(|subgraph| {
             let mut projected = subgraph.clone();
-            projected.nodes.retain(|id| {
-                render_label_sources
-                    .collapsed_replacement(id.as_str())
-                    .is_none()
-            });
+            // Match Mermaid 12.4.1 `FlowDB.getData()`: only hidden collapsed descendants are
+            // omitted from parent assignment; visible collapsed subgraphs still participate in
+            // reverse-order cycle detection before rendering as leaf nodes.
+            if render_label_sources
+                .collapsed_replacement(subgraph.id.as_str())
+                .is_some()
+            {
+                projected.nodes.clear();
+            } else {
+                projected.nodes.retain(|id| {
+                    render_label_sources
+                        .collapsed_replacement(id.as_str())
+                        .is_none()
+                });
+            }
             projected
         })
         .collect();
@@ -423,13 +433,20 @@ pub fn parent_by_id(
     model: &FlowchartModel,
     work_control: &mut Option<&mut OperationLayoutWorkControl>,
 ) -> Result<HashMap<String, String>> {
-    let mut parent_by_id = HashMap::new();
+    let mut forest = merman_model::ContainmentForest::new();
     for sg in model.subgraphs.iter().rev() {
-        charge_adapter_work(work_control, sg.nodes.len())?;
+        charge_adapter_work(work_control, 1)?;
         for child in &sg.nodes {
-            parent_by_id.insert(child.clone(), sg.id.clone());
+            forest.try_set_parent(child.as_str(), sg.id.as_str(), || {
+                charge_adapter_work(work_control, 1)
+            })?;
         }
     }
+    let parent_by_id: HashMap<String, String> = forest
+        .into_parents()
+        .into_iter()
+        .map(|(child, parent)| (child.to_owned(), parent.to_owned()))
+        .collect();
 
     if let Some((child, parent)) =
         first_elk_parent_cycle_assignment(model, &parent_by_id, work_control)?

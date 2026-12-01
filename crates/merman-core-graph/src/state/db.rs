@@ -1164,11 +1164,38 @@ fn build_state_graph(
             entry.css_classes = css;
         }
 
+        let _ = entry;
         if let Some(p) = parent
             && p.id != "root"
         {
-            entry.parent_id = Some(p.id.clone());
+            let mut visited = std::collections::HashSet::new();
+            let creates_cycle = merman_model::try_would_create_containment_cycle(
+                &item_id,
+                &p.id,
+                &mut visited,
+                |id| {
+                    ctx.node_index
+                        .get(id)
+                        .and_then(|&idx| ctx.nodes[idx].parent_id.as_deref())
+                        .or_else(|| {
+                            ctx.node_db
+                                .get(id)
+                                .and_then(|node| node.parent_id.as_deref())
+                        })
+                },
+                || ctx.control.checkpoint(),
+            )?;
+            if !creates_cycle {
+                ctx.node_db
+                    .get_mut(&item_id)
+                    .expect("state node inserted before parent assignment")
+                    .parent_id = Some(p.id.clone());
+            }
         }
+        let entry = ctx
+            .node_db
+            .get_mut(&item_id)
+            .expect("state node inserted before color assignment");
 
         #[cfg(feature = "presentation")]
         let entry = if needs_color_slot {
@@ -1284,6 +1311,35 @@ fn build_state_graph(
                 }),
             };
 
+            insert_generated_node_typed(
+                ctx.nodes,
+                #[cfg(feature = "presentation")]
+                ctx.presentation,
+                ctx.node_index,
+                ctx.states,
+                group_node,
+                "note group",
+                &item_id,
+            )?;
+
+            let mut visited = std::collections::HashSet::new();
+            let note_parent_id = (!merman_model::try_would_create_containment_cycle(
+                &note_id,
+                &parent_node_id,
+                &mut visited,
+                |id| {
+                    ctx.node_index
+                        .get(id)
+                        .and_then(|&idx| ctx.nodes[idx].parent_id.as_deref())
+                        .or_else(|| {
+                            ctx.node_db
+                                .get(id)
+                                .and_then(|node| node.parent_id.as_deref())
+                        })
+                },
+                || ctx.control.checkpoint(),
+            )?)
+            .then(|| parent_node_id.clone());
             let mut note_model = StateNode {
                 id: note_id.clone(),
                 label: Some(Value::String(n.text.clone())),
@@ -1292,7 +1348,7 @@ fn build_state_graph(
                 // annotated state is a composite.
                 is_group: false,
                 node_type: Some("node".to_string()),
-                parent_id: Some(parent_node_id.clone()),
+                parent_id: note_parent_id,
                 css_classes: CSS_DIAGRAM_NOTE.to_string(),
                 css_compiled_styles: Vec::new(),
                 css_styles: Vec::new(),
@@ -1316,16 +1372,6 @@ fn build_state_graph(
                 }),
             };
 
-            insert_generated_node_typed(
-                ctx.nodes,
-                #[cfg(feature = "presentation")]
-                ctx.presentation,
-                ctx.node_index,
-                ctx.states,
-                group_node,
-                "note group",
-                &item_id,
-            )?;
             insert_generated_node_typed(
                 ctx.nodes,
                 #[cfg(feature = "presentation")]

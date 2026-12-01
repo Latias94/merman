@@ -13,7 +13,7 @@ use indexmap::IndexSet;
 use kurbo::Insets;
 use merman_model::presentation::PresentationConfig;
 use merman_render_graph::class::{
-    ClassLayoutSettings,
+    ClassLayoutSettings, ClassNamespaceLayoutIds,
     measured::{
         MeasuredLabels, MeasurementTarget, RelationTerminals, measure_into, positive_label_size,
     },
@@ -86,8 +86,13 @@ impl ShoalMeasurement<'_> {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Shoal measurement shares Class measurement inputs alongside operation work control."
+)]
 pub(in crate::class) fn measure_for_shoal<'a>(
     model: &'a ClassDiagramModel,
+    namespace_layout_ids: &'a ClassNamespaceLayoutIds,
     config: &PresentationConfig,
     measurer: &dyn TextMeasurer,
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
@@ -121,6 +126,7 @@ pub(in crate::class) fn measure_for_shoal<'a>(
     };
     let labels = measure_into(
         model,
+        namespace_layout_ids,
         config,
         measurer,
         math_renderer,
@@ -467,8 +473,10 @@ A -- B : other
             RenderResourcePolicy::default(),
         )));
 
+        let namespace_layout_ids = ClassNamespaceLayoutIds::new(&model);
         let (measured, _) = measure_for_shoal(
             &model,
+            &namespace_layout_ids,
             config,
             &DeterministicTextMeasurer::default(),
             None,

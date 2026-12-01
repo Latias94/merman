@@ -5,11 +5,12 @@ use super::EdgeTerminalMetrics;
 #[cfg(feature = "layout-elk")]
 use super::class_arrow_type_for_relation_end;
 use super::{
-    ClassBoxMeasureCtx, ClassDiagramModel, ClassNodeLabelPlan, ClassPreparedLabels,
-    ClassPreparedMath, ClassPreparedSvgEdgeLabel, ClassRenderConfig, class_box_dimensions,
-    class_cardinality_text_style, class_layout_parent, class_namespace_ids_in_decl_order,
-    class_namespace_label, class_namespace_layout_parent, class_requires_math, note_dimensions,
-    plain_label_metrics, prepare_edge_title, validate_class_namespace_hierarchy,
+    ClassBoxMeasureCtx, ClassDiagramModel, ClassNamespaceLayoutIds, ClassNodeLabelPlan,
+    ClassPreparedLabels, ClassPreparedMath, ClassPreparedSvgEdgeLabel, ClassRenderConfig,
+    class_box_dimensions, class_cardinality_text_style, class_layout_parent,
+    class_namespace_ids_in_decl_order, class_namespace_label, class_namespace_layout_parent,
+    class_requires_math, note_dimensions, plain_label_metrics, prepare_edge_title,
+    validate_class_namespace_hierarchy,
 };
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk", test))]
 use indexmap::IndexMap;
@@ -39,6 +40,7 @@ pub struct MeasuredClassDiagram {
     pub prepared_labels: ClassPreparedLabels,
     pub node_label_metrics_by_id: HashMap<String, (f64, f64)>,
     pub namespace_label_metrics_by_id: HashMap<String, (f64, f64)>,
+    pub namespace_layout_ids: ClassNamespaceLayoutIds,
 }
 
 #[derive(Default)]
@@ -117,6 +119,7 @@ pub fn measure_class_diagram(
     work: Option<&mut OperationLayoutWorkControl>,
 ) -> Result<MeasuredClassDiagram> {
     let settings = render.layout_settings();
+    let namespace_layout_ids = ClassNamespaceLayoutIds::new(model);
     let mut target = OrderedMeasurement {
         graph: MeasuredGraph {
             direction: direction_from_rank(&model.model().direction),
@@ -130,6 +133,7 @@ pub fn measure_class_diagram(
     };
     let labels = measure_into(
         model,
+        &namespace_layout_ids,
         config,
         measurer,
         math_renderer,
@@ -145,6 +149,7 @@ pub fn measure_class_diagram(
         prepared_labels: labels.prepared_labels,
         node_label_metrics_by_id: labels.node_label_metrics_by_id,
         namespace_label_metrics_by_id: target.namespace_labels,
+        namespace_layout_ids,
     })
 }
 
@@ -154,6 +159,7 @@ pub fn measure_class_diagram(
 )]
 pub fn measure_into<'a>(
     model: &'a ClassDiagramModel,
+    namespace_layout_ids: &'a ClassNamespaceLayoutIds,
     mermaid_config: &PresentationConfig,
     measurer: &dyn TextMeasurer,
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
@@ -164,7 +170,7 @@ pub fn measure_into<'a>(
     target: &mut impl MeasurementTarget<'a>,
 ) -> Result<MeasuredLabels> {
     let shared_ids = target.shares_node_and_namespace_ids();
-    validate_class_namespace_hierarchy(model, shared_ids)?;
+    validate_class_namespace_hierarchy(model, shared_ids, namespace_layout_ids)?;
     let settings = render_config.layout_settings();
     let wrap_mode_node = settings.wrap_mode_node;
     let wrap_mode_label = settings.wrap_mode_label;
@@ -194,11 +200,12 @@ pub fn measure_into<'a>(
     // Mermaid's ClassDB.getData() emits namespaces before classes, notes, and interfaces.
     let mut measure_namespace = |id: &'a str, work: Option<&mut OperationLayoutWorkControl>| {
         let mut work = work;
+        let layout_id = namespace_layout_ids.layout_id(id);
         let source = class_namespace_label(model, id);
         let title = if let Some(math) = prepare_math(
             work.as_deref_mut(),
             "namespace-title",
-            id,
+            layout_id,
             &decode_entities_minimal_cow(source),
             text_style,
             None,
@@ -207,7 +214,7 @@ pub fn measure_into<'a>(
             labels
                 .prepared_labels
                 .namespace_math
-                .insert(id.to_owned(), math);
+                .insert(layout_id.to_owned(), math);
             (metrics.width.max(0.0), metrics.height.max(0.0))
         } else {
             plain_label_metrics(
@@ -223,12 +230,9 @@ pub fn measure_into<'a>(
                 math_renderer,
             )
         };
-        target.namespace(
-            id,
-            class_namespace_layout_parent(model, id),
-            title,
-            work.as_deref(),
-        )
+        let parent = class_namespace_layout_parent(model, id)
+            .map(|parent| namespace_layout_ids.layout_id(parent));
+        target.namespace(layout_id, parent, title, work.as_deref())
     };
     if shared_ids {
         for id in class_namespace_ids_in_decl_order(model) {
@@ -289,7 +293,8 @@ pub fn measure_into<'a>(
             }
             target.node(
                 id,
-                class_layout_parent(model, c.parent),
+                class_layout_parent(model, c.parent)
+                    .map(|parent| namespace_layout_ids.layout_id(parent)),
                 (w, h),
                 class_box_measure_ctx.work.as_deref(),
             )?;
@@ -330,7 +335,8 @@ pub fn measure_into<'a>(
         }
         target.node(
             note.id,
-            class_layout_parent(model, note.parent),
+            class_layout_parent(model, note.parent)
+                .map(|parent| namespace_layout_ids.layout_id(parent)),
             (w.max(1.0), h.max(1.0)),
             work_control.as_deref(),
         )?;
