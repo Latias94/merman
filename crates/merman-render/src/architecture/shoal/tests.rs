@@ -88,9 +88,12 @@ fn junction_size_stays_bounded_and_reserves_the_correct_axis() {
 
 #[test]
 fn fit_width_reserves_both_sides_of_the_emitted_viewport() {
+    // Two compact side-by-side services span 185.5px (265.5px with 40px viewport padding on both
+    // sides). At 260px, reserving only one side (220px >= 185.5px) would let them stay side-by-side
+    // and overflow the 260px viewport; reserving both sides (180px < 185.5px) forces vertical wrap.
     let options = LayoutOptions::default()
         .with_adaptation(LayoutAdaptation::FitWidth)
-        .with_container_size(320.0, 600.0);
+        .with_container_size(260.0, 600.0);
     let (layout, svg) = render(
         "architecture-beta\nservice a(server)\nservice b(server)",
         &options,
