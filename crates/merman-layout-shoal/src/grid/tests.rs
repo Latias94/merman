@@ -1401,3 +1401,49 @@ fn collinear_face_nudges_are_deterministic_and_respect_work_budget() {
         Err(LayoutError::Work(WorkError::Interrupted))
     );
 }
+
+#[test]
+fn asymmetric_diamond_places_merge_node_past_longest_branch() {
+    // Diamond: A -> B -> C -> M (3 hops), A -> D -> M (2 hops), and A -> M (1 hop).
+    // Test horizontal and vertical axes, with both forward (A seeded first) and
+    // reverse (M seeded first) authored order.
+    for (axis, from_side, to_side) in [
+        (0usize, Side::Right, Side::Left),
+        (1usize, Side::Bottom, Side::Top),
+    ] {
+        for reverse_seed in [false, true] {
+            let seqs = if reverse_seed {
+                [4, 3, 2, 1, 0] // M (index 4) has seq 0 -> seeded first
+            } else {
+                [0, 1, 2, 3, 4] // A (index 0) has seq 0 -> seeded first
+            };
+            let graph = Graph {
+                direction: if axis == 0 {
+                    Direction::Right
+                } else {
+                    Direction::Down
+                },
+                nodes: seqs.into_iter().map(|s| node(s, None)).collect(),
+                edges: vec![
+                    edge(0, 4, from_side, to_side), // short 1-hop A -> M
+                    edge(0, 3, from_side, to_side), // 2-hop A -> D -> M
+                    edge(3, 4, from_side, to_side),
+                    edge(0, 1, from_side, to_side), // 3-hop A -> B -> C -> M
+                    edge(1, 2, from_side, to_side),
+                    edge(2, 4, from_side, to_side),
+                ],
+                ..Default::default()
+            };
+            let solved = solve(&graph, &[]);
+            let coord = |id: usize| {
+                let c = solved.nodes[id].center();
+                if axis == 0 { c.x } else { c.y }
+            };
+            let (a, b, c, d, m) = (coord(0), coord(1), coord(2), coord(3), coord(4));
+            assert!(
+                a < b && b < c && c < m && a < d && d < m,
+                "axis={axis} reverse={reverse_seed}: expected A<B<C<M and A<D<M, got A={a} B={b} C={c} D={d} M={m}"
+            );
+        }
+    }
+}

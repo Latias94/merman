@@ -14,16 +14,12 @@ pub(super) fn plan(
         let mut edits = Vec::new();
         for (scope, parts) in plan.scopes.iter().enumerate() {
             trial.visit(1)?;
-            let Some(fan) = Fan::new(context, &plan.sites, parts, origin) else {
-                continue;
-            };
-            let bounds = context.bounds(scope);
-            if let Some(branches) = fan.route(scope, bounds, trial)? {
+            if let Some(branches) = route_fan(context, &plan.sites, parts, scope, origin, trial)? {
                 trial.charge(parts.len())?;
                 edits
                     .try_reserve(parts.len())
                     .map_err(|_| LayoutError::AllocationLimit)?;
-                edits.extend(parts.iter().map(|part| part.edge).zip(branches));
+                edits.extend(parts.iter().map(|p| p.edge).zip(branches));
             }
         }
         Ok(edits)
@@ -34,178 +30,130 @@ pub(super) fn plan(
     }
 }
 
-fn node_contact(context: &Routing<'_>, site: Site) -> bool {
-    !site.inner && site.owner < context.hierarchy.node_count
+fn fan_lead(context: &Routing<'_>, site: Site, runway: f64) -> RoutePoint {
+    let (mut lead, _) = context.lead(site, false);
+    let (axis, sign) = normal(site.side);
+    let s = sign as f64;
+    let tip = [site.at.x, site.at.y][axis] * s;
+    let travel = if axis == 0 { &mut lead.x } else { &mut lead.y };
+    *travel = (*travel * s).max(tip + runway.max(MIN_MARKER_LEAD)) * s;
+    lead
 }
 
-struct Fan<'a> {
-    context: &'a Routing<'a>,
-    sites: &'a [Site],
-    parts: &'a [Part],
+fn route_fan(
+    ctx: &Routing<'_>,
+    sites: &[Site],
+    parts: &[Part],
+    scope: usize,
     origin: Point,
-    hub_end: usize,
-    hub: Site,
-}
-
-impl<'a> Fan<'a> {
-    fn new(
-        context: &'a Routing<'a>,
-        sites: &'a [Site],
-        parts: &'a [Part],
-        origin: Point,
-    ) -> Option<Self> {
-        if parts.len() < MIN_DEGREE {
-            return None;
-        }
-        let first = [parts[0].from, parts[0].to].map(|end| translated(sites[end.site], origin));
-        let hub_end = first.iter().position(|site| {
-            node_contact(context, *site)
-                && site.marker == MarkerMetrics::default()
-                && site.lane.degree == parts.len()
-        })?;
-        Some(Self {
-            context,
-            sites,
-            parts,
-            origin,
-            hub_end,
-            hub: first[hub_end],
-        })
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Vec<Vec<RoutePoint>>>> {
+    if parts.len() < MIN_DEGREE {
+        return Ok(None);
     }
-
-    fn lead(&self, site: Site, runway: f64) -> RoutePoint {
-        let (mut lead, _) = self.context.lead(site, false);
-        let (axis, sign) = normal(site.side);
-        let sign = sign as f64;
-        let tip = [site.at.x, site.at.y][axis] * sign;
-        let travel = if axis == 0 { &mut lead.x } else { &mut lead.y };
-        *travel = (*travel * sign).max(tip + runway.max(MIN_MARKER_LEAD)) * sign;
-        lead
-    }
-
-    fn route(
-        self,
-        scope: usize,
-        bounds: Rect,
-        work: &mut Work<'_>,
-    ) -> LayoutResult<Option<Vec<Vec<RoutePoint>>>> {
-        let hub_side = self.hub.side;
-        let leaf_side = opposite(hub_side);
-        let (axis, sign) = normal(hub_side);
-        let depth = |p: RoutePoint| [p.x, p.y][axis] * sign as f64;
-        let frame = Bounds::of(bounds);
-        let [_, center, _] = self.context.seat(self.hub.owner, hub_side, false);
-        let distance = |site: Site| (cross(hub_side, site.at) - center).abs();
-        let mut hub = self.hub;
-        work.charge(self.parts.len())?;
-        let mut leaves = reserved(self.parts.len())?;
-        let mut limit = f64::INFINITY;
-        for part in self.parts {
-            work.visit(1)?;
-            let ends = [part.from, part.to];
-            let [contact, leaf] = [ends[self.hub_end], ends[1 - self.hub_end]]
-                .map(|end| translated(self.sites[end.site], self.origin));
-            if contact.owner != hub.owner
-                || contact.side != hub_side
-                || contact.offset != hub.offset
-                || !node_contact(self.context, contact)
-                || contact.marker != MarkerMetrics::default()
-                || leaf.owner == hub.owner
-                || leaf.side != leaf_side
-                || !node_contact(self.context, leaf)
-                || part.labels.iter().any(Option::is_some)
-            {
-                return Ok(None);
-            }
-            if distance(contact) < distance(hub) {
-                hub = contact;
-            }
-            let runway = self.context.graph.edges[part.edge].marker_runways()[1 - self.hub_end];
-            let lead = self.lead(leaf, runway);
-            leaves.push((leaf, lead));
-            limit = limit.min(depth(lead));
-        }
-        let lead = self.lead(hub, 0.0);
-        let start = depth(lead);
-        let shelf = start.midpoint(limit);
-        let corner = self.context.metrics.separation * 0.5;
-        if (shelf - start).min(limit - shelf) < corner || !shelf.is_finite() {
+    let shift = |end: End| {
+        let mut s = sites[end.site];
+        s.at.x -= origin.x;
+        s.at.y -= origin.y;
+        s
+    };
+    let on_node = |s: Site| !s.inner && s.owner < ctx.hierarchy.node_count;
+    let first = [parts[0].from, parts[0].to].map(shift);
+    let Some(hub_end) = first.iter().position(|&s| {
+        on_node(s) && s.marker == MarkerMetrics::default() && s.lane.degree == parts.len()
+    }) else {
+        return Ok(None);
+    };
+    let mut hub = first[hub_end];
+    let (hub_side, leaf_side) = (hub.side, opposite(hub.side));
+    let (axis, sign) = normal(hub_side);
+    let depth = |p: RoutePoint| [p.x, p.y][axis] * sign as f64;
+    let bounds = ctx.bounds(scope);
+    let frame = Bounds::of(bounds);
+    let [_, center, _] = ctx.seat(hub.owner, hub_side, false);
+    work.charge(parts.len())?;
+    let mut leaves = reserved(parts.len())?;
+    let mut limit = f64::INFINITY;
+    for part in parts {
+        work.visit(1)?;
+        let ends = [part.from, part.to];
+        let [contact, leaf] = [ends[hub_end], ends[1 - hub_end]].map(shift);
+        if contact.owner != hub.owner
+            || contact.side != hub_side
+            || contact.offset != hub.offset
+            || !on_node(contact)
+            || contact.marker != MarkerMetrics::default()
+            || leaf.owner == hub.owner
+            || leaf.side != leaf_side
+            || !on_node(leaf)
+            || part.labels.iter().any(Option::is_some)
+        {
             return Ok(None);
         }
-        work.charge(leaves.len())?;
-        let mut order = reserved(leaves.len())?;
-        order.extend(0..leaves.len());
-        let track = |id: usize| cross(leaf_side, leaves[id].0.at);
-        work.sort(&mut order, |&a, &b| {
-            track(a).total_cmp(&track(b)).then(a.cmp(&b))
-        })?;
-        work.visit(order.len())?;
-        for pair in order.windows(2) {
-            let [a, b] = [pair[0], pair[1]];
-            let distance = track(b) - track(a);
-            let markers = leaves[a].0.marker.width.midpoint(leaves[b].0.marker.width);
-            if distance <= 0.0 || distance < markers {
-                return Ok(None);
-            }
+        if (cross(hub_side, contact.at) - center).abs() < (cross(hub_side, hub.at) - center).abs() {
+            hub = contact;
         }
-        let walls = self.context.walls(scope, work)?;
-        let router = OrthoRouter::new(&walls, self.context.metrics.separation, 0, work)?;
-        if !self.terminal_is_clear(hub, lead, &router, frame, work)? {
+        let lead = fan_lead(
+            ctx,
+            leaf,
+            ctx.graph.edges[part.edge].marker_runways()[1 - hub_end],
+        );
+        leaves.push((leaf, lead));
+        limit = limit.min(depth(lead));
+    }
+    let lead = fan_lead(ctx, hub, 0.0);
+    let start = depth(lead);
+    let shelf = start.midpoint(limit);
+    let corner = ctx.metrics.separation * 0.5;
+    if (shelf - start).min(limit - shelf) < corner || !shelf.is_finite() {
+        return Ok(None);
+    }
+    work.charge(leaves.len())?;
+    let mut order = reserved(leaves.len())?;
+    order.extend(0..leaves.len());
+    let track = |id: usize| cross(leaf_side, leaves[id].0.at);
+    work.sort(&mut order, |&a, &b| {
+        track(a).total_cmp(&track(b)).then(a.cmp(&b))
+    })?;
+    work.visit(order.len())?;
+    for pair in order.windows(2) {
+        let [a, b] = [pair[0], pair[1]];
+        let dist = track(b) - track(a);
+        if dist <= 0.0 || dist < leaves[a].0.marker.width.midpoint(leaves[b].0.marker.width) {
             return Ok(None);
         }
-        let comb = Comb {
-            travel: hub_side.axis(),
-            shelf: shelf * sign as f64,
-            corner,
+    }
+    let router = OrthoRouter::new(&ctx.walls(scope, work)?, ctx.metrics.separation, 0, work)?;
+    let term_clear = |s: Site, l: RoutePoint, work: &mut Work<'_>| {
+        let fp = Bounds::between(s.at, position(l)).union(Bounds::marker(s.at, s.side, s.marker));
+        router.area_is_clear(fp, frame, Some(rect(ctx.drawing, s.owner)), work)
+    };
+    if !term_clear(hub, lead, work)? {
+        return Ok(None);
+    }
+    let comb = Comb {
+        travel: hub_side.axis(),
+        shelf: shelf * sign as f64,
+        corner,
+    };
+    work.charge(leaves.len())?;
+    let mut routes = reserved(leaves.len())?;
+    for (leaf, end) in leaves {
+        let middle = dogleg(lead, end, comb.travel, comb.shelf);
+        if !clear(&router, &middle, bounds, [hub_side, leaf_side], work)?
+            || !term_clear(leaf, end, work)?
+        {
+            return Ok(None);
+        }
+        let Some(points) = comb.branch(hub.at, position(lead), leaf.at, hub_end == 1, work)? else {
+            return Ok(None);
         };
-        work.charge(leaves.len())?;
-        let mut routes = reserved(leaves.len())?;
-        for (leaf, end) in leaves {
-            let middle = dogleg(lead, end, comb.travel, comb.shelf);
-            if !clear(&router, &middle, bounds, [hub_side, leaf_side], work)?
-                || !self.terminal_is_clear(leaf, end, &router, frame, work)?
-            {
-                return Ok(None);
-            }
-            let Some(points) =
-                comb.branch(hub.at, position(lead), leaf.at, self.hub_end == 1, work)?
-            else {
-                return Ok(None);
-            };
-            if !corners_are_clear(&router, &points, frame, work)? {
-                return Ok(None);
-            }
-            routes.push(points);
+        if !corners_are_clear(&router, &points, frame, work)? {
+            return Ok(None);
         }
-        Ok(Some(routes))
+        routes.push(points);
     }
-
-    fn terminal_is_clear(
-        &self,
-        site: Site,
-        lead: RoutePoint,
-        router: &OrthoRouter,
-        frame: Bounds,
-        work: &mut Work<'_>,
-    ) -> LayoutResult<bool> {
-        let footprint = Bounds::between(site.at, position(lead)).union(Bounds::marker(
-            site.at,
-            site.side,
-            site.marker,
-        ));
-        router.area_is_clear(
-            footprint,
-            frame,
-            Some(rect(self.context.drawing, site.owner)),
-            work,
-        )
-    }
-}
-
-fn translated(mut site: Site, origin: Point) -> Site {
-    site.at.x -= origin.x;
-    site.at.y -= origin.y;
-    site
+    Ok(Some(routes))
 }
 
 fn corners_are_clear(
@@ -215,11 +163,10 @@ fn corners_are_clear(
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
     work.visit(points.len())?;
-    for corner in points.windows(3) {
-        let [before, bend, after] = [corner[0], corner[1], corner[2]];
-        if bend.axis != after.axis
+    for c in points.windows(3) {
+        if c[1].axis != c[2].axis
             && !router.area_is_clear(
-                Bounds::between(position(before), position(after)),
+                Bounds::between(position(c[0]), position(c[2])),
                 frame,
                 None,
                 work,

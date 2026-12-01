@@ -13,17 +13,17 @@ use std::ops::ControlFlow::{Break, Continue};
 
 impl Bounds {
     pub(super) fn new(rect: Rect) -> LayoutResult<Self> {
-        let bounds = Self::of(rect);
-        let bounds = Self {
-            x: bounds.x.map(zero),
-            y: bounds.y.map(zero),
+        let b = Self::of(rect);
+        let b = Self {
+            x: b.x.map(zero),
+            y: b.y.map(zero),
         };
-        if rect.width < 0.0 || rect.height < 0.0 || !bounds.finite() {
+        if rect.width < 0.0 || rect.height < 0.0 || !b.finite() {
             return Err(LayoutError::InvalidInput(
                 "invalid orthogonal routing rectangle",
             ));
         }
-        Ok(bounds)
+        Ok(b)
     }
 
     pub(super) fn contains(self, point: Point) -> bool {
@@ -37,7 +37,7 @@ impl Bounds {
         }
     }
 
-    fn pad(self, margin: f64) -> Self {
+    pub(crate) fn pad(self, margin: f64) -> Self {
         Self {
             x: [zero(self.x[0] - margin), zero(self.x[1] + margin)],
             y: [zero(self.y[0] - margin), zero(self.y[1] + margin)],
@@ -48,13 +48,8 @@ impl Bounds {
 /// A static balanced box index for repeated visibility and channel queries.
 pub(super) struct Obstacles {
     rects: Bvh<Bounds>,
-    seeds: Option<SeedWalls>,
+    seeds: Option<(Vec<Bounds>, usize)>,
     margin: f64,
-}
-
-struct SeedWalls {
-    by_role: Vec<Bounds>,
-    guide_count: usize,
 }
 
 impl Obstacles {
@@ -95,10 +90,7 @@ impl Obstacles {
             work.charge(rects.len())?;
             let mut by_role = reserved(rects.len())?;
             by_role.extend_from_slice(&rects);
-            Some(SeedWalls {
-                by_role,
-                guide_count,
-            })
+            Some((by_role, guide_count))
         };
         Ok(Self {
             rects: Bvh::from_bounds(rects, work)?,
@@ -116,13 +108,13 @@ impl Obstacles {
         let ignored = terminal
             .map(Bounds::new)
             .transpose()?
-            .map(|body| body.pad(self.margin));
+            .map(|b| b.pad(self.margin));
         Ok(self
             .rects
             .visit(|entry| -> LayoutResult<_> {
                 work.visit(1)?;
                 Ok(match entry {
-                    BvhEntry::Node(bounds) => Continue(bounds.overlaps_strictly(area)),
+                    BvhEntry::Node(b) => Continue(b.overlaps_strictly(area)),
                     BvhEntry::Item(&wall)
                         if ignored != Some(wall) && wall.overlaps_strictly(area) =>
                     {
@@ -141,27 +133,17 @@ impl Obstacles {
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
         let area = Bounds::between(start, end);
-        let along = |range: [f64; 2], from: f64, to: f64| {
-            let [a, b] = range.map(|edge| (edge - from) / (to - from));
-            [a.min(b), a.max(b)]
-        };
-        let visit = self.rects.visit(|entry| -> LayoutResult<_> {
-            work.visit(1)?;
-            Ok(match entry {
-                BvhEntry::Node(bounds) => Continue(bounds.overlaps_strictly(area)),
-                BvhEntry::Item(&wall) if wall.overlaps_strictly(area) => {
-                    let [x0, x1] = along(wall.x, start.x, end.x);
-                    let [y0, y1] = along(wall.y, start.y, end.y);
-                    if x0.max(y0).max(0.0) < x1.min(y1).min(1.0) {
-                        Break(())
-                    } else {
-                        Continue(true)
-                    }
-                }
-                BvhEntry::Item(_) => Continue(true),
-            })
-        })?;
-        Ok(visit.is_continue())
+        Ok(self
+            .rects
+            .visit(|entry| -> LayoutResult<_> {
+                work.visit(1)?;
+                Ok(match entry {
+                    BvhEntry::Node(b) => Continue(b.overlaps_strictly(area)),
+                    BvhEntry::Item(&wall) if wall.intersects_segment(start, end, true) => Break(()),
+                    BvhEntry::Item(_) => Continue(true),
+                })
+            })?
+            .is_continue())
     }
 
     pub(super) fn window(&self, start: Point, end: Point, margin: f64) -> Option<Bounds> {
@@ -170,16 +152,16 @@ impl Obstacles {
             b = b.union(root);
         }
         let outer = b.pad(margin);
-        // Even a margin smaller than an ulp should make room on the outside.
-        let x = [
-            outer.x[0].min(b.x[0].next_down()),
-            outer.x[1].max(b.x[1].next_up()),
-        ];
-        let y = [
-            outer.y[0].min(b.y[0].next_down()),
-            outer.y[1].max(b.y[1].next_up()),
-        ];
-        let bounds = Bounds { x, y };
+        let bounds = Bounds {
+            x: [
+                outer.x[0].min(b.x[0].next_down()),
+                outer.x[1].max(b.x[1].next_up()),
+            ],
+            y: [
+                outer.y[0].min(b.y[0].next_down()),
+                outer.y[1].max(b.y[1].next_up()),
+            ],
+        };
         bounds.finite().then_some(bounds)
     }
 
@@ -221,20 +203,23 @@ impl Obstacles {
         axis: Axis,
         at: f64,
         across: [f64; 2],
-        span: [f64; 2],
+        mut span: [f64; 2],
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<[f64; 2]>> {
-        let mut run = FreeSpan { axis, across, span };
+        let touches = |b: Bounds, span: [f64; 2]| {
+            let ([lo, hi], [a, c]) = b.project(axis);
+            a < across[1] && across[0] < c && lo < span[1] && span[0] < hi
+        };
         let result = self.rects.visit(|entry| -> LayoutResult<_> {
             work.visit(1)?;
             Ok(match entry {
-                BvhEntry::Node(bounds) => Continue(run.touches(bounds)),
-                BvhEntry::Item(&rect) if run.touches(rect) => {
+                BvhEntry::Node(b) => Continue(touches(b, span)),
+                BvhEntry::Item(&rect) if touches(rect, span) => {
                     let ([lo, hi], _) = rect.project(axis);
                     if hi <= at {
-                        run.span[0] = run.span[0].max(hi);
+                        span[0] = span[0].max(hi);
                     } else if at <= lo {
-                        run.span[1] = run.span[1].min(lo);
+                        span[1] = span[1].min(lo);
                     } else {
                         return Ok(Break(()));
                     }
@@ -243,7 +228,7 @@ impl Obstacles {
                 BvhEntry::Item(_) => Continue(true),
             })
         })?;
-        Ok(result.is_continue().then_some(run.span))
+        Ok(result.is_continue().then_some(span))
     }
 
     pub(super) fn has_blockers(&self) -> bool {
@@ -258,23 +243,23 @@ impl Obstacles {
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
         let area = Bounds::between(start, end).pad(slack);
-        for wall in self.blockers() {
+        for &wall in self.blockers() {
             work.visit(1)?;
-            if wall.x[0] <= area.x[1]
-                && area.x[0] <= wall.x[1]
-                && wall.y[0] <= area.y[1]
-                && area.y[0] <= wall.y[1]
-            {
+            if area.overlaps(wall) {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    fn blockers(&self) -> &[Bounds] {
+    fn guides(&self) -> &[Bounds] {
         self.seeds
             .as_ref()
-            .map_or(&[], |seeds| &seeds.by_role[seeds.guide_count..])
+            .map_or(self.rects.items(), |(r, n)| &r[..*n])
+    }
+
+    fn blockers(&self) -> &[Bounds] {
+        self.seeds.as_ref().map_or(&[], |(r, n)| &r[*n..])
     }
 
     pub(super) fn corridors(
@@ -282,14 +267,22 @@ impl Obstacles {
         mode: CorridorSeeds,
         work: &mut Work<'_>,
     ) -> LayoutResult<Vec<OrthoSegment>> {
-        let walls = self.rects.items();
-        sweep::corridors(self.guides(), walls, mode, work)
+        sweep::corridors(self.guides(), self.rects.items(), mode, work)
     }
 
-    fn guides(&self) -> &[Bounds] {
-        self.seeds.as_ref().map_or(self.rects.items(), |seeds| {
-            &seeds.by_role[..seeds.guide_count]
-        })
+    fn append_faces(
+        &self,
+        walls: &[Bounds],
+        base: &[OrthoSegment],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<OrthoSegment>> {
+        let mut combined = sweep::corridors(walls, self.rects.items(), CorridorSeeds::Faces, work)?;
+        work.charge(base.len())?;
+        combined
+            .try_reserve(base.len())
+            .map_err(|_| LayoutError::AllocationLimit)?;
+        combined.extend_from_slice(base);
+        Ok(combined)
     }
 
     pub(super) fn with_grid_faces(
@@ -297,9 +290,6 @@ impl Obstacles {
         channels: &[OrthoSegment],
         work: &mut Work<'_>,
     ) -> LayoutResult<Vec<OrthoSegment>> {
-        // Coalesce grid halos with a common cross section. Their overlap is already
-        // blocked, so only the outside corners supply new turns. Keep the original
-        // obstacle index for all visibility and preserve the measured channels.
         let guides = self.guides();
         work.charge(guides.len())?;
         let mut bands = reserved(guides.len())?;
@@ -308,8 +298,7 @@ impl Obstacles {
             sort(
                 &mut bands,
                 |a, b| {
-                    let (u, v) = a.project(axis);
-                    let (x, y) = b.project(axis);
+                    let ((u, v), (x, y)) = (a.project(axis), b.project(axis));
                     v[0].total_cmp(&y[0])
                         .then_with(|| v[1].total_cmp(&y[1]))
                         .then_with(|| u[0].total_cmp(&x[0]))
@@ -317,15 +306,14 @@ impl Obstacles {
                 work,
             )?;
             let mut kept = 0;
-            for index in 0..bands.len() {
+            for i in 0..bands.len() {
                 work.visit(1)?;
-                let next = bands[index];
+                let next = bands[i];
                 if kept > 0 {
-                    let previous: &mut Bounds = &mut bands[kept - 1];
-                    let (previous_run, previous_cross) = previous.project(axis);
-                    let (next_run, next_cross) = next.project(axis);
-                    if previous_cross == next_cross && next_run[0] < previous_run[1] {
-                        *previous = previous.union(next);
+                    let prev = &mut bands[kept - 1];
+                    let ((pr, pc), (nr, nc)) = (prev.project(axis), next.project(axis));
+                    if pc == nc && nr[0] < pr[1] {
+                        *prev = prev.union(next);
                         continue;
                     }
                 }
@@ -334,13 +322,7 @@ impl Obstacles {
             }
             bands.truncate(kept);
         }
-        let mut faces = sweep::corridors(&bands, self.rects.items(), CorridorSeeds::Faces, work)?;
-        work.charge(channels.len())?;
-        faces
-            .try_reserve(channels.len())
-            .map_err(|_| LayoutError::AllocationLimit)?;
-        faces.extend_from_slice(channels);
-        Ok(faces)
+        self.append_faces(&bands, channels, work)
     }
 
     pub(super) fn with_blocker_faces(
@@ -348,32 +330,6 @@ impl Obstacles {
         corridors: &[OrthoSegment],
         work: &mut Work<'_>,
     ) -> LayoutResult<Vec<OrthoSegment>> {
-        // A blocker contributes its real faces. Midlines are a structural guide policy.
-        // All original corridors were already clipped against both roles.
-        let mut combined = sweep::corridors(
-            self.blockers(),
-            self.rects.items(),
-            CorridorSeeds::Faces,
-            work,
-        )?;
-        work.charge(corridors.len())?;
-        combined
-            .try_reserve(corridors.len())
-            .map_err(|_| LayoutError::AllocationLimit)?;
-        combined.extend_from_slice(corridors);
-        Ok(combined)
-    }
-}
-
-struct FreeSpan {
-    axis: Axis,
-    across: [f64; 2],
-    span: [f64; 2],
-}
-
-impl FreeSpan {
-    fn touches(&self, bounds: Bounds) -> bool {
-        let ([lo, hi], [a, b]) = bounds.project(self.axis);
-        a < self.across[1] && self.across[0] < b && lo < self.span[1] && self.span[0] < hi
+        self.append_faces(self.blockers(), corridors, work)
     }
 }

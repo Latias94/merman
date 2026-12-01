@@ -712,3 +712,215 @@ fn same_row_person_cards_keep_direct_neighbor_straight_and_avoid_crossing() {
         "detouring edge must stay above the direct neighbor: {detour:?}"
     );
 }
+
+#[test]
+fn fit_width_with_heterogeneous_cards_uses_exact_column_search() {
+    let mut graph = Graph::default();
+    for (seq, width) in [240.0, 80.0, 80.0, 80.0, 80.0, 80.0]
+        .into_iter()
+        .enumerate()
+    {
+        graph.nodes.push(NodeSpec::new(
+            Size {
+                width,
+                height: 44.0,
+            },
+            seq as u32,
+        ));
+    }
+    let options = Options {
+        capture_node_ranks: true,
+        spacing: crate::Spacing {
+            node: 20.0,
+            rank: 20.0,
+            edge: 4.0,
+            ..crate::Spacing::default()
+        },
+        width_policy: WidthPolicy::FitWidth {
+            max_width: 480.0,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        },
+        ..Options::default()
+    };
+    let hints = CardGridOptions::with_column_limits(Some(4), None).prefer_columns(true, false);
+    let drawing = layout_with_hints(&graph, &options, hints, &mut NoopWorkControl).unwrap();
+    // 3 columns fit (240 + 80 + 80 + 40 + padding <= 480), whereas the old widest-card
+    // heuristic collapsed straight to 1 column.
+    assert!(
+        drawing.bounds.width <= 480.0,
+        "width={}",
+        drawing.bounds.width
+    );
+    assert_eq!(drawing.node_ranks, [0, 0, 0, 1, 1, 1]);
+
+    // Also exercise the binary search path (natural > 17).
+    let mut many = Graph::default();
+    for seq in 0..24u32 {
+        many.nodes.push(NodeSpec::new(
+            Size {
+                width: if seq == 0 { 240.0 } else { 60.0 },
+                height: 40.0,
+            },
+            seq,
+        ));
+    }
+    let many_hints =
+        CardGridOptions::with_column_limits(Some(20), None).prefer_columns(true, false);
+    let many_drawing =
+        layout_with_hints(&many, &options, many_hints, &mut NoopWorkControl).unwrap();
+    assert!(
+        many_drawing.bounds.width <= 480.0,
+        "many width={}",
+        many_drawing.bounds.width
+    );
+    let first_row = many_drawing.node_ranks.iter().filter(|&&r| r == 0).count();
+    assert!(
+        (3..=5).contains(&first_row),
+        "expected 3-5 columns via binary search, got {first_row}"
+    );
+}
+
+fn legs_cross(a: [RoutePoint; 2], b: [RoutePoint; 2]) -> bool {
+    let seg = |[p, q]: [RoutePoint; 2]| {
+        if p.x == q.x {
+            Some((true, p.x, p.y.min(q.y), p.y.max(q.y)))
+        } else if p.y == q.y {
+            Some((false, p.y, p.x.min(q.x), p.x.max(q.x)))
+        } else {
+            None
+        }
+    };
+    let (Some((va, fa, loa, hia)), Some((vb, fb, lob, hib))) = (seg(a), seg(b)) else {
+        return false;
+    };
+    if va == vb {
+        fa == fb && loa.max(lob) < hia.min(hib)
+    } else {
+        loa < fb && fb < hia && lob < fa && fa < hib
+    }
+}
+
+#[test]
+fn g10_dynamic_birel_exits_boundary_at_row_1_without_crossing_row_0() {
+    // Mirrors G10_c4_dynamic_birel_legend.mmd:
+    // Root cards `user` (Row 0) and `psp` (Row 1) beside boundary `b1` containing `spa`, `api`, `db`.
+    let mut graph = Graph::default();
+    let mut user = NodeSpec::new(
+        Size {
+            width: 216.0,
+            height: 120.0,
+        },
+        0,
+    );
+    user.anchor_y = Some(68.0);
+    let mut spa = NodeSpec::new(
+        Size {
+            width: 216.0,
+            height: 110.0,
+        },
+        1,
+    );
+    spa.parent = Some(GroupId(0));
+    let mut api = NodeSpec::new(
+        Size {
+            width: 216.0,
+            height: 110.0,
+        },
+        2,
+    );
+    api.parent = Some(GroupId(0));
+    let mut db = NodeSpec::new(
+        Size {
+            width: 216.0,
+            height: 110.0,
+        },
+        3,
+    );
+    db.parent = Some(GroupId(0));
+    let psp = NodeSpec::new(
+        Size {
+            width: 216.0,
+            height: 110.0,
+        },
+        4,
+    );
+    graph.nodes.extend([user, spa, api, db, psp]);
+    let mut b1 = GroupSpec::new(0);
+    b1.title = Some(Size {
+        width: 160.0,
+        height: 22.0,
+    });
+    graph.groups.push(b1);
+
+    let arrow = MarkerMetrics {
+        length: 11.0,
+        width: 10.0,
+    };
+    let label = Some(Size {
+        width: 110.0,
+        height: 24.0,
+    });
+    let rel = |from, to, bi| {
+        let mut e = edge(from, to);
+        e.end_marker = arrow;
+        if bi {
+            e.start_marker = arrow;
+        }
+        e.label = label;
+        e
+    };
+    graph.edges.extend([
+        rel(0, 1, false), // edge 0: user -> spa ("1. Taps Pay")
+        rel(1, 2, false), // edge 1: spa -> api ("2. POST /authorize")
+        rel(2, 4, true),  // edge 2: api <-> psp ("3. Authorize & Webhook")
+        rel(2, 3, false), // edge 3: api -> db ("4. Persist hold")
+        rel(2, 1, false), // edge 4: api -> spa ("5. 200 OK Receipt")
+    ]);
+
+    let hints = CardGridOptions::default().compact_mixed_scopes(true);
+    let output =
+        layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
+
+    // Verify user (Row 0) and psp (Row 1) are stacked left of b1.
+    let b1_rect = output.groups[0].rect;
+    assert!(output.nodes[0].x + output.nodes[0].width < b1_rect.x);
+    assert!(output.nodes[4].x + output.nodes[4].width < b1_rect.x);
+    assert!(output.nodes[0].y + output.nodes[0].height < output.nodes[4].y);
+
+    // 1. Edge 0 ("1. Taps Pay") is dead straight horizontally.
+    let e0 = &output.edges[0].points;
+    let y0 = e0[0].y;
+    assert!(
+        e0.iter().all(|p| (p.y - y0).abs() < 1e-6),
+        "edge 0 (1. Taps Pay) must be dead straight horizontally, got {e0:?}"
+    );
+
+    // 2. Edge 2 ("3. Authorize & Webhook") exits b1:Left at Row 1 (psp's contact Y)
+    //    and runs straight from b1:Left to psp:Right.
+    let e2 = &output.edges[2].points;
+    let stitch = output
+        .border_stitches
+        .iter()
+        .find(|s| s.edge == EdgeId(2) && s.group == GroupId(0))
+        .expect("edge 2 must stitch at b1");
+    assert_eq!(stitch.side, Side::Left);
+    let stitch_pt = e2[stitch.point];
+    let psp_contact = *e2.last().unwrap();
+    assert!(
+        (stitch_pt.y - psp_contact.y).abs() < 1e-6,
+        "edge 2 must exit b1:Left at psp's Row 1 Y ({}), got stitch={stitch_pt:?}, e2={e2:?}",
+        psp_contact.y
+    );
+
+    // 3. Edge 2 has 0 crossings with edge 0 ("1. Taps Pay").
+    for l0 in e0.windows(2) {
+        for l2 in e2.windows(2) {
+            assert!(
+                !legs_cross([l0[0], l0[1]], [l2[0], l2[1]]),
+                "edge 2 must not cross edge 0: l0={l0:?}, l2={l2:?}"
+            );
+        }
+    }
+}

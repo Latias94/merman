@@ -8,8 +8,9 @@ mod tests;
 use crate::validate;
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
-    Axis, Direction, Endpoint, Graph, GroupId, LayoutError, LayoutGeometry, LayoutOutput, NodeId,
-    Options, Point, PortSideHint, Side, Size, WorkControl, WorkError,
+    Axis, Direction, Endpoint, Graph, GroupId, GroupSpec, Insets, LayoutError, LayoutGeometry,
+    LayoutOutput, NodeId, Options, Point, PortSideHint, Rect, Side, Size, TitlePosition,
+    WorkControl, WorkError,
 };
 
 /// Two nodes in a declared row (horizontal) or column (vertical), in authored order.
@@ -37,7 +38,7 @@ pub enum GroupPortAnchor {
 impl GroupPortAnchor {
     fn node(self) -> NodeId {
         match self {
-            Self::Service(node) | Self::Junction(node) => node,
+            Self::Service(n) | Self::Junction(n) => n,
         }
     }
 }
@@ -118,9 +119,9 @@ pub fn layout_with_group_port_anchors(
     }
     for (edge, anchors) in graph.edges.iter().zip(group_ports) {
         work.visit(1)?;
-        for (endpoint, anchor) in [edge.source, edge.target].into_iter().zip(anchors) {
-            if let Some(anchor) = anchor
-                && !matches!(endpoint, Endpoint::Group(group) if graph.nodes.get(anchor.node().0 as usize).is_some_and(|node| node.parent == Some(group)))
+        for (ep, anchor) in [edge.source, edge.target].into_iter().zip(anchors) {
+            if let Some(a) = anchor
+                && !matches!(ep, Endpoint::Group(g) if graph.nodes.get(a.node().0 as usize).is_some_and(|n| n.parent == Some(g)))
             {
                 return Err(LayoutError::InvalidInput(
                     "grid group port anchor must be a direct child",
@@ -132,13 +133,12 @@ pub fn layout_with_group_port_anchors(
     work.charge(hints.alignments.len())?;
     for &Alignment { first, next, axis } in hints.alignments {
         work.visit(1)?;
-        let ends = [Endpoint::Node(first), Endpoint::Node(next)];
-        let projection = hierarchy.project(ends, &mut work)?;
+        let proj = hierarchy.project([Endpoint::Node(first), Endpoint::Node(next)], &mut work)?;
         let sides = match axis {
             Axis::Horizontal => [Side::Right, Side::Left],
             Axis::Vertical => [Side::Bottom, Side::Top],
         };
-        hierarchy.link(projection, sides, None)?;
+        hierarchy.link(proj, sides, None)?;
     }
     let [outward, inward] = match graph.direction {
         Direction::Down => [Side::Bottom, Side::Top],
@@ -146,30 +146,31 @@ pub fn layout_with_group_port_anchors(
         Direction::Right => [Side::Right, Side::Left],
         Direction::Left => [Side::Left, Side::Right],
     };
-    for (edge, projection) in graph.edges.iter().zip(projections) {
+    for (edge, proj) in graph.edges.iter().zip(projections) {
         work.visit(1)?;
-        let sides = [
-            port_side(edge.source_port, outward),
-            port_side(edge.target_port, inward),
-        ];
-        edges.push((projection, sides));
+        edges.push((
+            proj,
+            [
+                port_side(edge.source_port, outward),
+                port_side(edge.target_port, inward),
+            ],
+        ));
     }
     if !group_ports.is_empty() {
         hierarchy.reserve_group_faces(graph, group_ports, &edges, metrics, options, &mut work)?;
     }
-    // Same-side edges carry less placement information than facing or perpendicular ports.
     for alike in [false, true] {
-        for (edge, &(projection, sides)) in edges.iter().enumerate() {
+        for (edge, &(proj, sides)) in edges.iter().enumerate() {
             work.visit(1)?;
             if alike == (sides[0] == sides[1]) {
-                hierarchy.link(projection, sides, Some(edge))?;
+                hierarchy.link(proj, sides, Some(edge))?;
             }
         }
     }
     let draw = |placement: &mut place::PlacedGrid, work: &mut Work<'_>| -> LayoutResult<_> {
         let (mut drawing, tracks) =
             place::materialize(placement, graph, &hierarchy, metrics, options, work)?;
-        let folded_edges = folded_junction_ports(
+        let folded = folded_junction_ports(
             graph,
             &edges,
             hints.junctions,
@@ -181,7 +182,7 @@ pub fn layout_with_group_port_anchors(
         let junction_wires = route::draw(
             graph,
             &hierarchy,
-            folded_edges.as_deref().unwrap_or(&edges),
+            folded.as_deref().unwrap_or(&edges),
             metrics,
             options,
             &mut drawing,
@@ -234,72 +235,66 @@ fn folded_junction_ports(
         work.visit(1)?;
         peers[port.node().0 as usize] = None;
     }
-    // Inspect authored incidence, including edges that do not participate in placement.
     for (spec, &(edge, sides)) in graph.edges.iter().zip(edges) {
         work.visit(1)?;
         let local = edge.items == edge.ends.map(Some)
             && edge.ends[0] != edge.ends[1]
-            && edge.ends.into_iter().all(|end| end < graph.nodes.len());
+            && edge.ends.into_iter().all(|e| e < graph.nodes.len());
         let horizontal = matches!(sides, [Side::Left, Side::Right] | [Side::Right, Side::Left]);
         for (end, marker) in [spec.start_marker, spec.end_marker].into_iter().enumerate() {
-            let Some(candidate) = peers.get_mut(edge.ends[end]) else {
+            let Some(cand) = peers.get_mut(edge.ends[end]) else {
                 continue;
             };
-            let Some(neighbors) = candidate else {
-                continue;
-            };
+            let Some(neighbors) = cand else { continue };
             let face = usize::from(sides[end] == Side::Right);
             if local && horizontal && marker == Default::default() && neighbors[face].is_none() {
                 neighbors[face] = Some(edge.ends[1 - end]);
             } else {
-                *candidate = None;
+                *cand = None;
             }
         }
     }
     for &NodeId(id) in junctions {
         work.visit(1)?;
         let item = id as usize;
-        if !matches!(peers[item], Some([Some(left), Some(right)])
-            if placement.faces_follow_folded_rows(left, item, right))
+        if !matches!(peers[item], Some([Some(l), Some(r)]) if placement.faces_follow_folded_rows(l, item, r))
         {
             peers[item] = None;
         }
     }
     let through = |item: usize| match peers.get(item).copied().flatten()? {
-        [Some(left), Some(right)] if left != right => Some([left, right]),
+        [Some(l), Some(r)] if l != r => Some([l, r]),
         _ => None,
     };
     let mut routed: Option<Vec<ProjectedPorts>> = None;
-    // Resolve both contacts from the final rows, including edges skipped by placement traversal.
     for (index, &(edge, sides)) in edges.iter().enumerate() {
         work.visit(1)?;
         let folded_sides = std::array::from_fn(|end| {
-            let side = sides[end];
             if through(edge.ends[end])
-                .is_some_and(|peers| peers.into_iter().any(|id| through(id).is_some()))
+                .is_some_and(|p| p.into_iter().any(|id| through(id).is_some()))
             {
-                // A point junction keeps its zero offset when its face turns with the rows.
-                if side == Side::Right {
+                if sides[end] == Side::Right {
                     Side::Bottom
                 } else {
                     Side::Top
                 }
             } else {
-                side
+                sides[end]
             }
         });
         if folded_sides == sides {
             continue;
         }
-        if let Some(copy) = &mut routed {
-            copy[index].1 = folded_sides;
-        } else {
-            work.charge(edges.len())?;
-            let mut copy = reserved(edges.len())?;
-            copy.extend_from_slice(edges);
-            copy[index].1 = folded_sides;
-            routed = Some(copy);
-        }
+        let copy = match &mut routed {
+            Some(c) => c,
+            None => {
+                work.charge(edges.len())?;
+                let mut c = reserved(edges.len())?;
+                c.extend_from_slice(edges);
+                routed.insert(c)
+            }
+        };
+        copy[index].1 = folded_sides;
     }
     Ok(routed)
 }
@@ -385,17 +380,14 @@ impl Hierarchy {
         let mut demand = filled(graph.groups.len(), [(0_usize, 0.0_f64); 4])?;
         for ((edge, anchors), (_, sides)) in graph.edges.iter().zip(anchors).zip(sides) {
             work.visit(1)?;
-            for (end, endpoint) in [edge.source, edge.target].into_iter().enumerate() {
-                let Endpoint::Group(id) = endpoint else {
-                    continue;
-                };
-                if anchors[end].is_none() {
-                    continue;
+            for (end, ep) in [edge.source, edge.target].into_iter().enumerate() {
+                if let Endpoint::Group(id) = ep
+                    && anchors[end].is_some()
+                {
+                    let (count, width) = &mut demand[id.0 as usize][sides[end] as usize];
+                    *count = count.checked_add(1).ok_or(WorkError::ArithmeticOverflow)?;
+                    *width = width.max([edge.start_marker, edge.end_marker][end].width);
                 }
-                let (count, width) = &mut demand[id.0 as usize][sides[end] as usize];
-                *count = count.checked_add(1).ok_or(WorkError::ArithmeticOverflow)?;
-                let marker = [edge.start_marker, edge.end_marker][end];
-                *width = width.max(marker.width);
             }
         }
         let clearance = options.spacing.corner_clearance.max(metrics.separation);
@@ -407,37 +399,38 @@ impl Hierarchy {
                     continue;
                 }
                 let pitch = marker.max(options.spacing.port_pitch);
-                let contact_span = 2.0 * clearance.max(marker / 2.0) + (count - 1) as f64 * pitch;
+                let span = 2.0 * clearance.max(marker / 2.0) + (count - 1) as f64 * pitch;
                 let title = group.title.unwrap_or_default();
-                let (minimum, extra) = match side {
-                    Side::Top | Side::Bottom => {
-                        let title_span = if group.title.is_some()
-                            && place::is_top(group.title_position) == (side == Side::Top)
+                let (min, extra) = match side {
+                    Side::Top | Side::Bottom => (
+                        &mut scope.port_minimum.width,
+                        if group.title.is_some()
+                            && is_top_title(group.title_position) == (side == Side::Top)
                         {
                             title.width + 2.0 * clearance
                         } else {
                             0.0
-                        };
-                        (&mut scope.port_minimum.width, title_span)
-                    }
-                    Side::Left | Side::Right if group.title.is_some() => {
-                        let padding = if place::is_top(group.title_position) {
-                            group.padding.top
+                        },
+                    ),
+                    Side::Left | Side::Right => (
+                        &mut scope.port_minimum.height,
+                        if group.title.is_some() {
+                            let pad = if is_top_title(group.title_position) {
+                                group.padding.top
+                            } else {
+                                group.padding.bottom
+                            };
+                            title.height + pad.max(metrics.margin()) + metrics.separation
                         } else {
-                            group.padding.bottom
-                        };
-                        (
-                            &mut scope.port_minimum.height,
-                            title.height + padding.max(metrics.margin()) + metrics.separation,
-                        )
-                    }
-                    Side::Left | Side::Right => (&mut scope.port_minimum.height, 0.0),
+                            0.0
+                        },
+                    ),
                 };
-                let extent = contact_span + extra;
+                let extent = span + extra;
                 if !extent.is_finite() {
                     return Err(WorkError::ArithmeticOverflow.into());
                 }
-                *minimum = minimum.max(extent);
+                *min = min.max(extent);
             }
         }
         Ok(())
@@ -449,8 +442,7 @@ impl Hierarchy {
                 "layered rank constraints on a grid",
             ));
         }
-        let root = graph.groups.len();
-        let node_count = graph.nodes.len();
+        let (root, node_count) = (graph.groups.len(), graph.nodes.len());
         for count in [root, node_count, graph.edges.len()] {
             u32::try_from(count).map_err(|_| WorkError::ArithmeticOverflow)?;
         }
@@ -517,10 +509,9 @@ impl Hierarchy {
             return Err(LayoutError::InvalidInput("cyclic Architecture grid groups"));
         }
         let mut seq = reserved(item_count)?;
-        seq.extend(graph.nodes.iter().map(|node| node.seq));
-        seq.extend(graph.groups.iter().map(|group| group.seq));
-        let mut hinted_slots = Vec::new();
-        let mut survivors = Vec::new();
+        seq.extend(graph.nodes.iter().map(|n| n.seq));
+        seq.extend(graph.groups.iter().map(|g| g.seq));
+        let (mut hinted_slots, mut survivors) = (Vec::new(), Vec::new());
         for &scope in order.iter().rev() {
             let items = &mut scopes[scope].items;
             work.charge_sort(items.len())?;
@@ -533,24 +524,18 @@ impl Hierarchy {
             if !has_hints {
                 continue;
             }
-            let direction = graph
+            let dir = graph
                 .groups
                 .get(scope)
-                .and_then(|group| group.direction)
+                .and_then(|g| g.direction)
                 .unwrap_or(graph.direction);
-            let hint = |item: usize| {
-                graph
-                    .nodes
-                    .get(item)
-                    .and_then(|node| node.order_hint_in(direction))
-            };
             hinted_slots.clear();
             survivors.clear();
             for (slot, &item) in items.iter().enumerate() {
                 work.visit(1)?;
-                if let Some(hint) = hint(item) {
+                if let Some(hint) = graph.nodes.get(item).and_then(|n| n.order_hint_in(dir)) {
                     let rank = f64::from(hint.rank);
-                    let key = if direction.axis() == Axis::Vertical {
+                    let key = if dir.axis() == Axis::Vertical {
                         [rank, hint.cross_key]
                     } else {
                         [hint.cross_key, rank]
@@ -560,15 +545,13 @@ impl Hierarchy {
                 }
             }
             if survivors.len() > 1 {
-                // Reorder the surviving nodes in their current slots. New nodes and nested
-                // groups keep their authored slots, and hard alignments still drive grid links.
                 work.charge_sort(survivors.len())?;
                 survivors.sort_unstable_by(|(a, ak), (b, bk)| {
                     ak[0]
                         .total_cmp(&bk[0])
                         .then_with(|| ak[1].total_cmp(&bk[1]))
-                        .then_with(|| seq[*a].cmp(&seq[*b]))
-                        .then_with(|| a.cmp(b))
+                        .then(seq[*a].cmp(&seq[*b]))
+                        .then(a.cmp(b))
                 });
                 work.visit(survivors.len())?;
                 for (&slot, &(item, _)) in hinted_slots.iter().zip(&survivors) {
@@ -609,15 +592,11 @@ impl Hierarchy {
             _ => Err(BAD_ENDPOINT),
         };
         let ends = [item(first)?, item(next)?];
-        let container = |item: usize| {
-            item.checked_sub(self.node_count)
-                .unwrap_or(self.parent[item])
+        let [mut left, mut right] = if first == next {
+            [self.parent[ends[0]]; 2]
+        } else {
+            ends.map(|i| i.checked_sub(self.node_count).unwrap_or(self.parent[i]))
         };
-        let [mut left, mut right] = ends.map(container);
-        if first == next {
-            left = self.parent[ends[0]];
-            right = left;
-        }
         while left != right {
             work.visit(1)?;
             if self.scopes[left].depth >= self.scopes[right].depth {
@@ -652,6 +631,7 @@ impl Hierarchy {
     ) -> LayoutResult<Vec<Projection>> {
         let mut edges = reserved(graph.edges.len())?;
         work.charge(graph.edges.len())?;
+        let clearance = metrics.label_clearance * 2.0;
         for edge in &graph.edges {
             work.visit(1)?;
             validate::edge(edge)?;
@@ -669,38 +649,37 @@ impl Hierarchy {
                     ));
                 }
             }
-            let projection = self.project(ends, work)?;
-            let caption = &mut self.scopes[projection.scope].caption;
-            let clearance = metrics.label_clearance * 2.0;
-            for size in [edge.label, edge.start_label, edge.end_label]
+            let proj = self.project(ends, work)?;
+            let cap = &mut self.scopes[proj.scope].caption;
+            for s in [edge.label, edge.start_label, edge.end_label]
                 .into_iter()
                 .flatten()
             {
-                caption.width = caption.width.max(size.width + clearance);
-                caption.height = caption.height.max(size.height + clearance);
+                cap.width = cap.width.max(s.width + clearance);
+                cap.height = cap.height.max(s.height + clearance);
             }
             metrics.marker = metrics
                 .marker
                 .max(edge.start_marker.length)
                 .max(edge.end_marker.length);
-            edges.push(projection);
+            edges.push(proj);
         }
         Ok(edges)
     }
 
     fn link(
         &mut self,
-        projection: Projection,
+        proj: Projection,
         sides: [Side; 2],
         edge: Option<usize>,
     ) -> LayoutResult<()> {
-        if let [Some(first), Some(next)] = projection.items
+        if let [Some(first), Some(next)] = proj.items
             && first != next
         {
             push(
-                &mut self.scopes[projection.scope].links,
+                &mut self.scopes[proj.scope].links,
                 Link {
-                    ends: projection.ends,
+                    ends: proj.ends,
                     items: [first, next],
                     sides,
                     edge,
@@ -714,11 +693,10 @@ impl Hierarchy {
 fn port_side(hint: PortSideHint, fallback: Side) -> Side {
     match hint {
         PortSideHint::Auto => fallback,
-        PortSideHint::Side(side) | PortSideHint::FixedOffset { side, .. } => side,
+        PortSideHint::Side(s) | PortSideHint::FixedOffset { side: s, .. } => s,
     }
 }
 
-// Axis index and sign in drawing coordinates.
 fn normal(side: Side) -> (usize, i64) {
     match side {
         Side::Top => (1, -1),
@@ -732,10 +710,89 @@ fn point([x, y]: [f64; 2]) -> Point {
     Point { x, y }
 }
 
-pub(crate) fn rect(drawing: &LayoutOutput, item: usize) -> crate::Rect {
-    if let Some(&node) = drawing.nodes.get(item) {
-        node
+pub(crate) fn rect(drawing: &LayoutOutput, item: usize) -> Rect {
+    drawing
+        .nodes
+        .get(item)
+        .copied()
+        .unwrap_or_else(|| drawing.groups[item - drawing.nodes.len()].rect)
+}
+
+pub(crate) fn item_rect_mut(drawing: &mut LayoutOutput, item: usize) -> &mut Rect {
+    if item < drawing.nodes.len() {
+        &mut drawing.nodes[item]
     } else {
-        drawing.groups[item - drawing.nodes.len()].rect
+        &mut drawing.groups[item - drawing.nodes.len()].rect
     }
+}
+
+pub(crate) fn is_top_title(position: TitlePosition) -> bool {
+    matches!(
+        position,
+        TitlePosition::TopAuto
+            | TitlePosition::TopLeft
+            | TitlePosition::TopCenter
+            | TitlePosition::TopRight
+    )
+}
+
+pub(crate) fn group_padding(group: Option<&GroupSpec>, margin: f64) -> Insets {
+    let mut pad = Insets {
+        left: margin,
+        top: margin,
+        right: margin,
+        bottom: margin,
+    };
+    if let Some(g) = group {
+        pad.left = pad.left.max(g.padding.left);
+        pad.top = pad.top.max(g.padding.top);
+        pad.right = pad.right.max(g.padding.right);
+        pad.bottom = pad.bottom.max(g.padding.bottom);
+        if let Some(title) = g.title {
+            let runway = if is_top_title(g.title_position) {
+                &mut pad.top
+            } else {
+                &mut pad.bottom
+            };
+            *runway = runway.max(title.height + 2.0 * margin);
+        }
+    }
+    pad
+}
+
+pub(crate) fn group_title_center(
+    group: &GroupSpec,
+    rect: Rect,
+    margin: f64,
+    top_auto_left: bool,
+) -> Option<Point> {
+    group.title.map(|t| {
+        let x = match group.title_position {
+            TitlePosition::TopAuto if top_auto_left => rect.x + margin + t.width / 2.0,
+            TitlePosition::TopLeft | TitlePosition::BottomLeft => rect.x + margin + t.width / 2.0,
+            TitlePosition::TopRight | TitlePosition::BottomRight => {
+                rect.x + rect.width - margin - t.width / 2.0
+            }
+            _ => rect.center().x,
+        };
+        let y = if is_top_title(group.title_position) {
+            rect.y + margin + t.height / 2.0
+        } else {
+            rect.y + rect.height - margin - t.height / 2.0
+        };
+        Point { x, y }
+    })
+}
+
+pub(crate) fn checked_rect(rect: Rect) -> LayoutResult<Rect> {
+    let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+    if ![rect.x, rect.y, rect.width, rect.height, right, bottom]
+        .into_iter()
+        .all(f64::is_finite)
+        || (rect.width > 0.0 && right <= rect.x)
+        || (rect.height > 0.0 && bottom <= rect.y)
+    {
+        return Err(PRECISION);
+    }
+    Ok(rect)
 }

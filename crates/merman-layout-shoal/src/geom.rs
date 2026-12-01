@@ -130,4 +130,37 @@ impl Bounds {
             && self.y[0] < other.y[1]
             && other.y[0] < self.y[1]
     }
+
+    pub(crate) fn encloses(self, other: Self) -> bool {
+        self.x[0] <= other.x[0]
+            && other.x[1] <= self.x[1]
+            && self.y[0] <= other.y[0]
+            && other.y[1] <= self.y[1]
+    }
+
+    /// Tests whether the segment `from..=to` intersects these bounds.
+    /// When `strict` is true, requires a positive-length interior overlap (open box).
+    /// When `strict` is false, boundary contact and degenerate points count as intersections.
+    pub(crate) fn intersects_segment(self, from: Point, to: Point, strict: bool) -> bool {
+        let seg = Self::between(from, to);
+        if strict {
+            if !self.overlaps_strictly(seg) {
+                return false;
+            }
+        } else if !self.overlaps(seg) {
+            return false;
+        }
+        if from.x == to.x || from.y == to.y {
+            return true;
+        }
+        let slab = |range: [f64; 2], a: f64, b: f64| {
+            let [t0, t1] = range.map(|limit| (limit - a) / (b - a));
+            [t0.min(t1), t0.max(t1)]
+        };
+        let [x0, x1] = slab(self.x, from.x, to.x);
+        let [y0, y1] = slab(self.y, from.y, to.y);
+        let lo = x0.max(y0).max(0.0);
+        let hi = x1.min(y1).min(1.0);
+        if strict { lo < hi } else { lo <= hi }
+    }
 }
