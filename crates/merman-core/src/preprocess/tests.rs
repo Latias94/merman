@@ -1563,11 +1563,13 @@ fn path_aware_schema_rejects_misplaced_security_and_config_keys_in_directives_an
             "securityLevel": "loose",
             "dompurifyConfig": {},
             "primaryColor": "#123456",
+            "darkMode": true,
             "radar": {
                 "axisColor": "#654321",
                 "maxEdges": 1
             }
-        }
+        },
+        "fontWeight": "700"
     });
     sanitize_directive(&mut directive);
     assert_eq!(
@@ -1581,8 +1583,10 @@ fn path_aware_schema_rejects_misplaced_security_and_config_keys_in_directives_an
             "sequence": {"mirrorActors": false},
             "themeVariables": {
                 "primaryColor": "#123456",
+                "darkMode": true,
                 "radar": {"axisColor": "#654321"}
-            }
+            },
+            "fontWeight": "700"
         })
     );
 

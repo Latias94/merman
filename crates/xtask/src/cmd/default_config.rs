@@ -393,6 +393,13 @@ if (configPaths.has('treemap')) {
   }
 }
 
+// Mermaid's text-measurement utilities read root `fontWeight` and upstream `sanitizeDirective`
+// admits it via flat `configKeys`, even though `config.type.d.ts` omits `fontWeight` at root.
+// Likewise `theme-base` reads `themeVariables.darkMode`, which upstream `sanitizeDirective`
+// admits because `darkMode` is in `configKeys` even though `theme-default` omits it.
+configPaths.add('fontWeight');
+configPaths.add('themeVariables.darkMode');
+
 const undefinedPaths = [];
 const functionPaths = [];
 const collectKinds = (value, path = '') => {
