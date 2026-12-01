@@ -1,6 +1,6 @@
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
-    config::{config_font_family_css, config_theme_font_size_css_or_root_number_px_opt},
+    config::{FontFamilyPolicy, ResolvedRootConfig},
     mermaid_style::font_family_css,
     number_format::{canonical_number, canonicalize_number},
     svg_css::PreparedCommonCss,
@@ -18,14 +18,14 @@ pub(super) struct XyChartTypographyThemePlan {
 
 impl XyChartTypographyThemePlan {
     pub(super) fn resolve(effective_config: &PresentationConfig) -> Self {
+        let root = ResolvedRootConfig::from_presentation(effective_config);
         // Bind inherited role sizes and common CSS to the same valid root, including zero.
-        let root_size =
-            config_theme_font_size_css_or_root_number_px_opt(effective_config).unwrap_or(16.0);
-        let root_size = canonicalize_number(root_size);
+        let root_size = canonicalize_number(root.theme_css_or_root_number_font_size_px_or(16.0));
         let role_fonts = XyChartRoleFonts::resolve(effective_config, root_size);
         let common_css = PreparedCommonCss::with_resolved_typography(
             effective_config,
-            config_font_family_css(effective_config),
+            root.font_family_css(FontFamilyPolicy::ThemeThenRoot)
+                .to_owned(),
             format!("{}px", canonical_number(root_size)),
         );
         Self {

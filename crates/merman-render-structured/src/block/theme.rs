@@ -1,5 +1,8 @@
+use std::borrow::Cow;
+
 use indexmap::IndexMap;
 use merman_model::{families::block::BlockClassDef, presentation::PresentationConfig};
+use merman_render_core::config::ResolvedRootConfig;
 use merman_render_core::text::TextStyle;
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::{
@@ -19,12 +22,8 @@ pub(crate) struct BlockSurfaceInk {
 }
 
 impl BlockSurfaceInk {
-    fn for_config(self, config: &serde_json::Value) -> Option<Self> {
-        let custom_css = config
-            .get("themeCSS")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|css| !css.trim().is_empty());
-        (!custom_css).then_some(self)
+    fn for_root(self, root: &ResolvedRootConfig) -> Option<Self> {
+        (!root.has_non_blank_theme_css()).then_some(self)
     }
 }
 
@@ -51,20 +50,23 @@ impl BlockTypographyThemePlan {
     }
 
     pub(crate) fn resolve(config: &PresentationConfig) -> merman_render_core::Result<Self> {
-        let settings = super::config::BlockConfigView::new(config.as_value()).layout_settings();
-        let default_line = !config.explicit_config_owns_path("themeVariables.lineColor");
+        let root = ResolvedRootConfig::from_presentation(config);
+        let settings = super::config::BlockConfigView::with_root(config, Cow::Borrowed(&root))
+            .layout_settings();
+        let default_line = !root.explicit().theme_line_color();
         Ok(Self {
-            css_binding: BlockCssThemeBinding::resolve(config.as_value())?,
+            css_binding: BlockCssThemeBinding::resolve_with_root(config, &root)?,
             native: None,
             #[cfg(feature = "layout-shoal")]
-            uses_default_compatibility_edge_background: !config
-                .explicit_config_owns_path("themeVariables.edgeLabelBackground"),
+            uses_default_compatibility_edge_background: !root
+                .explicit()
+                .theme_edge_label_background(),
             surface_ink: default_line
                 .then(|| BlockSurfaceInk {
                     canvas: Color::TRANSPARENT,
                     markers: !config.explicit_config_owns_path("themeVariables.arrowheadColor"),
                 })
-                .and_then(|ink| ink.for_config(config.as_value())),
+                .and_then(|ink| ink.for_root(&root)),
             padding: settings.padding,
             text_style: settings.text_style,
         })
@@ -73,9 +75,10 @@ impl BlockTypographyThemePlan {
     pub(crate) fn resolve_native(
         theme: &merman_theme_contract::v2::FamilyTheme,
         background: Option<Color>,
-        config: &serde_json::Value,
+        config: &PresentationConfig,
     ) -> Self {
-        let (native, css_binding) = BlockNativeStyle::resolve(theme, background, config);
+        let root = ResolvedRootConfig::from_presentation(config);
+        let (native, css_binding) = BlockNativeStyle::resolve(theme, background, &root);
         let text_style = TextStyle {
             font_family: Some(css_binding.root_font_family.clone()),
             font_size: theme.typography.base_size_px,
@@ -97,9 +100,10 @@ impl BlockTypographyThemePlan {
                         canvas,
                         markers: true,
                     }
-                    .for_config(config)
+                    .for_root(&root)
                 }),
-            padding: super::config::BlockConfigView::new(config).padding(),
+            padding: super::config::BlockConfigView::with_root(config, Cow::Borrowed(&root))
+                .padding(),
             text_style,
         }
     }

@@ -1,6 +1,6 @@
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
-    config::{config_css_number_or_string, config_font_family_css, normalized_config_font_family},
+    config::{FontFamilyPolicy, ResolvedRootConfig, config_css_number_or_string},
     mermaid_style::{
         CssFontSizeOwnership, css_font_size_is_zero, css_font_size_value_override, font_family_css,
         resolve_mermaid_absolute_font_size_px, strip_css_important,
@@ -23,14 +23,27 @@ pub(super) struct IshikawaTypographyPlan {
 }
 
 impl IshikawaTypographyPlan {
+    #[cfg(test)]
     pub(super) fn resolve(config: &PresentationConfig, spacing_font_size: f64) -> Self {
+        let root = ResolvedRootConfig::from_presentation(config);
+        Self::resolve_with_root(config, &root, spacing_font_size)
+    }
+
+    pub(super) fn resolve_with_root(
+        config: &PresentationConfig,
+        root: &ResolvedRootConfig,
+        spacing_font_size: f64,
+    ) -> Self {
         let font_size_css = config_css_number_or_string(config, &["themeVariables", "fontSize"])
             .or_else(|| config_css_number_or_string(config, &["fontSize"]))
             .unwrap_or_else(|| format!("{spacing_font_size}px"));
         let (resolved_size, important) = resolve_text_size(&font_size_css);
         let font_size = resolved_size.unwrap_or(16.0);
         let text_style = TextStyle {
-            font_family: Some(config_font_family_css(config)),
+            font_family: Some(
+                root.font_family_css(FontFamilyPolicy::ThemeThenRoot)
+                    .to_owned(),
+            ),
             font_size,
             ..Default::default()
         };
@@ -52,33 +65,30 @@ impl IshikawaTypographyPlan {
         &mut self,
         theme: &FamilyTheme,
         config: &PresentationConfig,
+        root: &ResolvedRootConfig,
         settings: &mut super::IshikawaLayoutSettings,
     ) {
         let typography = &theme.typography;
-        let authored_font = ["themeVariables.fontFamily", "fontFamily"]
-            .into_iter()
-            .filter(|path| config.explicit_config_owns_path(path))
-            .find_map(|path| config.get_str(path).and_then(normalized_config_font_family));
-        self.text_style.font_family = Some(
-            authored_font
-                .clone()
-                .unwrap_or_else(|| font_family_css(typography.stack(typography.body_family))),
-        );
-        self.head_style.font_family = Some(
-            authored_font
-                .unwrap_or_else(|| font_family_css(typography.stack(typography.title_family))),
-        );
+        let authored_font = root.owned_theme_or_root_font_family();
+        self.text_style.font_family = Some(authored_font.map_or_else(
+            || font_family_css(typography.stack(typography.body_family)),
+            str::to_owned,
+        ));
+        self.head_style.font_family = Some(authored_font.map_or_else(
+            || font_family_css(typography.stack(typography.title_family)),
+            str::to_owned,
+        ));
         self.head_style.font_weight = Some(typography.title_weight.to_string());
 
         let authored_size = [
             (
-                "themeVariables.fontSize",
+                root.explicit().theme_font_size(),
                 &["themeVariables", "fontSize"][..],
             ),
-            ("fontSize", &["fontSize"][..]),
+            (root.explicit().root_font_size(), &["fontSize"][..]),
         ]
         .into_iter()
-        .filter(|(path, _)| config.explicit_config_owns_path(path))
+        .filter(|(owned, _)| *owned)
         .find_map(|(_, path)| {
             config_css_number_or_string(config, path)
                 .filter(|size| css_font_size_value_override(size).is_some())
@@ -149,14 +159,15 @@ pub struct IshikawaTextThemePlan {
 }
 
 impl IshikawaTextThemePlan {
-    pub(super) fn resolve(
+    pub(super) fn resolve_with_root(
         native: Option<&FamilyTheme>,
         config: &PresentationConfig,
+        root: &ResolvedRootConfig,
         typography: IshikawaTypographyPlan,
     ) -> Self {
-        let mut css_binding = IshikawaCssBinding::resolve(config);
+        let mut css_binding = IshikawaCssBinding::resolve_with_root(config, root);
         if let Some(theme) = native {
-            css_binding.apply_native(theme, config);
+            css_binding.apply_native(theme, config, root);
         }
         Self {
             css_binding,

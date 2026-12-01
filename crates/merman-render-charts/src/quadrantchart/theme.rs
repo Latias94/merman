@@ -2,7 +2,8 @@ use merman_model::{
     families::quadrant_chart::QuadrantChartDiagramModel, presentation::PresentationConfig,
 };
 use merman_render_core::{
-    config::config_font_family_css,
+    config::{FontFamilyPolicy, ResolvedRootConfig},
+    number_format::canonicalize_number,
     resources::{OperationWorkError, OperationWorkMeter},
     svg_css::PreparedCommonCss,
 };
@@ -10,8 +11,7 @@ use merman_theme_contract::v2::FamilyTheme;
 
 use super::{
     QuadrantChartCssBinding, QuadrantChartDiagramLayout, QuadrantChartLayoutSettings,
-    config::inherited_font_size_px, layout_quadrantchart_diagram_typed,
-    native_theme::QuadrantNativeStyle,
+    layout_quadrantchart_diagram_typed, native_theme::QuadrantNativeStyle,
 };
 
 /// Resolves point and typography roles before laying out the semantic chart.
@@ -23,7 +23,7 @@ pub fn prepare_quadrantchart_diagram(
     work_meter: &OperationWorkMeter,
 ) -> merman_render_core::Result<(QuadrantChartDiagramLayout, QuadrantChartPointThemePlan)> {
     let point_theme = QuadrantChartPointThemePlan::resolve(native, config, model, work_meter)?;
-    let mut settings = QuadrantChartLayoutSettings::from_effective_config(config.as_value());
+    let mut settings = QuadrantChartLayoutSettings::from_effective_config(config);
     point_theme.apply_native_layout(&mut settings);
     let layout = layout_quadrantchart_diagram_typed(
         model,
@@ -53,23 +53,20 @@ impl QuadrantChartPointThemePlan {
     ) -> Result<Self, OperationWorkError> {
         let point_count = model.points.len();
         work_meter.charge(point_count)?;
-        let mut css = QuadrantChartCssBinding::resolve(config.as_value());
+        let root = ResolvedRootConfig::from_presentation(config);
+        let mut css = QuadrantChartCssBinding::resolve(config);
         let native = theme.map(|theme| QuadrantNativeStyle::bind(theme, config, &mut css));
         let common_css = if let Some(style) = &native {
-            let family = style
-                .body_family
-                .clone()
-                .unwrap_or_else(|| config_font_family_css(config));
-            let size = style
-                .base_size
-                .unwrap_or_else(|| inherited_font_size_px(config.as_value()));
-            PreparedCommonCss::with_resolved_typography(
-                config.as_value(),
-                family,
-                format!("{size}px"),
-            )
+            let family = style.body_family.clone().unwrap_or_else(|| {
+                root.font_family_css(FontFamilyPolicy::ThemeThenRoot)
+                    .to_owned()
+            });
+            let size = style.base_size.unwrap_or_else(|| {
+                canonicalize_number(root.theme_css_or_root_number_font_size_px_or(16.0))
+            });
+            PreparedCommonCss::with_resolved_typography(config, family, format!("{size}px"))
         } else {
-            PreparedCommonCss::new(config.as_value(), None)
+            PreparedCommonCss::new(config, None)
         };
         Ok(Self {
             css,

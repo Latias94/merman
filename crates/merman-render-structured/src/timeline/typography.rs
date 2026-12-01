@@ -1,6 +1,10 @@
+use std::borrow::Cow;
+
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
-    config::config_font_family_css, mermaid_style::font_family_css, svg_css::PreparedCommonCss,
+    config::{FontFamilyPolicy, ResolvedRootConfig},
+    mermaid_style::font_family_css,
+    svg_css::PreparedCommonCss,
     text::TextStyle,
 };
 use merman_theme_contract::v2::FamilyTheme;
@@ -32,11 +36,14 @@ impl TimelineStyle {
     }
 
     fn resolve_mermaid(config: &PresentationConfig) -> Self {
-        let config_view = super::TimelineConfigView::new(config.as_value());
+        let root = ResolvedRootConfig::from_presentation(config);
+        let config_view = super::TimelineConfigView::with_root(config, Cow::Borrowed(&root));
         let font_size = config_view.configured_font_size().unwrap_or_default();
-        let font_family = config_font_family_css(config);
+        let font_family = root
+            .font_family_css(FontFamilyPolicy::ThemeThenRoot)
+            .to_owned();
         let font_size_px = font_size.used_px.unwrap_or(16.0);
-        let css = TimelineCssBinding::resolve(config.as_value());
+        let css = TimelineCssBinding::resolve_with_root(config, &root);
         let text_style = TextStyle {
             font_family: Some(font_family.clone()),
             font_size: font_size_px,
@@ -53,7 +60,7 @@ impl TimelineStyle {
         Self {
             appearance: TimelineAppearance::Mermaid(css),
             common_css: PreparedCommonCss::with_resolved_typography(
-                config.as_value(),
+                config,
                 font_family,
                 font_size.css,
             ),
@@ -63,24 +70,24 @@ impl TimelineStyle {
     }
 
     fn resolve_native(config: &PresentationConfig, theme: &FamilyTheme) -> Self {
-        let config_view = super::TimelineConfigView::new(config.as_value());
+        let root = ResolvedRootConfig::from_presentation(config);
+        let config_view = super::TimelineConfigView::with_root(config, Cow::Borrowed(&root));
         let typography = &theme.typography;
-        let source_family = config
-            .explicit_config_owns_path("fontFamily")
-            .then(|| config.get_str("fontFamily"))
-            .flatten()
-            .and_then(merman_render_core::config::normalized_config_font_family);
-        let body_family = source_family
-            .clone()
-            .unwrap_or_else(|| font_family_css(typography.stack(typography.body_family)));
-        let title_family = source_family
-            .unwrap_or_else(|| font_family_css(typography.stack(typography.title_family)));
+        let source_family = root.owned_root_font_family();
+        let body_family = source_family.map_or_else(
+            || font_family_css(typography.stack(typography.body_family)),
+            str::to_owned,
+        );
+        let title_family = source_family.map_or_else(
+            || font_family_css(typography.stack(typography.title_family)),
+            str::to_owned,
+        );
         let font_size = TimelineFontSize {
             css: format!("{}px", typography.base_size_px),
             used_px: Some(typography.base_size_px),
         };
         let font_size_px = typography.base_size_px;
-        let layout_font_size = if config.explicit_config_owns_path("fontSize") {
+        let layout_font_size = if root.explicit().root_font_size() {
             config_view
                 .root_font_size_px()
                 .unwrap_or_else(|| config_view.render_font_size_px())
@@ -108,12 +115,9 @@ impl TimelineStyle {
             font_style: None,
         };
         let native = TimelineNativeStyle::new(theme, node_weight);
-        let common_css = PreparedCommonCss::with_resolved_typography(
-            config.as_value(),
-            body_family,
-            font_size.css,
-        )
-        .with_text_color(&native.text);
+        let common_css =
+            PreparedCommonCss::with_resolved_typography(config, body_family, font_size.css)
+                .with_text_color(&native.text);
         Self {
             appearance: TimelineAppearance::Native(native),
             common_css,
