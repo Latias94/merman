@@ -70,8 +70,7 @@ fn fits_runway(c: Contact, next: Point, len: f64) -> bool {
 pub(super) fn reserve_feedback(
     placement: LanePlacement<'_>,
     graph: &Graph,
-    wires: &[Wire],
-    owners: &[usize],
+    (wires, deferred, owners): (&[Wire], &[bool], &[usize]),
     shells: &mut [Shell],
     options: &Options,
     work: &mut Work<'_>,
@@ -89,7 +88,7 @@ pub(super) fn reserve_feedback(
     let mut reversed = placement.reversed_edges().peekable();
     for (id, wire) in wires.iter().enumerate() {
         work.visit(1)?;
-        if !wire.flat() {
+        if !wire.flat() || deferred.get(id).copied().unwrap_or(false) {
             continue;
         }
         let is_rev = reversed.next_if_eq(&occ).is_some();
@@ -574,7 +573,7 @@ struct ApronState<'a> {
 }
 
 struct BestApron {
-    key: (usize, usize, usize),
+    key: (bool, usize, usize, usize),
     proposal: Proposal,
     side: usize,
     end_pos: f64,
@@ -663,7 +662,8 @@ impl Scene<'_> {
         prefer_cross: Option<Axis>,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Point>> {
-        let (mut best, mut best_key) = (None, (false, 0.0_f64));
+        let mut cands = [(false, 0.0_f64, Point::default()); 6];
+        let mut count = 0;
         for (i, leg) in points.windows(2).enumerate() {
             let [a, b] = [leg[0], leg[1]];
             let horiz = a.y == b.y;
@@ -684,9 +684,7 @@ impl Scene<'_> {
                 0.0
             } + self.spacing.edge;
             let room = dist - before - after;
-            let preferred = prefer_cross == Some(leg_axis);
-            if room <= if horiz { size.width } else { size.height } || (preferred, room) <= best_key
-            {
+            if room <= if horiz { size.width } else { size.height } {
                 continue;
             }
             let mut at = Point {
@@ -698,6 +696,16 @@ impl Scene<'_> {
             } else {
                 at.y += (b.y - a.y).signum() * (before - after) * 0.5;
             }
+            let preferred = prefer_cross == Some(leg_axis);
+            cands[count] = (preferred, room, at);
+            count += 1;
+            if count == cands.len() {
+                break;
+            }
+        }
+        // Check highest-scoring legs first; the first clear leg is guaranteed optimal.
+        cands[..count].sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)));
+        for &(_, _, at) in &cands[..count] {
             if self
                 .route_clearance(
                     (Bounds::centered(at, size), Paint::Box),
@@ -708,10 +716,10 @@ impl Scene<'_> {
                 )?
                 .is_some()
             {
-                (best, best_key) = (Some(at), (preferred, room));
+                return Ok(Some(at));
             }
         }
-        Ok(best)
+        Ok(None)
     }
 
     fn propose(
@@ -824,6 +832,115 @@ impl Scene<'_> {
             side_margins: [None; 2],
         }))
     }
+}
+
+#[derive(Clone, Copy)]
+struct ValidatedGate {
+    contact: Contact,
+    rail_pt: Point,
+    elbow: Option<Point>,
+    side_req: Option<(usize, usize, f64)>,
+    marker_fp: Option<Bounds>,
+    crossings: usize,
+    length: f64,
+}
+
+#[derive(Clone, Copy)]
+struct ApronGate {
+    contact: Contact,
+    rail_pt: Point,
+    elbow: Option<Point>,
+    side_req: Option<(usize, usize, f64)>,
+}
+
+impl Scene<'_> {
+    fn validate_apron_gate(
+        &self,
+        id: usize,
+        end: usize,
+        wire: &Wire,
+        (slots, rects): ([usize; 2], [Rect; 2]),
+        gate: ApronGate,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<ValidatedGate>> {
+        let ApronGate {
+            contact,
+            rail_pt,
+            elbow,
+            side_req,
+        } = gate;
+        let slot = slots[end];
+        let req = runway(wire.spec.marker_runways()[end], self.spacing)?;
+        let next = elbow.unwrap_or(rail_pt);
+        if !fits_runway(contact, next, req) {
+            return Ok(None);
+        }
+        let metric = [wire.spec.start_marker, wire.spec.end_marker][end];
+        let mut fp_out = None;
+        if let Some(fp) = marker_fp(contact, metric, Some((&self.graph.nodes[slot], rects[end]))) {
+            let ignore = |o| o == Owner::Wire(id) || o == Owner::Body(slot);
+            let paint = Paint::Marker {
+                end: (slot, end),
+                at: contact.at,
+            };
+            if self
+                .route_clearance((fp, paint), &slots, ignore, true, work)?
+                .is_none()
+            {
+                return Ok(None);
+            }
+            fp_out = Some(fp);
+        }
+        let mut crossings = 0usize;
+        let mut length = 0.0;
+        let mut check_leg = |a: Point, b: Point, ends: [Option<usize>; 2]| -> LayoutResult<bool> {
+            let bounds = Bounds::between(a, b);
+            if a == b || bounds.has_area() {
+                return Ok(false);
+            }
+            let Some(c) = self.route_clearance(
+                (bounds, Paint::segment(a, b, ends)),
+                &slots,
+                |o| o == Owner::Wire(id),
+                true,
+                work,
+            )?
+            else {
+                return Ok(false);
+            };
+            crossings = crossings.saturating_add(c);
+            length += (b.x - a.x).abs() + (b.y - a.y).abs();
+            Ok(true)
+        };
+        if end == 0 {
+            if let Some(f) = elbow {
+                if !check_leg(contact.at, f, [Some(slot), None])?
+                    || !check_leg(f, rail_pt, [None, None])?
+                {
+                    return Ok(None);
+                }
+            } else if !check_leg(contact.at, rail_pt, [Some(slot), None])? {
+                return Ok(None);
+            }
+        } else if let Some(l) = elbow {
+            if !check_leg(rail_pt, l, [None, None])?
+                || !check_leg(l, contact.at, [None, Some(slot)])?
+            {
+                return Ok(None);
+            }
+        } else if !check_leg(rail_pt, contact.at, [None, Some(slot)])? {
+            return Ok(None);
+        }
+        Ok(Some(ValidatedGate {
+            contact,
+            rail_pt,
+            elbow,
+            side_req,
+            marker_fp: fp_out,
+            crossings,
+            length,
+        }))
+    }
 
     /// Connect non-adjacent lanes (`|from - to| > 1`) via end-wall aprons (`axes.start`/`axes.finish`).
     /// Prefers direct end-face exits (0 extra cross-axis width, 0 foreign-lane crossings).
@@ -850,16 +967,21 @@ impl Scene<'_> {
             .label
             .map_or(0.0, |sz| depth(axes.start, sz) * 0.5);
         let runways = wire.spec.marker_runways();
+        let guards = [
+            runway(runways[0], self.spacing)?,
+            runway(runways[1], self.spacing)?,
+        ];
         let lead = runway(runways[0].max(runways[1]), self.spacing)?;
-        let mut best: Option<BestApron> = None;
+        let mut best: Option<(f64, BestApron)> = None;
         let mut direct_clear = [[false; 2]; 2];
+        let mut cached_gates: [[[Option<ValidatedGate>; 9]; 2]; 2] = [[[None; 9]; 2]; 2];
         for (retry, (i, side)) in [false, true].into_iter().flat_map(|r| {
             [axes.start, axes.finish]
                 .into_iter()
                 .enumerate()
                 .map(move |s| (r, s))
         }) {
-            if retry && i == 0 && best.as_ref().is_some_and(|b| b.key.0 == 0) {
+            if retry && i == 0 && best.as_ref().is_some_and(|(_, b)| !b.key.0 && b.key.1 == 0) {
                 break;
             }
             let sign = if matches!(side, Side::Top | Side::Left) {
@@ -896,18 +1018,28 @@ impl Scene<'_> {
                     }
                 }
             }
-            let gates = |end: usize| {
+            let gate_range = if retry { 3..9 } else { 0..3 };
+            for end in 0..2 {
                 let (slot, owner) = (slots[end], lanes.owners[slots[end]]);
                 let sides = [side, axes.cross[0], axes.cross[1]];
                 let marker = [wire.spec.start_marker, wire.spec.end_marker][end];
-                std::array::from_fn::<_, 9, _>(|gate| {
+                for gate in gate_range.clone() {
                     let (face_side, alt, far) = (sides[gate % 3], gate >= 3, gate >= 6);
-                    let mut contact = self.contact(wire, end, slot, face_side)?;
+                    if gate == 0 && !direct_clear[i][end] {
+                        continue;
+                    }
+                    if face_side != side
+                        && best.as_ref().is_some_and(|(_, b)| {
+                            !b.key.0 && (b.key.1 == 0 || (far && b.key.1 <= 1 && b.key.2 == 0))
+                        })
+                    {
+                        continue;
+                    }
+                    let Some(mut contact) = self.contact(wire, end, slot, face_side) else {
+                        continue;
+                    };
                     if alt {
-                        if !retry {
-                            return None;
-                        }
-                        let (rect, span) = movable_span(
+                        let Some((rect, span)) = movable_span(
                             wire.ends[end],
                             face_side,
                             marker,
@@ -915,9 +1047,11 @@ impl Scene<'_> {
                             &lanes.rects,
                             self.graph,
                             options,
-                        )?;
+                        ) else {
+                            continue;
+                        };
                         if span <= 0.0 {
-                            return None;
+                            continue;
                         }
                         let dir = if face_side == side {
                             if owner < lanes.owners[slots[1 - end]] {
@@ -928,6 +1062,9 @@ impl Scene<'_> {
                         } else {
                             sign
                         };
+                        if face_side == side && far && span * 0.5 <= self.spacing.port_pitch {
+                            continue;
+                        }
                         let step = if face_side == side && far {
                             span * 0.5
                         } else {
@@ -943,84 +1080,194 @@ impl Scene<'_> {
                         let w = cross(axes.start, face(shells[end], face_side, 0.0));
                         let inset = spacing * if far { 1.02 } else { 0.5 };
                         let at = w + if s_idx == 0 { inset } else { -inset };
-                        let req = apron_padding(runways[end], inset, self.spacing).ok()?;
+                        let Ok(req) = apron_padding(runways[end], inset, self.spacing) else {
+                            continue;
+                        };
                         (
                             at,
                             Some(axes.physical(at, axes.along(contact.at))),
                             Some((owner, s_idx, req)),
                         )
                     };
-                    Some((contact, axes.physical(across_at, rail), elbow, side_req))
-                })
-            };
-            let [sources, targets] = [gates(0), gates(1)];
-            for (si, (source, a, first, s_req)) in sources
-                .into_iter()
-                .enumerate()
-                .filter_map(|(k, g)| Some((k, g?)))
-            {
-                for (ti, (target, b, last, t_req)) in targets
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(k, g)| Some((k, g?)))
+                    let rail_pt = axes.physical(across_at, rail);
+                    cached_gates[i][end][gate] = self.validate_apron_gate(
+                        id,
+                        end,
+                        wire,
+                        (slots, rects),
+                        ApronGate {
+                            contact,
+                            rail_pt,
+                            elbow,
+                            side_req,
+                        },
+                        work,
+                    )?;
+                }
+            }
+            const ORDER_BASE: [usize; 3] = [0, 1, 2];
+            const ORDER_RETRY: [usize; 9] = [0, 3, 6, 1, 2, 4, 5, 7, 8];
+            let gate_order: &[usize] = if retry { &ORDER_RETRY } else { &ORDER_BASE };
+            for &si in gate_order {
+                let Some(sg) = cached_gates[i][0][si] else {
+                    continue;
+                };
+                let sg_side = usize::from(sg.side_req.is_some());
+                let sg_inner = usize::from(si >= 6 && sg.side_req.is_some());
+                if best
+                    .as_ref()
+                    .is_some_and(|(_, prev)| (false, sg_side, sg_inner, sg.crossings) > prev.key)
                 {
-                    if (retry && si < 3 && ti < 3) || a == b {
+                    continue;
+                }
+                for &ti in gate_order {
+                    if retry && si < 3 && ti < 3 {
+                        continue;
+                    }
+                    let Some(tg) = cached_gates[i][1][ti] else {
+                        continue;
+                    };
+                    let (a, b) = (sg.rail_pt, tg.rail_pt);
+                    if a == b {
                         continue;
                     }
                     work.visit(1)?;
-                    let mut corners = [a, b, b, b];
-                    let mut count = 2;
-                    if let Some(f) = first {
-                        corners = [f, a, b, b];
-                        count += 1;
+                    let rail_bounds = Bounds::between(a, b);
+                    if rail_bounds.has_area() {
+                        continue;
                     }
-                    if let Some(l) = last {
-                        corners[count] = l;
-                        count += 1;
+                    let side_count =
+                        usize::from(sg.side_req.is_some()) + usize::from(tg.side_req.is_some());
+                    let inner_count = usize::from(si >= 6 && sg.side_req.is_some())
+                        + usize::from(ti >= 6 && tg.side_req.is_some());
+                    let total_len = sg.length + tg.length + (b.x - a.x).abs() + (b.y - a.y).abs();
+                    let manhattan = (sg.contact.at.x - tg.contact.at.x).abs()
+                        + (sg.contact.at.y - tg.contact.at.y).abs();
+                    let excessive_detour =
+                        total_len > manhattan * 3.0 && total_len - manhattan > 140.0;
+                    let min_key = (
+                        excessive_detour,
+                        side_count,
+                        inner_count,
+                        sg.crossings.saturating_add(tg.crossings),
+                    );
+                    if best.as_ref().is_some_and(|(prev_len, prev)| {
+                        min_key
+                            .cmp(&prev.key)
+                            .then_with(|| total_len.total_cmp(prev_len))
+                            .is_ge()
+                    }) {
+                        continue;
                     }
-                    let Some(mut cand) = self.propose(
-                        id,
-                        wire,
-                        (slots, rects),
-                        ([source, target], &corners[..count]),
-                        Some(axes.cross[0].axis()),
+                    let Some(c_rail) = self.route_clearance(
+                        (rail_bounds, Paint::segment(a, b, [None, None])),
+                        &slots,
+                        |o| o == Owner::Wire(id),
+                        true,
                         work,
                     )?
                     else {
                         continue;
                     };
-                    cand.side_margins = [s_req, t_req];
-                    let side_count = usize::from(s_req.is_some()) + usize::from(t_req.is_some());
-                    let inner_count = usize::from(si >= 6 && s_req.is_some())
-                        + usize::from(ti >= 6 && t_req.is_some());
-                    let key = (side_count, inner_count, cand.crossings);
-                    if best.as_ref().is_none_or(|prev| {
+                    let crossings = sg
+                        .crossings
+                        .saturating_add(tg.crossings)
+                        .saturating_add(c_rail);
+                    let key = (excessive_detour, side_count, inner_count, crossings);
+                    if best.as_ref().is_some_and(|(prev_len, prev)| {
                         key.cmp(&prev.key)
-                            .then_with(|| cand.length().total_cmp(&prev.proposal.length()))
-                            .is_lt()
+                            .then_with(|| total_len.total_cmp(prev_len))
+                            .is_ge()
                     }) {
-                        best = Some(BestApron {
+                        continue;
+                    }
+                    let mut raw = [tg.contact.at; 6];
+                    raw[0] = sg.contact.at;
+                    let mut count = 1;
+                    if let Some(f) = sg.elbow {
+                        raw[count] = f;
+                        count += 1;
+                    }
+                    raw[count] = a;
+                    raw[count + 1] = b;
+                    count += 2;
+                    if let Some(l) = tg.elbow {
+                        raw[count] = l;
+                        count += 1;
+                    }
+                    raw[count] = tg.contact.at;
+                    let points = &raw[..count + 1];
+                    let mut ink = [sg.marker_fp, tg.marker_fp, None];
+                    let mut label = None;
+                    if let Some(sz) = wire.spec.label {
+                        let Some(at) =
+                            self.label(id, sz, points, guards, Some(axes.cross[0].axis()), work)?
+                        else {
+                            continue;
+                        };
+                        let lb = Bounds::centered(at, sz);
+                        if ink.iter().flatten().any(|&m| lb.overlaps(m)) {
+                            continue;
+                        }
+                        ink[2] = Some(lb);
+                        label = Some(at);
+                    }
+                    work.charge(points.len())?;
+                    let mut knots = reserved(points.len())?;
+                    knots.push(crate::RoutePoint::new(
+                        sg.contact.at.x,
+                        sg.contact.at.y,
+                        sg.contact.side.axis(),
+                    ));
+                    for leg in points.windows(2) {
+                        let [pa, pb] = [leg[0], leg[1]];
+                        let axis = if pa.x == pb.x {
+                            Axis::Vertical
+                        } else {
+                            Axis::Horizontal
+                        };
+                        knots.push(crate::RoutePoint::new(pb.x, pb.y, axis));
+                    }
+                    let proposal = Proposal {
+                        id,
+                        slots,
+                        contacts: [sg.contact, tg.contact],
+                        points: knots,
+                        label,
+                        ink,
+                        crossings,
+                        outer: None,
+                        side_margins: [sg.side_req, tg.side_req],
+                    };
+                    best = Some((
+                        total_len,
+                        BestApron {
                             key,
-                            proposal: cand,
+                            proposal,
                             side: i,
                             end_pos: finite(rail + sign * half_cap)?,
-                        });
-                    }
+                        },
+                    ));
                 }
             }
         }
-        if let Some(best) = best {
-            tracks[best.side] = Some(best.end_pos);
-            return Ok(Some(best.proposal));
-        }
         let [from, to] = slots.map(|s| lanes.owners[s]);
-        let pref_side = |owner: usize, peer: usize| {
-            if owner == 0 {
+        let pref_side = |end: usize, owner: usize, peer: usize| {
+            let base = if owner == 0 {
                 0
             } else if owner + 1 == lanes.rects.len() {
                 1
             } else {
                 usize::from(owner < peer)
+            };
+            let alt = 1 - base;
+            if side_used[owner][base] > 0
+                && side_used[owner][alt] == 0
+                && named(wire.ends[end].port()).is_none_or(|h| h == axes.cross[alt])
+            {
+                alt
+            } else {
+                base
             }
         };
         let apron_req = |ai: usize| {
@@ -1028,7 +1275,7 @@ impl Scene<'_> {
             for e in 0..2 {
                 if !direct_clear[ai][e] {
                     let (o, p) = ([from, to][e], [to, from][e]);
-                    let pref = pref_side(o, p);
+                    let pref = pref_side(e, o, p);
                     let used = side_used[o][pref];
                     cost += 1 + used;
                     let inset = spacing * if used > 0 { 1.02 } else { 0.5 };
@@ -1043,13 +1290,44 @@ impl Scene<'_> {
             }
             (maxed, cost)
         };
+        if let Some((_, best)) = best {
+            let other = 1 - best.side;
+            let best_wall = axes.along(face(shells[0], [axes.start, axes.finish][best.side], 0.0));
+            let other_wall = axes.along(face(shells[0], [axes.start, axes.finish][other], 0.0));
+            let along_sum = |wall: f64| {
+                (axes.along(rects[0].center()) - wall).abs()
+                    + (axes.along(rects[1].center()) - wall).abs()
+            };
+            if best.key.0 && along_sum(other_wall) < along_sum(best_wall) && !apron_req(other).0 {
+                for end in 0..2 {
+                    if direct_clear[other][end] {
+                        continue;
+                    }
+                    let (owner, peer) = ([from, to][end], [to, from][end]);
+                    let pref = pref_side(end, owner, peer);
+                    let inset = spacing
+                        * if side_used[owner][pref] > 0 {
+                            1.02
+                        } else {
+                            0.5
+                        };
+                    let req = apron_padding(runways[end], inset, self.spacing)?;
+                    if named(wire.ends[end].port()).is_none_or(|h| h == axes.cross[pref]) {
+                        needed_margins[owner][pref] = needed_margins[owner][pref].max(req);
+                    }
+                }
+                return Ok(None);
+            }
+            tracks[best.side] = Some(best.end_pos);
+            return Ok(Some(best.proposal));
+        }
         let chosen_apron = usize::from(apron_req(1) < apron_req(0));
         for end in 0..2 {
             if direct_clear[chosen_apron][end] {
                 continue;
             }
             let (owner, peer) = ([from, to][end], [to, from][end]);
-            let pref = pref_side(owner, peer);
+            let pref = pref_side(end, owner, peer);
             let inset = spacing
                 * if side_used[owner][pref] > 0 {
                     1.02
@@ -1459,4 +1737,490 @@ pub(super) fn improve(
         used_margins,
         outside,
     })
+}
+
+fn doubles_back(a: Point, join: Point, b: Point) -> bool {
+    let same_side = |a, join, b| (a < join && b < join) || (a > join && b > join);
+    (a.x == join.x && b.x == join.x && same_side(a.y, join.y, b.y))
+        || (a.y == join.y && b.y == join.y && same_side(a.x, join.x, b.x))
+}
+
+struct AlignTail {
+    edge: usize,
+    end: usize,
+    contact: Contact,
+    elbow: Option<(usize, Point)>,
+    ink: [Option<Bounds>; 3],
+}
+
+struct Alignment {
+    slots: [usize; 2],
+    moved: usize,
+    rect: Rect,
+    straight: Proposal,
+    tail: Option<AlignTail>,
+}
+
+impl Scene<'_> {
+    fn move_tail(
+        &self,
+        (edge, end): (usize, usize),
+        wire: &Wire,
+        (slot, rect, delta): (usize, Rect, Point),
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<AlignTail>> {
+        let route = wire.route.as_ref().expect("resolved companion lane route");
+        if route.points.len() < 3
+            || route.shared_bus
+            || named(wire.ends[end].port()).is_some()
+            || wire.spec.start_label.is_some()
+            || wire.spec.end_label.is_some()
+        {
+            return Ok(None);
+        }
+        let old = travel(wire, end);
+        let at = cross(old.side, translated(old.at, delta));
+        let contact = Contact {
+            at: face(rect, old.side, at),
+            ..old
+        };
+        let index = if end == 0 { 0 } else { route.points.len() - 1 };
+        let next = if end == 0 { 1 } else { index - 1 };
+        let far = if end == 0 { 2 } else { index - 2 };
+        let near = point(route.points[next]);
+        if !fits_runway(old, near, 0.0) {
+            return Ok(None);
+        }
+        let elbow_pt = point(route.points[far]);
+        let (mut swept, mut added, mut new_near, mut moved_elbow) = (None, None, near, None);
+        if cross(old.side, old.at) != at {
+            if route.points[next].kind != crate::KnotKind::Free {
+                return Ok(None);
+            }
+            let (from, to) = match old.side.axis() {
+                Axis::Horizontal if near.x == elbow_pt.x => {
+                    new_near.y = at;
+                    (near.y, elbow_pt.y)
+                }
+                Axis::Vertical if near.y == elbow_pt.y => {
+                    new_near.x = at;
+                    (near.x, elbow_pt.x)
+                }
+                _ => return Ok(None),
+            };
+            if !((from < to && at < to) || (from > to && at > to)) {
+                return Ok(None);
+            }
+            swept = Some(Bounds::between(near, new_near));
+            if (at < from && from < to) || (at > from && from > to) {
+                added = swept;
+            }
+            moved_elbow = Some((next, new_near));
+        }
+        let runways = wire.spec.marker_runways();
+        let peer = 1 - end;
+        if !fits_runway(contact, new_near, runway(runways[end], self.spacing)?)
+            || (route.points.len() == 3
+                && !fits_runway(
+                    travel(wire, peer),
+                    new_near,
+                    runway(runways[peer], self.spacing)?,
+                ))
+            || doubles_back(contact.at, new_near, elbow_pt)
+        {
+            return Ok(None);
+        }
+        let first = Bounds::between(contact.at, new_near);
+        let second = Bounds::between(new_near, elbow_pt);
+        let body = Bounds::of(rect);
+        let body_guard = inflate(body, self.spacing.edge);
+        let near_marker = marker_fp(
+            contact,
+            [wire.spec.start_marker, wire.spec.end_marker][end],
+            Some((&self.graph.nodes[slot], rect)),
+        );
+        let ink = [Some(first), added, near_marker];
+        let peer_slot = wire.ends[peer].node().map(|n| n.0 as usize);
+        let peer_marker = marker_fp(
+            travel(wire, peer),
+            [wire.spec.start_marker, wire.spec.end_marker][peer],
+            peer_slot.map(|s| (&self.graph.nodes[s], self.nodes[s])),
+        );
+        if second.overlaps_strictly(body)
+            || near_marker.is_some_and(|fp| fp.overlaps(second))
+            || peer_marker.is_some_and(|fp| {
+                body_guard.overlaps_strictly(fp) || ink.iter().flatten().any(|p| fp.overlaps(*p))
+            })
+        {
+            return Ok(None);
+        }
+        if let Some((label_at, size)) = route.label_center.zip(wire.spec.label) {
+            let label = Bounds::centered(label_at, size);
+            if label.overlaps(Bounds::between(old.at, near))
+                || swept.is_some_and(|arm| label.overlaps(arm))
+                || body_guard.overlaps_strictly(label)
+                || ink.iter().flatten().any(|p| label.overlaps(*p))
+            {
+                return Ok(None);
+            }
+        }
+        let retained = if end == 0 {
+            &route.points[far..]
+        } else {
+            &route.points[..=far]
+        };
+        for (i, pair) in retained.windows(2).enumerate() {
+            work.visit(1)?;
+            let [a, b] = [point(pair[0]), point(pair[1])];
+            let leg = Bounds::between(a, b);
+            let adjacent = if end == 0 {
+                i == 0
+            } else {
+                i + 2 == retained.len()
+            };
+            let crosses_second = if adjacent {
+                doubles_back(new_near, elbow_pt, if end == 0 { b } else { a })
+            } else {
+                second.overlaps(leg)
+            };
+            if first.overlaps(leg)
+                || crosses_second
+                || near_marker.is_some_and(|fp| fp.overlaps(leg))
+                || body_guard.overlaps_strictly(leg)
+            {
+                return Ok(None);
+            }
+        }
+        for &fp in ink.iter().flatten() {
+            if check_bvh(
+                &self.occupied,
+                (fp, Paint::Box),
+                self.spacing.edge,
+                peer_slot.as_slice(),
+                |o| o == Owner::Wire(edge) || o == Owner::Body(slot),
+                false,
+                work,
+            )?
+            .is_none()
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(AlignTail {
+            edge,
+            end,
+            contact,
+            elbow: moved_elbow,
+            ink,
+        }))
+    }
+}
+
+/// Align simple same-lane forward links when cross-lane handoff relocation leaves a node
+/// offset from its direct successor's centerline.
+pub(super) fn align(
+    ctx: &Pass<'_>,
+    graph: &Graph,
+    nodes: &mut [Rect],
+    (lanes, shells, frames): (&Lanes<'_>, &[Shell], &[Option<Rc<Frame>>]),
+    wires: &mut [Wire],
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    let axes = lanes.axes;
+    let mut cands = Vec::new();
+    for (id, w) in wires.iter().enumerate() {
+        work.visit(1)?;
+        if w.spec.weight <= 1.0 {
+            continue;
+        }
+        let Some(slots) = items(w, graph) else {
+            continue;
+        };
+        let route = w.route.as_ref().expect("resolved lane route");
+        let [a, b] = slots.map(|s| cross(axes.start, nodes[s].center()));
+        if lanes.owners[slots[0]] == lanes.owners[slots[1]]
+            && !route.shared_bus
+            && !route.reversed_for_ranking
+            && route.ports == (axes.finish, axes.start)
+            && (a - b).abs() > 1e-6
+        {
+            push(&mut cands, (id, slots))?;
+        }
+    }
+    if cands.is_empty() {
+        return Ok(());
+    }
+    work.charge(nodes.len())?;
+    let mut incident = filled::<[Option<(usize, usize)>; 3]>(nodes.len(), [None; 3])?;
+    for (id, w) in wires.iter().enumerate() {
+        work.visit(1)?;
+        for (end, node) in w.ends.map(End::node).into_iter().enumerate() {
+            if let Some(n) = node
+                && let Some(entry) = incident[n.0 as usize].iter_mut().find(|e| e.is_none())
+            {
+                *entry = Some((id, end));
+            }
+        }
+    }
+    cands.retain(|&(id, slots)| {
+        let wire = &wires[id];
+        [0, 1].into_iter().any(|moved| {
+            let slot = slots[moved];
+            incident[slot][2].is_none()
+                && graph.nodes[slot].position_hint.is_none()
+                && named(wire.ends[moved].port()).is_none()
+        })
+    });
+    if cands.is_empty() {
+        return Ok(());
+    }
+    let scene = Scene {
+        graph,
+        nodes,
+        spacing: &ctx.options.spacing,
+        occupied: build_occupied(ctx, graph, nodes, lanes, frames, (wires, &[]), work)?,
+        live_owners: filled(wires.len(), false)?,
+        live_fp: Vec::new(),
+    };
+    let mut plans = reserved::<Alignment>(cands.len())?;
+    let mut bounds = Vec::new();
+    for (id, slots) in cands {
+        work.visit(1)?;
+        let wire = &wires[id];
+        let contacts = [travel(wire, 0), travel(wire, 1)];
+        let positions = slots.map(|s| cross(axes.start, nodes[s].center()));
+        let lane = lanes.owners[slots[0]];
+        let shell_rect = lanes.rects[lane].0;
+        let sh_pad = shells[lane].padding;
+        let lane_bounds = Bounds {
+            x: [
+                shell_rect.x + sh_pad[Side::Left as usize],
+                shell_rect.x + shell_rect.width - sh_pad[Side::Right as usize],
+            ],
+            y: [
+                shell_rect.y + sh_pad[Side::Top as usize],
+                shell_rect.y + shell_rect.height - sh_pad[Side::Bottom as usize],
+            ],
+        };
+        let mut chosen = None;
+        for moved in [0, 1] {
+            let slot = slots[moved];
+            let peer = 1 - moved;
+            let node = &graph.nodes[slot];
+            if incident[slot][2].is_some()
+                || node.position_hint.is_some()
+                || named(wire.ends[moved].port()).is_some()
+            {
+                continue;
+            }
+            let delta = axes.physical(positions[peer] - positions[moved], 0.0);
+            let mut rects = slots.map(|s| nodes[s]);
+            rects[moved].x += delta.x;
+            rects[moved].y += delta.y;
+            let rect = rects[moved];
+            let body = Bounds::of(rect);
+            let cross_ok = if axes.start.axis() == Axis::Vertical {
+                body.x[0] >= lane_bounds.x[0] - 1e-6 && body.x[1] <= lane_bounds.x[1] + 1e-6
+            } else {
+                body.y[0] >= lane_bounds.y[0] - 1e-6 && body.y[1] <= lane_bounds.y[1] + 1e-6
+            };
+            if !body.finite() || !cross_ok {
+                continue;
+            }
+            let side = contacts[moved].side;
+            let dock = cross(axes.start, contacts[peer].at);
+            let ([lo, hi], anchor) = if side.axis() == Axis::Horizontal {
+                (
+                    body.y,
+                    node.anchor_y.map_or(rect.center().y, |y| rect.y + y),
+                )
+            } else {
+                (body.x, rect.center().x)
+            };
+            let span = across(side, node.size);
+            let corner = if node.port_span.is_none() {
+                scene.spacing.corner_clearance.min(span / 2.0)
+            } else {
+                0.0
+            };
+            let half = node.port_span.unwrap_or(span - 2.0 * corner).min(span) / 2.0;
+            let other = incident[slot].iter().flatten().find(|&&(eid, _)| eid != id);
+            let body_nodes = inflate(body, scene.spacing.node);
+            let body_ink = inflate(body, scene.spacing.edge);
+            if !((lo + corner).max(anchor - half)..=(hi - corner).min(anchor + half))
+                .contains(&dock)
+                || !clear_bvh(
+                    &scene.occupied,
+                    body_nodes.union(body_ink),
+                    |it| match it.owner {
+                        Owner::Body(o) => o == slot || !body_nodes.overlaps_strictly(it.bounds),
+                        Owner::Header => !body_ink.overlaps_strictly(it.bounds),
+                        Owner::Wire(wid) => {
+                            wid == id
+                                || other.is_some_and(|&(comp, _)| wid == comp)
+                                || !body_ink.overlaps_strictly(it.bounds)
+                        }
+                    },
+                    work,
+                )?
+            {
+                continue;
+            }
+            let mut adjusted = contacts;
+            adjusted[moved].at = face(rect, side, dock);
+            let Some(straight) =
+                scene.propose(id, wire, (slots, rects), (adjusted, &[]), None, work)?
+            else {
+                continue;
+            };
+            if straight.crossings != 0 {
+                continue;
+            }
+            let tail = if let Some(&(cid, cend)) = other {
+                let Some(t) =
+                    scene.move_tail((cid, cend), &wires[cid], (slot, rect, delta), work)?
+                else {
+                    continue;
+                };
+                if straight
+                    .footprints()
+                    .any(|(b, _)| t.ink.iter().flatten().any(|&p| b.overlaps(p)))
+                {
+                    continue;
+                }
+                Some(t)
+            } else {
+                None
+            };
+            chosen = Some(Alignment {
+                slots,
+                moved,
+                rect,
+                straight,
+                tail,
+            });
+            break;
+        }
+        if let Some(plan) = chosen {
+            let owner = plans.len();
+            add_fp(
+                &mut bounds,
+                Owner::Body(owner),
+                Bounds::of(plan.rect),
+                Paint::Box,
+            )?;
+            for (b, p) in plan.straight.footprints() {
+                add_fp(&mut bounds, Owner::Wire(owner), b, p)?;
+            }
+            if let Some(tail) = &plan.tail {
+                for &b in tail.ink.iter().flatten() {
+                    add_fp(&mut bounds, Owner::Wire(owner), b, Paint::Box)?;
+                }
+            }
+            plans.push(plan);
+        }
+    }
+    if plans.is_empty() {
+        return Ok(());
+    }
+    let index = Bvh::build_with_work(bounds, |it| it.bounds, work)?;
+    work.charge(plans.len() + nodes.len() + wires.len())?;
+    let mut accepted = filled(plans.len(), false)?;
+    let mut claimed_nodes = filled(nodes.len(), false)?;
+    let mut claimed_edges = filled(wires.len(), false)?;
+    let mut applied = Vec::new();
+    for (idx, plan) in plans.into_iter().enumerate() {
+        work.visit(1)?;
+        let tail_edge = plan.tail.as_ref().map(|t| t.edge);
+        if plan.slots.iter().any(|&s| claimed_nodes[s])
+            || claimed_edges[plan.straight.id]
+            || tail_edge.is_some_and(|e| claimed_edges[e])
+        {
+            continue;
+        }
+        let inactive = |o| match o {
+            Owner::Body(p) | Owner::Wire(p) => !accepted[p],
+            Owner::Header => true,
+        };
+        let body = Bounds::of(plan.rect);
+        let body_nodes = inflate(body, scene.spacing.node);
+        let body_ink = inflate(body, scene.spacing.edge);
+        let mut ok = clear_bvh(
+            &index,
+            body_nodes.union(body_ink),
+            |it| {
+                let guard = match it.owner {
+                    Owner::Body(_) => body_nodes,
+                    _ => body_ink,
+                };
+                inactive(it.owner) || !guard.overlaps_strictly(it.bounds)
+            },
+            work,
+        )?;
+        if ok {
+            for (b, p) in plan.straight.footprints() {
+                if check_bvh(
+                    &index,
+                    (b, p),
+                    scene.spacing.edge,
+                    &[],
+                    inactive,
+                    false,
+                    work,
+                )?
+                .is_none()
+                {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok && let Some(tail) = &plan.tail {
+            for &b in tail.ink.iter().flatten() {
+                if check_bvh(
+                    &index,
+                    (b, Paint::Box),
+                    scene.spacing.edge,
+                    &[],
+                    inactive,
+                    false,
+                    work,
+                )?
+                .is_none()
+                {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            accepted[idx] = true;
+            for s in plan.slots {
+                claimed_nodes[s] = true;
+            }
+            claimed_edges[plan.straight.id] = true;
+            if let Some(e) = tail_edge {
+                claimed_edges[e] = true;
+            }
+            push(&mut applied, plan)?;
+        }
+    }
+    for plan in applied {
+        work.visit(1)?;
+        nodes[plan.slots[plan.moved]] = plan.rect;
+        let sid = plan.straight.id;
+        plan.straight.apply(&mut wires[sid]);
+        if let Some(tail) = plan.tail {
+            let wire = &mut wires[tail.edge];
+            wire.contacts[tail.end] = Some(tail.contact);
+            let route = wire.route.as_mut().expect("resolved lane route");
+            if let Some((idx, pt)) = tail.elbow {
+                route.points[idx].x = pt.x;
+                route.points[idx].y = pt.y;
+            }
+            routes::snap(route, tail.end, tail.contact);
+            route.corridor_clearance = 0.0;
+        }
+    }
+    Ok(())
 }

@@ -221,7 +221,7 @@ fn parent_and_child_legs_use_the_same_resolved_contacts_in_all_directions() {
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
         let hierarchy = hierarchy::build(&graph, &options, &mut work).unwrap();
-        let sides = sides::assign(&graph, &hierarchy, &options, &mut work).unwrap();
+        let (sides, _) = sides::assign(&graph, &hierarchy, &options, &mut work).unwrap();
         let ports = vec![None; sides.len()];
         let pass = Pass {
             graph: &graph,
@@ -417,7 +417,7 @@ fn a_caption_on_an_ancestor_boundary_does_not_replace_the_nested_member_route() 
     let mut control = NoopWorkControl;
     let mut work = Work::new(&mut control);
     let hierarchy = hierarchy::build(&graph, &options, &mut work).unwrap();
-    let sides = sides::assign(&graph, &hierarchy, &options, &mut work).unwrap();
+    let (sides, _) = sides::assign(&graph, &hierarchy, &options, &mut work).unwrap();
     let pass = Pass {
         graph: &graph,
         hierarchy: &hierarchy,

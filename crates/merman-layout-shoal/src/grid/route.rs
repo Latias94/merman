@@ -353,6 +353,11 @@ impl Plan {
                     let target_cross = cross(side, other);
                     if !(band[0]..=band[1]).contains(&target_cross)
                         && let [first, .., last] = gutters.tracks(owner)[trans]
+                        && {
+                            let clamped = target_cross.clamp(*first, *last);
+                            (target_cross < band[0] && clamped <= band[0])
+                                || (target_cross > band[1] && clamped >= band[1])
+                        }
                         && (sides[0] == opposite(sides[1])
                             || (*first..=*last).contains(&target_cross))
                     {
@@ -1903,10 +1908,21 @@ impl ScopeRouter<'_> {
         {
             lane_checked = self.lanes.vacant(path, work)?;
         }
+        let shorten_border_leads = [
+            !junction_wire && part.from.inner && from.marker == MarkerMetrics::default(),
+            !junction_wire && part.to.inner && to.marker == MarkerMetrics::default(),
+        ];
         if early_gutters
             && !lane_checked
-            && let Some(path) =
-                card_channel(&self.router, gspan, self.tracks, &self.lanes, pitch, work)?
+            && let Some(path) = card_channel(
+                &self.router,
+                gspan,
+                self.tracks,
+                &self.lanes,
+                pitch,
+                shorten_border_leads,
+                work,
+            )?
         {
             candidate = Some(path);
             lane_checked = true;
@@ -1949,7 +1965,15 @@ impl ScopeRouter<'_> {
             let replacement = if slid.is_some() {
                 slid
             } else {
-                match card_channel(&self.router, guarded, self.tracks, &self.lanes, pitch, work)? {
+                match card_channel(
+                    &self.router,
+                    guarded,
+                    self.tracks,
+                    &self.lanes,
+                    pitch,
+                    shorten_border_leads,
+                    work,
+                )? {
                     Some(path) => Some(path),
                     None => gutter_route(&self.router, guarded, self.tracks, work)?,
                 }
@@ -1961,16 +1985,9 @@ impl ScopeRouter<'_> {
         }
         if (self.card_grid || self.architecture_channels)
             && !lane_checked
-            && let Some(path) = self.lanes.separate(
-                &middle,
-                &self.router,
-                guarded,
-                [
-                    !junction_wire && part.from.inner && from.marker == MarkerMetrics::default(),
-                    !junction_wire && part.to.inner && to.marker == MarkerMetrics::default(),
-                ],
-                work,
-            )?
+            && let Some(path) =
+                self.lanes
+                    .separate(&middle, &self.router, guarded, shorten_border_leads, work)?
         {
             middle = path;
         }

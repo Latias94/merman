@@ -312,10 +312,56 @@ fn push_knot(pts: &mut Vec<Point>, p: Point) -> LayoutResult<()> {
     push(pts, p)
 }
 
+fn parallel_conflict(
+    path: &[Point],
+    prev_legs: &[EdgeGeometry],
+    min_gap: f64,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    let limit = min_gap - 1e-6;
+    if limit <= 0.0 || prev_legs.is_empty() {
+        return Ok(false);
+    }
+    for leg in path.windows(2) {
+        let [a, b] = [leg[0], leg[1]];
+        let (horiz, fixed, lo, hi) = if a.y == b.y && a.x != b.x {
+            (true, a.y, a.x.min(b.x), a.x.max(b.x))
+        } else if a.x == b.x && a.y != b.y {
+            (false, a.x, a.y.min(b.y), a.y.max(b.y))
+        } else {
+            continue;
+        };
+        for prev in prev_legs {
+            for pair in prev.points.windows(2) {
+                work.visit(1)?;
+                let (pa, pb) = (point(pair[0]), point(pair[1]));
+                let (pf, plo, phi) = if horiz && pa.y == pb.y && pa.x != pb.x {
+                    (pa.y, pa.x.min(pb.x), pa.x.max(pb.x))
+                } else if !horiz && pa.x == pb.x && pa.y != pb.y {
+                    (pa.x, pa.y.min(pb.y), pa.y.max(pb.y))
+                } else {
+                    continue;
+                };
+                if (fixed - pf).abs() < limit && hi.min(phi) - lo.max(plo) > 1e-6 {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn connect(
     fit: &fit_title::Fit,
     walls: LegWalls<'_>,
-    (gap, protected_title, item): (f64, Option<Rect>, Option<Rect>),
+    prev_legs: &[EdgeGeometry],
+    (gap, min_sep, protected_title, raw_title, item): (
+        f64,
+        f64,
+        Option<Rect>,
+        Option<Rect>,
+        Option<Rect>,
+    ),
     (inner, outer, markers): (Contact, Contact, [f64; 2]),
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<Point>> {
@@ -335,33 +381,88 @@ fn connect(
         let rim = fit.corridor[opposite(outer.side) as usize];
         let start = stub(inner, markers[0], gap, walls, fit.size, work)?;
         let end = stub(outer, markers[1], gap.max(rim), walls, fit.size, work)?;
-        if let Some(title) = protected_title
-            && inner.side == opposite(outer.side)
-        {
+        let try_z_levels = |avoid_title: Option<Rect>,
+                            require_sep: bool,
+                            work: &mut Work<'_>|
+         -> LayoutResult<Option<[Point; 4]>> {
+            if inner.side != opposite(outer.side) {
+                return Ok(None);
+            }
             let sign = if matches!(inner.side, Side::Top | Side::Left) {
                 -1.0
             } else {
                 1.0
             };
             let (near, far) = (along(inner.side, start), along(inner.side, end));
+            let outer_lim = along(
+                inner.side,
+                towards(outer.at, outer.side, markers[1] + min_sep),
+            );
+            let outer_stub = along(inner.side, towards(outer.at, outer.side, markers[1] + gap));
+            let inner_lim = along(inner.side, towards(inner.at, inner.side, markers[0]));
+            if (outer_lim - inner_lim) * sign < 0.0 {
+                return Ok(None);
+            }
+            let mut fallback: Option<[Point; 4]> = None;
+            let mut had_conflict = require_sep;
             if (far - near) * sign >= 0.0 {
                 for lv in [near, near.midpoint(far), far] {
+                    if (lv - inner_lim) * sign < 0.0 || (lv - outer_lim) * sign > 0.0 {
+                        continue;
+                    }
                     let via = [
                         inner.at,
                         with_along(inner.side, start, lv),
                         with_along(inner.side, end, lv),
                         outer.at,
                     ];
-                    if via.windows(2).all(|s| !blocks(title, s[0], s[1]))
+                    if avoid_title.is_none_or(|t| via.windows(2).all(|s| !blocks(t, s[0], s[1])))
                         && walls.clear(&via, work)?
                     {
-                        for p in via {
-                            push_knot(&mut pts, p)?;
+                        if !parallel_conflict(&via, prev_legs, min_sep, work)? {
+                            return Ok(Some(via));
                         }
-                        return Ok(pts);
+                        had_conflict = true;
+                        if !require_sep {
+                            fallback.get_or_insert(via);
+                        }
                     }
                 }
             }
+            if had_conflict {
+                for lv in [
+                    far + sign * min_sep,
+                    far - sign * min_sep,
+                    outer_stub,
+                    outer_lim,
+                    near.midpoint(outer_stub),
+                ] {
+                    if (lv - inner_lim) * sign < 0.0 || (lv - outer_lim) * sign > 0.0 {
+                        continue;
+                    }
+                    let via = [
+                        inner.at,
+                        with_along(inner.side, start, lv),
+                        with_along(inner.side, end, lv),
+                        outer.at,
+                    ];
+                    if avoid_title.is_none_or(|t| via.windows(2).all(|s| !blocks(t, s[0], s[1])))
+                        && walls.clear(&via, work)?
+                        && !parallel_conflict(&via, prev_legs, min_sep, work)?
+                    {
+                        return Ok(Some(via));
+                    }
+                }
+            }
+            Ok(fallback)
+        };
+        if let Some(title) = protected_title
+            && let Some(via) = try_z_levels(Some(title), false, work)?
+        {
+            for p in via {
+                push_knot(&mut pts, p)?;
+            }
+            return Ok(pts);
         }
         push_knot(&mut pts, start)?;
         if let Some(item) = item
@@ -422,6 +523,14 @@ fn connect(
         push_knot(&mut pts, outer.at)?;
         if pts.len() == 1 {
             pts.push(outer.at);
+        }
+        if parallel_conflict(&pts, prev_legs, min_sep, work)?
+            && let Some(via) = try_z_levels(protected_title.or(raw_title), true, work)?
+        {
+            pts.clear();
+            for p in via {
+                push_knot(&mut pts, p)?;
+            }
         }
         Ok(pts)
     };
@@ -629,8 +738,8 @@ fn boundary_leg(
     wire: &mut Wire,
     nodes: &[Rect],
     walls: &mut RouteWalls,
-    fit: &fit_title::Fit,
-    options: &Options,
+    prev_legs: &[EdgeGeometry],
+    (fit, options): (&fit_title::Fit, &Options),
     work: &mut Work<'_>,
 ) -> LayoutResult<EdgeGeometry> {
     let (border, _, side) = wire.border().expect("leg has border");
@@ -710,6 +819,7 @@ fn boundary_leg(
                 edge.ports = ports;
                 return Ok(edge);
             }
+            let raw_title = walls.title;
             let (blockers, protected_title) =
                 walls.for_leg(index, [dummy, outer], title, fit.title_margin(), work)?;
             if options.routing == RoutingStyle::Curved
@@ -772,10 +882,12 @@ fn boundary_leg(
                 .spacing
                 .edge
                 .min((seam_depth - markers[border]).max(0.0) * 0.5);
+            let min_sep = options.spacing.edge.min(options.spacing.port_pitch);
             let path = connect(
                 fit,
                 blockers,
-                (gap, protected_title, None),
+                prev_legs,
+                (gap, min_sep, protected_title, raw_title, None),
                 (dummy, outer, [0.0, markers[border]]),
                 work,
             )?;
@@ -813,12 +925,21 @@ fn boundary_leg(
     let End::Item { slot, .. } = wire.ends[member] else {
         unreachable!()
     };
+    let raw_title = walls.title;
     let (blockers, protected_title) =
         walls.for_leg(index, [inner, outer], title, fit.title_margin(), work)?;
+    let min_sep = options.spacing.edge.min(options.spacing.port_pitch);
     let path = connect(
         fit,
         blockers,
-        (options.spacing.edge, protected_title, Some(nodes[slot])),
+        prev_legs,
+        (
+            options.spacing.edge,
+            min_sep,
+            protected_title,
+            raw_title,
+            Some(nodes[slot]),
+        ),
         (inner, outer, [markers[member], markers[border]]),
         work,
     )?;
@@ -1285,7 +1406,7 @@ pub(super) fn finish(
     for (i, (w, seats)) in wires.iter_mut().zip(placed).enumerate() {
         work.visit(1)?;
         let mut edge = if w.border().is_some() {
-            boundary_leg(i, w, nodes, &mut walls, fit, options, work)?
+            boundary_leg(i, w, nodes, &mut walls, &legs, (fit, options), work)?
         } else {
             w.route.take().expect("flat item route")
         };

@@ -22,6 +22,7 @@ pub(super) struct Fit {
     pub(super) adaptive_top_title: bool,
     pub(super) protected_title_margin: f64,
     marker_insets: [f64; 4],
+    right_room: f64,
     flush_title: bool,
     title_drop: f64,
     vertical_slack: f64,
@@ -781,6 +782,7 @@ impl Fit {
             adaptive_top_title,
             protected_title_margin,
             marker_insets,
+            right_room: room(Side::Right),
             flush_title,
             title_drop: before_title + title.height / 2.0,
             vertical_slack: (size.height - needed_h) / 2.0,
@@ -1265,6 +1267,87 @@ pub(super) fn solve_shell(
             let (p, pl, _) = place(&fit, Some(g), work)?;
             ports = p;
             title = pl.map(|t| t.rect);
+        }
+    }
+    if !ports.is_empty() && fit.seats.iter().any(|s| s.iter().any(Option::is_some)) {
+        let label_gap = options
+            .spacing
+            .end_label_across
+            .max(options.spacing.port_pitch / 2.0);
+        let can_grow_right = (title.is_none()
+            || fit.flush_title
+            || group.as_deref().is_some_and(|g| {
+                matches!(
+                    g.title_position,
+                    TitlePosition::TopLeft | TitlePosition::BottomLeft
+                )
+            }))
+            && !wires.iter().any(|w| {
+                w.border().is_some_and(|(end, _, s)| {
+                    s.axis() == Axis::Vertical
+                        && matches!(
+                            w.ends[end],
+                            End::Border {
+                                hint: PortSideHint::FixedOffset { .. },
+                                ..
+                            }
+                        )
+                })
+            });
+        for side in [Side::Top, Side::Bottom] {
+            let mut max_port = f64::NEG_INFINITY;
+            let mut min_seat = f64::INFINITY;
+            let mut max_seat_right = f64::NEG_INFINITY;
+            for (wi, w) in wires.iter().enumerate() {
+                work.visit(1)?;
+                let Some((_, slot, ps)) = w.border() else {
+                    continue;
+                };
+                if ps != side {
+                    continue;
+                }
+                max_port = max_port.max(ports[slot].x);
+                for r in fit.seats[wi].iter().flatten() {
+                    min_seat = min_seat.min(r.x);
+                    max_seat_right = max_seat_right.max(r.x + r.width);
+                }
+            }
+            if !min_seat.is_finite() || !max_port.is_finite() {
+                continue;
+            }
+            let shift = (max_port + label_gap) - min_seat;
+            if shift <= 0.0 {
+                continue;
+            }
+            let limit = fit.size.width - fit.right_room;
+            let grow = (max_seat_right + shift - limit).max(0.0);
+            let actual_shift = if grow == 0.0 {
+                shift
+            } else if can_grow_right && fit.size.width + grow <= width_cap {
+                fit.size.width = finite(fit.size.width + grow)?;
+                for (wi, w) in wires.iter().enumerate() {
+                    work.visit(1)?;
+                    if let Some((_, slot, Side::Right)) = w.border() {
+                        ports[slot].x = fit.size.width;
+                        for r in fit.seats[wi].iter_mut().flatten() {
+                            r.x = finite(r.x + grow)?;
+                        }
+                    }
+                }
+                shift
+            } else {
+                (limit - max_seat_right).max(0.0)
+            };
+            if actual_shift > 0.0 {
+                for (wi, w) in wires.iter().enumerate() {
+                    work.visit(1)?;
+                    if matches!(w.border(), Some((_, _, ps)) if ps == side) {
+                        for r in fit.seats[wi].iter_mut().flatten() {
+                            r.x = finite(r.x + actual_shift)?;
+                        }
+                    }
+                }
+            }
         }
     }
     Ok((fit, ports, title))

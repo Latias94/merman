@@ -6,7 +6,7 @@ use crate::geom::Bounds;
 
 const CLOSE: f64 = 3.0;
 
-struct Gap {
+pub(super) struct Gap {
     opening: [f64; 2],
     middle: [f64; 2],
 }
@@ -43,7 +43,7 @@ fn hold(
     Ok(())
 }
 
-fn openings(
+pub(super) fn openings(
     drawing: &LayoutOutput,
     ranks: &Expanded,
     axes: Axes,
@@ -146,7 +146,19 @@ pub(super) fn close(
         return Ok(());
     }
     let gaps = openings(drawing, ranks, axes, spacing.rank, work)?;
-    if gaps.is_empty() {
+    close_with_openings(drawing, wires, lanes, gaps, ctx, work)
+}
+
+pub(super) fn close_with_openings(
+    drawing: &mut LayoutOutput,
+    wires: &mut [Wire],
+    lanes: &mut route::Lanes<'_>,
+    gaps: Vec<Gap>,
+    ctx: &Pass<'_>,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    let (axes, spacing) = (lanes.axes, &ctx.options.spacing);
+    if drawing.nodes.len() < 2 || spacing.rank == 0.0 || gaps.is_empty() {
         return Ok(());
     }
     let axis = axes.start.axis();

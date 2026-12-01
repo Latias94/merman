@@ -24,9 +24,10 @@ pub(super) fn assign(
     hierarchy: &Hierarchy,
     options: &Options,
     work: &mut Work<'_>,
-) -> LayoutResult<Vec<Side>> {
+) -> LayoutResult<(Vec<Side>, Option<Vec<bool>>)> {
     work.charge(hierarchy.borders.len())?;
     let mut sides = filled(hierarchy.borders.len(), Side::Top)?;
+    let mut root_returns = None;
     for (index, border) in hierarchy.borders.iter().enumerate() {
         let (start, end) = flow_sides(hierarchy.levels[border.level].direction);
         let edge = graph.edges[border.edge];
@@ -113,6 +114,30 @@ pub(super) fn assign(
         );
         let spans =
             flat::rank_spans_with_constraints(&nodes, &links, &level.constraints, options, work)?;
+        // The forward proxy can drop return edges and caption ranks when each root
+        // contact stitches directly to its tier. With nested seams, their order also
+        // depends on routes and captions inside the intervening frames.
+        if level_id == graph.groups.len()
+            && hierarchy.lanes.is_none()
+            && graph.rank_constraints.is_empty()
+            && hierarchy.depth == 1
+            && options.cycle_policy == crate::CyclePolicy::HybridAdaptive
+            && level.items.len() >= 3
+            && serial_groups(
+                hierarchy,
+                level,
+                legs.clone().zip(spans.iter().copied()),
+                work,
+            )?
+        {
+            work.charge(graph.edges.len())?;
+            let mut returns = filled(graph.edges.len(), false)?;
+            for (leg, &span) in legs.clone().zip(&spans) {
+                work.visit(1)?;
+                returns[leg.edge] = span < 0;
+            }
+            root_returns = Some(returns);
+        }
         for (leg, span) in legs.zip(spans) {
             let (outgoing, incoming) = if span < 0 { (start, end) } else { (end, start) };
             for (terminal, other, side) in [
@@ -136,7 +161,46 @@ pub(super) fn assign(
             }
         }
     }
-    Ok(sides)
+    Ok((sides, root_returns))
+}
+
+fn serial_groups<'a>(
+    hierarchy: &Hierarchy,
+    level: &super::hierarchy::Level,
+    spans: impl Iterator<Item = (&'a super::hierarchy::Leg, i64)>,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    use Terminal::Item;
+
+    work.charge(level.items.len())?;
+    let mut peers = filled(level.items.len(), [None; 2])?;
+    let mut gaps = 0;
+    for (leg, span) in spans {
+        work.visit(1)?;
+        let (Item(from @ Endpoint::Group(_), Some(_)), Item(to @ Endpoint::Group(_), Some(_))) =
+            (leg.source, leg.target)
+        else {
+            return Ok(false);
+        };
+        if span < 0 {
+            continue;
+        }
+        if span != 1 {
+            return Ok(false);
+        }
+        let (from, to) = (hierarchy.item_slot(from), hierarchy.item_slot(to));
+        if peers[from][0].is_some_and(|next| next != to)
+            || peers[to][1].is_some_and(|previous| previous != from)
+        {
+            return Ok(false);
+        }
+        if peers[from][0].is_none() {
+            gaps += 1;
+            peers[from][0] = Some(to);
+            peers[to][1] = Some(from);
+        }
+    }
+    Ok(gaps + 1 == level.items.len())
 }
 
 #[cfg(test)]
@@ -178,8 +242,63 @@ mod tests {
             let mut control = NoopWorkControl;
             let mut work = Work::new(&mut control);
             let hierarchy = super::super::hierarchy::build(&graph, &options, &mut work).unwrap();
-            let sides = assign(&graph, &hierarchy, &options, &mut work).unwrap();
+            let (sides, _) = assign(&graph, &hierarchy, &options, &mut work).unwrap();
             assert_eq!(sides, [expected; 2], "{root:?} through {outer:?}");
         }
+    }
+
+    #[test]
+    fn nested_seams_keep_the_measured_proxy_order() {
+        let mut graph = Graph {
+            groups: (0..3).map(GroupSpec::new).collect(),
+            nodes: (0..3)
+                .map(|index| {
+                    let mut node = NodeSpec::new(Size::default(), index);
+                    node.parent = Some(GroupId(index));
+                    node
+                })
+                .collect(),
+            edges: [(0, 1), (1, 2), (2, 0)]
+                .map(|(from, to)| EdgeSpec::new(NodeId(from).into(), NodeId(to).into()))
+                .to_vec(),
+            ..Default::default()
+        };
+        let options = Options::default();
+        let returns = |graph: &Graph| {
+            let mut control = NoopWorkControl;
+            let mut work = Work::new(&mut control);
+            let hierarchy = super::super::hierarchy::build(graph, &options, &mut work).unwrap();
+            assign(graph, &hierarchy, &options, &mut work).unwrap().1
+        };
+        assert!(returns(&graph).is_some_and(|edges| edges.into_iter().any(|long| long)));
+        let mut nested = GroupSpec::new(3);
+        nested.parent = Some(GroupId(1));
+        graph.groups.push(nested);
+        graph.nodes[1].parent = Some(GroupId(3));
+        assert_eq!(returns(&graph), None);
+    }
+
+    #[test]
+    fn a_short_return_does_not_invalidate_an_ordered_forward_chain() {
+        let graph = Graph {
+            groups: (0..3).map(GroupSpec::new).collect(),
+            nodes: (0..6)
+                .map(|index| {
+                    let mut node = NodeSpec::new(Size::default(), index);
+                    node.parent = Some(GroupId(index / 2));
+                    node
+                })
+                .collect(),
+            edges: [(0, 2), (1, 3), (2, 4), (3, 5), (3, 1)]
+                .map(|(from, to)| EdgeSpec::new(NodeId(from).into(), NodeId(to).into()))
+                .to_vec(),
+            ..Default::default()
+        };
+        let options = Options::default();
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let hierarchy = super::super::hierarchy::build(&graph, &options, &mut work).unwrap();
+        let (_, returns) = assign(&graph, &hierarchy, &options, &mut work).unwrap();
+        assert_eq!(returns.unwrap(), [false, false, false, false, true]);
     }
 }

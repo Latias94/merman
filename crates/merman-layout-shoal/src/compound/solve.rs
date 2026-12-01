@@ -13,6 +13,7 @@ use crate::{
     NodeId, NodeSpec, PackingPolicy, Point, PortSideHint, RankPolicy, Rect, RoutePoint, Side, Size,
     TitlePosition, WidthPolicy, WorkError,
 };
+use std::cell::RefCell;
 use std::rc::Rc;
 
 const MAX_MEMO_PER_LEVEL: usize = 4;
@@ -32,6 +33,7 @@ pub(super) struct Frame {
     pub(super) stats: LayoutStats,
     pub(super) lane_shells: Vec<(Rect, Option<Point>)>,
     pub(super) editor_choice: bool,
+    pub(super) pending_lanes: RefCell<Option<super::lanes::PendingLanes>>,
 }
 
 #[derive(Debug)]
@@ -708,7 +710,7 @@ pub(super) fn level(
     let (graph, mut wires) = measure(id, ctx, frames, work)?;
     if is_lane_root {
         let membership = ctx.hierarchy.lanes.as_ref().expect("lane membership");
-        let frame = super::lanes::root(ctx, membership, &graph, frames, wires, expanded, work)?;
+        let frame = super::lanes::root(ctx, membership, graph, frames, wires, expanded, work)?;
         return Ok(Rc::new(frame));
     }
 
@@ -726,6 +728,18 @@ pub(super) fn level(
                     .draw(&graph, ctx.options, expanded, work)?;
             cache.shared_work = cache.shared_work.saturating_add(shared);
             d
+        } else if matches!(ctx.options.width_policy, WidthPolicy::FitWidth { .. })
+            && let Some(orders) = ctx.leaf_orders
+        {
+            let mut cache = orders.borrow_mut();
+            flat::run_with_order(
+                &graph,
+                ctx.options,
+                expanded,
+                LayoutDetail::Geometry,
+                &mut cache.flat[id],
+                work,
+            )?
         } else {
             flat::run_with_detail(&graph, ctx.options, expanded, LayoutDetail::Geometry, work)?
         };
@@ -847,6 +861,7 @@ pub(super) fn level(
             stats: drawing.stats,
             lane_shells: Vec::new(),
             editor_choice: false,
+            pending_lanes: RefCell::new(None),
         })
     })?;
     frame.editor_choice = local_choice;
@@ -856,4 +871,25 @@ pub(super) fn level(
             .insert(id, key, ctx.options.caps.max_dummies, Rc::clone(&frame))?;
     }
     Ok(frame)
+}
+
+pub(super) fn finish_lane_root(
+    ctx: &Pass<'_>,
+    frames: &mut [Option<Rc<Frame>>],
+    expanded: &mut Expanded,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    let root = ctx.graph.groups.len();
+    let Some(pending) = frames[root]
+        .as_ref()
+        .and_then(|f| f.pending_lanes.borrow_mut().take())
+    else {
+        return Ok(false);
+    };
+    let (mut frame, choice) = work.capture_editor_choice(|w| {
+        super::lanes::finish_pending(pending, ctx, frames, expanded, w)
+    })?;
+    frame.editor_choice = choice;
+    frames[root] = Some(Rc::new(frame));
+    Ok(true)
 }

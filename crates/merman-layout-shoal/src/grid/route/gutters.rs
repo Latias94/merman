@@ -132,17 +132,29 @@ impl LaneUse {
                     }
                     p
                 });
-                let shorten = |slot: usize| {
+                let shorten = |slot: usize, lead: RoutePoint| {
                     let (axis, sign) = normal(sides[slot]);
                     let (at, contact) = (position(moved[slot]), span.contacts[slot]);
                     let dist = [at.x - contact.x, at.y - contact.y][axis] * sign as f64;
                     shorten_border_leads[slot]
                         && cross(sides[slot], at) == cross(sides[slot], contact)
                         && dist >= MIN_MARKER_LEAD
-                        && !leaves(sides[slot], leg[slot], moved[slot])
+                        && !leaves(sides[slot], lead, moved[slot])
                 };
-                let first = index + usize::from(index == 0 && !shorten(0));
-                let last = end + usize::from(end + 1 < path.len() || shorten(1));
+                let first = if index == 0 {
+                    usize::from(!shorten(0, leg[0]))
+                } else if index == 1 && shorten(0, path[0]) {
+                    0
+                } else {
+                    index
+                };
+                let last = if end + 1 == path.len() {
+                    end + usize::from(shorten(1, leg[1]))
+                } else if end + 2 == path.len() && shorten(1, path[end + 1]) {
+                    path.len()
+                } else {
+                    end + 1
+                };
                 candidate.clear();
                 work.charge(path.len() + 2)?;
                 candidate.extend_from_slice(&path[..first]);
@@ -363,6 +375,7 @@ pub(super) fn card_channel(
     gutters: [&[f64]; 2],
     used: &LaneUse,
     pitch: f64,
+    shorten_border_leads: [bool; 2],
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<Vec<RoutePoint>>> {
     let [start, end] = span.leads;
@@ -401,6 +414,39 @@ pub(super) fn card_channel(
             let path = dogleg(a, b, axis, track + shift);
             if vacant(&path, work)? && simple_candidate(&path, span.contacts) {
                 return Ok(Some(copy_points(&path)?));
+            }
+        }
+        if step > 0.0 && shorten_border_leads.iter().any(|&s| s) {
+            for shift in [-step, step, -2.0 * step, 2.0 * step] {
+                let val = track + shift;
+                let mut leads = [a, b];
+                let mut ok = true;
+                for slot in 0..2 {
+                    let side = span.leads[slot].1;
+                    let (along_idx, sign) = normal(side);
+                    let lead_at = [leads[slot].x, leads[slot].y][along_idx];
+                    let dir = sign as f64;
+                    if (val - lead_at) * dir < 0.0 {
+                        let contact = [span.contacts[slot].x, span.contacts[slot].y][along_idx];
+                        let dist = (val - contact) * dir;
+                        if shorten_border_leads[slot] && dist >= MIN_MARKER_LEAD {
+                            if along_idx == 0 {
+                                leads[slot].x = val;
+                            } else {
+                                leads[slot].y = val;
+                            }
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok {
+                    let path = dogleg(leads[0], leads[1], axis, val);
+                    if vacant(&path, work)? && simple_candidate(&path, span.contacts) {
+                        return Ok(Some(copy_points(&path)?));
+                    }
+                }
             }
         }
         let (along, sign) = normal(start.1);
@@ -667,7 +713,7 @@ mod tests {
             &mut work,
         )
         .unwrap();
-        let route = card_channel(&router, span, [&[]; 2], &used, 8.0, &mut work)
+        let route = card_channel(&router, span, [&[]; 2], &used, 8.0, [false; 2], &mut work)
             .unwrap()
             .unwrap();
         assert_eq!(

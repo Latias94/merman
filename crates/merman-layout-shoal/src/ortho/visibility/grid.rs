@@ -133,6 +133,7 @@ pub(in crate::ortho) struct Grid {
     pub nodes: Vec<Node>,
     scope: Option<(Bounds, bool, usize)>,
     scoped_lines: Vec<OrthoSegment>,
+    scoped_horizontal: usize,
     scoped_events: Vec<Event>,
     scoped_crossings: Vec<usize>,
     scoped_spans: Vec<Range<usize>>,
@@ -389,6 +390,7 @@ impl Grid {
         })
         .peekable();
         let mut unchanged = true;
+        self.packed.reset_retained();
         while let Some((mut line, mut scoped)) = runs.next() {
             work.visit(1)?;
             while let Some(&(next, next_scoped)) = runs.peek() {
@@ -411,6 +413,7 @@ impl Grid {
             self.origins.push(scoped);
             if let Some(scoped) = scoped {
                 self.scoped_ids[scoped] = Some(id);
+                self.packed.mark_retained(scoped, self.scoped_horizontal);
             } else {
                 Event::append(&mut self.ray_events, id, line)?;
                 if line.axis == Axis::Horizontal {
@@ -432,22 +435,101 @@ impl Grid {
         self.packed.clear_scope();
         self.crossing_cache = CrossingCache::Empty;
         self.scoped_lines.clear();
+        let mut sorted = true;
+        let mut prev: Option<OrthoSegment> = None;
         for &line in corridors {
             work.visit(1)?;
             let (along, across) = bounds.project(line.axis);
             let (min, max) = (line.min.max(along[0]), line.max.min(along[1]));
             if across[0] <= line.fixed && line.fixed <= across[1] && min < max {
-                push(&mut self.scoped_lines, OrthoSegment { min, max, ..line })?;
+                let clipped = OrthoSegment { min, max, ..line };
+                if let Some(p) = prev
+                    && line_order(&p, &clipped).is_gt()
+                {
+                    sorted = false;
+                }
+                prev = Some(clipped);
+                push(&mut self.scoped_lines, clipped)?;
             }
         }
+        let frame_start = self.scoped_lines.len();
         self.frame(obstacles, bounds, guarded, work)?;
-        merge(&mut self.scoped_lines, work)?;
-        self.scoped_events.clear();
-        for (id, &line) in self.scoped_lines.iter().enumerate() {
-            work.visit(1)?;
-            Event::append(&mut self.scoped_events, id, line)?;
+        if sorted {
+            sort(&mut self.scoped_lines[frame_start..], line_order, work)?;
+            self.lines.clear();
+            self.lines
+                .try_reserve(self.scoped_lines.len())
+                .map_err(|_| LayoutError::AllocationLimit)?;
+            let (mut i, mut j) = (0usize, frame_start);
+            let total = self.scoped_lines.len();
+            while i < frame_start || j < total {
+                work.visit(1)?;
+                let next = if i < frame_start
+                    && (j == total
+                        || line_order(&self.scoped_lines[i], &self.scoped_lines[j]).is_le())
+                {
+                    let seg = self.scoped_lines[i];
+                    i += 1;
+                    seg
+                } else {
+                    let seg = self.scoped_lines[j];
+                    j += 1;
+                    seg
+                };
+                if let Some(last) = self.lines.last_mut()
+                    && join(last, next)
+                {
+                    continue;
+                }
+                self.lines.push(next);
+            }
+            std::mem::swap(&mut self.scoped_lines, &mut self.lines);
+        } else {
+            merge(&mut self.scoped_lines, work)?;
         }
-        sort(&mut self.scoped_events, Event::order, work)?;
+        let horizontal = self
+            .scoped_lines
+            .partition_point(|l| l.axis == Axis::Horizontal);
+        self.scoped_horizontal = horizontal;
+        self.ray_events.clear();
+        for (id, &line) in self.scoped_lines[..horizontal].iter().enumerate() {
+            work.visit(1)?;
+            Event::append(&mut self.ray_events, id, line)?;
+        }
+        sort(&mut self.ray_events, Event::order, work)?;
+        self.scoped_events.clear();
+        self.scoped_events
+            .try_reserve(self.ray_events.len() + (self.scoped_lines.len() - horizontal))
+            .map_err(|_| LayoutError::AllocationLimit)?;
+        let (mut hi, mut vi) = (0usize, horizontal);
+        let h_len = self.ray_events.len();
+        let total_lines = self.scoped_lines.len();
+        while hi < h_len || vi < total_lines {
+            work.visit(1)?;
+            let next = if hi < h_len
+                && (vi == total_lines
+                    || self.ray_events[hi]
+                        .order(&Event {
+                            x: self.scoped_lines[vi].fixed,
+                            kind: EventKind::Vertical,
+                            line: vi,
+                        })
+                        .is_le())
+            {
+                let ev = self.ray_events[hi];
+                hi += 1;
+                ev
+            } else {
+                let ev = Event {
+                    x: self.scoped_lines[vi].fixed,
+                    kind: EventKind::Vertical,
+                    line: vi,
+                };
+                vi += 1;
+                ev
+            };
+            self.scoped_events.push(next);
+        }
         work.charge(0)?;
         self.scope = Some((bounds, guarded, cap));
         Ok(())

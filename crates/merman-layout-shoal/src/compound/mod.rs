@@ -12,13 +12,13 @@ pub(super) use hierarchy::authored_directions;
 #[cfg(test)]
 mod tests;
 
-use crate::flat::{self, Expanded, LevelOrder, lanes::OrderCache};
+use crate::flat::{self, Expanded, FlatOrder, LevelOrder, lanes::OrderCache};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, Endpoint, Graph, GroupId, LayoutError, LayoutOutput, NodeId, NodeSpec, Options,
-    RankConstraint, RoutingStyle, Side, Solved, WidthPolicy, WorkError,
+    PortSideHint, RankConstraint, RankPolicy, RoutingStyle, Side, Solved, WidthPolicy, WorkError,
 };
-use hierarchy::Hierarchy;
+use hierarchy::{Hierarchy, Terminal};
 use solve::{Frame, LevelMemo};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -27,6 +27,7 @@ const IN_LINE: f64 = 0.5;
 
 pub(super) struct LeafOrders {
     pub(super) slots: Vec<Option<LevelOrder>>,
+    pub(super) flat: Vec<Option<FlatOrder>>,
     pub(super) shared_work: usize,
 }
 
@@ -34,8 +35,11 @@ impl LeafOrders {
     fn new(levels: usize) -> LayoutResult<Self> {
         let mut slots = reserved(levels)?;
         slots.resize_with(levels, || None);
+        let mut flat = reserved(levels)?;
+        flat.resize_with(levels, || None);
         Ok(Self {
             slots,
+            flat,
             shared_work: 0,
         })
     }
@@ -123,6 +127,23 @@ impl Frames {
         }
         if !changed {
             return Ok(None);
+        }
+        let root_id = ctx.graph.groups.len();
+        if let Some(root) = next[root_id].as_ref()
+            && root.pending_lanes.borrow().is_some()
+        {
+            let output = LayoutOutput {
+                bounds: root.bounds,
+                direction: ctx.graph.direction,
+                stats: root.stats,
+                ..Default::default()
+            };
+            self.levels = next;
+            return Ok(Some(Drawing {
+                output,
+                editor_choice,
+                exact_crossings: false,
+            }));
         }
         let mut output = assemble::drawing(ctx, &next, work)?;
         let scoring = scoring.or_else(|| editor_choice.then_some((u64::MAX, f64::INFINITY)));
@@ -216,10 +237,208 @@ fn flow_hint(
     Ok(None)
 }
 
-fn compute_flat_order(
+/// Each tier of a serial hierarchy can already order its members along an authored path.
+fn has_member_paths(
+    graph: &Graph,
+    hierarchy: &Hierarchy,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    for level in &hierarchy.levels[..graph.groups.len()] {
+        work.visit(level.items.len() + level.legs.len() + 1)?;
+        if level.direction != graph.direction || level.items.len() < 2 {
+            return Ok(false);
+        }
+        for &item in &level.items {
+            let Endpoint::Node(id) = item else {
+                return Ok(false);
+            };
+            let node = &graph.nodes[id.0 as usize];
+            if node.effective_cross_key().is_some() || node.position_hint.is_some() {
+                return Ok(false);
+            }
+        }
+        work.charge(level.items.len())?;
+        let mut path = filled(level.items.len(), (None, false))?;
+        let mut links = 0;
+        for leg in &level.legs {
+            let (Terminal::Item(from, None), Terminal::Item(to, None)) = (leg.source, leg.target)
+            else {
+                continue;
+            };
+            let (from, to) = (hierarchy.item_slot(from), hierarchy.item_slot(to));
+            if from == to || path[from].0.is_some() || path[to].1 {
+                return Ok(false);
+            }
+            path[from].0 = Some(to);
+            path[to].1 = true;
+            links += 1;
+        }
+        if links + 1 != path.len() {
+            return Ok(false);
+        }
+        work.visit(path.len())?;
+        let mut next = path.iter().position(|&(_, incoming)| !incoming);
+        let mut visited = 0;
+        while let Some(item) = next {
+            work.visit(1)?;
+            visited += 1;
+            next = path[item].0;
+        }
+        if visited != path.len() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[derive(Clone, Copy, Default)]
+struct ForwardNeighbors {
+    incoming: bool,
+    targets: Option<ForwardTargets>,
+}
+
+#[derive(Clone, Copy)]
+struct ForwardTargets {
+    first: usize,
+    last: usize,
+    count: usize,
+}
+
+fn flow_key(near: f64, far: f64) -> Option<f64> {
+    let key = near + far * 1e-6;
+    key.is_finite().then_some(key)
+}
+
+fn forward_hints(
     graph: &Graph,
     hierarchy: &Hierarchy,
     sides: &[Side],
+    returns: &[bool],
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<FlatHints>> {
+    let nodes = graph.nodes.len();
+    let groups = graph.groups.len();
+    if nodes > graph.edges.len().saturating_mul(2) {
+        return Ok(None);
+    }
+    work.charge(nodes)?;
+    let mut neighbors = filled(nodes, ForwardNeighbors::default())?;
+    for (edge, &returning) in graph.edges.iter().zip(returns) {
+        work.visit(1)?;
+        if returning {
+            continue;
+        }
+        let (Endpoint::Node(from), Endpoint::Node(to)) = (edge.source, edge.target) else {
+            return Ok(None);
+        };
+        let (from, to) = (from.0 as usize, to.0 as usize);
+        if graph.nodes[from].parent == graph.nodes[to].parent
+            || edge.min_rank_span > 1
+            || edge.source_port != PortSideHint::Auto
+            || edge.target_port != PortSideHint::Auto
+        {
+            return Ok(None);
+        }
+        let target = hierarchy.node_slots[to];
+        neighbors[to].incoming = true;
+        let targets = neighbors[from].targets.get_or_insert(ForwardTargets {
+            first: target,
+            last: target,
+            count: 0,
+        });
+        targets.first = targets.first.min(target);
+        targets.last = targets.last.max(target);
+        targets.count += 1;
+    }
+
+    let items = nodes
+        .checked_add(groups)
+        .ok_or(WorkError::ArithmeticOverflow)?;
+    work.charge(items)?;
+    let mut keys = filled(items, None)?;
+    for (group, level) in hierarchy.levels[..groups].iter().enumerate() {
+        work.visit(1)?;
+        let Some(&Endpoint::Node(first)) = level.items.first() else {
+            return Ok(None);
+        };
+        let first = neighbors[first.0 as usize];
+        let mut previous_target = None;
+        let mut leaves = Leaves::default();
+        let middle = (level.items.len() - 1) as f64 * 0.5;
+        for (slot, &item) in level.items.iter().enumerate() {
+            work.visit(1)?;
+            let Endpoint::Node(node) = item else {
+                return Ok(None);
+            };
+            let id = node.0 as usize;
+            let member = neighbors[id];
+            let spec = &graph.nodes[id];
+            if member.incoming != first.incoming
+                || member.targets.is_some() != first.targets.is_some()
+                || spec.effective_cross_key().is_some()
+                || spec.boundary.is_some()
+                || spec.pin != 0
+                || spec.group_proxy
+            {
+                return Ok(None);
+            }
+            if let Some(targets) = member.targets {
+                if previous_target.is_some_and(|previous| previous > targets.first)
+                    || targets.count != targets.last - targets.first + 1
+                {
+                    return Ok(None);
+                }
+                previous_target = Some(targets.last);
+            }
+            let mean = slot as f64 - middle;
+            keys[id] = Some(mean);
+            leaves.include(Leaves {
+                count: 1,
+                mean,
+                ..Leaves::default()
+            });
+        }
+        keys[nodes + group] = Some(leaves.mean);
+    }
+
+    work.charge(hierarchy.borders.len())?;
+    let mut ports = reserved(hierarchy.borders.len())?;
+    let (start, end) = sides::flow_sides(graph.direction);
+    for (border, &side) in hierarchy.borders.iter().zip(sides) {
+        work.visit(1)?;
+        let edge = graph.edges[border.edge];
+        let (Endpoint::Node(from), Endpoint::Node(to)) = (edge.source, edge.target) else {
+            return Ok(None);
+        };
+        let (near, far) = if border.outgoing {
+            (from, to)
+        } else {
+            (to, from)
+        };
+        let far = keys[far.0 as usize];
+        let forward_face = if border.outgoing { end } else { start };
+        let hint = if !returns[border.edge] && side == forward_face {
+            keys[near.0 as usize]
+                .zip(far)
+                .and_then(|(near, far)| flow_key(near, far))
+                .or(far)
+        } else {
+            far
+        };
+        ports.push(hint);
+    }
+    work.finish()?;
+    Ok(Some(FlatHints {
+        items: keys,
+        ports,
+        flat_crossings: 0,
+    }))
+}
+
+fn compute_flat_order(
+    graph: &Graph,
+    hierarchy: &Hierarchy,
+    (sides, root_returns): (&[Side], Option<&[bool]>),
     options: &Options,
     expanded: &mut Expanded,
     work: &mut Work<'_>,
@@ -236,6 +455,12 @@ fn compute_flat_order(
         if level.direction != graph.direction && !level.ports.is_empty() {
             return Ok(None);
         }
+    }
+    if options.rank_policy == RankPolicy::TightenedLongestPath
+        && let Some(returns) = root_returns
+        && let Some(hints) = forward_hints(graph, hierarchy, sides, returns, work)?
+    {
+        return Ok(Some(hints));
     }
     let (nodes, root) = (graph.nodes.len(), graph.groups.len());
     let items = nodes
@@ -294,9 +519,10 @@ fn compute_flat_order(
     )?;
     proxy.edges = reserved(graph.edges.len())?;
     let mut proxy_edge = reserved(graph.edges.len())?;
-    for &orig in &graph.edges {
+    for (index, &orig) in graph.edges.iter().enumerate() {
         work.visit(1)?;
-        if let (Endpoint::Node(a), Endpoint::Node(b)) = (orig.source, orig.target)
+        if !root_returns.is_some_and(|returns| returns[index])
+            && let (Endpoint::Node(a), Endpoint::Node(b)) = (orig.source, orig.target)
             && a != b
             && let (Some(a), Some(b)) = (proxy_node[a.0 as usize], proxy_node[b.0 as usize])
         {
@@ -560,6 +786,7 @@ fn port_turn_hints(
 pub(super) struct Topology {
     hierarchy: Hierarchy,
     sides: Vec<Side>,
+    root_returns: Option<Vec<bool>>,
     lane_order_cache: RefCell<OrderCache>,
     leaf_orders: RefCell<LeafOrders>,
     flat_order: RefCell<Option<(Options, OrderedHints)>>,
@@ -569,11 +796,12 @@ pub(super) struct Topology {
 impl Topology {
     pub(super) fn new(graph: &Graph, options: &Options, work: &mut Work<'_>) -> LayoutResult<Self> {
         let hierarchy = hierarchy::build(graph, options, work)?;
-        let sides = sides::assign(graph, &hierarchy, options, work)?;
+        let (sides, root_returns) = sides::assign(graph, &hierarchy, options, work)?;
         let levels = hierarchy.levels.len();
         Ok(Self {
             hierarchy,
             sides,
+            root_returns,
             lane_order_cache: RefCell::default(),
             leaf_orders: RefCell::new(LeafOrders::new(levels)?),
             flat_order: RefCell::new(None),
@@ -597,7 +825,14 @@ impl Topology {
             return Ok(hints.clone());
         }
         let (hints, by_editor) = work.capture_editor_choice(|w| {
-            compute_flat_order(graph, &self.hierarchy, &self.sides, &ord, expanded, w)
+            compute_flat_order(
+                graph,
+                &self.hierarchy,
+                (&self.sides, self.root_returns.as_deref()),
+                &ord,
+                expanded,
+                w,
+            )
         })?;
         let result = OrderedHints {
             hints: hints.map(Rc::new),
@@ -621,6 +856,7 @@ pub(super) fn run(
 
 struct InitialOrder {
     refine_ports: bool,
+    independent_first: bool,
     ordered: OrderedHints,
     no_keys: Vec<Option<f64>>,
     no_hints: Vec<Option<f64>>,
@@ -647,13 +883,13 @@ impl InitialOrder {
             memo: no_lanes.then_some(&topology.memo),
         };
         let hints = self.ordered.hints.as_deref();
-        let first = Pass {
+        let proxy = Pass {
             items: hints.map_or(&self.no_keys, |h| &h.items),
             ports: hints.map_or(&self.no_hints, |h| &h.ports),
             ordered_by_editor: hints.is_some() && self.ordered.by_editor,
             ..independent
         };
-        (first, independent)
+        (proxy, independent)
     }
 }
 
@@ -731,7 +967,11 @@ impl Prepared {
                 .len()
                 .saturating_add(graph.rank_constraints.len())
                 <= options.caps.max_ordered_compound_edges;
-        let ordered = if refine_ports {
+        let independent_first = options.width_policy == WidthPolicy::Natural
+            && refine_ports
+            && topology.root_returns.is_some()
+            && has_member_paths(graph, hierarchy, work)?;
+        let ordered = if refine_ports && !independent_first {
             topology.order(graph, options, expanded, work)?
         } else {
             OrderedHints::default()
@@ -748,6 +988,7 @@ impl Prepared {
         )?;
         let order = InitialOrder {
             refine_ports,
+            independent_first,
             ordered,
             no_keys: filled(item_count, None)?,
             no_hints: filled(hierarchy.borders.len(), None)?,
@@ -809,19 +1050,32 @@ impl Prepared {
         options: &Options,
         topology: &Topology,
         expanded: &mut Expanded,
-        order: InitialOrder,
+        mut order: InitialOrder,
         (prior_work, include_shared): (usize, bool),
         work: &mut Work<'_>,
     ) -> LayoutResult<Self> {
         let started = work.completed();
         topology.leaf_orders.borrow_mut().shared_work = 0;
         let mut frames = Frames::new(topology.hierarchy.levels.len())?;
-        let (first, _) = order.passes(graph, options, topology);
+        let (proxy, independent) = order.passes(graph, options, topology);
+        let first = if order.independent_first {
+            &independent
+        } else {
+            &proxy
+        };
         let scoring = (options.routing == RoutingStyle::Orthogonal && options.global_orthogonal)
             .then_some((u64::MAX, f64::INFINITY));
-        let drawing = frames
-            .draw(&first, expanded, scoring, work)?
-            .expect("initial solve creates its root frame");
+        let drawing = match frames.draw(first, expanded, scoring, work) {
+            Err(LayoutError::InvalidInput(_)) if order.independent_first => {
+                frames.levels.fill_with(|| None);
+                order.independent_first = false;
+                order.ordered = topology.order(graph, options, expanded, work)?;
+                let (proxy, _) = order.passes(graph, options, topology);
+                frames.draw(&proxy, expanded, scoring, work)?
+            }
+            result => result?,
+        }
+        .expect("initial solve creates its root frame");
         work.finish()?;
         let mut solve_work = prior_work + work.completed() - started;
         if include_shared {
@@ -851,13 +1105,23 @@ impl Prepared {
             WidthPolicy::Natural => f64::INFINITY,
             WidthPolicy::FitWidth { max_width, .. } => max_width,
         };
-        let refine_frames = self.order.refine_ports && self.width() <= width_limit;
         let Self {
             mut drawing,
             mut frames,
             order,
             solve_work,
         } = self;
+        if topology.hierarchy.lanes.is_some() {
+            let (first, _) = order.passes(graph, options, topology);
+            if solve::finish_lane_root(&first, &mut frames.levels, expanded, work)? {
+                let root_choice = frames.levels[graph.groups.len()]
+                    .as_ref()
+                    .is_some_and(|f| f.editor_choice);
+                drawing.editor_choice |= root_choice;
+                drawing.output = assemble::drawing(&first, &frames.levels, work)?;
+            }
+        }
+        let refine_frames = order.refine_ports && drawing.output.bounds.width <= width_limit;
         let measure_optional = !drawing.exact_crossings && refine_frames;
         let try_refine = |d: &Drawing| refine_frames && d.output.stats.routed_crossings != 0;
         if measure_optional || try_refine(&drawing) {
@@ -871,7 +1135,11 @@ impl Prepared {
                 if !try_refine(drawing) {
                     return Ok(());
                 }
-                let mut baseline = &first;
+                let mut baseline = if order.independent_first {
+                    &independent
+                } else {
+                    &first
+                };
                 let mut try_alt = |pass: &Pass<'_>,
                                    drawing: &mut Drawing,
                                    check_titles: bool,
@@ -903,7 +1171,8 @@ impl Prepared {
                     }
                     Ok(false)
                 };
-                if let Some(fc) = flat_c
+                if !order.independent_first
+                    && let Some(fc) = flat_c
                     && drawing.output.stats.routed_crossings
                         > fc.saturating_add(fc / 2).saturating_add(4)
                     && try_alt(&independent, drawing, false, trial)?

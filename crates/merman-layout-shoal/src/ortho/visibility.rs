@@ -285,14 +285,14 @@ impl Obstacles {
         Ok(combined)
     }
 
-    pub(super) fn with_grid_faces(
-        &self,
-        channels: &[OrthoSegment],
-        work: &mut Work<'_>,
-    ) -> LayoutResult<Vec<OrthoSegment>> {
+    fn merged_guide_bands(&self, extra: usize, work: &mut Work<'_>) -> LayoutResult<Vec<Bounds>> {
         let guides = self.guides();
-        work.charge(guides.len())?;
-        let mut bands = reserved(guides.len())?;
+        let cap = guides
+            .len()
+            .checked_add(extra)
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        work.charge(cap)?;
+        let mut bands = reserved(cap)?;
         bands.extend_from_slice(guides);
         for axis in [Axis::Horizontal, Axis::Vertical] {
             sort(
@@ -322,6 +322,26 @@ impl Obstacles {
             }
             bands.truncate(kept);
         }
+        Ok(bands)
+    }
+
+    pub(super) fn with_grid_faces(
+        &self,
+        channels: &[OrthoSegment],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<OrthoSegment>> {
+        let bands = self.merged_guide_bands(0, work)?;
+        self.append_faces(&bands, channels, work)
+    }
+
+    pub(super) fn with_all_grid_faces(
+        &self,
+        channels: &[OrthoSegment],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<OrthoSegment>> {
+        let blockers = self.blockers();
+        let mut bands = self.merged_guide_bands(blockers.len(), work)?;
+        bands.extend_from_slice(blockers);
         self.append_faces(&bands, channels, work)
     }
 

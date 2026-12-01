@@ -2,8 +2,8 @@
 //! separate, small set of runs so unchanged masks keep their original indices.
 
 use super::{CrossingCache, EventKind, Grid, GridBuild, Node};
-use crate::model::{Axis, Point};
-use crate::ortho::{OrthoSegment, reset};
+use crate::model::Point;
+use crate::ortho::reset;
 use crate::work::{LayoutError, LayoutResult, Work};
 
 const WORD: usize = u128::BITS as usize;
@@ -13,7 +13,7 @@ const RUN_BITS: usize = RUN_LIMIT.ilog2() as usize;
 const RUN_INDEX: usize = RUN_LIMIT - 1;
 // Search adds an axis bit to the vertex key. Keep it representable on wasm32.
 const PACKED_VERTEX_LIMIT: usize = 1 << (31 - 2 * RUN_BITS);
-const MIN_SCOPED_RUNS: usize = WORD;
+const MIN_SCOPED_RUNS: usize = 24;
 
 #[derive(Clone, Copy, Default)]
 struct RunMask([u128; 2]);
@@ -152,6 +152,7 @@ impl Run {
 pub(super) struct PackedGrid {
     scoped: Vec<RunMask>,
     scoped_horizontal: Option<usize>,
+    retained: [RunMask; 2],
     runs: Vec<Run>,
     rays: [[usize; RAY_LIMIT]; 2],
     horizontal: usize,
@@ -162,6 +163,18 @@ pub(super) struct PackedGrid {
 impl PackedGrid {
     pub(super) fn clear_scope(&mut self) {
         self.scoped_horizontal = None;
+    }
+
+    pub(super) fn reset_retained(&mut self) {
+        self.retained = [RunMask::default(); 2];
+    }
+
+    pub(super) fn mark_retained(&mut self, origin: usize, scoped_horizontal: usize) {
+        let axis = usize::from(origin >= scoped_horizontal);
+        let slot = origin - axis * scoped_horizontal;
+        if slot < RUN_LIMIT {
+            self.retained[axis].set(slot, true);
+        }
     }
 
     fn key(&self, h: usize, v: usize) -> usize {
@@ -237,13 +250,13 @@ impl Grid {
         {
             return false;
         }
-        let scoped_horizontal = horizontal_runs(&self.scoped_lines);
+        let scoped_horizontal = self.scoped_horizontal;
         scoped_horizontal <= RUN_LIMIT && self.scoped_lines.len() - scoped_horizontal <= RUN_LIMIT
     }
 
     fn pack_scope(&mut self, cap: usize, work: &mut Work<'_>) -> LayoutResult<()> {
         let graph = &mut self.packed;
-        let horizontal = horizontal_runs(&self.scoped_lines);
+        let horizontal = self.scoped_horizontal;
         reset(
             &mut graph.scoped,
             self.scoped_lines.len(),
@@ -310,12 +323,7 @@ impl Grid {
         }
         let graph = &mut self.packed;
         let scoped_horizontal = graph.scoped_horizontal.expect("prepared scoped runs");
-        let mut retained = [RunMask::default(); 2];
-        for (origin, id) in self.scoped_ids.iter().enumerate() {
-            work.visit(1)?;
-            let axis = usize::from(origin >= scoped_horizontal);
-            retained[axis].set(origin - axis * scoped_horizontal, id.is_some());
-        }
+        let retained = graph.retained;
         graph.runs.clear();
         graph
             .runs
@@ -361,7 +369,8 @@ impl Grid {
             graph.runs[h].insert(v_pos);
             graph.runs[v].insert(h_pos);
         };
-        for &h in &ray_rows[..rays[0]] {
+        if rays[0] == 1 {
+            let h = ray_rows[0];
             let line = self.lines[h];
             work.visit(search_steps(columns.len()))?;
             let first = columns.partition_point(|v| v.fixed.total_cmp(&line.min).is_lt());
@@ -374,8 +383,46 @@ impl Grid {
                     link(h, horizontal + v);
                 }
             }
+        } else if rays[0] > 1 {
+            let r_rows = &ray_rows[..rays[0]];
+            let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+            for &h in r_rows {
+                let line = self.lines[h];
+                min_x = min_x.min(line.min);
+                max_x = max_x.max(line.max);
+            }
+            let min_y = self.lines[r_rows[0]].fixed;
+            let max_y = self.lines[r_rows[rays[0] - 1]].fixed;
+            let ray_steps = search_steps(rays[0]);
+            work.visit(search_steps(columns.len()))?;
+            let first = columns.partition_point(|v| v.fixed.total_cmp(&min_x).is_lt());
+            for (v, other) in columns.iter().enumerate().skip(first) {
+                work.visit(1)?;
+                if other.fixed.total_cmp(&max_x).is_gt() {
+                    break;
+                }
+                if other.max < min_y || other.min > max_y {
+                    continue;
+                }
+                work.visit(ray_steps)?;
+                let mut k = r_rows.partition_point(|&h| self.lines[h].fixed < other.min);
+                while let Some(&h) = r_rows.get(k) {
+                    let line = self.lines[h];
+                    if line.fixed > other.max {
+                        break;
+                    }
+                    work.visit(1)?;
+                    if !other.fixed.total_cmp(&line.min).is_lt()
+                        && !other.fixed.total_cmp(&line.max).is_gt()
+                    {
+                        link(h, horizontal + v);
+                    }
+                    k += 1;
+                }
+            }
         }
-        for &v in &ray_columns[..rays[1]] {
+        if rays[1] == 1 {
+            let v = ray_columns[0];
             let line = self.lines[v];
             work.visit(search_steps(rows.len()))?;
             let first = rows.partition_point(|h| h.fixed < line.min);
@@ -389,6 +436,45 @@ impl Grid {
                     && !line.fixed.total_cmp(&other.max).is_gt()
                 {
                     link(h, v);
+                }
+            }
+        } else if rays[1] > 1 {
+            let r_cols = &ray_columns[..rays[1]];
+            let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
+            for &v in r_cols {
+                let line = self.lines[v];
+                min_y = min_y.min(line.min);
+                max_y = max_y.max(line.max);
+            }
+            let min_x = self.lines[r_cols[0]].fixed;
+            let max_x = self.lines[r_cols[rays[1] - 1]].fixed;
+            let ray_steps = search_steps(rays[1]);
+            work.visit(search_steps(rows.len()))?;
+            let first = rows.partition_point(|h| h.fixed < min_y);
+            for (h, other) in rows.iter().enumerate().skip(first) {
+                work.visit(1)?;
+                if other.fixed > max_y {
+                    break;
+                }
+                if self.origins[h].is_none()
+                    || other.max.total_cmp(&min_x).is_lt()
+                    || other.min.total_cmp(&max_x).is_gt()
+                {
+                    continue;
+                }
+                work.visit(ray_steps)?;
+                let mut k =
+                    r_cols.partition_point(|&v| self.lines[v].fixed.total_cmp(&other.min).is_lt());
+                while let Some(&v) = r_cols.get(k) {
+                    let line = self.lines[v];
+                    if line.fixed.total_cmp(&other.max).is_gt() {
+                        break;
+                    }
+                    work.visit(1)?;
+                    if (line.min..=line.max).contains(&other.fixed) {
+                        link(h, v);
+                    }
+                    k += 1;
                 }
             }
         }
@@ -430,8 +516,9 @@ impl Grid {
     }
 }
 
-fn horizontal_runs(lines: &[OrthoSegment]) -> usize {
-    lines.partition_point(|line| line.axis == Axis::Horizontal)
+#[cfg(test)]
+fn horizontal_runs(lines: &[crate::ortho::OrthoSegment]) -> usize {
+    lines.partition_point(|line| line.axis == crate::model::Axis::Horizontal)
 }
 
 fn search_steps(len: usize) -> usize {
@@ -443,6 +530,8 @@ mod tests {
     use super::*;
     use crate::NoopWorkControl;
     use crate::geom::Bounds;
+    use crate::model::Axis;
+    use crate::ortho::OrthoSegment;
     use crate::ortho::visibility::{GridQuery, Obstacles};
     use crate::work::WorkError;
 

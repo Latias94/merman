@@ -607,7 +607,7 @@ impl OrthoRouter {
                 }
                 &mut self.channels
             }
-            Stage::GuideFaces | Stage::BlockerFaces => {
+            Stage::GuideFaces => {
                 if self.visibility[0].corridors.is_none() {
                     self.visibility[0].corridors = Some(if q.prefer_channels {
                         self.obstacles.with_grid_faces(
@@ -618,16 +618,28 @@ impl OrthoRouter {
                         self.obstacles.corridors(CorridorSeeds::All, work)?
                     });
                 }
-                if stage == Stage::BlockerFaces {
-                    if self.visibility[1].corridors.is_none() {
+                &mut self.visibility[0]
+            }
+            Stage::BlockerFaces => {
+                if self.visibility[1].corridors.is_none() {
+                    if self.visibility[0].corridors.is_none() && q.prefer_channels {
+                        // Build guide-band and blocker faces in a single sweep pass when the
+                        // intermediate GuideFaces stage was bypassed.
+                        self.visibility[1].corridors = Some(self.obstacles.with_all_grid_faces(
+                            self.channels.corridors.as_deref().unwrap_or_default(),
+                            work,
+                        )?);
+                    } else {
+                        if self.visibility[0].corridors.is_none() {
+                            self.visibility[0].corridors =
+                                Some(self.obstacles.corridors(CorridorSeeds::All, work)?);
+                        }
                         let base = self.visibility[0].corridors.as_deref().unwrap_or_default();
                         self.visibility[1].corridors =
                             Some(self.obstacles.with_blocker_faces(base, work)?);
                     }
-                    &mut self.visibility[1]
-                } else {
-                    &mut self.visibility[0]
                 }
+                &mut self.visibility[1]
             }
         };
         let query = GridQuery {
