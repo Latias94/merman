@@ -1,7 +1,7 @@
 use merman_model::presentation::PresentationConfig;
 
 use super::super::{ArchitectureCssBinding, ArchitectureNativeStyle};
-use merman_render_core::config::configured_theme_font_size_css_or_root_number_px;
+use merman_render_core::config::{FontFamilyPolicy, ResolvedRootConfig};
 use merman_render_core::mermaid_style::{css_font_size_value_override, parse_style_declaration};
 use merman_theme_contract::v2::FamilyTheme;
 
@@ -25,10 +25,14 @@ impl ArchitectureTypographyThemePlan {
     ) -> Self {
         use merman_render_core::number_format::{canonical_number, canonicalize_number};
 
-        let configured_size = configured_theme_font_size_css_or_root_number_px(config);
+        let root = ResolvedRootConfig::from_presentation(config);
+        let configured_size = root.theme_css_or_root_number_font_size_px();
         let native_size = native.and_then(|(theme, _)| {
-            let explicit_size =
-                configured_size.is_some_and(|(_, path)| config.explicit_config_owns_path(path));
+            let explicit_size = configured_size.is_some_and(|(_, path)| match path {
+                "themeVariables.fontSize" => root.explicit().theme_font_size(),
+                "fontSize" => root.explicit().root_font_size(),
+                other => config.explicit_config_owns_path(other),
+            });
             (!explicit_size).then_some(theme.typography.base_size_px)
         });
         let (font_size_px, font_size_css) = if let Some(size) = native_size {
@@ -53,7 +57,10 @@ impl ArchitectureTypographyThemePlan {
         };
 
         let font_family_css = native.map_or_else(
-            || merman_render_core::config::config_font_family_css(config),
+            || {
+                root.font_family_css(FontFamilyPolicy::ThemeThenRoot)
+                    .to_owned()
+            },
             |(_, style)| style.layout_text.font_family.clone().unwrap_or_default(),
         );
         let mut css_binding =

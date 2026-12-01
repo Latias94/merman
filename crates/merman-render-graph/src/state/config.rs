@@ -1,7 +1,9 @@
 //! Shared helpers for state diagram layout.
 
 use super::StateNode;
-use merman_render_core::config::{ConfigLookup, config_f64, config_f64_css_px};
+use merman_render_core::config::{
+    ConfigLookup, HandDrawnSeedPolicy, ResolvedRootConfig, config_f64, config_f64_css_px,
+};
 use merman_render_core::graph_layout::{Direction, direction_from_rank};
 use merman_render_core::text::WrapMode;
 use serde_json::Value;
@@ -89,6 +91,7 @@ pub(super) fn decode_html_entities_once(text: &str) -> std::borrow::Cow<'_, str>
 
 pub struct StateConfigView<'a> {
     effective_config: &'a dyn ConfigLookup,
+    root: ResolvedRootConfig,
     flowchart_config: &'a Value,
     state_config: &'a Value,
 }
@@ -97,6 +100,7 @@ impl<'a> StateConfigView<'a> {
     pub fn new(effective_config: &'a dyn ConfigLookup) -> Self {
         Self {
             effective_config,
+            root: ResolvedRootConfig::from_config(effective_config),
             flowchart_config: effective_config.get("flowchart").unwrap_or(&Value::Null),
             state_config: effective_config.get("state").unwrap_or(&Value::Null),
         }
@@ -137,19 +141,13 @@ impl<'a> StateConfigView<'a> {
             title_top_margin: self.title_top_margin(),
             diagram_look: compatibility.diagram_look().to_string(),
             hand_drawn_seed: self
-                .effective_config
-                .get("handDrawnSeed")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0),
+                .root
+                .hand_drawn_seed_or_zero(HandDrawnSeedPolicy::JsonNumber),
             html_labels,
             html_label_wrapping_width: self.html_label_wrapping_width(),
             label_min_width: self.state_label_min_width(),
             state_padding: self.state_padding() * compatibility.native_layout_scale[0],
-            security_level_loose: self
-                .effective_config
-                .get("securityLevel")
-                .and_then(Value::as_str)
-                == Some("loose"),
+            security_level_loose: self.root.is_security_level_loose(),
         }
     }
 

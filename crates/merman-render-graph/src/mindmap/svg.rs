@@ -506,7 +506,7 @@ fn write_mindmap_edge_label(
     edge_id: &str,
     config: &PresentationConfig,
 ) -> Result<()> {
-    if !config::config_effective_html_labels(config.as_value()) {
+    if !config::config_effective_html_labels(config) {
         let _ = write!(
             out,
             r#"<g class="edgeLabel"><g class="label" data-id="{}" transform="translate(0, 0)">"#,
@@ -710,7 +710,7 @@ pub fn render_mindmap_diagram_svg_for_target(
             max_node_width_px,
         } = spec;
 
-        if !config::config_effective_html_labels(config.as_value()) {
+        if !config::config_effective_html_labels(config) {
             let source = super::mindmap_svg_label_source(text);
             let _ = write!(
                 out,
@@ -890,9 +890,8 @@ pub fn render_mindmap_diagram_svg_for_target(
 
     let _g_viewbox = timing.section(&mut timings.viewbox);
 
-    let padding = config::config_f64(config.as_value(), &["mindmap", "padding"]).unwrap_or(10.0);
-    let use_max_width =
-        config::config_bool(config.as_value(), &["mindmap", "useMaxWidth"]).unwrap_or(true);
+    let padding = config::config_f64(config, &["mindmap", "padding"]).unwrap_or(10.0);
+    let use_max_width = config::config_bool(config, &["mindmap", "useMaxWidth"]).unwrap_or(true);
     let mut viewport_bounds =
         mindmap_viewport_bounds_from_layout(layout, model).or_else(|| layout.bounds.clone());
     let title_text = if let Some(title) = diagram_title.filter(|title| !title.trim().is_empty()) {

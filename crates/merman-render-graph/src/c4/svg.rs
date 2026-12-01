@@ -1421,10 +1421,10 @@ pub fn render_c4_diagram_svg_typed(
     }
     let hand_drawn_randomness = operation_randomness(
         context.operation,
-        effective_config
-            .get("handDrawnSeed")
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(0.0),
+        merman_render_core::config::HandDrawnSeedConfig::from_value(
+            effective_config.get("handDrawnSeed"),
+        )
+        .resolve_or_zero(merman_render_core::config::HandDrawnSeedPolicy::JsonNumber),
         "render.c4.roughjs",
     );
     #[cfg(feature = "layout-shoal")]

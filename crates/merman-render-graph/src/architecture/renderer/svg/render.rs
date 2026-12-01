@@ -517,19 +517,31 @@ pub fn render_architecture_diagram_svg_typed_with_config(
     out.checkpoint()?;
     // Edge bounds and DOM emission live in `architecture/edges.rs`.
     {
+        #[cfg(feature = "layout-shoal")]
+        let shoal_paint = shoal.map(|shoal| {
+            let root =
+                merman_render_core::config::ResolvedRootConfig::from_presentation(effective_config);
+            ArchitectureShoalPaint {
+                geometry: shoal.geometry,
+                operation: shoal.operation,
+                seed: root.hand_drawn_seed_or_zero(
+                    merman_render_core::config::HandDrawnSeedPolicy::CompatNumber,
+                ),
+                hand_drawn: root.look().is_hand_drawn(),
+                caption_fill: shoal_caption_fill(
+                    effective_config,
+                    &root,
+                    native,
+                    shoal.canvas_background,
+                ),
+            }
+        });
         let mut edge_render_ctx = ArchitectureEdgeRenderContext {
             out: &mut out,
             diagram_id,
             layout,
             #[cfg(feature = "layout-shoal")]
-            shoal: shoal.map(|shoal| ArchitectureShoalPaint {
-                geometry: shoal.geometry,
-                operation: shoal.operation,
-                seed: merman_render_core::config::config_f64(effective_config, &["handDrawnSeed"])
-                    .unwrap_or(0.0),
-                hand_drawn: effective_config.get_str("look") == Some("handDrawn"),
-                caption_fill: shoal_caption_fill(effective_config, native, shoal.canvas_background),
-            }),
+            shoal: shoal_paint,
             model,
             node_xy: &node_xy,
             settings: &settings,
@@ -683,13 +695,14 @@ fn push_architecture_diagram_title(
 #[cfg(feature = "layout-shoal")]
 fn shoal_caption_fill<'a>(
     config: &'a merman_model::presentation::PresentationConfig,
+    root: &merman_render_core::config::ResolvedRootConfig,
     native: Option<&super::super::ArchitectureNativeStyle>,
     canvas: Option<merman_theme_contract::v2::Color>,
 ) -> std::borrow::Cow<'a, str> {
     use merman_theme_contract::v2::EdgeLabelBackground;
     use std::borrow::Cow;
 
-    if config.explicit_config_owns_path("themeVariables.edgeLabelBackground")
+    if root.explicit().theme_edge_label_background()
         && let Some(fill) = config.get_str("themeVariables.edgeLabelBackground")
     {
         return Cow::Borrowed(fill);

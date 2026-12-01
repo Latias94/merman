@@ -7,7 +7,7 @@ use merman_model::{families::er::ErDiagramModel, presentation::PresentationConfi
 use merman_render_core::layout_backend::elk_operation_seed;
 use merman_render_core::{
     Error, Result,
-    config::config_font_family_css,
+    config::{FontFamilyPolicy, ResolvedRootConfig},
     layout_backend::{GraphLayoutBackend, RootlessLayoutProviders},
     layout_work::OperationLayoutWorkControl,
     resources::OperationWorkMeter,
@@ -71,16 +71,17 @@ impl ErPreparation<'_> {
         backend: GraphLayoutBackend,
         solve: impl FnOnce(ErLayoutSettings) -> Result<(ErDiagramLayout, Routes)>,
     ) -> Result<PreparedEr<Routes>> {
+        let root = ResolvedRootConfig::from_presentation(self.config);
         let native = self
             .native_theme
             .map(|theme| ErNativeStyle::resolve(theme, self.config, self.canvas_background));
-        let font_family = config_font_family_css(self.config);
-        let config = ErConfigView::new(self.config);
+        let font_family = root.font_family_css(FontFamilyPolicy::ThemeThenRoot);
+        let config = ErConfigView::with_root(self.config, &root);
         let relationship_html_labels =
             config.relationship_html_labels(backend == GraphLayoutBackend::Swimlane);
         let settings = config.layout_settings_with_native_style(
             &self.model.direction,
-            Some(&font_family),
+            Some(font_family),
             native.as_ref(),
             relationship_html_labels,
         );
