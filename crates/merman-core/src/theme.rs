@@ -29,7 +29,7 @@ impl From<ThemeResolutionError> for crate::Error {
     }
 }
 
-const THEME_RUNTIME_SCHEMA_VERSION: u32 = 5;
+const THEME_RUNTIME_SCHEMA_VERSION: u32 = 6;
 const THEME_ORACLE_CASE_COUNT: usize = MermaidThemeId::ALL.len() * 5 + 12;
 const GOLDEN_ONLY_RESOLVED_THEMES: [MermaidThemeId; 4] = [
     MermaidThemeId::Base,
@@ -51,32 +51,51 @@ static GENERATED_THEME_ORACLES: OnceLock<GeneratedThemeOracles<'static>> = OnceL
 struct GeneratedThemeRuntime<'a> {
     schema_version: u32,
     provenance: GeneratedThemeProvenance,
+    key_table: Vec<Box<str>>,
+    value_table: Vec<Value>,
     #[serde(borrow)]
     prepared_constructors: GeneratedThemeConstructors<'a>,
     #[serde(borrow)]
-    themes: BTreeMap<String, GeneratedThemeMap<'a>>,
+    themes: BTreeMap<String, CompactThemeMap<'a>>,
     #[serde(borrow)]
-    dark_mode_true_overrides: BTreeMap<String, GeneratedThemeMap<'a>>,
+    dark_mode_true_overrides: BTreeMap<String, CompactThemeMap<'a>>,
     oracle_case_count: usize,
+}
+
+impl<'a> GeneratedThemeRuntime<'a> {
+    fn resolved_snapshot<'s>(
+        &'s self,
+        snapshot: &'s CompactThemeMap<'a>,
+    ) -> &'s Map<String, Value> {
+        snapshot.resolved(&self.key_table, &self.value_table)
+    }
+
+    fn resolved_override<'s, 'base>(
+        &'s self,
+        snapshot: &'s CompactThemeMap<'a>,
+        base: impl FnOnce() -> &'base Map<String, Value>,
+    ) -> &'s Map<String, Value> {
+        snapshot.resolved_with_base(&self.key_table, &self.value_table, base)
+    }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GeneratedThemeConstructors<'a> {
     #[serde(borrow)]
-    base: GeneratedThemeMap<'a>,
+    base: CompactThemeMap<'a>,
     #[serde(borrow)]
-    dark: GeneratedThemeMap<'a>,
+    dark: CompactThemeMap<'a>,
     #[serde(borrow)]
     default: GeneratedDefaultConstructor<'a>,
     #[serde(borrow)]
-    forest: GeneratedThemeMap<'a>,
+    forest: CompactThemeMap<'a>,
     #[serde(borrow)]
-    neutral: GeneratedThemeMap<'a>,
+    neutral: CompactThemeMap<'a>,
 }
 
 impl<'a> GeneratedThemeConstructors<'a> {
-    fn snapshots(&self) -> [&GeneratedThemeMap<'a>; 5] {
+    fn snapshots(&self) -> [&CompactThemeMap<'a>; 5] {
         [
             &self.base,
             &self.dark,
@@ -91,9 +110,91 @@ impl<'a> GeneratedThemeConstructors<'a> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct GeneratedDefaultConstructor<'a> {
     #[serde(borrow)]
-    xy_chart: GeneratedThemeMap<'a>,
+    xy_chart: CompactThemeMap<'a>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+struct CompactThemeMap<'a> {
+    #[serde(borrow)]
+    encoded: &'a RawValue,
+    #[serde(skip)]
+    decoded: OnceLock<Map<String, Value>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CompactToken {
+    Index(usize),
+    Object(Vec<CompactToken>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompactOverride {
+    set: Vec<CompactToken>,
+    remove: Vec<usize>,
+}
+
+fn decode_compact_entries(
+    entries: &[CompactToken],
+    keys: &[Box<str>],
+    values: &[Value],
+) -> Map<String, Value> {
+    assert!(
+        entries.len().is_multiple_of(2),
+        "generated compact theme entries must be key/value pairs"
+    );
+    let mut map = Map::with_capacity(entries.len() / 2);
+    for pair in entries.chunks_exact(2) {
+        let CompactToken::Index(key_idx) = pair[0] else {
+            panic!("generated compact theme key must be a key-table index");
+        };
+        let key = keys[key_idx].as_ref().to_owned();
+        let value = match &pair[1] {
+            CompactToken::Index(val_idx) => values[*val_idx].clone(),
+            CompactToken::Object(nested) => {
+                Value::Object(decode_compact_entries(nested, keys, values))
+            }
+        };
+        map.insert(key, value);
+    }
+    map
+}
+
+impl CompactThemeMap<'_> {
+    fn resolved(&self, keys: &[Box<str>], values: &[Value]) -> &Map<String, Value> {
+        self.decoded.get_or_init(|| {
+            let entries: Vec<CompactToken> = serde_json::from_str(self.encoded.get())
+                .expect("generated compact theme snapshot has an encoded array");
+            decode_compact_entries(&entries, keys, values)
+        })
+    }
+
+    fn resolved_with_base<'base>(
+        &self,
+        keys: &[Box<str>],
+        values: &[Value],
+        base: impl FnOnce() -> &'base Map<String, Value>,
+    ) -> &Map<String, Value> {
+        self.decoded.get_or_init(|| {
+            let changes: CompactOverride = serde_json::from_str(self.encoded.get())
+                .expect("generated compact dark mode delta is valid");
+            let mut restored = base().clone();
+            for key_idx in changes.remove {
+                let key = keys[key_idx].as_ref();
+                assert!(
+                    restored.remove(key).is_some(),
+                    "generated removal requires a base key"
+                );
+            }
+            restored.extend(decode_compact_entries(&changes.set, keys, values));
+            restored
+        })
+    }
+}
+
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 #[serde(transparent)]
 struct GeneratedThemeMap<'a> {
@@ -103,6 +204,7 @@ struct GeneratedThemeMap<'a> {
     decoded: OnceLock<Map<String, Value>>,
 }
 
+#[cfg(test)]
 impl GeneratedThemeMap<'_> {
     fn resolved(&self) -> &Map<String, Value> {
         self.decoded.get_or_init(|| {
@@ -216,19 +318,35 @@ fn parse_generated_theme_runtime() -> GeneratedThemeRuntime<'static> {
     assert_eq!(artifact.schema_version, THEME_RUNTIME_SCHEMA_VERSION);
     assert_generated_theme_provenance(&artifact.provenance);
     assert_eq!(artifact.oracle_case_count, THEME_ORACLE_CASE_COUNT);
+    assert!(!artifact.key_table.is_empty());
+    assert!(!artifact.value_table.is_empty());
     for snapshot in artifact.prepared_constructors.snapshots() {
-        assert!(snapshot.encoded.get().starts_with('{'));
+        assert!(snapshot.encoded.get().starts_with('['));
     }
     let runtime_themes = MermaidThemeId::ALL
         .iter()
         .filter(|theme| !GOLDEN_ONLY_RESOLVED_THEMES.contains(theme));
-    assert_generated_resolved_snapshots(
-        [&artifact.themes, &artifact.dark_mode_true_overrides],
-        runtime_themes,
-    );
+    let theme_count = runtime_themes.clone().count();
+    assert_eq!(artifact.themes.len(), theme_count);
+    assert_eq!(artifact.dark_mode_true_overrides.len(), theme_count);
+    for theme in runtime_themes {
+        assert!(
+            artifact.themes[theme.as_str()]
+                .encoded
+                .get()
+                .starts_with('[')
+        );
+        assert!(
+            artifact.dark_mode_true_overrides[theme.as_str()]
+                .encoded
+                .get()
+                .starts_with('{')
+        );
+    }
     artifact
 }
 
+#[cfg(test)]
 fn assert_generated_resolved_snapshots<'theme>(
     sections: [&BTreeMap<String, GeneratedThemeMap<'_>>; 2],
     themes: impl Iterator<Item = &'theme MermaidThemeId> + Clone,
@@ -250,11 +368,14 @@ fn generated_theme_sections_decode_on_demand() {
     let dark = &artifact.dark_mode_true_overrides[name];
     assert!(light.decoded.get().is_none());
     assert!(dark.decoded.get().is_none());
-    assert!(std::ptr::eq(light.resolved(), light.resolved()));
-    let dark_values = dark.resolved_with_base(|| light.resolved());
+    assert!(std::ptr::eq(
+        artifact.resolved_snapshot(light),
+        artifact.resolved_snapshot(light)
+    ));
+    let dark_values = artifact.resolved_override(dark, || artifact.resolved_snapshot(light));
     assert!(std::ptr::eq(
         dark_values,
-        dark.resolved_with_base(|| panic!("dark map was decoded already"))
+        artifact.resolved_override(dark, || panic!("dark map was decoded already"))
     ));
     assert!(
         artifact
@@ -277,8 +398,9 @@ fn generated_theme_sections_decode_on_demand() {
     );
 }
 
-// The runtime stores exact top-level set/remove deltas. Assigned nulls and objects replace
-// whole values, unlike JSON merge patch. Restore the full maps once before theme evaluation.
+// The test-only oracle artifact stores exact top-level set/remove deltas. Assigned nulls and
+// objects replace whole values, unlike JSON merge patch.
+#[cfg(test)]
 fn restore_theme_overrides(base: &Map<String, Value>, changes: Value) -> Map<String, Value> {
     let Value::Object(mut changes) = changes else {
         panic!("generated theme overrides are an object");
