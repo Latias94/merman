@@ -225,6 +225,40 @@ fn stitched_member_paths_settle_deterministically_within_work_budget() {
     .unwrap();
     assert_eq!(constrained, constrained_repeat);
     assert_eq!(constrained.edges.len(), graph.edges.len());
+
+    let mut fitted = options;
+    fitted.width_policy = WidthPolicy::FitWidth {
+        max_width: 520.0,
+        allow_turn: false,
+        turn_breakpoint: 0.0,
+        fold_wide_ranks: true,
+    };
+    let fit_out = crate::layout_with_control(
+        &graph,
+        &fitted,
+        &mut Default::default(),
+        &mut CappedMeter(115_000),
+    )
+    .unwrap();
+    let fit_geom = crate::layout_geometry_with_control(
+        &graph,
+        &fitted,
+        &mut Default::default(),
+        &mut CappedMeter(115_000),
+    )
+    .unwrap();
+    assert_eq!(fit_geom, crate::LayoutGeometry::from(fit_out.clone()));
+    assert!(
+        fit_out.bounds.width <= 715.0 && fit_out.bounds.width < trusted.bounds.width,
+        "P09b FitWidth 520 width regressed: fit={:.2} natural={:.2}",
+        fit_out.bounds.width,
+        trusted.bounds.width
+    );
+    assert!(
+        fit_out.stats.routed_crossings <= 25,
+        "P09b FitWidth 520 crossings regressed: {}",
+        fit_out.stats.routed_crossings
+    );
 }
 
 #[test]
@@ -655,4 +689,423 @@ fn opposing_routes_follow_the_inner_order_at_a_shared_seam() {
     };
     assert!(seam_x(0) - seam_x(10) >= options.spacing.min_port_pitch);
     assert!(seam_x(8) - seam_x(0) >= options.spacing.min_port_pitch);
+}
+
+#[test]
+fn level_memo_hit_and_lane_root_do_not_leak_editor_choice() {
+    use crate::{Direction, OrderHint};
+
+    // 1. LevelMemo hit must not mutate `work.editor_choice` directly.
+    let mut graph = Graph::default();
+    graph.groups.push(GroupSpec::new(0));
+    for i in 0..3_u32 {
+        let mut n = NodeSpec::new(
+            Size {
+                width: 48.0,
+                height: 26.0,
+            },
+            i,
+        );
+        n.parent = Some(GroupId(0));
+        graph.nodes.push(n);
+    }
+    for (i, cross_key) in [(1, 100.0), (2, -100.0)] {
+        graph.nodes[i].order_hint = Some(OrderHint { rank: 1, cross_key });
+        graph.nodes[i].order_hint_direction = Some(Direction::Down);
+    }
+    graph.edges = vec![
+        EdgeSpec::new(NodeId(0).into(), NodeId(1).into()),
+        EdgeSpec::new(NodeId(0).into(), NodeId(2).into()),
+    ];
+    let options = Options::default();
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let hierarchy = hierarchy::build(&graph, &options, &mut work).unwrap();
+    let memo = RefCell::new(LevelMemo::new(hierarchy.levels.len()).unwrap());
+    let keys = vec![None; graph.nodes.len() + graph.groups.len()];
+    let pass = Pass {
+        graph: &graph,
+        hierarchy: &hierarchy,
+        options: &options,
+        sides: &[],
+        items: &keys,
+        ports: &[],
+        ordered_by_editor: false,
+        lane_order_cache: None,
+        leaf_orders: None,
+        memo: Some(&memo),
+    };
+    let frames = vec![None; hierarchy.levels.len()];
+    let mut expanded = Expanded::default();
+    let first = solve::level(0, &pass, &frames, &mut expanded, &mut work).unwrap();
+    assert!(first.editor_choice);
+    assert!(
+        !work.editor_choice,
+        "cache miss must not leak editor_choice"
+    );
+    let hit = solve::level(0, &pass, &frames, &mut expanded, &mut work).unwrap();
+    assert!(Rc::ptr_eq(&first, &hit));
+    assert!(hit.editor_choice);
+    assert!(!work.editor_choice, "cache hit must not leak editor_choice");
+
+    // 2. Swimlane root must capture `editor_choice` onto `frame.editor_choice` without leaking.
+    let lane_graph = Graph {
+        groups: vec![GroupSpec::new(0)],
+        lane_order: vec![GroupId(0)],
+        nodes: graph.nodes.clone(),
+        edges: graph.edges.clone(),
+        ..Graph::default()
+    };
+    let lane_h = hierarchy::build(&lane_graph, &options, &mut work).unwrap();
+    let lane_keys = vec![None; lane_graph.nodes.len() + lane_graph.groups.len()];
+    let lane_pass = Pass {
+        graph: &lane_graph,
+        hierarchy: &lane_h,
+        options: &options,
+        sides: &[],
+        items: &lane_keys,
+        ports: &[],
+        ordered_by_editor: false,
+        lane_order_cache: None,
+        leaf_orders: None,
+        memo: None,
+    };
+    let lane_frames = vec![None; lane_h.levels.len()];
+    let root = solve::level(
+        lane_graph.groups.len(),
+        &lane_pass,
+        &lane_frames,
+        &mut expanded,
+        &mut work,
+    )
+    .unwrap();
+    assert!(root.editor_choice);
+    assert!(
+        !work.editor_choice,
+        "lane root solve must capture editor_choice on Frame instead of leaking into Work"
+    );
+}
+
+#[test]
+fn level_memo_distinguishes_port_sep_bus_routing_reuse_and_caps() {
+    let mut graph = Graph::default();
+    graph.groups.push(GroupSpec::new(0));
+    for i in 0..3_u32 {
+        let mut n = NodeSpec::new(
+            Size {
+                width: 48.0,
+                height: 26.0,
+            },
+            i,
+        );
+        n.parent = Some(GroupId(0));
+        graph.nodes.push(n);
+    }
+    graph.edges = vec![
+        EdgeSpec::new(NodeId(0).into(), NodeId(1).into()),
+        EdgeSpec::new(NodeId(0).into(), NodeId(2).into()),
+    ];
+    let base = Options::default();
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let hierarchy = hierarchy::build(&graph, &base, &mut work).unwrap();
+    let keys = vec![None; graph.nodes.len() + graph.groups.len()];
+    let frames = vec![None; hierarchy.levels.len()];
+    let mut expanded = Expanded::default();
+
+    let mut variants = Vec::new();
+    let mut add = |mutate: fn(&mut Options)| {
+        let mut o = base;
+        mutate(&mut o);
+        variants.push(o);
+    };
+    add(|o| o.spacing.port_sep += 10.0);
+    add(|o| o.bus_routing = !o.bus_routing);
+    add(|o| o.reuse_unchanged_components = !o.reuse_unchanged_components);
+    add(|o| o.caps.max_sweeps += 1);
+    add(|o| o.caps.max_transpose_nodes += 1);
+    add(|o| o.caps.max_weighed_gap_pieces += 1);
+    add(|o| o.caps.max_ortho_grid_nodes += 1);
+
+    for variant in variants {
+        let memo = RefCell::new(LevelMemo::new(hierarchy.levels.len()).unwrap());
+        let base_pass = Pass {
+            graph: &graph,
+            hierarchy: &hierarchy,
+            options: &base,
+            sides: &[],
+            items: &keys,
+            ports: &[],
+            ordered_by_editor: false,
+            lane_order_cache: None,
+            leaf_orders: None,
+            memo: Some(&memo),
+        };
+        let first = solve::level(0, &base_pass, &frames, &mut expanded, &mut work).unwrap();
+        let var_pass = Pass {
+            options: &variant,
+            ..base_pass
+        };
+        let second = solve::level(0, &var_pass, &frames, &mut expanded, &mut work).unwrap();
+        assert!(
+            !Rc::ptr_eq(&first, &second),
+            "LevelMemo falsely returned cached frame when options changed: {variant:?}"
+        );
+    }
+}
+
+#[test]
+fn topology_order_uses_real_node_spacing_when_positions_are_assigned() {
+    let mut graph = Graph::default();
+    graph.groups.push(GroupSpec::new(0));
+    for i in 0..4_u32 {
+        let mut n = NodeSpec::new(
+            Size {
+                width: 60.0,
+                height: 30.0,
+            },
+            i,
+        );
+        n.parent = (i >= 2).then_some(GroupId(0));
+        graph.nodes.push(n);
+    }
+    graph.edges = vec![
+        EdgeSpec::new(NodeId(0).into(), NodeId(2).into()),
+        EdgeSpec::new(NodeId(1).into(), NodeId(3).into()),
+    ];
+    let mut narrow = Options::default();
+    narrow.spacing.node = 10.0;
+    let mut wide = Options::default();
+    wide.spacing.node = 140.0;
+
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let topology = Topology::new(&graph, &narrow, &mut work).unwrap();
+    assert!(topology.root_returns.is_none());
+    let mut expanded = Expanded::default();
+    let ord_narrow = topology
+        .order(&graph, &narrow, &mut expanded, &mut work)
+        .unwrap();
+    let ord_wide = topology
+        .order(&graph, &wide, &mut expanded, &mut work)
+        .unwrap();
+    let h_narrow = ord_narrow.hints.unwrap();
+    let h_wide = ord_wide.hints.unwrap();
+    let span_narrow = (h_narrow.items[1].unwrap() - h_narrow.items[0].unwrap()).abs();
+    let span_wide = (h_wide.items[1].unwrap() - h_wide.items[0].unwrap()).abs();
+    assert!(
+        span_wide > span_narrow + 50.0,
+        "expected BK flat order span to reflect real spacing.node: narrow={span_narrow}, wide={span_wide}"
+    );
+}
+
+#[test]
+fn port_turn_hints_skips_own_group_border_and_splits_opposite_end_faces() {
+    use crate::{
+        BorderStitch, Direction, EdgeGeometry, EdgeId, Endpoint, GroupGeometry, LayoutStats, Rect,
+        RoutePoint, Side,
+    };
+
+    let mut graph = Graph::default();
+    let mut g0 = GroupSpec::new(0);
+    g0.direction = Some(Direction::Down);
+    let mut g1 = GroupSpec::new(1);
+    g1.direction = Some(Direction::Up);
+    graph.groups = vec![g0, g1];
+    for (id, parent) in [(0, 0), (1, 0), (2, 0), (3, 1), (4, 1), (5, 1)] {
+        let mut n = NodeSpec::new(
+            Size {
+                width: 40.0,
+                height: 20.0,
+            },
+            id,
+        );
+        n.parent = Some(GroupId(parent));
+        graph.nodes.push(n);
+    }
+    graph.edges = vec![
+        EdgeSpec::new(NodeId(0).into(), NodeId(3).into()), // edge 0: g0 Bottom -> g1 Top
+        EdgeSpec::new(NodeId(1).into(), NodeId(4).into()), // edge 1: g0 Bottom -> g1 Top
+        EdgeSpec::new(NodeId(2).into(), Endpoint::Group(GroupId(0))), // edge 2: own-member border on g0 Bottom
+        EdgeSpec::new(NodeId(5).into(), NodeId(3).into()), // internal edge in g1 so Direction::Up applies
+    ];
+
+    let mut options = Options::default();
+    options.group_policy.inherit_crossed_direction = false;
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let topology = Topology::new(&graph, &options, &mut work).unwrap();
+    assert_eq!(topology.hierarchy.levels[0].direction, Direction::Down);
+    assert_eq!(topology.hierarchy.levels[1].direction, Direction::Up);
+    // Ensure edge 2 owns a border on Group 0's Bottom face and edges 0..2 own borders on g0 Bottom and g1 Top.
+    let mut sides = topology.sides.clone();
+    for (b_idx, rec) in topology.hierarchy.borders.iter().enumerate() {
+        sides[b_idx] = if rec.level == 0 {
+            Side::Bottom
+        } else {
+            Side::Top
+        };
+    }
+
+    // Synthetic crossed output:
+    // edge 0 leaves g0 Bottom at x=20 and enters g1 Top at x=80
+    // edge 1 leaves g0 Bottom at x=80 and enters g1 Top at x=20
+    // edge 2 has NO BorderStitch because it ends on Group 0 itself.
+    let output = LayoutOutput {
+        bounds: Size {
+            width: 120.0,
+            height: 220.0,
+        },
+        nodes: vec![Rect::default(); 6],
+        node_ranks: vec![0; 6],
+        groups: vec![
+            GroupGeometry {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 120.0,
+                    height: 100.0,
+                },
+                parent: None,
+                title_center: None,
+                title_struck: false,
+                effective_direction: Direction::Down,
+            },
+            GroupGeometry {
+                rect: Rect {
+                    x: 0.0,
+                    y: 150.0,
+                    width: 120.0,
+                    height: 70.0,
+                },
+                parent: None,
+                title_center: None,
+                title_struck: false,
+                effective_direction: Direction::Up,
+            },
+        ],
+        edges: vec![
+            EdgeGeometry {
+                points: vec![
+                    RoutePoint::new(20.0, 50.0, Axis::Vertical),
+                    RoutePoint::new(20.0, 100.0, Axis::Vertical),
+                    RoutePoint::new(80.0, 150.0, Axis::Vertical),
+                    RoutePoint::new(80.0, 180.0, Axis::Vertical),
+                ],
+                ports: (Side::Bottom, Side::Top),
+                label_center: None,
+                start_label_center: None,
+                end_label_center: None,
+                corridor_clearance: 0.0,
+                shared_bus: false,
+                reversed_for_ranking: false,
+            },
+            EdgeGeometry {
+                points: vec![
+                    RoutePoint::new(80.0, 50.0, Axis::Vertical),
+                    RoutePoint::new(80.0, 100.0, Axis::Vertical),
+                    RoutePoint::new(20.0, 150.0, Axis::Vertical),
+                    RoutePoint::new(20.0, 180.0, Axis::Vertical),
+                ],
+                ports: (Side::Bottom, Side::Top),
+                label_center: None,
+                start_label_center: None,
+                end_label_center: None,
+                corridor_clearance: 0.0,
+                shared_bus: false,
+                reversed_for_ranking: false,
+            },
+            EdgeGeometry {
+                points: vec![
+                    RoutePoint::new(50.0, 50.0, Axis::Vertical),
+                    RoutePoint::new(50.0, 100.0, Axis::Vertical),
+                ],
+                ports: (Side::Bottom, Side::Bottom),
+                label_center: None,
+                start_label_center: None,
+                end_label_center: None,
+                corridor_clearance: 0.0,
+                shared_bus: false,
+                reversed_for_ranking: false,
+            },
+        ],
+        border_stitches: vec![
+            BorderStitch {
+                edge: EdgeId(0),
+                point: 1,
+                group: GroupId(0),
+                side: Side::Bottom,
+            },
+            BorderStitch {
+                edge: EdgeId(0),
+                point: 2,
+                group: GroupId(1),
+                side: Side::Top,
+            },
+            BorderStitch {
+                edge: EdgeId(1),
+                point: 1,
+                group: GroupId(0),
+                side: Side::Bottom,
+            },
+            BorderStitch {
+                edge: EdgeId(1),
+                point: 2,
+                group: GroupId(1),
+                side: Side::Top,
+            },
+        ],
+        direction: Direction::Down,
+        truncated_routes: Vec::new(),
+        stats: LayoutStats::default(),
+    };
+
+    let no_keys = vec![None; graph.nodes.len() + graph.groups.len()];
+    let no_ports = vec![None; topology.hierarchy.borders.len()];
+    let pass = Pass {
+        graph: &graph,
+        hierarchy: &topology.hierarchy,
+        options: &options,
+        sides: &sides,
+        items: &no_keys,
+        ports: &no_ports,
+        ordered_by_editor: false,
+        lane_order_cache: None,
+        leaf_orders: None,
+        memo: None,
+    };
+
+    let (all_hints, split) = port_turn_hints(&pass, &output, false, FaceFilter::All, &mut work)
+        .unwrap()
+        .expect("both facing end faces should produce turn hints despite own-member border");
+    assert_eq!(
+        split,
+        Some([FaceFilter::Low, FaceFilter::High]),
+        "opposite-direction facing `end` faces must fall back to Low/High half-split"
+    );
+    // All 4 stitched borders (edges 0 and 1 on groups 0 and 1) must receive hints, while own-member edge 2 stays None.
+    for (b_idx, rec) in topology.hierarchy.borders.iter().enumerate() {
+        if rec.edge == 2 {
+            assert!(all_hints[b_idx].is_none());
+        } else {
+            assert!(
+                all_hints[b_idx].is_some(),
+                "stitched border {b_idx} (level={}, edge={}) should have a hint",
+                rec.level,
+                rec.edge
+            );
+        }
+    }
+    let (low_hints, _) = port_turn_hints(&pass, &output, false, FaceFilter::Low, &mut work)
+        .unwrap()
+        .expect("Low filter should target Group 1 Top face");
+    let (high_hints, _) = port_turn_hints(&pass, &output, false, FaceFilter::High, &mut work)
+        .unwrap()
+        .expect("High filter should target Group 0 Bottom face");
+    for (b_idx, rec) in topology.hierarchy.borders.iter().enumerate() {
+        if rec.edge != 2 {
+            assert_eq!(low_hints[b_idx].is_some(), rec.level == 1);
+            assert_eq!(high_hints[b_idx].is_some(), rec.level == 0);
+        }
+    }
 }

@@ -137,7 +137,7 @@ fn encode_level_key(
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<u64>> {
     let level = &ctx.hierarchy.levels[id];
-    let mut k = reserved(36 + level.items.len() * 2 + level.ports.len() * 2)?;
+    let mut k = reserved(44 + level.items.len() * 2 + level.ports.len() * 2)?;
     work.visit(level.items.len() + level.ports.len() + 1)?;
     for &item in &level.items {
         push_opt_f64(&mut k, ctx.items[super::item_index(ctx.graph, item)])?;
@@ -168,6 +168,7 @@ fn encode_level_key(
             sp.rank,
             sp.edge,
             sp.component,
+            sp.port_sep,
             sp.port_pitch,
             sp.min_port_pitch,
             sp.corner_clearance,
@@ -185,8 +186,15 @@ fn encode_level_key(
         | (u64::from(opt.global_orthogonal) << 11)
         | (u64::from(gp.adaptive_title_clearance) << 12)
         | (u64::from(gp.adaptive_centered_titles) << 13)
-        | (u64::from(gp.flush_top_left_titles) << 14);
+        | (u64::from(gp.flush_top_left_titles) << 14)
+        | (u64::from(opt.bus_routing) << 15)
+        | (u64::from(opt.reuse_unchanged_components) << 16);
     push(&mut k, flags)?;
+    let caps = opt.caps;
+    push(&mut k, u64::from(caps.max_sweeps))?;
+    push(&mut k, caps.max_transpose_nodes as u64)?;
+    push(&mut k, caps.max_weighed_gap_pieces as u64)?;
+    push(&mut k, caps.max_ortho_grid_nodes as u64)?;
     push(
         &mut k,
         match opt.rank_policy {
@@ -678,7 +686,7 @@ pub(super) fn body_width(
         orders.borrow_mut().slots[id] = Some(retained);
     }
     let p = ctx.graph.groups[id].padding;
-    Ok(body.map(|w| p.left + w + p.right))
+    body.map(|w| finite(p.left + w + p.right)).transpose()
 }
 
 pub(super) fn level(
@@ -700,7 +708,6 @@ pub(super) fn level(
             .borrow()
             .get(id, &key, ctx.options.caps.max_dummies, work)?
         {
-            work.editor_choice |= hit.editor_choice;
             return Ok(hit);
         }
         Some(key)
@@ -710,7 +717,10 @@ pub(super) fn level(
     let (graph, mut wires) = measure(id, ctx, frames, work)?;
     if is_lane_root {
         let membership = ctx.hierarchy.lanes.as_ref().expect("lane membership");
-        let frame = super::lanes::root(ctx, membership, graph, frames, wires, expanded, work)?;
+        let (mut frame, local_choice) = work.capture_editor_choice(|work| {
+            super::lanes::root(ctx, membership, graph, frames, wires, expanded, work)
+        })?;
+        frame.editor_choice = local_choice;
         return Ok(Rc::new(frame));
     }
 

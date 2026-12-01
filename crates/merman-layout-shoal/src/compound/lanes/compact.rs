@@ -33,7 +33,7 @@ fn hold(
     interval: impl Fn(&Gap) -> [f64; 2],
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    work.visit(2 * (gaps.len().ilog2() as usize + 1))?;
+    work.visit(2 * (gaps.len().max(1).ilog2() as usize + 1))?;
     let first = gaps.partition_point(|g| interval(g)[1] <= extent[0]);
     let last = gaps.partition_point(|g| interval(g)[0] < extent[1]);
     if first < last {
@@ -41,6 +41,16 @@ fn hold(
         delta[last] -= 1;
     }
     Ok(())
+}
+
+pub(super) fn max_shrink(gaps: &[Gap], work: &mut Work<'_>) -> LayoutResult<f64> {
+    let mut total = 0.0_f64;
+    for g in gaps {
+        work.visit(1)?;
+        let w = finite(g.middle[1] - g.middle[0])?;
+        total = finite(total + (w - w / CLOSE))?;
+    }
+    Ok(total)
 }
 
 pub(super) fn openings(
@@ -308,4 +318,18 @@ pub(super) fn close_with_openings(
     };
     *ext = finite(*ext - removed)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hold_handles_empty_gaps_without_panicking() {
+        let mut control = crate::NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let mut delta = [0_i64; 1];
+        hold(&[], &mut delta, [0.0, 10.0], |g| g.opening, &mut work).unwrap();
+        assert_eq!(delta, [0]);
+    }
 }

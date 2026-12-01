@@ -312,14 +312,14 @@ fn push_knot(pts: &mut Vec<Point>, p: Point) -> LayoutResult<()> {
     push(pts, p)
 }
 
-fn parallel_conflict(
+fn leg_conflict(
     path: &[Point],
     prev_legs: &[EdgeGeometry],
     min_gap: f64,
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
     let limit = min_gap - 1e-6;
-    if limit <= 0.0 || prev_legs.is_empty() {
+    if prev_legs.is_empty() {
         return Ok(false);
     }
     for leg in path.windows(2) {
@@ -335,15 +335,33 @@ fn parallel_conflict(
             for pair in prev.points.windows(2) {
                 work.visit(1)?;
                 let (pa, pb) = (point(pair[0]), point(pair[1]));
-                let (pf, plo, phi) = if horiz && pa.y == pb.y && pa.x != pb.x {
-                    (pa.y, pa.x.min(pb.x), pa.x.max(pb.x))
-                } else if !horiz && pa.x == pb.x && pa.y != pb.y {
-                    (pa.x, pa.y.min(pb.y), pa.y.max(pb.y))
+                let p_horiz = if pa.y == pb.y && pa.x != pb.x {
+                    true
+                } else if pa.x == pb.x && pa.y != pb.y {
+                    false
                 } else {
                     continue;
                 };
-                if (fixed - pf).abs() < limit && hi.min(phi) - lo.max(plo) > 1e-6 {
-                    return Ok(true);
+                if horiz == p_horiz {
+                    let (pf, plo, phi) = if horiz {
+                        (pa.y, pa.x.min(pb.x), pa.x.max(pb.x))
+                    } else {
+                        (pa.x, pa.y.min(pb.y), pa.y.max(pb.y))
+                    };
+                    if limit > 0.0 && (fixed - pf).abs() < limit && hi.min(phi) - lo.max(plo) > 1e-6
+                    {
+                        return Ok(true);
+                    }
+                } else {
+                    let (pf, plo, phi) = if p_horiz {
+                        (pa.y, pa.x.min(pb.x), pa.x.max(pb.x))
+                    } else {
+                        (pa.x, pa.y.min(pb.y), pa.y.max(pb.y))
+                    };
+                    if lo + 1e-6 < pf && pf < hi - 1e-6 && plo + 1e-6 < fixed && fixed < phi - 1e-6
+                    {
+                        return Ok(true);
+                    }
                 }
             }
         }
@@ -419,7 +437,7 @@ fn connect(
                     if avoid_title.is_none_or(|t| via.windows(2).all(|s| !blocks(t, s[0], s[1])))
                         && walls.clear(&via, work)?
                     {
-                        if !parallel_conflict(&via, prev_legs, min_sep, work)? {
+                        if !leg_conflict(&via, prev_legs, min_sep, work)? {
                             return Ok(Some(via));
                         }
                         had_conflict = true;
@@ -448,7 +466,7 @@ fn connect(
                     ];
                     if avoid_title.is_none_or(|t| via.windows(2).all(|s| !blocks(t, s[0], s[1])))
                         && walls.clear(&via, work)?
-                        && !parallel_conflict(&via, prev_legs, min_sep, work)?
+                        && !leg_conflict(&via, prev_legs, min_sep, work)?
                     {
                         return Ok(Some(via));
                     }
@@ -524,7 +542,7 @@ fn connect(
         if pts.len() == 1 {
             pts.push(outer.at);
         }
-        if parallel_conflict(&pts, prev_legs, min_sep, work)?
+        if leg_conflict(&pts, prev_legs, min_sep, work)?
             && let Some(via) = try_z_levels(protected_title.or(raw_title), true, work)?
         {
             pts.clear();
@@ -585,6 +603,7 @@ struct TitleSweep {
     points: [Point; 3],
     remaining: usize,
     depth: f64,
+    join_axis: Axis,
 }
 
 fn title_sweep(
@@ -643,10 +662,16 @@ fn title_sweep(
     } else {
         last
     };
+    let join_axis = if border == 1 && join == last {
+        edge.points[idx(run)].axis
+    } else {
+        outer.side.axis()
+    };
     Ok(Some(TitleSweep {
         points: [outer.at, exit, join],
         remaining: run + usize::from(join == last),
         depth: (along(outer.side, join) - along(outer.side, exit)) * inward,
+        join_axis,
     }))
 }
 
@@ -864,7 +889,12 @@ fn boundary_leg(
                     let cap = (len - rem) + 3;
                     work.charge(cap)?;
                     let mut pts = reserved(cap)?;
-                    let knots = sw.points.map(|p| RoutePoint::new(p.x, p.y, side.axis()));
+                    let [port, exit, join] = sw.points;
+                    let knots = [
+                        RoutePoint::new(port.x, port.y, side.axis()),
+                        RoutePoint::new(exit.x, exit.y, side.axis()),
+                        RoutePoint::new(join.x, join.y, sw.join_axis),
+                    ];
                     if border == 0 {
                         pts.extend(knots);
                         pts.extend_from_slice(&edge.points[rem..]);
@@ -1136,7 +1166,7 @@ pub(super) fn straighten_group_contacts(
     let pitch = options.spacing.port_pitch;
     for wi in 0..wires.len() {
         work.visit(1)?;
-        if !wires[wi].flat() || wires[wi].uses_caption_band() {
+        if !wires[wi].flat() || wires[wi].uses_caption_band() || wires[wi].spec.label.is_some() {
             continue;
         }
         for end in 0..2 {

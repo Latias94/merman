@@ -613,6 +613,7 @@ struct AttemptInputs<'a> {
     deferred: &'a [bool],
     deferred_reversed: &'a [bool],
     current_margins: &'a [[f64; 2]],
+    can_retry: bool,
 }
 
 fn finish_attempt(
@@ -629,6 +630,7 @@ fn finish_attempt(
         deferred,
         deferred_reversed,
         current_margins,
+        can_retry,
     } = inputs;
     let options = ctx.options;
     let shells = &lane_geometry.rects;
@@ -645,28 +647,47 @@ fn finish_attempt(
             if rev {
                 drawing.stats.reversed_edges = drawing.stats.reversed_edges.saturating_add(1);
             }
-            let (s_side, t_side) = if rev {
-                (lane_geometry.axes.finish, lane_geometry.axes.start)
-            } else {
+            let (default_s, default_t) = if rev {
                 (lane_geometry.axes.start, lane_geometry.axes.finish)
+            } else {
+                (lane_geometry.axes.finish, lane_geometry.axes.start)
             };
-            let s_at = face(
-                drawing.nodes[a],
-                s_side,
-                cross(s_side, drawing.nodes[a].center()),
-            );
-            let t_at = face(
-                drawing.nodes[b],
-                t_side,
-                cross(t_side, drawing.nodes[b].center()),
-            );
+            let placeholder_contact = |slot: usize, hint: PortSideHint, default_side: Side| {
+                let rect = drawing.nodes[slot];
+                let side = named(hint).unwrap_or(default_side);
+                let at = match hint {
+                    PortSideHint::FixedOffset { offset, .. } => {
+                        let len = across(
+                            side,
+                            Size {
+                                width: rect.width,
+                                height: rect.height,
+                            },
+                        );
+                        if !offset.is_finite() || offset.abs() > len / 2.0 {
+                            return Err(LayoutError::InvalidInput("port offset outside face"));
+                        }
+                        finite(cross(side, rect.center()) + offset)?
+                    }
+                    _ if side.axis() == Axis::Horizontal => graph.nodes[slot]
+                        .anchor_y
+                        .map_or(Ok(rect.center().y), |y| finite(rect.y + y))?,
+                    _ => cross(side, rect.center()),
+                };
+                Ok(Contact {
+                    at: face(rect, side, at),
+                    side,
+                })
+            };
+            let s = placeholder_contact(a, w.ends[0].port(), default_s)?;
+            let t = placeholder_contact(b, w.ends[1].port(), default_t)?;
             work.charge(2)?;
             let mut points = reserved(2)?;
-            points.push(crate::RoutePoint::new(s_at.x, s_at.y, s_side.axis()));
-            points.push(crate::RoutePoint::new(t_at.x, t_at.y, t_side.axis()));
+            points.push(crate::RoutePoint::new(s.at.x, s.at.y, s.side.axis()));
+            points.push(crate::RoutePoint::new(t.at.x, t.at.y, t.side.axis()));
             w.route = Some(crate::EdgeGeometry {
                 points,
-                ports: (s_side, t_side),
+                ports: (s.side, t.side),
                 label_center: None,
                 start_label_center: None,
                 end_label_center: None,
@@ -731,7 +752,13 @@ fn finish_attempt(
         &drawing.nodes,
         &mut lane_geometry,
         frames,
-        (&mut wires, deferred, current_margins, allow_outer),
+        (
+            &mut wires,
+            deferred,
+            current_margins,
+            allow_outer,
+            can_retry,
+        ),
         work,
     )?;
     let all_deferred_kept = deferred
@@ -988,7 +1015,7 @@ impl LaneRun<'_> {
                 if widened {
                     for (col, sh) in cols.iter_mut().zip(&shells_copy) {
                         work.visit(1)?;
-                        col.padding = sh.column(axes).padding;
+                        *col = sh.column(axes);
                     }
                 }
                 Ok((fb, widened))
@@ -1014,7 +1041,7 @@ impl LaneRun<'_> {
         &self,
         frames: &[Option<Rc<Frame>>],
         expanded: &mut Expanded,
-        (deferred, margins): (&[bool], &[[f64; 2]]),
+        (deferred, margins, can_retry): (&[bool], &[[f64; 2]], bool),
         retained: Option<&RetainedOrder>,
         converge_cache: Option<&mut OrderCache>,
         work: &mut Work<'_>,
@@ -1041,6 +1068,7 @@ impl LaneRun<'_> {
                 deferred,
                 deferred_reversed: self.round0_reversed,
                 current_margins: margins,
+                can_retry,
             },
             work,
         ) {
@@ -1070,6 +1098,7 @@ impl LaneRun<'_> {
                 for (id, w) in self.wires.iter().enumerate() {
                     work.visit(1)?;
                     if w.flat()
+                        && w.ends.iter().all(|end| named(end.port()).is_none())
                         && route::items(w, self.graph).is_some_and(|[a, b]| {
                             self.owners[a] != self.owners[b]
                                 && ((fit_width && w.spec.label.is_some())
@@ -1089,10 +1118,12 @@ impl LaneRun<'_> {
         };
         let mut req_margins = reserved(best.used_margins.len())?;
         req_margins.extend_from_slice(&best.used_margins);
-        for _ in 0..MAX_CONVERGE_ROUNDS.saturating_sub(1) {
+        let max_extra = MAX_CONVERGE_ROUNDS.saturating_sub(1);
+        for round in 0..max_extra {
             if retained.is_none() {
                 break;
             }
+            let can_retry = round + 1 < max_extra;
             let next_plain = retire_set(&best, work)?;
             let mut next_margins = reserved(req_margins.len())?;
             next_margins.extend_from_slice(&req_margins);
@@ -1102,7 +1133,7 @@ impl LaneRun<'_> {
             let Some(cand) = self.run_once(
                 frames,
                 expanded,
-                (&next_plain, &next_margins),
+                (&next_plain, &next_margins, can_retry),
                 retained,
                 Some(&mut converge_cache),
                 work,
@@ -1159,7 +1190,7 @@ impl LaneRun<'_> {
                 && let Some(retry) = self.run_once(
                     frames,
                     expanded,
-                    (&retry_plain, &next_margins),
+                    (&retry_plain, &next_margins, can_retry),
                     retained,
                     Some(&mut converge_cache),
                     work,
@@ -1176,6 +1207,178 @@ impl LaneRun<'_> {
         }
         Ok(best.frame)
     }
+}
+
+/// Sound lower bound on converged swimlane width so `PendingLanes` only defers trials
+/// that cannot possibly satisfy `max_width` via `compact::close` or `retire_set`.
+#[allow(clippy::too_many_arguments)]
+fn min_width_floor(
+    ctx: &Pass<'_>,
+    graph: &Graph,
+    wires: &[Wire],
+    owners: &[usize],
+    axes: Axes,
+    shells: &[Shell],
+    columns: &[Column],
+    round0_reversed: &[bool],
+    step: &FlatStep,
+    openings: &[compact::Gap],
+    retained: bool,
+    raw_width: f64,
+    work: &mut Work<'_>,
+) -> LayoutResult<f64> {
+    let has_ranks = step.drawing.node_ranks.len() == graph.nodes.len();
+    let can_retire = retained && {
+        let mut any = false;
+        for w in wires {
+            work.visit(1)?;
+            if w.flat()
+                && w.ends.iter().all(|end| named(end.port()).is_none())
+                && route::items(w, graph).is_some_and(|[a, b]| {
+                    owners[a] != owners[b]
+                        && (w.spec.label.is_some()
+                            || (ctx.options.compact_ranks
+                                && step.drawing.stats.dummy_nodes > 0
+                                && has_ranks
+                                && step.drawing.node_ranks[a].abs_diff(step.drawing.node_ranks[b])
+                                    > 1))
+                })
+            {
+                any = true;
+                break;
+            }
+        }
+        any
+    };
+    if graph.direction.axis() == Axis::Vertical {
+        if !can_retire {
+            return Ok(raw_width);
+        }
+        work.charge(columns.len())?;
+        let mut max_item = filled(columns.len(), 0.0_f64)?;
+        let mut occupied = filled(columns.len(), false)?;
+        for (slot, rect) in step.drawing.nodes.iter().enumerate() {
+            work.visit(1)?;
+            let lane = owners[slot];
+            occupied[lane] = true;
+            max_item[lane] = max_item[lane].max(finite(rect.width + ctx.options.spacing.node)?);
+        }
+        let min_stem = route::runway(0.0, &ctx.options.spacing)?;
+        let mut floor = 0.0_f64;
+        for (lane, (col, shell)) in columns.iter().zip(&step.shells_copy).enumerate() {
+            work.visit(1)?;
+            let sc = shell.column(axes);
+            let base_pad = finite(col.padding[0] + col.padding[1])?;
+            // Same-lane feedback rails are never retired by `converge()`. Even if rails split
+            // across both walls in a later round, each wall pays at least `min_stem`, so total
+            // padding is unconditionally bounded below by `wide + min(b0, b1, min_stem)`.
+            let min_pad = if sc.padding == col.padding {
+                base_pad
+            } else {
+                let wide = sc.padding[0].max(sc.padding[1]);
+                let base_min = col.padding[0].min(col.padding[1]);
+                base_pad.max(finite(wide + base_min.min(min_stem))?)
+            };
+            let item_w = if occupied[lane] {
+                finite(max_item[lane] + min_pad)?
+            } else {
+                0.0
+            };
+            floor = finite(floor + col.min_width.max(item_w))?;
+        }
+        return Ok(floor.min(raw_width));
+    }
+    let (mut before, mut after, mut min_depth) = (0.0_f64, 0.0_f64, 1.0_f64);
+    for s in shells {
+        work.visit(1)?;
+        before = before.max(s.padding[axes.start as usize]);
+        after = after.max(s.padding[axes.finish as usize]);
+        min_depth = min_depth.max(depth(axes.start, s.min));
+    }
+    if !can_retire {
+        let max_shrink = compact::max_shrink(openings, work)?;
+        return Ok(finite(raw_width - max_shrink)?
+            .max(min_depth)
+            .min(raw_width));
+    }
+    let n = step.drawing.nodes.len();
+    if n == 0 {
+        return Ok(min_depth.min(raw_width));
+    }
+    let edge_cap = graph
+        .edges
+        .len()
+        .checked_add(graph.rank_constraints.len())
+        .ok_or(crate::WorkError::ArithmeticOverflow)?;
+    work.charge(
+        n.checked_mul(3)
+            .and_then(|v| v.checked_add(edge_cap))
+            .ok_or(crate::WorkError::ArithmeticOverflow)?,
+    )?;
+    let mut order = reserved(n)?;
+    order.extend(0..n);
+    let forward = axes.start == Side::Left;
+    work.sort(&mut order, |&a, &b| {
+        let ord = step.drawing.nodes[a]
+            .center()
+            .x
+            .total_cmp(&step.drawing.nodes[b].center().x);
+        (if forward { ord } else { ord.reverse() }).then(a.cmp(&b))
+    })?;
+    let mut pos = filled(n, 0usize)?;
+    for (rank_pos, &v) in order.iter().enumerate() {
+        work.visit(1)?;
+        pos[v] = rank_pos;
+    }
+    let mut edges = reserved(edge_cap)?;
+    let mut flat_edges = graph.edges.iter();
+    for (id, w) in wires.iter().enumerate() {
+        work.visit(1)?;
+        if !w.flat() {
+            continue;
+        }
+        let e = *flat_edges
+            .next()
+            .expect("flat lane wires match graph edges");
+        let (crate::Endpoint::Node(s), crate::Endpoint::Node(t)) = (e.source, e.target) else {
+            continue;
+        };
+        let (from, to) = if round0_reversed.get(id).copied().unwrap_or(false) {
+            (t.0 as usize, s.0 as usize)
+        } else {
+            (s.0 as usize, t.0 as usize)
+        };
+        if from < n && to < n && pos[from] < pos[to] {
+            edges.push((from, to));
+        }
+    }
+    for c in &graph.rank_constraints {
+        work.visit(1)?;
+        if c.min_rank_span > 0
+            && let (crate::Endpoint::Node(s), crate::Endpoint::Node(t)) = (c.source, c.target)
+        {
+            let (from, to) = (s.0 as usize, t.0 as usize);
+            if from < n && to < n && pos[from] < pos[to] {
+                edges.push((from, to));
+            }
+        }
+    }
+    work.charge_sort(edges.len())?;
+    edges.sort_unstable_by_key(|&(a, _)| pos[a]);
+    let mut dp = reserved(n)?;
+    for rect in &step.drawing.nodes {
+        work.visit(1)?;
+        dp.push(rect.width);
+    }
+    for (from, to) in edges {
+        work.visit(1)?;
+        let cand = finite(dp[from] + ctx.options.spacing.rank + step.drawing.nodes[to].width)?;
+        dp[to] = dp[to].max(cand);
+    }
+    let chain = dp.into_iter().fold(0.0_f64, f64::max);
+    Ok(finite(chain + before + after)?
+        .max(min_depth)
+        .min(raw_width))
 }
 
 pub(super) fn finish_pending(
@@ -1227,6 +1430,7 @@ pub(super) fn finish_pending(
             deferred: &plain,
             deferred_reversed: &round0_reversed,
             current_margins: &margins,
+            can_retry: retained.is_some(),
         },
         work,
     )?;
@@ -1348,6 +1552,7 @@ pub(super) fn root(
         None
     };
     let custom = wires.iter().any(|w| !w.flat());
+    let mut saved_openings = None;
     if !custom && let WidthPolicy::FitWidth { max_width, .. } = ctx.options.width_policy {
         let mut raw_extent = Extent::new(step.drawing.bounds);
         for (&id, &(rect, title)) in ctx.graph.lane_order.iter().zip(&step.rects) {
@@ -1374,40 +1579,58 @@ pub(super) fn root(
             } else {
                 Vec::new()
             };
-            let stats = step.drawing.stats;
-            return Ok(Frame {
-                bounds: Size {
-                    width: raw_width,
-                    height: raw_height,
-                },
-                items: Vec::new(),
-                item_ranks: Vec::new(),
-                title: None,
-                legs: Vec::new(),
-                ports: Vec::new(),
-                stats,
-                lane_shells: Vec::new(),
-                editor_choice: false,
-                pending_lanes: RefCell::new(Some(PendingLanes {
-                    options: *ctx.options,
-                    graph,
-                    wires,
-                    owners,
-                    axes,
-                    shells,
-                    columns,
-                    rank_order,
-                    rank_options,
-                    retained,
-                    round0_reversed,
-                    drawing: step.drawing,
-                    rects: step.rects,
-                    shells_copy: step.shells_copy,
-                    feedback: step.feedback,
-                    trial_wires: step.trial_wires,
-                    openings,
-                })),
-            });
+            let width_floor = min_width_floor(
+                ctx,
+                &graph,
+                &wires,
+                &owners,
+                axes,
+                &shells,
+                &columns,
+                &round0_reversed,
+                &step,
+                &openings,
+                retained.is_some(),
+                raw_width,
+                work,
+            )?;
+            if width_floor > max_width {
+                let stats = step.drawing.stats;
+                return Ok(Frame {
+                    bounds: Size {
+                        width: raw_width,
+                        height: raw_height,
+                    },
+                    items: Vec::new(),
+                    item_ranks: Vec::new(),
+                    title: None,
+                    legs: Vec::new(),
+                    ports: Vec::new(),
+                    stats,
+                    lane_shells: Vec::new(),
+                    editor_choice: false,
+                    pending_lanes: RefCell::new(Some(PendingLanes {
+                        options: *ctx.options,
+                        graph,
+                        wires,
+                        owners,
+                        axes,
+                        shells,
+                        columns,
+                        rank_order,
+                        rank_options,
+                        retained,
+                        round0_reversed,
+                        drawing: step.drawing,
+                        rects: step.rects,
+                        shells_copy: step.shells_copy,
+                        feedback: step.feedback,
+                        trial_wires: step.trial_wires,
+                        openings,
+                    })),
+                });
+            }
+            saved_openings = Some(openings);
         }
     }
     let lane_geom = route::Lanes {
@@ -1423,10 +1646,14 @@ pub(super) fn root(
         (lane_geom, &step.shells_copy, frames),
         AttemptInputs {
             wires: step.trial_wires,
-            openings: Openings::Expanded(expanded),
+            openings: match saved_openings {
+                Some(gaps) => Openings::Saved(gaps),
+                None => Openings::Expanded(expanded),
+            },
             deferred: &plain,
             deferred_reversed: &round0_reversed,
             current_margins: &margins,
+            can_retry: retained.is_some(),
         },
         work,
     )?;

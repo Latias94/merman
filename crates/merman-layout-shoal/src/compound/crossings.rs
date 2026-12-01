@@ -1,4 +1,4 @@
-//! Lightweight Pele-style routed crossing counter using horizontal band binning.
+//! Band-binned routed crossing counter.
 
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
@@ -547,12 +547,13 @@ pub(super) fn count_crossings(
         filled(bands + 1, 0usize)?,
     );
     for (p, s) in segs.iter().enumerate() {
-        work.visit(1)?;
         (first[p], last[p]) = (band_of(s.y[0]), band_of(s.y[1]));
+        work.visit(last[p] - first[p] + 1)?;
         for b in first[p]..=last[p] {
             band_start[b + 1] += 1;
         }
     }
+    work.visit(bands)?;
     for b in 0..bands {
         band_start[b + 1] += band_start[b];
     }
@@ -852,5 +853,61 @@ mod tests {
             ),
             Err(LayoutError::Work(WorkError::ArithmeticOverflow))
         ));
+    }
+
+    #[test]
+    fn band_binning_meters_inner_band_loop_work() {
+        use crate::WorkControl;
+
+        struct Meter {
+            units: usize,
+            limit: Option<usize>,
+        }
+        impl WorkControl for Meter {
+            fn check(&mut self) -> Result<(), WorkError> {
+                Ok(())
+            }
+            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+                self.units = self.units.saturating_add(units);
+                if self.limit.is_some_and(|cap| self.units > cap) {
+                    Err(WorkError::Interrupted)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        // Many tiny horizontal segments establish many bands, while tall vertical segments
+        // span all bands; the first band-counting loop must charge proportional work.
+        let mut edges = Vec::new();
+        for i in 0..64 {
+            let y = i as f64 * 10.0;
+            edges.push(route(&[(0.0, y), (2.0, y)], Axis::Horizontal));
+        }
+        for i in 0..16 {
+            let x = 100.0 + i as f64 * 10.0;
+            edges.push(route(&[(x, 0.0), (x, 630.0)], Axis::Vertical));
+        }
+        let (graph, out) = drawing(edges);
+        let mut full = Meter {
+            units: 0,
+            limit: None,
+        };
+        let mut work = Work::new(&mut full);
+        assert_eq!(
+            crossings(&graph, &out, RoutingStyle::Polyline, &mut work).unwrap(),
+            0
+        );
+        work.finish().unwrap();
+        assert!(full.units > 0);
+        let mut capped = Meter {
+            units: 0,
+            limit: Some(full.units / 2),
+        };
+        let mut work = Work::new(&mut capped);
+        assert_eq!(
+            crossings(&graph, &out, RoutingStyle::Polyline, &mut work),
+            Err(LayoutError::Work(WorkError::Interrupted))
+        );
     }
 }

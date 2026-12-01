@@ -713,3 +713,289 @@ fn swimlane_fixed_offset_survives_column_width_ulp_rounding() {
         "fixed offset contact {contact:?} must lie on lane face {lane:?}"
     );
 }
+
+#[test]
+fn cross_lane_explicit_port_hints_are_not_retired_and_preserve_side_and_offset() {
+    for direction in DIRECTIONS {
+        let axes = Axes::new(direction);
+        let mut graph = swimlane(&[0, 0, 1, 1], &[(0, 1), (2, 3), (0, 3), (3, 0)]);
+        graph.direction = direction;
+        for edge in &mut graph.edges[2..] {
+            edge.label = Some(Size {
+                width: 44.0,
+                height: 18.0,
+            });
+        }
+        // Explicit FixedOffset on forward cross-lane labeled edge (0 -> 3) and explicit Side on
+        // reversed cross-lane labeled edge (3 -> 0).
+        let src_side = axes.cross[1];
+        let dst_side = axes.cross[0];
+        let fixed_offset = 10.0;
+        graph.edges[2].source_port = PortSideHint::FixedOffset {
+            side: src_side,
+            offset: fixed_offset,
+        };
+        graph.edges[2].target_port = PortSideHint::Side(dst_side);
+        graph.edges[3].source_port = PortSideHint::Side(axes.start);
+        graph.edges[3].target_port = PortSideHint::FixedOffset {
+            side: axes.finish,
+            offset: -8.0,
+        };
+
+        for options in [
+            Options {
+                compact_ranks: true,
+                ..orthogonal()
+            },
+            Options {
+                compact_ranks: true,
+                width_policy: crate::WidthPolicy::FitWidth {
+                    max_width: 300.0,
+                    allow_turn: false,
+                    turn_breakpoint: 0.0,
+                    fold_wide_ranks: true,
+                },
+                ..orthogonal()
+            },
+        ] {
+            let drawing = layout(&graph, &options).unwrap();
+            let fwd = &drawing.edges[2];
+            assert_eq!(fwd.ports.0, src_side, "{direction:?} forward source side");
+            assert_eq!(fwd.ports.1, dst_side, "{direction:?} forward target side");
+            let fwd_start = point(fwd.points[0]);
+            let expected_fwd = cross(src_side, drawing.nodes[0].center()) + fixed_offset;
+            assert!(
+                (cross(src_side, fwd_start) - expected_fwd).abs() < 1e-6,
+                "{direction:?}: forward FixedOffset lost: {fwd_start:?} vs {expected_fwd}"
+            );
+
+            let rev = &drawing.edges[3];
+            assert_eq!(
+                rev.ports.0, axes.start,
+                "{direction:?} reversed source side"
+            );
+            assert_eq!(
+                rev.ports.1, axes.finish,
+                "{direction:?} reversed target side"
+            );
+            let rev_end = point(*rev.points.last().unwrap());
+            let expected_rev = cross(axes.finish, drawing.nodes[0].center()) - 8.0;
+            assert!(
+                (cross(axes.finish, rev_end) - expected_rev).abs() < 1e-6,
+                "{direction:?}: reversed FixedOffset lost: {rev_end:?} vs {expected_rev}"
+            );
+        }
+    }
+}
+
+#[test]
+fn non_adjacent_cross_lane_explicit_side_hint_requests_margin_on_hinted_side() {
+    // 3 vertical lanes: L0 (0 -> 1 -> 2), L1 (3 -> 4 -> 5), L2 (6 -> 7 -> 8).
+    // Node 1 (middle of L0) connects to Node 7 (middle of L2), so both Top and Bottom
+    // direct apron exits from 1 are blocked by 0 and 2. Default pref_side for L0 (owner == 0)
+    // is Left (base = 0), but we explicitly request PortSideHint::Side(Side::Right) (alt = 1).
+    let mut graph = swimlane(
+        &[0, 0, 0, 1, 1, 1, 2, 2, 2],
+        &[(0, 1), (1, 2), (3, 4), (4, 5), (6, 7), (7, 8), (1, 7)],
+    );
+    graph.edges[6].source_port = PortSideHint::Side(Side::Right);
+    graph.edges[6].label = Some(Size {
+        width: 40.0,
+        height: 16.0,
+    });
+    let drawing = layout(&graph, &orthogonal()).unwrap();
+    let route = &drawing.edges[6];
+    assert_eq!(
+        route.ports.0,
+        Side::Right,
+        "explicit Side::Right hint must be preserved"
+    );
+    clear_nodes(route, &drawing);
+    let mid_lane = drawing.groups[1].rect;
+    for seg in route.points.windows(2) {
+        let [a, b] = [point(seg[0]), point(seg[1])];
+        assert!(
+            !fit::blocks(mid_lane, a, b),
+            "non-adjacent explicit Side(Right) wire cut through foreign lane 1: {route:?}"
+        );
+    }
+}
+
+#[test]
+fn second_non_adjacent_wire_uses_unshifted_track_two_with_anchor_y() {
+    // 3 vertical lanes with TWO non-adjacent wires from middle nodes of L0 to middle nodes of L2,
+    // forcing Track-2 on L0's left margin while the second source node pins `anchor_y`.
+    let mut graph = swimlane(
+        &[0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2],
+        &[
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (4, 5),
+            (5, 6),
+            (6, 7),
+            (8, 9),
+            (9, 10),
+            (10, 11),
+            (1, 9),
+            (2, 10),
+        ],
+    );
+    graph.nodes[2].anchor_y = Some(14.0);
+    let drawing = layout(&graph, &orthogonal()).unwrap();
+    let mid_lane = drawing.groups[1].rect;
+    for ei in [9, 10] {
+        let route = &drawing.edges[ei];
+        clear_nodes(route, &drawing);
+        for seg in route.points.windows(2) {
+            let [a, b] = [point(seg[0]), point(seg[1])];
+            assert!(
+                !fit::blocks(mid_lane, a, b),
+                "non-adjacent wire {ei} cut through foreign lane 1: {route:?}"
+            );
+        }
+    }
+    let pinned_start = point(drawing.edges[10].points[0]);
+    if matches!(drawing.edges[10].ports.0, Side::Left | Side::Right) {
+        assert!(
+            (pinned_start.y - (drawing.nodes[2].y + 14.0)).abs() < 1e-6,
+            "Track-2 contact must preserve anchor_y: {pinned_start:?} vs {}",
+            drawing.nodes[2].y + 14.0
+        );
+    }
+}
+
+#[test]
+fn large_swimlane_above_256_edges_keeps_valid_apron_route() {
+    // Build > 256 edges so `retained` is None in `lanes::root` (can_retry = false),
+    // with a non-adjacent L0 -> L2 wire whose closer Top apron is blocked by node 0
+    // while its Bottom apron is directly clear (triggers `excessive_detour` with can_retry=false).
+    let mut owners = vec![0, 0, 1, 1, 2, 2];
+    let mut edges = vec![(0, 1), (2, 3), (4, 5), (1, 5)];
+    // Add 260 parallel/chain edges in lane 2 below node 5 so total edges > 256.
+    let extra_start = owners.len() as u32;
+    owners.extend(std::iter::repeat_n(2_u32, 20));
+    for i in 0..19_u32 {
+        edges.push((extra_start + i, extra_start + i + 1));
+    }
+    edges.push((5, extra_start));
+    // Add extra multi-edges between adjacent chain pairs in lane 2 to exceed 256 total edges cheaply.
+    let mut count = edges.len();
+    'fill: for i in 0..19_u32 {
+        for _ in 0..15 {
+            edges.push((extra_start + i, extra_start + i + 1));
+            count += 1;
+            if count > 260 {
+                break 'fill;
+            }
+        }
+    }
+    let graph = swimlane(&owners, &edges);
+    assert!(graph.edges.len() > 256);
+    let drawing = layout(&graph, &orthogonal()).unwrap();
+    let route = &drawing.edges[3];
+    clear_nodes(route, &drawing);
+    let mid_lane = drawing.groups[1].rect;
+    for seg in route.points.windows(2) {
+        let [a, b] = [point(seg[0]), point(seg[1])];
+        assert!(
+            !fit::blocks(mid_lane, a, b),
+            "wire 3 with >256 edges must keep valid apron route rather than crossing lane 1: {route:?}"
+        );
+    }
+}
+
+#[test]
+fn reserve_feedback_syncs_column_min_width_for_titled_lane() {
+    // Lane 0 has a wide title AND multiple same-lane feedback edges so `reserve_feedback`
+    // widens lane 0's padding and must also keep `col.min_width` synced with the updated shell.
+    let mut graph = swimlane(
+        &[0, 0, 0, 0, 1, 1],
+        &[
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (3, 0),
+            (2, 0),
+            (1, 0),
+            (4, 5),
+            (1, 4),
+        ],
+    );
+    graph.groups[0].title = Some(Size {
+        width: 180.0,
+        height: 20.0,
+    });
+    graph.groups[0].padding = crate::Insets {
+        top: 28.0,
+        right: 8.0,
+        bottom: 8.0,
+        left: 8.0,
+    };
+    let drawing = layout(&graph, &orthogonal()).unwrap();
+    let shell = drawing.groups[0].rect;
+    assert!(
+        shell.width >= 180.0 + 16.0 - 1e-6,
+        "titled lane shrunk below title width + padding after reserve_feedback: {shell:?}"
+    );
+    let title_center = drawing.groups[0].title_center.unwrap();
+    assert!(
+        title_center.x - 90.0 >= shell.x - 1e-6
+            && title_center.x + 90.0 <= shell.x + shell.width + 1e-6,
+        "title must remain contained inside lane shell: center={title_center:?}, shell={shell:?}"
+    );
+}
+
+#[test]
+fn direct_clear_requests_margin_when_sibling_sits_within_edge_spacing() {
+    // Lane 0 has nodes 0 and 1 on rank 0 separated by spacing.node = 14, and node 2
+    // centered below them on rank 1 (plus node 3 below 2 blocking the bottom apron).
+    // A zero-width vertical ray up from 2 passes between 0 and 1 (7px clearance),
+    // which is LESS than spacing.edge = 12px. `direct_clear` must inflate by
+    // spacing.edge so margins are requested and the non-adjacent wire (2 -> 7) clears
+    // both sibling nodes and the foreign middle lane 1 cleanly.
+    let graph = swimlane(
+        &[0, 0, 0, 0, 1, 1, 1, 2, 2, 2],
+        &[
+            (0, 2),
+            (1, 2),
+            (2, 3),
+            (4, 5),
+            (5, 6),
+            (7, 8),
+            (8, 9),
+            (2, 7),
+        ],
+    );
+    let mut options = orthogonal();
+    options.spacing.node = 14.0;
+    options.spacing.edge = 12.0;
+    let drawing = layout(&graph, &options).unwrap();
+    let route = &drawing.edges[7];
+    clear_nodes(route, &drawing);
+    let mid_lane = drawing.groups[1].rect;
+    for seg in route.points.windows(2) {
+        let [a, b] = [point(seg[0]), point(seg[1])];
+        assert!(
+            !fit::blocks(mid_lane, a, b),
+            "wire 7 must clear foreign middle lane 1 via apron margin: {route:?}"
+        );
+    }
+    // Verify no segment passes within `< spacing.edge` of sibling nodes 0 or 1.
+    for &sib in &[0_usize, 1] {
+        let expanded = Rect {
+            x: drawing.nodes[sib].x - options.spacing.edge + 1e-3,
+            y: drawing.nodes[sib].y - options.spacing.edge + 1e-3,
+            width: drawing.nodes[sib].width + 2.0 * (options.spacing.edge - 1e-3),
+            height: drawing.nodes[sib].height + 2.0 * (options.spacing.edge - 1e-3),
+        };
+        for seg in route.points.windows(2) {
+            let [a, b] = [point(seg[0]), point(seg[1])];
+            assert!(
+                !fit::blocks(expanded, a, b),
+                "wire 7 squeezed within spacing.edge of sibling {sib} ({:?}): {route:?}",
+                drawing.nodes[sib]
+            );
+        }
+    }
+}

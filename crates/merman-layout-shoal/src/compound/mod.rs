@@ -482,6 +482,39 @@ fn compute_flat_order(
             }
         }
     }
+    work.charge(nodes)?;
+    let mut linked = filled(nodes, false)?;
+    for (index, &orig) in graph.edges.iter().enumerate() {
+        work.visit(1)?;
+        if !root_returns.is_some_and(|returns| returns[index])
+            && let (Endpoint::Node(a), Endpoint::Node(b)) = (orig.source, orig.target)
+            && a != b
+            && same_scope[graph.nodes[a.0 as usize]
+                .parent
+                .map_or(root, |id| id.0 as usize)]
+            && same_scope[graph.nodes[b.0 as usize]
+                .parent
+                .map_or(root, |id| id.0 as usize)]
+        {
+            linked[a.0 as usize] = true;
+            linked[b.0 as usize] = true;
+        }
+    }
+    for &c in &graph.rank_constraints {
+        work.visit(1)?;
+        if let (Endpoint::Node(a), Endpoint::Node(b)) = (c.source, c.target)
+            && a != b
+            && same_scope[graph.nodes[a.0 as usize]
+                .parent
+                .map_or(root, |id| id.0 as usize)]
+            && same_scope[graph.nodes[b.0 as usize]
+                .parent
+                .map_or(root, |id| id.0 as usize)]
+        {
+            linked[a.0 as usize] = true;
+            linked[b.0 as usize] = true;
+        }
+    }
     work.charge(nodes.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
     let (mut groups, mut proxy_node) = (reserved(nodes)?, reserved(nodes)?);
     let mut proxy = Graph {
@@ -489,9 +522,9 @@ fn compute_flat_order(
         nodes: reserved(nodes)?,
         ..Default::default()
     };
-    for &orig in &graph.nodes {
+    for (idx, &orig) in graph.nodes.iter().enumerate() {
         work.visit(1)?;
-        if !same_scope[orig.parent.map_or(root, |id| id.0 as usize)] {
+        if !linked[idx] {
             proxy_node.push(None);
             continue;
         }
@@ -653,12 +686,16 @@ fn compute_flat_order(
     }))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FaceFilter {
     All,
     Start,
     End,
+    Low,
+    High,
 }
+
+type PortTurnHints = (Vec<Option<f64>>, Option<[FaceFilter; 2]>);
 
 fn port_turn_hints(
     ctx: &Pass<'_>,
@@ -666,7 +703,7 @@ fn port_turn_hints(
     inner: bool,
     filter: FaceFilter,
     work: &mut Work<'_>,
-) -> LayoutResult<Option<(Vec<Option<f64>>, bool)>> {
+) -> LayoutResult<Option<PortTurnHints>> {
     let stitches = &output.border_stitches;
     if stitches.len() < 2 {
         return Ok(None);
@@ -678,8 +715,15 @@ fn port_turn_hints(
     work.sort(&mut by_border, |a, b| key(a).cmp(&key(b)))?;
     let lookup_cost = 1 + by_border.len().ilog2() as usize;
     let mut next_ports: Option<Vec<Option<f64>>> = None;
-    let (mut inv_start, mut inv_end, mut entries, mut order) =
-        (false, false, Vec::new(), Vec::new());
+    let (
+        mut inv_start,
+        mut inv_end,
+        mut inv_low,
+        mut inv_high,
+        mut inverted_faces,
+        mut entries,
+        mut order,
+    ) = (false, false, false, false, 0usize, Vec::new(), Vec::new());
     for level_id in 0..ctx.graph.groups.len() {
         work.visit(1)?;
         let level = &ctx.hierarchy.levels[level_id];
@@ -699,11 +743,17 @@ fn port_turn_hints(
                 continue;
             }
         }
+        let owner = Endpoint::Group(GroupId(level_id as u32));
         let (start, end) = sides::flow_sides(level.direction);
         'face: for face_side in [start, end] {
-            if (filter == FaceFilter::Start && face_side != start)
-                || (filter == FaceFilter::End && face_side != end)
-            {
+            let skip = match filter {
+                FaceFilter::All => false,
+                FaceFilter::Start => face_side != start,
+                FaceFilter::End => face_side != end,
+                FaceFilter::Low => !matches!(face_side, Side::Top | Side::Left),
+                FaceFilter::High => !matches!(face_side, Side::Bottom | Side::Right),
+            };
+            if skip {
                 continue;
             }
             entries.clear();
@@ -717,6 +767,10 @@ fn port_turn_hints(
                 let rec = ctx.hierarchy.borders[border];
                 work.visit(lookup_cost)?;
                 let Ok(pos) = by_border.binary_search_by_key(&(level_id, rec.edge), key) else {
+                    let edge = ctx.graph.edges[rec.edge];
+                    if edge.source == owner || edge.target == owner {
+                        continue;
+                    }
                     continue 'face;
                 };
                 let (s_idx, stitch) = (by_border[pos], stitches[by_border[pos]]);
@@ -795,10 +849,16 @@ fn port_turn_hints(
                 cur_max = cur_max.max(hint);
             }
             if inverted {
+                inverted_faces += 1;
                 if face_side == start {
                     inv_start = true;
                 } else {
                     inv_end = true;
+                }
+                if matches!(face_side, Side::Top | Side::Left) {
+                    inv_low = true;
+                } else {
+                    inv_high = true;
                 }
                 let out = match next_ports.as_mut() {
                     Some(out) => out,
@@ -815,7 +875,14 @@ fn port_turn_hints(
             }
         }
     }
-    Ok(next_ports.map(|ports| (ports, inv_start && inv_end)))
+    let split = if inv_start && inv_end {
+        Some([FaceFilter::Start, FaceFilter::End])
+    } else if inverted_faces >= 2 && inv_low && inv_high {
+        Some([FaceFilter::Low, FaceFilter::High])
+    } else {
+        None
+    };
+    Ok(next_ports.map(|ports| (ports, split)))
 }
 
 pub(super) struct Topology {
@@ -852,9 +919,13 @@ impl Topology {
         work: &mut Work<'_>,
     ) -> LayoutResult<OrderedHints> {
         let mut ord = *options;
-        (ord.spacing.node, ord.spacing.rank, ord.inline_labels) = (0.0, 0.0, false);
+        ord.inline_labels = false;
+        let mut key = ord;
+        if self.root_returns.is_some() {
+            (key.spacing.node, key.spacing.rank) = (0.0, 0.0);
+        }
         if let Some((cached, hints)) = self.flat_order.borrow().as_ref()
-            && *cached == ord
+            && *cached == key
         {
             work.check()?;
             return Ok(hints.clone());
@@ -873,7 +944,7 @@ impl Topology {
             hints: hints.map(Rc::new),
             by_editor,
         };
-        *self.flat_order.borrow_mut() = Some((ord, result.clone()));
+        *self.flat_order.borrow_mut() = Some((key, result.clone()));
         Ok(result)
     }
 }
@@ -962,6 +1033,99 @@ pub(super) struct Prepared {
     solve_work: usize,
 }
 
+/// Sound minimum extra horizontal width contributed by root return edges that strictly span
+/// leaf group `id` in a `serial_groups` hierarchy (`root_returns.is_some()`).
+fn serial_spanning_corridor(
+    id: usize,
+    graph: &Graph,
+    options: &Options,
+    topology: &Topology,
+    work: &mut Work<'_>,
+) -> LayoutResult<f64> {
+    let Some(returns) = topology.root_returns.as_deref() else {
+        return Ok(0.0);
+    };
+    let hierarchy = &topology.hierarchy;
+    let root = &hierarchy.levels[graph.groups.len()];
+    let mut worst_dummies = 0usize;
+    for level in &hierarchy.levels {
+        work.visit(1)?;
+        let n = level.items.len() + level.ports.len();
+        worst_dummies =
+            worst_dummies.saturating_add(level.legs.len().saturating_mul(n.saturating_mul(2)));
+    }
+    if worst_dummies > options.caps.max_dummies {
+        return Ok(0.0);
+    }
+    let count = root.items.len();
+    work.charge(count * 2)?;
+    let mut next_slot = filled(count, None::<usize>)?;
+    let mut has_prev = filled(count, false)?;
+    for leg in &root.legs {
+        work.visit(1)?;
+        if returns[leg.edge] {
+            continue;
+        }
+        let (Terminal::Item(from, _), Terminal::Item(to, _)) = (leg.source, leg.target) else {
+            return Ok(0.0);
+        };
+        let (u, v) = (hierarchy.item_slot(from), hierarchy.item_slot(to));
+        if u < count && v < count {
+            next_slot[u] = Some(v);
+            has_prev[v] = true;
+        }
+    }
+    let Some(mut cur) = has_prev.iter().position(|&p| !p) else {
+        return Ok(0.0);
+    };
+    let mut rank_of = filled(count, usize::MAX)?;
+    let mut r = 0usize;
+    while r < count {
+        work.visit(1)?;
+        if rank_of[cur] != usize::MAX {
+            return Ok(0.0);
+        }
+        rank_of[cur] = r;
+        r += 1;
+        match next_slot[cur] {
+            Some(nxt) => cur = nxt,
+            None => break,
+        }
+    }
+    if r != count {
+        return Ok(0.0);
+    }
+    let target_rank = rank_of[hierarchy.item_slot(Endpoint::Group(GroupId(id as u32)))];
+    let mut spanning = 0usize;
+    for leg in &root.legs {
+        work.visit(1)?;
+        if !returns[leg.edge] {
+            continue;
+        }
+        let (Terminal::Item(from, _), Terminal::Item(to, _)) = (leg.source, leg.target) else {
+            continue;
+        };
+        let rf = rank_of[hierarchy.item_slot(from)];
+        let rt = rank_of[hierarchy.item_slot(to)];
+        if rt < target_rank && target_rank < rf {
+            spanning += 1;
+        }
+    }
+    if spanning == 0 {
+        return Ok(0.0);
+    }
+    let edge_gap = options.spacing.edge;
+    let node_slack = ((options.spacing.node - edge_gap) * 0.5).clamp(0.0, 2.0);
+    let first_gap = (options.spacing.node + edge_gap) * 0.5 - node_slack;
+    let corridor = if spanning == 1 {
+        first_gap
+    } else {
+        (first_gap + (spanning - 1) as f64 * edge_gap)
+            .min(2.0 * first_gap + (spanning - 2) as f64 * edge_gap)
+    };
+    solve::finite(corridor)
+}
+
 impl Prepared {
     pub(super) fn draw(
         graph: &Graph,
@@ -1002,8 +1166,7 @@ impl Prepared {
                 .len()
                 .saturating_add(graph.rank_constraints.len())
                 <= options.caps.max_ordered_compound_edges;
-        let independent_first = options.width_policy == WidthPolicy::Natural
-            && refine_ports
+        let independent_first = refine_ports
             && topology.root_returns.is_some()
             && has_member_paths(graph, hierarchy, work)?;
         let ordered = if refine_ports && !independent_first {
@@ -1049,8 +1212,12 @@ impl Prepared {
                     probe.caps.max_dummies = probe.caps.max_dummies.saturating_sub(prior);
                     let (proxy, _) = order.passes(graph, &probe, topology);
                     let body = match solve::body_width(id, &proxy, expanded, work) {
-                        Ok(body) => body,
-                        Err(LayoutError::InvalidInput(_)) => None,
+                        Ok(Some(body)) => {
+                            let corridor =
+                                serial_spanning_corridor(id, graph, options, topology, work)?;
+                            Some(solve::finite(body + corridor)?)
+                        }
+                        Ok(None) | Err(LayoutError::InvalidInput(_)) => None,
                         Err(err) => return Err(err),
                     };
                     work.finish()?;
@@ -1231,7 +1398,7 @@ impl Prepared {
                             if inner && !mixed_dir {
                                 break;
                             }
-                            let Some((next_ports, both_faces)) = port_turn_hints(
+                            let Some((next_ports, split_faces)) = port_turn_hints(
                                 &current,
                                 &drawing.output,
                                 inner,
@@ -1255,8 +1422,8 @@ impl Prepared {
                             }
                             // When opposing exit and entry faces invert each other, flipping both
                             // simultaneously mirrors the bowtie; try each face polarity alone.
-                            if !inner && both_faces {
-                                for filter in [FaceFilter::Start, FaceFilter::End] {
+                            if !inner && let Some(filters) = split_faces {
+                                for filter in filters {
                                     if let Some((half_ports, _)) = port_turn_hints(
                                         &current,
                                         &drawing.output,

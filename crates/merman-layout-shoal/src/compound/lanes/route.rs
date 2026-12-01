@@ -570,6 +570,7 @@ struct ApronState<'a> {
     needed: &'a mut [[f64; 2]],
     current: &'a [[f64; 2]],
     side_used: &'a [[usize; 2]],
+    can_retry: bool,
 }
 
 struct BestApron {
@@ -957,6 +958,7 @@ impl Scene<'_> {
             needed: needed_margins,
             current: current_margins,
             side_used,
+            can_retry,
         } = state;
         let axes = lanes.axes;
         let rects = slots.map(|s| self.nodes[s]);
@@ -974,7 +976,7 @@ impl Scene<'_> {
         let lead = runway(runways[0].max(runways[1]), self.spacing)?;
         let mut best: Option<(f64, BestApron)> = None;
         let mut direct_clear = [[false; 2]; 2];
-        let mut cached_gates: [[[Option<ValidatedGate>; 9]; 2]; 2] = [[[None; 9]; 2]; 2];
+        let mut cached_gates: [[[Option<ValidatedGate>; 11]; 2]; 2] = [[[None; 11]; 2]; 2];
         for (retry, (i, side)) in [false, true].into_iter().flat_map(|r| {
             [axes.start, axes.finish]
                 .into_iter()
@@ -1002,13 +1004,18 @@ impl Scene<'_> {
                 for end in 0..2 {
                     if let Some(c) = self.contact(wire, end, slots[end], side) {
                         let b = Bounds::between(c.at, axes.physical(cross(axes.start, c.at), rail));
+                        let guarded = inflate(b, self.spacing.edge);
                         if !b.has_area()
                             && clear_bvh(
                                 &self.occupied,
-                                b,
-                                |it| {
-                                    matches!(it.owner, Owner::Wire(_))
-                                        || it.owner == Owner::Body(slots[end])
+                                guarded,
+                                |it| match it.owner {
+                                    Owner::Wire(_) => true,
+                                    Owner::Body(slot) if slots.contains(&slot) => {
+                                        !b.overlaps_strictly(it.bounds)
+                                    }
+                                    Owner::Body(_) => !guarded.overlaps_strictly(it.bounds),
+                                    Owner::Header => !b.overlaps(it.bounds),
                                 },
                                 work,
                             )?
@@ -1018,13 +1025,25 @@ impl Scene<'_> {
                     }
                 }
             }
-            let gate_range = if retry { 3..9 } else { 0..3 };
+            let gate_range = if retry { 3..11 } else { 0..3 };
             for end in 0..2 {
                 let (slot, owner) = (slots[end], lanes.owners[slots[end]]);
-                let sides = [side, axes.cross[0], axes.cross[1]];
                 let marker = [wire.spec.start_marker, wire.spec.end_marker][end];
                 for gate in gate_range.clone() {
-                    let (face_side, alt, far) = (sides[gate % 3], gate >= 3, gate >= 6);
+                    let (face_side, alt, far) = match gate {
+                        0 => (side, false, false),
+                        1 => (axes.cross[0], false, false),
+                        2 => (axes.cross[1], false, false),
+                        3 => (side, true, false),
+                        4 => (axes.cross[0], true, false),
+                        5 => (axes.cross[1], true, false),
+                        6 => (side, true, true),
+                        7 => (axes.cross[0], false, true),
+                        8 => (axes.cross[1], false, true),
+                        9 => (axes.cross[0], true, true),
+                        10 => (axes.cross[1], true, true),
+                        _ => unreachable!(),
+                    };
                     if gate == 0 && !direct_clear[i][end] {
                         continue;
                     }
@@ -1106,7 +1125,7 @@ impl Scene<'_> {
                 }
             }
             const ORDER_BASE: [usize; 3] = [0, 1, 2];
-            const ORDER_RETRY: [usize; 9] = [0, 3, 6, 1, 2, 4, 5, 7, 8];
+            const ORDER_RETRY: [usize; 11] = [0, 3, 6, 1, 2, 4, 5, 7, 8, 9, 10];
             let gate_order: &[usize] = if retry { &ORDER_RETRY } else { &ORDER_BASE };
             for &si in gate_order {
                 let Some(sg) = cached_gates[i][0][si] else {
@@ -1252,7 +1271,16 @@ impl Scene<'_> {
             }
         }
         let [from, to] = slots.map(|s| lanes.owners[s]);
-        let pref_side = |end: usize, owner: usize, peer: usize| {
+        let pref_side = |end: usize, owner: usize, peer: usize| -> Option<usize> {
+            if let Some(hint) = named(wire.ends[end].port()) {
+                return if hint == axes.cross[0] {
+                    Some(0)
+                } else if hint == axes.cross[1] {
+                    Some(1)
+                } else {
+                    None
+                };
+            }
             let base = if owner == 0 {
                 0
             } else if owner + 1 == lanes.rects.len() {
@@ -1261,21 +1289,22 @@ impl Scene<'_> {
                 usize::from(owner < peer)
             };
             let alt = 1 - base;
-            if side_used[owner][base] > 0
-                && side_used[owner][alt] == 0
-                && named(wire.ends[end].port()).is_none_or(|h| h == axes.cross[alt])
-            {
-                alt
-            } else {
-                base
-            }
+            Some(
+                if side_used[owner][base] > 0 && side_used[owner][alt] == 0 {
+                    alt
+                } else {
+                    base
+                },
+            )
         };
         let apron_req = |ai: usize| {
             let (mut cost, mut maxed) = (0usize, true);
             for e in 0..2 {
                 if !direct_clear[ai][e] {
                     let (o, p) = ([from, to][e], [to, from][e]);
-                    let pref = pref_side(e, o, p);
+                    let Some(pref) = pref_side(e, o, p) else {
+                        return (true, usize::MAX);
+                    };
                     let used = side_used[o][pref];
                     cost += 1 + used;
                     let inset = spacing * if used > 0 { 1.02 } else { 0.5 };
@@ -1290,6 +1319,26 @@ impl Scene<'_> {
             }
             (maxed, cost)
         };
+        let request_margins = |ai: usize, needed: &mut [[f64; 2]]| -> LayoutResult<()> {
+            for end in 0..2 {
+                if direct_clear[ai][end] {
+                    continue;
+                }
+                let (owner, peer) = ([from, to][end], [to, from][end]);
+                let Some(pref) = pref_side(end, owner, peer) else {
+                    continue;
+                };
+                let inset = spacing
+                    * if side_used[owner][pref] > 0 {
+                        1.02
+                    } else {
+                        0.5
+                    };
+                let req = apron_padding(runways[end], inset, self.spacing)?;
+                needed[owner][pref] = needed[owner][pref].max(req);
+            }
+            Ok(())
+        };
         if let Some((_, best)) = best {
             let other = 1 - best.side;
             let best_wall = axes.along(face(shells[0], [axes.start, axes.finish][best.side], 0.0));
@@ -1298,47 +1347,19 @@ impl Scene<'_> {
                 (axes.along(rects[0].center()) - wall).abs()
                     + (axes.along(rects[1].center()) - wall).abs()
             };
-            if best.key.0 && along_sum(other_wall) < along_sum(best_wall) && !apron_req(other).0 {
-                for end in 0..2 {
-                    if direct_clear[other][end] {
-                        continue;
-                    }
-                    let (owner, peer) = ([from, to][end], [to, from][end]);
-                    let pref = pref_side(end, owner, peer);
-                    let inset = spacing
-                        * if side_used[owner][pref] > 0 {
-                            1.02
-                        } else {
-                            0.5
-                        };
-                    let req = apron_padding(runways[end], inset, self.spacing)?;
-                    if named(wire.ends[end].port()).is_none_or(|h| h == axes.cross[pref]) {
-                        needed_margins[owner][pref] = needed_margins[owner][pref].max(req);
-                    }
-                }
+            if can_retry
+                && best.key.0
+                && along_sum(other_wall) < along_sum(best_wall)
+                && !apron_req(other).0
+            {
+                request_margins(other, needed_margins)?;
                 return Ok(None);
             }
             tracks[best.side] = Some(best.end_pos);
             return Ok(Some(best.proposal));
         }
         let chosen_apron = usize::from(apron_req(1) < apron_req(0));
-        for end in 0..2 {
-            if direct_clear[chosen_apron][end] {
-                continue;
-            }
-            let (owner, peer) = ([from, to][end], [to, from][end]);
-            let pref = pref_side(end, owner, peer);
-            let inset = spacing
-                * if side_used[owner][pref] > 0 {
-                    1.02
-                } else {
-                    0.5
-                };
-            let req = apron_padding(runways[end], inset, self.spacing)?;
-            if named(wire.ends[end].port()).is_none_or(|h| h == axes.cross[pref]) {
-                needed_margins[owner][pref] = needed_margins[owner][pref].max(req);
-            }
-        }
+        request_margins(chosen_apron, needed_margins)?;
         Ok(None)
     }
 
@@ -1568,7 +1589,13 @@ pub(super) fn improve(
     nodes: &[Rect],
     lanes: &mut Lanes<'_>,
     frames: &[Option<Rc<Frame>>],
-    (wires, deferred, current_margins, allow_outer): (&mut [Wire], &[bool], &[[f64; 2]], bool),
+    (wires, deferred, current_margins, allow_outer, can_retry): (
+        &mut [Wire],
+        &[bool],
+        &[[f64; 2]],
+        bool,
+        bool,
+    ),
     work: &mut Work<'_>,
 ) -> LayoutResult<Handoffs> {
     let mut used_margins = filled(lanes.rects.len(), [0.0_f64; 2])?;
@@ -1616,6 +1643,7 @@ pub(super) fn improve(
                     needed: &mut used_margins,
                     current: current_margins,
                     side_used: &side_used,
+                    can_retry,
                 },
                 work,
             )?
