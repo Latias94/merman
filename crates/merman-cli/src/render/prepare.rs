@@ -726,9 +726,10 @@ pub(crate) fn prepare_rustdoc_renderers(
     resources: &ResolvedResourcePolicy,
     control: &OperationControl,
 ) -> Result<PreparedRustdocRenderers, CliError> {
+    let admission = BackendAdmission::for_svg(resources)?;
     Ok(PreparedRustdocRenderers {
-        light: prepare_rustdoc_renderer("default", resources, control)?,
-        dark: prepare_rustdoc_renderer("dark", resources, control)?,
+        light: prepare_rustdoc_renderer("default", resources, admission.clone(), control)?,
+        dark: prepare_rustdoc_renderer("dark", resources, admission, control)?,
     })
 }
 
@@ -897,6 +898,7 @@ fn native_font_error(
 fn prepare_rustdoc_renderer(
     theme: &str,
     resources: &ResolvedResourcePolicy,
+    admission: BackendAdmission,
     control: &OperationControl,
 ) -> Result<PreparedGraphicalRender, CliError> {
     let parse = crate::invocation::ResolvedParseOptions {
@@ -938,7 +940,7 @@ fn prepare_rustdoc_renderer(
         source: PreparedGraphicalSource::Mermaid(Box::new(renderer)),
         pipeline,
         output: PreparedGraphicalOutput::Svg,
-        admission: BackendAdmission::for_svg(resources)?,
+        admission,
         quiet: true,
         #[cfg(feature = "layout-shoal")]
         preview_frame_out: None,

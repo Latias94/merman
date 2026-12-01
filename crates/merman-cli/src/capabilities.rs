@@ -466,15 +466,38 @@ fn output_view(output: &descriptor::OutputDescriptor) -> OutputView<'_> {
     }
 }
 
+const COMPILED_COMMAND_IDS: &[&str] = &[
+    #[cfg(feature = "markdown")]
+    "batch",
+    "capabilities",
+    #[cfg(feature = "shell-completions")]
+    "completion",
+    "detect",
+    #[cfg(feature = "fixes")]
+    "fix",
+    #[cfg(feature = "svg")]
+    "layout",
+    #[cfg(feature = "analysis")]
+    "lint",
+    #[cfg(feature = "analysis")]
+    "lint-rules",
+    #[cfg(feature = "svg")]
+    "mmdc",
+    "parse",
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    "render",
+    #[cfg(feature = "rustdoc")]
+    "rustdoc",
+    #[cfg(feature = "svg")]
+    "theme",
+];
+
 fn compiled_command_ids() -> Vec<String> {
-    let mut command = crate::app::cli_command();
-    command.build();
-    let mut commands = command
-        .get_subcommands()
-        .map(|command| command.get_name().to_owned())
-        .collect::<Vec<_>>();
-    commands.sort();
-    commands
+    COMPILED_COMMAND_IDS
+        .iter()
+        .copied()
+        .map(str::to_owned)
+        .collect()
 }
 
 #[cfg(feature = "svg")]
@@ -600,6 +623,18 @@ mod tests {
             commands.iter().any(|id| id == "rustdoc"),
             cfg!(feature = "rustdoc")
         );
+    }
+
+    #[test]
+    fn compiled_command_ids_match_clap_subcommands() {
+        let mut command = crate::app::cli_command();
+        command.build();
+        let mut expected = command
+            .get_subcommands()
+            .map(|sub| sub.get_name().to_owned())
+            .collect::<Vec<_>>();
+        expected.sort();
+        assert_eq!(compiled_command_ids(), expected);
     }
 
     #[test]

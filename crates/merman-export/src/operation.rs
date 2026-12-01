@@ -387,11 +387,30 @@ fn export_terminal_error(error: OperationLedgerError) -> ExportError {
     }
 }
 
+/// Minimum stack size required by recursive SVG export backends (usvg/resvg/krilla).
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) const RECURSIVE_SVG_BACKEND_STACK_BYTES: usize = 8 * 1024 * 1024;
+pub const RECURSIVE_SVG_BACKEND_STACK_BYTES: usize = 8 * 1024 * 1024;
 
+/// Minimum stack size required by recursive SVG export backends (no-op on wasm32).
 #[cfg(target_arch = "wasm32")]
-pub(super) const RECURSIVE_SVG_BACKEND_STACK_BYTES: usize = 0;
+pub const RECURSIVE_SVG_BACKEND_STACK_BYTES: usize = 0;
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    static HAS_LARGE_EXPORT_STACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks the current worker thread as having been spawned with at least
+/// [`RECURSIVE_SVG_BACKEND_STACK_BYTES`] of stack space so recursive SVG export phases
+/// execute inline instead of spawning a fresh 8 MiB OS thread per phase.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn mark_current_thread_has_large_export_stack() {
+    HAS_LARGE_EXPORT_STACK.with(|flag| flag.set(true));
+}
+
+/// No-op on wasm32 where recursive SVG export already runs inline.
+#[cfg(target_arch = "wasm32")]
+pub fn mark_current_thread_has_large_export_stack() {}
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn run_recursive_svg_backend<T, F>(control: &OperationControl, job: F) -> Result<T>
@@ -400,12 +419,22 @@ where
     F: FnOnce(&OperationControl) -> Result<T> + Send,
 {
     export_checkpoint(control)?;
+    if HAS_LARGE_EXPORT_STACK.with(std::cell::Cell::get) {
+        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            settle_export_result(control, job(control))
+        })) {
+            Ok(result) => result,
+            Err(_) => Err(ExportError::BackendWorkerPanic),
+        };
+        return observe_after_export_result(control, result);
+    }
     let worker_control = control.clone();
     std::thread::scope(|scope| {
         let worker = std::thread::Builder::new()
             .name("merman-svg-backend".to_string())
             .stack_size(RECURSIVE_SVG_BACKEND_STACK_BYTES)
             .spawn_scoped(scope, move || {
+                mark_current_thread_has_large_export_stack();
                 export_checkpoint(&worker_control)?;
                 settle_export_result(&worker_control, job(&worker_control))
             });
@@ -431,4 +460,32 @@ where
 {
     export_checkpoint(control)?;
     settle_export_result(control, job(control))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod stack_tests {
+    use super::*;
+
+    #[test]
+    fn large_stack_worker_runs_inline_without_spawning_a_new_thread() {
+        let handle = std::thread::Builder::new()
+            .stack_size(RECURSIVE_SVG_BACKEND_STACK_BYTES)
+            .spawn(|| {
+                let caller_tid = std::thread::current().id();
+                mark_current_thread_has_large_export_stack();
+                let control = OperationControl::new();
+                let observed_tid =
+                    run_recursive_svg_backend(&control, |_| Ok(std::thread::current().id()))
+                        .expect("inline export backend should succeed");
+                assert_eq!(observed_tid, caller_tid);
+
+                let panic_err = run_recursive_svg_backend(&control, |_| -> Result<()> {
+                    panic!("simulated backend panic")
+                })
+                .expect_err("panics on inline large-stack workers must remain BackendWorkerPanic");
+                assert!(matches!(panic_err, ExportError::BackendWorkerPanic));
+            })
+            .expect("spawn large-stack test thread");
+        handle.join().expect("join large-stack test thread");
+    }
 }

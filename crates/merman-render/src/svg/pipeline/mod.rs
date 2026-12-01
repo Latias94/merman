@@ -549,6 +549,21 @@ impl SvgPipeline {
         self.with_rebased_ids(id_prefix)
     }
 
+    /// Adds Merman's static-inline publication contract without rebasing SVG IDs.
+    ///
+    /// Callers embedding the same `(source, theme)` multiple times can render once with this
+    /// pipeline and apply [`Self::with_rebased_ids`] + [`validate_static_inline_svg`] per
+    /// occurrence to avoid repeated parse, layout, and sanitization passes.
+    #[doc(hidden)]
+    pub fn with_static_inline_unrebased(mut self) -> Self {
+        self.inline_contract = Some(InlineContract::Static);
+        self.isolate_ids = true;
+        self.push_postprocessor(ForeignObjectFallbackPostprocessor);
+        self.push_postprocessor(SanitizeCssPostprocessor);
+        self.push_postprocessor(SanitizeSvgAttributesPostprocessor);
+        self
+    }
+
     /// Adds Merman's browser-inline publication contract without converting HTML labels.
     ///
     /// Resource and selector-scope checks run before any configured transformation and again
