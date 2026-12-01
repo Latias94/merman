@@ -1838,13 +1838,12 @@ impl WorkingTransaction {
         let presence = self.inspect_target(&target)?;
         if let Some(expected) = expected_prior
             && presence == TargetPresence::Missing
+            && !expected.matches_identity(None)
         {
-            if !expected.matches_identity(None) {
-                return Err(TransactionError::invalid_state(
-                    &self.transaction_dir,
-                    format!("{mismatch_reason}: {target:?}"),
-                ));
-            }
+            return Err(TransactionError::invalid_state(
+                &self.transaction_dir,
+                format!("{mismatch_reason}: {target:?}"),
+            ));
         }
         if presence == TargetPresence::Missing {
             let matches_old_bytes = match entry.prior {
@@ -3193,6 +3192,7 @@ impl TargetChange<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn deterministic_replace_from(
     working: &WorkingTransaction,
     index: usize,

@@ -152,6 +152,10 @@ pub(crate) fn resolve_local_icon_paths(
     icon_sources: &ResolvedIconSources,
     cwd: &Path,
 ) -> Result<Vec<PathBuf>, CliError> {
+    #[allow(
+        clippy::unnecessary_filter_map,
+        reason = "network-icons feature adds a RemoteUrl variant that returns None"
+    )]
     Ok(resolve_icon_pack_sources(icon_sources, cwd)?
         .into_iter()
         .filter_map(|pack| match pack.source {
