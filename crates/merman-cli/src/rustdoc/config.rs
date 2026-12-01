@@ -1,9 +1,11 @@
 use crate::error::{CliError, FileOperation, safe_path};
-use crate::input::{InputLimit, InputReadError, read_utf8_controlled};
+use crate::input::{InputLimit, InputReadError, ObservedSize, read_utf8_controlled};
 use crate::resources::{ByteLedgerKind, CliResourceLimitId, ResolvedResourcePolicy};
 use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::fs::File;
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use unicode_normalization::UnicodeNormalization;
@@ -543,6 +545,8 @@ pub(super) struct AcquiredText {
     pub(super) sha256: String,
 }
 
+pub(super) const SNAPSHOT_VERIFY_CHUNK_BYTES: usize = 64 * 1024;
+
 pub(super) fn acquire_text(
     path: &Path,
     label: &str,
@@ -560,6 +564,206 @@ pub(super) fn acquire_rooted_text(
     control: &merman::OperationControl,
 ) -> Result<AcquiredText, CliError> {
     acquire_text_with_scope(path, label, limit, Some(root), control)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn verify_text_snapshot(
+    path: &Path,
+    label: &str,
+    limit: InputLimit,
+    expected_canonical: &Path,
+    expected_identity: &same_file::Handle,
+    expected_sha256: &str,
+    buffer: &mut [u8; SNAPSHOT_VERIFY_CHUNK_BYTES],
+    control: &merman::OperationControl,
+) -> Result<bool, CliError> {
+    verify_text_snapshot_with_scope(
+        path,
+        label,
+        limit,
+        None,
+        expected_canonical,
+        expected_identity,
+        expected_sha256,
+        buffer,
+        control,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn verify_rooted_text_snapshot(
+    path: &Path,
+    label: &str,
+    limit: InputLimit,
+    root: &Path,
+    expected_canonical: &Path,
+    expected_identity: &same_file::Handle,
+    expected_sha256: &str,
+    buffer: &mut [u8; SNAPSHOT_VERIFY_CHUNK_BYTES],
+    control: &merman::OperationControl,
+) -> Result<bool, CliError> {
+    verify_text_snapshot_with_scope(
+        path,
+        label,
+        limit,
+        Some(root),
+        expected_canonical,
+        expected_identity,
+        expected_sha256,
+        buffer,
+        control,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_text_snapshot_with_scope(
+    path: &Path,
+    label: &str,
+    limit: InputLimit,
+    root: Option<&Path>,
+    expected_canonical: &Path,
+    expected_identity: &same_file::Handle,
+    expected_sha256: &str,
+    buffer: &mut [u8; SNAPSHOT_VERIFY_CHUNK_BYTES],
+    control: &merman::OperationControl,
+) -> Result<bool, CliError> {
+    crate::operation::checkpoint(control, merman::OperationPhase::Admission)?;
+    let resource = format!("{label} {}", safe_path(path));
+    let canonical = std::fs::canonicalize(path).map_err(|source| {
+        if source.kind() == std::io::ErrorKind::NotFound {
+            CliError::auxiliary_input(InputReadError::NotFound {
+                resource: resource.clone(),
+            })
+        } else {
+            CliError::file(FileOperation::Canonicalize, path, source)
+        }
+    })?;
+    if let Some(root) = root
+        && canonical.strip_prefix(root).is_err()
+    {
+        return Err(CliError::InvalidInput(format!(
+            "{label} {} escapes the configuration root {}",
+            safe_path(path),
+            safe_path(root)
+        )));
+    }
+    let path_metadata = std::fs::symlink_metadata(&canonical).map_err(|source| {
+        CliError::auxiliary_input(if source.kind() == std::io::ErrorKind::NotFound {
+            InputReadError::NotFound {
+                resource: resource.clone(),
+            }
+        } else {
+            InputReadError::Io {
+                resource: resource.clone(),
+                source,
+            }
+        })
+    })?;
+    if !path_metadata.file_type().is_file() {
+        return Err(CliError::auxiliary_input(InputReadError::NotRegularFile {
+            resource,
+        }));
+    }
+    if canonical != expected_canonical {
+        return Ok(false);
+    }
+    let mut file = File::open(&canonical).map_err(|source| {
+        CliError::auxiliary_input(if source.kind() == std::io::ErrorKind::NotFound {
+            InputReadError::NotFound {
+                resource: resource.clone(),
+            }
+        } else {
+            InputReadError::Io {
+                resource: resource.clone(),
+                source,
+            }
+        })
+    })?;
+    let metadata = file.metadata().map_err(|source| {
+        CliError::auxiliary_input(InputReadError::Io {
+            resource: resource.clone(),
+            source,
+        })
+    })?;
+    if !metadata.file_type().is_file() {
+        return Err(CliError::auxiliary_input(InputReadError::NotRegularFile {
+            resource,
+        }));
+    }
+    if let Some(max_bytes) = limit.max_bytes
+        && metadata.len() > max_bytes as u64
+    {
+        return Err(CliError::auxiliary_input(InputReadError::LimitExceeded {
+            resource,
+            actual: ObservedSize::Exact(metadata.len()),
+            limit: max_bytes,
+            limit_id: limit.stable_id,
+            profile: limit.profile,
+        }));
+    }
+
+    let opened_identity = same_file::Handle::from_file(
+        file.try_clone()
+            .map_err(|source| CliError::file(FileOperation::InspectIdentity, path, source))?,
+    )
+    .map_err(|source| CliError::file(FileOperation::InspectIdentity, path, source))?;
+    let path_identity = same_file::Handle::from_path(&canonical)
+        .map_err(|source| CliError::file(FileOperation::InspectIdentity, path, source))?;
+    if opened_identity != path_identity {
+        return Err(CliError::file(
+            FileOperation::InspectIdentity,
+            path,
+            std::io::Error::other("file identity changed during Rustdoc acquisition"),
+        ));
+    }
+    if opened_identity != *expected_identity {
+        return Ok(false);
+    }
+
+    let mut hasher = Sha256::new();
+    let mut total_read = 0_u64;
+    loop {
+        crate::operation::checkpoint(control, merman::OperationPhase::Admission)?;
+        let count = match file.read(buffer) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(source) => {
+                return Err(CliError::auxiliary_input(InputReadError::Io {
+                    resource,
+                    source,
+                }));
+            }
+        };
+        total_read = total_read.saturating_add(count as u64);
+        if let Some(max_bytes) = limit.max_bytes
+            && total_read > max_bytes as u64
+        {
+            return Err(CliError::auxiliary_input(InputReadError::LimitExceeded {
+                resource,
+                actual: ObservedSize::AtLeast(total_read),
+                limit: max_bytes,
+                limit_id: limit.stable_id,
+                profile: limit.profile,
+            }));
+        }
+        hasher.update(&buffer[..count]);
+    }
+
+    let current_canonical = std::fs::canonicalize(path)
+        .map_err(|source| CliError::file(FileOperation::Canonicalize, path, source))?;
+    let current_identity = same_file::Handle::from_path(&current_canonical)
+        .map_err(|source| CliError::file(FileOperation::InspectIdentity, path, source))?;
+    if current_canonical != canonical || current_identity != opened_identity {
+        return Err(CliError::file(
+            FileOperation::InspectIdentity,
+            path,
+            std::io::Error::other("file identity changed during Rustdoc acquisition"),
+        ));
+    }
+    crate::operation::checkpoint(control, merman::OperationPhase::Admission)?;
+    let digest = hasher.finalize();
+    Ok(super::encode_lower_hex(&digest) == expected_sha256)
 }
 
 fn acquire_text_with_scope(

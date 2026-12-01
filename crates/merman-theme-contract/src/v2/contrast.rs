@@ -41,20 +41,16 @@ impl ResolvedThemeV2 {
         let roles = self.roles();
         let appearance = self.appearance();
         let pie = self.family("pie");
+        let mode_backdrop = backdrop(appearance);
         let on_canvas = |foreground, color| ContrastRow {
             foreground,
             background: "canvas",
-            ratio: Paint::Solid(color).minimum_contrast_over(&roles.canvas, 1.0, None, appearance),
+            ratio: contrast_over_paint(color, &roles.canvas, 1.0, mode_backdrop),
         };
         let on_surface = |foreground, color, background, surface| ContrastRow {
             foreground,
             background,
-            ratio: Paint::Solid(color).minimum_contrast_over(
-                &Paint::Solid(surface),
-                1.0,
-                Some(&roles.canvas),
-                appearance,
-            ),
+            ratio: contrast_over_surface(color, surface, 1.0, &roles.canvas, mode_backdrop),
         };
         [
             on_canvas("text.primary", roles.text_primary),
@@ -107,11 +103,12 @@ impl ResolvedThemeV2 {
             ContrastRow {
                 foreground: "data.fill_ink[0]",
                 background: "pie.data.fill",
-                ratio: Paint::Solid(pie.data.fill_ink(0)).minimum_contrast_over(
-                    &Paint::Solid(pie.data.fill(0)),
+                ratio: contrast_over_surface(
+                    pie.data.fill_ink(0),
+                    pie.data.fill(0),
                     pie.form.chart.pie_opacity,
-                    Some(&pie.roles.canvas),
-                    appearance,
+                    &pie.roles.canvas,
+                    mode_backdrop,
                 ),
             },
         ]
@@ -153,40 +150,103 @@ impl Paint {
         let canvas = canvas
             .filter(|_| !is_opaque(background, opacity))
             .unwrap_or(&transparent);
-        if let (Self::Solid(foreground), Self::Solid(background), Self::Solid(canvas)) =
-            (self, background, canvas)
-        {
-            let background = background.composite(canvas.composite(backdrop, 1.0), opacity);
-            return foreground.composite(background, 1.0).contrast(background);
-        }
-
-        let backdrop = Rgba::new(backdrop, 1.0).rgb;
-        let mut minimum: f64 = 21.0;
-        for canvas_segment in segments(canvas, 1.0) {
-            for background_segment in segments(background, opacity) {
-                for foreground_segment in segments(self, 1.0) {
-                    let cell = [canvas_segment, background_segment, foreground_segment];
-                    let mut search = ContrastSearch::new(backdrop);
-                    search.measure_endpoints(cell);
-                    let observed = search.observed_minimum();
-                    if observed == 1.0 {
-                        return observed;
-                    }
-                    if cell.iter().all(|span| span.0 == span.1) {
-                        minimum = minimum.min(observed);
-                        continue;
-                    }
-                    let lower = search.measure_bounds(cell);
-                    if lower < minimum {
-                        minimum = minimum.min(search.refine(cell, lower));
-                    }
-                    if minimum == 1.0 {
-                        return minimum;
-                    }
-                }
+        match (self, background, canvas) {
+            (Self::Solid(foreground), Self::Solid(background), Self::Solid(canvas)) => {
+                solid_contrast(*foreground, *background, opacity, *canvas, backdrop)
             }
+            // In Theme v2, `Roles::canvas` is the only gradient-capable role; foreground inks
+            // and non-canvas surfaces are guaranteed solid `Color`s. Use a 1D single-gradient
+            // search whenever at most one layer varies.
+            (Self::Solid(foreground), Self::Solid(background), Self::LinearGradient(_)) => {
+                minimum_contrast_1d(
+                    segments(canvas, 1.0),
+                    SingleGradientLayer::Underlay {
+                        underlay: Rgba::new(backdrop, 1.0).rgb,
+                        surface: Rgba::new(*background, opacity),
+                        foreground: Rgba::new(*foreground, 1.0),
+                    },
+                )
+            }
+            (Self::Solid(foreground), Self::LinearGradient(_), Self::Solid(canvas)) => {
+                let underlay = Rgba::new(*canvas, 1.0).over(Rgba::new(backdrop, 1.0).rgb);
+                minimum_contrast_1d(
+                    segments(background, opacity),
+                    SingleGradientLayer::Underlay {
+                        underlay,
+                        surface: Rgba::TRANSPARENT,
+                        foreground: Rgba::new(*foreground, 1.0),
+                    },
+                )
+            }
+            (Self::LinearGradient(_), Self::Solid(background), Self::Solid(canvas)) => {
+                let underlay = Rgba::new(*canvas, 1.0).over(Rgba::new(backdrop, 1.0).rgb);
+                let background_rgb = Rgba::new(*background, opacity).over(underlay);
+                minimum_contrast_1d(
+                    segments(self, 1.0),
+                    SingleGradientLayer::Foreground {
+                        background: background_rgb,
+                        background_luminance: relative_luminance(background_rgb),
+                    },
+                )
+            }
+            _ => minimum_contrast_over_multi_gradient(self, background, opacity, canvas, backdrop),
         }
-        minimum
+    }
+}
+
+fn solid_contrast(
+    foreground: Color,
+    background: Color,
+    opacity: f64,
+    canvas: Color,
+    backdrop: Color,
+) -> f64 {
+    let background = background.composite(canvas.composite(backdrop, 1.0), opacity);
+    foreground.composite(background, 1.0).contrast(background)
+}
+
+#[cfg(feature = "compile")]
+fn contrast_over_paint(
+    foreground: Color,
+    background: &Paint,
+    opacity: f64,
+    backdrop: Color,
+) -> f64 {
+    let opacity = opacity.clamp(0.0, 1.0);
+    match background {
+        Paint::Solid(bg) => solid_contrast(foreground, *bg, opacity, Color::TRANSPARENT, backdrop),
+        Paint::LinearGradient(_) => minimum_contrast_1d(
+            segments(background, opacity),
+            SingleGradientLayer::Underlay {
+                underlay: Rgba::new(backdrop, 1.0).rgb,
+                surface: Rgba::TRANSPARENT,
+                foreground: Rgba::new(foreground, 1.0),
+            },
+        ),
+    }
+}
+
+fn contrast_over_surface(
+    foreground: Color,
+    surface: Color,
+    opacity: f64,
+    canvas: &Paint,
+    backdrop: Color,
+) -> f64 {
+    let opacity = opacity.clamp(0.0, 1.0);
+    if opacity == 1.0 && surface.channels()[3] == 255 {
+        return solid_contrast(foreground, surface, 1.0, Color::TRANSPARENT, backdrop);
+    }
+    match canvas {
+        Paint::Solid(canvas) => solid_contrast(foreground, surface, opacity, *canvas, backdrop),
+        Paint::LinearGradient(_) => minimum_contrast_1d(
+            segments(canvas, 1.0),
+            SingleGradientLayer::Underlay {
+                underlay: Rgba::new(backdrop, 1.0).rgb,
+                surface: Rgba::new(surface, opacity),
+                foreground: Rgba::new(foreground, 1.0),
+            },
+        ),
     }
 }
 
@@ -203,10 +263,7 @@ pub(super) fn automatic_fill_ink_over(
     opacity: f64,
     backdrop: Color,
 ) -> Color {
-    let fill = Paint::Solid(fill);
-    select_fill_ink(|ink| {
-        Paint::Solid(ink).minimum_contrast_over_backdrop(&fill, opacity, Some(canvas), backdrop)
-    })
+    select_fill_ink(|ink| contrast_over_surface(ink, fill, opacity, canvas, backdrop))
 }
 
 fn select_fill_ink(contrast: impl Fn(Color) -> f64) -> Color {
@@ -229,9 +286,8 @@ pub(super) fn surface_ink(
     [first, second]: [Color; 2],
     appearance: Appearance,
 ) -> Color {
-    let surface = Paint::Solid(surface);
-    let contrast =
-        |ink| Paint::Solid(ink).minimum_contrast_over(&surface, 1.0, Some(canvas), appearance);
+    let mode_backdrop = backdrop(appearance);
+    let contrast = |ink| contrast_over_surface(ink, surface, 1.0, canvas, mode_backdrop);
     let first_ratio = contrast(first);
     let second_ratio = contrast(second);
     let (preferred, ratio) = if first_ratio >= second_ratio {
@@ -271,6 +327,11 @@ struct Rgba {
 }
 
 impl Rgba {
+    const TRANSPARENT: Self = Self {
+        rgb: [0.0; 3],
+        alpha: 0.0,
+    };
+
     fn new(color: Color, opacity: f64) -> Self {
         let [r, g, b, a] = color.channels().map(normalize_channel);
         Self {
@@ -386,6 +447,15 @@ impl LuminanceBounds {
         }
     }
 
+    fn constant(luminance: f64) -> Self {
+        Self {
+            slope: [0.0; 3],
+            intercept: luminance,
+            minimum: luminance,
+            maximum: luminance,
+        }
+    }
+
     fn include(&mut self, control: Rgb) {
         // Composited RGB stays inside the control colors' convex hull, including when the
         // underlay varies. Luminance is convex, so a tangent bounds it below and the brightest
@@ -393,19 +463,27 @@ impl LuminanceBounds {
         self.minimum = self.minimum.min(self.intercept + dot(control, self.slope));
         self.maximum = self.maximum.max(relative_luminance(control));
     }
+
+    fn contrast_lower_bound(fg: &Self, bg: &Self) -> f64 {
+        let bound = |lighter: &Self, darker: &Self| {
+            luminance_ratio(
+                (lighter.minimum - LUMINANCE_EPSILON).max(0.0),
+                darker.maximum + LUMINANCE_EPSILON,
+            )
+        };
+        bound(fg, bg).max(bound(bg, fg)).max(1.0)
+    }
 }
 
-struct ContrastSearch {
-    backdrop: Rgb,
+struct RatioTracker {
     smallest_ratio: f64,
     greatest_ratio: f64,
     splits_left: usize,
 }
 
-impl ContrastSearch {
-    fn new(backdrop: Rgb) -> Self {
+impl RatioTracker {
+    fn new() -> Self {
         Self {
-            backdrop,
             smallest_ratio: 21.0,
             greatest_ratio: 1.0 / 21.0,
             splits_left: MAX_SUBDIVISIONS_PER_CELL,
@@ -425,13 +503,209 @@ impl ContrastSearch {
             .max(1.0)
     }
 
+    fn stop_refining(&self, lower: f64) -> Option<f64> {
+        let observed = self.observed_minimum();
+        if observed == 1.0 {
+            Some(observed)
+        } else if lower + CONTRAST_ACCURACY >= observed || self.splits_left == 0 {
+            Some(lower.min(observed))
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SingleGradientLayer {
+    /// Varying gradient underlay/background composited over `underlay`, optionally under a solid
+    /// `surface` (transparent when the gradient is itself the background), under solid `foreground`.
+    Underlay {
+        underlay: Rgb,
+        surface: Rgba,
+        foreground: Rgba,
+    },
+    /// Varying gradient foreground over resolved solid background.
+    Foreground {
+        background: Rgb,
+        background_luminance: f64,
+    },
+}
+
+fn minimum_contrast_1d(segments: impl Iterator<Item = Segment>, layer: SingleGradientLayer) -> f64 {
+    let mut minimum: f64 = 21.0;
+    for segment in segments {
+        let mut search = SingleGradientSearch {
+            layer,
+            tracker: RatioTracker::new(),
+        };
+        search.measure_endpoints(segment);
+        let observed = search.tracker.observed_minimum();
+        if observed == 1.0 {
+            return observed;
+        }
+        if segment.0 == segment.1 {
+            minimum = minimum.min(observed);
+            continue;
+        }
+        let lower = search.measure_bounds(segment);
+        if lower < minimum {
+            minimum = minimum.min(search.refine(segment, lower));
+        }
+        if minimum == 1.0 {
+            return minimum;
+        }
+    }
+    minimum
+}
+
+struct SingleGradientSearch {
+    layer: SingleGradientLayer,
+    tracker: RatioTracker,
+}
+
+impl SingleGradientSearch {
+    fn measure_endpoints(&mut self, segment: Segment) {
+        for point in segment.endpoints() {
+            let (fg, bg) = match self.layer {
+                SingleGradientLayer::Underlay {
+                    underlay,
+                    surface,
+                    foreground,
+                } => {
+                    let bg = surface.over(point.over(underlay));
+                    let fg = foreground.over(bg);
+                    (relative_luminance(fg), relative_luminance(bg))
+                }
+                SingleGradientLayer::Foreground {
+                    background,
+                    background_luminance,
+                } => (
+                    relative_luminance(point.over(background)),
+                    background_luminance,
+                ),
+            };
+            self.tracker.observe(fg, bg);
+        }
+    }
+
+    fn measure_bounds(&mut self, segment: Segment) -> f64 {
+        let mid = segment.midpoint();
+        match self.layer {
+            SingleGradientLayer::Underlay {
+                underlay,
+                surface,
+                foreground,
+            } => {
+                let bg = surface.over(mid.over(underlay));
+                let fg = foreground.over(bg);
+                let bg_luminance = relative_luminance(bg);
+                let fg_luminance = relative_luminance(fg);
+                self.tracker.observe(fg_luminance, bg_luminance);
+                let mut bg_bounds = LuminanceBounds::new(bg, bg_luminance);
+                let opaque_fg = foreground.alpha == 1.0;
+                let mut fg_bounds = if opaque_fg {
+                    LuminanceBounds::constant(fg_luminance)
+                } else {
+                    LuminanceBounds::new(fg, fg_luminance)
+                };
+                for point in segment.control_colors(underlay) {
+                    let bg_control = surface.over(point);
+                    bg_bounds.include(bg_control);
+                    if !opaque_fg {
+                        fg_bounds.include(foreground.over(bg_control));
+                    }
+                }
+                LuminanceBounds::contrast_lower_bound(&fg_bounds, &bg_bounds)
+            }
+            SingleGradientLayer::Foreground {
+                background,
+                background_luminance,
+            } => {
+                let fg = mid.over(background);
+                let fg_luminance = relative_luminance(fg);
+                self.tracker.observe(fg_luminance, background_luminance);
+                let bg_bounds = LuminanceBounds::constant(background_luminance);
+                let mut fg_bounds = LuminanceBounds::new(fg, fg_luminance);
+                for fg_control in segment.control_colors(background) {
+                    fg_bounds.include(fg_control);
+                }
+                LuminanceBounds::contrast_lower_bound(&fg_bounds, &bg_bounds)
+            }
+        }
+    }
+
+    fn refine(&mut self, span: Segment, lower: f64) -> f64 {
+        if let Some(done) = self.tracker.stop_refining(lower) {
+            return done;
+        }
+        self.tracker.splits_left -= 1;
+        let middle = span.midpoint();
+        let left = Segment(span.0, middle);
+        let right = Segment(middle, span.1);
+        let mut first = (left, self.measure_bounds(left));
+        let mut second = (right, self.measure_bounds(right));
+        if first.1 > second.1 {
+            std::mem::swap(&mut first, &mut second);
+        }
+        let refined = self
+            .refine(first.0, first.1)
+            .min(self.refine(second.0, second.1));
+        lower.max(refined).min(self.tracker.observed_minimum())
+    }
+}
+
+fn minimum_contrast_over_multi_gradient(
+    foreground: &Paint,
+    background: &Paint,
+    opacity: f64,
+    canvas: &Paint,
+    backdrop: Color,
+) -> f64 {
+    let backdrop = Rgba::new(backdrop, 1.0).rgb;
+    let mut minimum: f64 = 21.0;
+    for canvas_segment in segments(canvas, 1.0) {
+        for background_segment in segments(background, opacity) {
+            for foreground_segment in segments(foreground, 1.0) {
+                let cell = [canvas_segment, background_segment, foreground_segment];
+                let mut search = ContrastSearch {
+                    backdrop,
+                    tracker: RatioTracker::new(),
+                };
+                search.measure_endpoints(cell);
+                let observed = search.tracker.observed_minimum();
+                if observed == 1.0 {
+                    return observed;
+                }
+                if cell.iter().all(|span| span.0 == span.1) {
+                    minimum = minimum.min(observed);
+                    continue;
+                }
+                let lower = search.measure_bounds(cell);
+                if lower < minimum {
+                    minimum = minimum.min(search.refine(cell, lower));
+                }
+                if minimum == 1.0 {
+                    return minimum;
+                }
+            }
+        }
+    }
+    minimum
+}
+
+struct ContrastSearch {
+    backdrop: Rgb,
+    tracker: RatioTracker,
+}
+
+impl ContrastSearch {
     fn measure_endpoints(&mut self, [canvas, background, foreground]: [Segment; 3]) {
         for canvas in canvas.endpoints() {
             for background in background.endpoints() {
                 let background = background.over(canvas.over(self.backdrop));
                 let background_luminance = relative_luminance(background);
                 for foreground in foreground.endpoints() {
-                    self.observe(
+                    self.tracker.observe(
                         relative_luminance(foreground.over(background)),
                         background_luminance,
                     );
@@ -447,7 +721,7 @@ impl ContrastSearch {
         let fg = foreground.midpoint().over(bg);
         let bg_luminance = relative_luminance(bg);
         let fg_luminance = relative_luminance(fg);
-        self.observe(fg_luminance, bg_luminance);
+        self.tracker.observe(fg_luminance, bg_luminance);
         let mut bg_bounds = LuminanceBounds::new(bg, bg_luminance);
         let mut fg_bounds = LuminanceBounds::new(fg, fg_luminance);
         for canvas in canvas.control_colors(self.backdrop) {
@@ -458,26 +732,13 @@ impl ContrastSearch {
                 }
             }
         }
-        let bound = |lighter: &LuminanceBounds, darker: &LuminanceBounds| {
-            luminance_ratio(
-                (lighter.minimum - LUMINANCE_EPSILON).max(0.0),
-                darker.maximum + LUMINANCE_EPSILON,
-            )
-        };
-        bound(&fg_bounds, &bg_bounds)
-            .max(bound(&bg_bounds, &fg_bounds))
-            .max(1.0)
+        LuminanceBounds::contrast_lower_bound(&fg_bounds, &bg_bounds)
     }
 
     fn refine(&mut self, cell: [Segment; 3], lower: f64) -> f64 {
-        let observed = self.observed_minimum();
-        if observed == 1.0 {
-            return observed;
+        if let Some(done) = self.tracker.stop_refining(lower) {
+            return done;
         }
-        if lower + CONTRAST_ACCURACY >= observed || self.splits_left == 0 {
-            return lower.min(observed);
-        }
-
         let Some((axis, span)) = cell
             .into_iter()
             .enumerate()
@@ -485,7 +746,7 @@ impl ContrastSearch {
         else {
             return lower;
         };
-        self.splits_left -= 1;
+        self.tracker.splits_left -= 1;
         let middle = span.midpoint();
         let mut first = cell;
         let mut second = cell;
@@ -499,6 +760,56 @@ impl ContrastSearch {
         let refined = self
             .refine(first.0, first.1)
             .min(self.refine(second.0, second.1));
-        lower.max(refined).min(self.observed_minimum())
+        lower.max(refined).min(self.tracker.observed_minimum())
+    }
+}
+
+#[cfg(all(test, feature = "compile"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_gradient_1d_search_matches_general_three_axis_search() {
+        let gradient: Paint = serde_json::from_str(
+            r##"{
+                "kind": "linear_gradient",
+                "angle_deg": 45.0,
+                "stops": [
+                    {"offset": 0.1, "color": "#142850B4", "opacity": 0.9},
+                    {"offset": 0.6, "color": "#DCD2B4DC", "opacity": 0.85},
+                    {"offset": 1.0, "color": "#0C121E", "opacity": 1.0}
+                ]
+            }"##,
+        )
+        .expect("parse gradient");
+        let solid_fg = Paint::Solid(Color::rgba(248, 250, 252, 230));
+        let opaque_fg = Paint::Solid(Color::rgb(15, 23, 42));
+        let translucent_surface = Paint::Solid(Color::rgba(90, 120, 180, 160));
+        let solid_canvas = Paint::Solid(Color::rgba(30, 40, 60, 200));
+
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let mode_backdrop = backdrop(appearance);
+            for (fg, bg, opacity, canvas) in [
+                (&solid_fg, &translucent_surface, 0.7, &gradient),
+                (&opaque_fg, &translucent_surface, 0.6, &gradient),
+                (&solid_fg, &gradient, 0.85, &solid_canvas),
+                (
+                    &opaque_fg,
+                    &gradient,
+                    1.0,
+                    &Paint::Solid(Color::TRANSPARENT),
+                ),
+                (&gradient, &translucent_surface, 0.75, &solid_canvas),
+            ] {
+                let fast =
+                    fg.minimum_contrast_over_backdrop(bg, opacity, Some(canvas), mode_backdrop);
+                let general =
+                    minimum_contrast_over_multi_gradient(fg, bg, opacity, canvas, mode_backdrop);
+                assert!(
+                    (fast - general).abs() < 1e-12,
+                    "1D search ({fast}) diverged from 3-axis reference ({general})"
+                );
+            }
+        }
     }
 }

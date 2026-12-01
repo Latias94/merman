@@ -2,7 +2,7 @@ use merman_model::presentation::PresentationConfig;
 
 use super::{
     RailroadStyle, is_valid_color_value, parse_number_value, railroad_config_value,
-    sanitize_font_family_value, theme_config_value, trim_ecmascript_whitespace,
+    sanitize_font_family_value, trim_ecmascript_whitespace,
 };
 use merman_render_core::mermaid_style::font_family_css;
 use merman_theme_contract::v2::{Color, FamilyTheme};
@@ -20,93 +20,43 @@ pub(super) fn apply(style: &mut RailroadStyle, theme: &FamilyTheme, config: &Pre
     let connector = roles.stroke_connector;
     let node = roles.surface_node;
     let primary = roles.text_primary;
-    for (target, key, variables, color) in [
+    for (target, key, color) in [
         (
             &mut style.terminal_fill,
             "terminalFill",
-            &["secondBkg", "secondaryColor"][..],
             roles.surface_emphasis,
         ),
-        (
-            &mut style.terminal_stroke,
-            "terminalStroke",
-            &["secondaryBorderColor", "lineColor"][..],
-            border,
-        ),
+        (&mut style.terminal_stroke, "terminalStroke", border),
         (
             &mut style.terminal_text_color,
             "terminalTextColor",
-            &["secondaryTextColor", "textColor"][..],
             roles.text_on_emphasis,
         ),
-        (
-            &mut style.non_terminal_fill,
-            "nonTerminalFill",
-            &["mainBkg", "background"][..],
-            node,
-        ),
-        (
-            &mut style.non_terminal_stroke,
-            "nonTerminalStroke",
-            &["primaryBorderColor", "lineColor"][..],
-            border,
-        ),
+        (&mut style.non_terminal_fill, "nonTerminalFill", node),
+        (&mut style.non_terminal_stroke, "nonTerminalStroke", border),
         (
             &mut style.non_terminal_text_color,
             "nonTerminalTextColor",
-            &["primaryTextColor", "textColor"][..],
             primary,
         ),
-        (
-            &mut style.line_color,
-            "lineColor",
-            &["lineColor"][..],
-            connector,
-        ),
-        (
-            &mut style.marker_fill,
-            "markerFill",
-            &["lineColor"][..],
-            connector,
-        ),
-        (
-            &mut style.comment_fill,
-            "commentFill",
-            &["labelBackground", "tertiaryColor"][..],
-            node,
-        ),
-        (
-            &mut style.comment_stroke,
-            "commentStroke",
-            &["tertiaryBorderColor", "lineColor"][..],
-            border,
-        ),
+        (&mut style.line_color, "lineColor", connector),
+        (&mut style.marker_fill, "markerFill", connector),
+        (&mut style.comment_fill, "commentFill", node),
+        (&mut style.comment_stroke, "commentStroke", border),
         (
             &mut style.comment_text_color,
             "commentTextColor",
-            &["tertiaryTextColor", "textColor"][..],
             roles.text_muted,
         ),
-        (
-            &mut style.special_fill,
-            "specialFill",
-            &["tertiaryColor", "secondaryColor"][..],
-            node,
-        ),
-        (
-            &mut style.special_stroke,
-            "specialStroke",
-            &["tertiaryBorderColor", "secondaryBorderColor"][..],
-            border,
-        ),
+        (&mut style.special_fill, "specialFill", node),
+        (&mut style.special_stroke, "specialStroke", border),
         (
             &mut style.rule_name_color,
             "ruleNameColor",
-            &["titleColor", "textColor"][..],
             roles.text_title,
         ),
     ] {
-        *target = resolve_color(config, key, variables, color);
+        *target = resolve_color(config, key, color);
     }
 
     let typography = &theme.typography;
@@ -115,10 +65,6 @@ pub(super) fn apply(style: &mut RailroadStyle, theme: &FamilyTheme, config: &Pre
         (
             "railroad.fontFamily",
             railroad_config_value(raw, "fontFamily"),
-        ),
-        (
-            "themeVariables.fontFamily",
-            theme_config_value(raw, "fontFamily", None),
         ),
         ("fontFamily", config.get("fontFamily")),
     ]
@@ -134,11 +80,6 @@ pub(super) fn apply(style: &mut RailroadStyle, theme: &FamilyTheme, config: &Pre
             "railroad.fontSize",
             railroad_config_value(raw, "fontSize"),
             true,
-        ),
-        (
-            "themeVariables.fontSize",
-            theme_config_value(raw, "fontSize", None),
-            false,
         ),
         ("fontSize", config.get("fontSize"), false),
     ]
@@ -167,24 +108,12 @@ pub(super) fn apply(style: &mut RailroadStyle, theme: &FamilyTheme, config: &Pre
     }
 }
 
-fn resolve_color(
-    config: &PresentationConfig,
-    key: &str,
-    variables: &[&str],
-    fallback: Color,
-) -> String {
-    let authored_color = |path: &str| {
-        config
-            .get_str(path)
-            .filter(|_| config.explicit_config_owns_path(path))
-            .map(trim_ecmascript_whitespace)
-            .filter(|value| is_valid_color_value(value))
-    };
-    authored_color(&format!("railroad.{key}"))
-        .or_else(|| {
-            variables
-                .iter()
-                .find_map(|variable| authored_color(&format!("themeVariables.{variable}")))
-        })
+fn resolve_color(config: &PresentationConfig, key: &str, fallback: Color) -> String {
+    let path = format!("railroad.{key}");
+    config
+        .get_str(&path)
+        .filter(|_| config.explicit_config_owns_path(&path))
+        .map(trim_ecmascript_whitespace)
+        .filter(|value| is_valid_color_value(value))
         .map_or_else(|| fallback.to_string(), str::to_owned)
 }

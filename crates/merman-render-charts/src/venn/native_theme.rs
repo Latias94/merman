@@ -18,9 +18,6 @@ pub(super) fn native_font_size(
     config: &PresentationConfig,
 ) -> Option<f64> {
     let theme = theme?;
-    if config.explicit_config_owns_path("themeVariables.fontSize") {
-        return config_f64_css_px(config.as_value(), &["themeVariables", "fontSize"]);
-    }
     if config.explicit_config_owns_path("fontSize") {
         return config_f64_css_px(config.as_value(), &["fontSize"]);
     }
@@ -39,8 +36,7 @@ pub(super) struct VennNativeTypography {
 impl VennNativeTypography {
     pub(super) fn resolve(theme: &FamilyTheme, config: &PresentationConfig) -> Self {
         let typography = &theme.typography;
-        let native_family = !config.explicit_config_owns_path("fontFamily")
-            && !config.explicit_config_owns_path("themeVariables.fontFamily");
+        let native_family = !config.explicit_config_owns_path("fontFamily");
         Self {
             body_family: native_family
                 .then(|| font_family_css(typography.stack(typography.body_family))),
@@ -72,11 +68,18 @@ fn contrast_ink(ink: Color, background: Color) -> String {
     .to_string()
 }
 
-fn canvas_for_contrast(theme: &FamilyTheme, override_color: Option<Color>) -> Color {
+fn canvas_for_contrast(
+    theme: &FamilyTheme,
+    override_color: Option<Color>,
+    export_backdrop: Option<Color>,
+) -> Color {
     let canvas = theme.roles.canvas.first_color();
     let painted = override_color.unwrap_or(canvas);
     if painted.channels()[3] == u8::MAX {
         return painted;
+    }
+    if let Some(backdrop) = export_backdrop {
+        return painted.composite(backdrop, 1.0);
     }
     let ink = theme.roles.text_primary;
     let black = Color::rgb(0, 0, 0);
@@ -97,41 +100,28 @@ fn canvas_for_contrast(theme: &FamilyTheme, override_color: Option<Color>) -> Co
 pub(super) fn apply_paints(
     binding: &mut VennCssBinding,
     theme: &FamilyTheme,
-    config: &PresentationConfig,
     layout: &VennDiagramLayout,
     canvas: Option<Color>,
+    export_backdrop: Option<Color>,
     work: &OperationWorkMeter,
 ) -> Result<()> {
     use VennAreaPaintBinding::{Circle, Intersection};
 
     let roles = &theme.roles;
-    let base = canvas_for_contrast(theme, canvas);
-    let owns = |path: &str| config.explicit_config_owns_path(path);
-    let owns_text = owns("themeVariables.textColor");
-    if !owns("themeVariables.vennTitleTextColor") && !owns("themeVariables.titleColor") {
-        binding.title_color = roles.text_title.to_string();
-    }
-    if !owns_text {
-        binding.inherited_text_fill = Some(roles.text_primary.to_string());
-    }
-    if !owns("themeVariables.vennSetTextColor") && !owns_text {
-        binding.text_node_color = Some(roles.text_primary.to_string());
-    }
+    let base = canvas_for_contrast(theme, canvas, export_backdrop);
+    binding.title_color = roles.text_title.to_string();
+    binding.inherited_text_fill = Some(roles.text_primary.to_string());
+    binding.text_node_color = Some(roles.text_primary.to_string());
 
     let mut visible_circles = Vec::new();
     for (area, paint) in layout.areas.iter().zip(binding.areas.iter_mut()) {
         let Circle(paint) = paint else { continue };
         work.charge(1)?;
         let slot = visible_circles.len();
-        let authored_fill = paint.source_fill_owned
-            || paint.fill_config_role.map_or_else(
-                || owns("themeVariables.primaryColor"),
-                |index| owns(&format!("themeVariables.venn{index}")),
-            );
-        if !authored_fill {
+        if !paint.source_fill_owned {
             paint.fill = theme.data.fill(slot).to_string();
         }
-        if !paint.source_stroke_owned && !authored_fill {
+        if !paint.source_stroke_owned && !paint.source_fill_owned {
             paint.stroke = theme.data.ink(slot).to_string();
         }
         if !paint.source_opacity_owned {
@@ -169,12 +159,9 @@ pub(super) fn apply_paints(
         if match paint {
             Circle(paint) => paint.source_text_owned,
             Intersection {
-                source_text_owned,
-                config_text_role,
-                ..
-            } => *source_text_owned || config_text_role.is_some_and(owns),
-        } || owns_text
-        {
+                source_text_owned, ..
+            } => *source_text_owned,
+        } {
             continue;
         }
         work.charge(visible_circles.len().max(1))?;
@@ -192,16 +179,14 @@ pub(super) fn apply_paints(
             }
         }
     }
-    if !owns_text && !owns("themeVariables.vennSetTextColor") {
-        for node in &layout.text_nodes {
-            if !binding.text_node_colors.contains_key(&node.id) {
-                work.charge(visible_circles.len().max(1))?;
-                let background = overlaid(node.x + node.width / 2.0, node.y + node.height / 2.0);
-                binding.text_node_colors.insert(
-                    node.id.clone(),
-                    contrast_ink(roles.text_primary, background),
-                );
-            }
+    for node in &layout.text_nodes {
+        if !binding.text_node_colors.contains_key(&node.id) {
+            work.charge(visible_circles.len().max(1))?;
+            let background = overlaid(node.x + node.width / 2.0, node.y + node.height / 2.0);
+            binding.text_node_colors.insert(
+                node.id.clone(),
+                contrast_ink(roles.text_primary, background),
+            );
         }
     }
     Ok(())

@@ -545,7 +545,8 @@ mod tests {
             identity: "fixture-system".to_owned(),
             limits: loader.limits,
             control: control.clone(),
-            state: Mutex::new(MeasurementState::default()),
+            strict_glyph_coverage: false,
+            state: RwLock::new(MeasurementState::default()),
             fatal: OnceLock::new(),
         })))
     }

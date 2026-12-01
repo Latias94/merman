@@ -12,15 +12,14 @@ use format::{
     JournalEntry, JournalPhase, JournalState, MAX_STATE_BYTES, PriorState, read_at_most,
     validate_entries,
 };
-#[cfg(feature = "rustdoc")]
 use sha2::{Digest as _, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 const LOCK_FILE_NAME: &str = ".merman.lock";
 const TRANSACTION_DIR_NAME: &str = ".merman.transaction";
@@ -451,6 +450,8 @@ impl LockedRecoveredRoot {
             verify_private_directory(&transaction_dir, &transaction_identity)?;
         self.context
             .verify_transaction_filesystem(&transaction_dir, &transaction_metadata)?;
+        let entry_count = state.entries.len();
+        let stage_digests = Arc::new((0..entry_count).map(|_| OnceLock::new()).collect());
         let mut working = WorkingTransaction {
             context: self.context,
             transaction_dir,
@@ -458,6 +459,8 @@ impl LockedRecoveredRoot {
             state,
             active_slot: None,
             expected_generations,
+            stage_digests,
+            backup_digests: (0..entry_count).map(|_| None).collect(),
         };
         working.validate_target_set()?;
         working.persist()?;
@@ -574,6 +577,7 @@ impl StagingTransaction {
             _lock_file: Arc::clone(&self.working.context._lock_file),
             checkpoint: self.working.context.checkpoint.clone(),
             outstanding_slots: Arc::clone(&self.outstanding_slots),
+            stage_digests: Arc::clone(&self.working.stage_digests),
         })
     }
 
@@ -591,10 +595,13 @@ impl StagingTransaction {
                 }
             }
         }
+        // Batch the directory fsync once for all staged files before entering BackingUp.
+        sync_directory(&self.working.transaction_dir)?;
         self.working.state.phase = JournalPhase::BackingUp;
         self.working.persist()?;
         let mut prior = Vec::with_capacity(self.working.state.entries.len());
         let mut prior_generations = Vec::with_capacity(self.working.state.entries.len());
+        let mut backed_up_any = false;
         for index in 0..self.working.state.entries.len() {
             let target = self.working.target_path(index)?;
             let observed_identity = self.working.inspect_target_identity(&target)?;
@@ -619,13 +626,15 @@ impl StagingTransaction {
                 }
                 TargetGeneration::Existing { .. } => {
                     let backup = self.working.backup_path(index);
-                    let prior_mode = copy_regular_to_private(
+                    let (prior_mode, backup_digest) = copy_regular_to_private(
                         &self.working,
                         &target,
                         &backup,
                         Some(&retained_generation),
                         "back up publication target",
                     )?;
+                    self.working.backup_digests[index] = Some(backup_digest);
+                    backed_up_any = true;
                     prior.push((PriorState::Present, prior_mode));
                     self.working.verify_target_generation(
                         &target,
@@ -635,6 +644,9 @@ impl StagingTransaction {
                 }
             }
             prior_generations.push(retained_generation);
+        }
+        if backed_up_any {
+            sync_directory(&self.working.transaction_dir)?;
         }
         for (entry, (prior, prior_mode)) in self.working.state.entries.iter_mut().zip(prior) {
             entry.prior = prior;
@@ -688,6 +700,7 @@ pub(crate) struct StageSlot {
     _lock_file: Arc<File>,
     checkpoint: CheckpointHook,
     outstanding_slots: Arc<AtomicUsize>,
+    stage_digests: Arc<Vec<OnceLock<CachedFileDigest>>>,
 }
 
 impl StageSlot {
@@ -721,6 +734,7 @@ impl StageSlot {
     ) -> Result<(), StageWriteError<E>> {
         verify_private_directory(&self.transaction_dir, &self.transaction_identity)?;
         let mut file = create_private_file(&self.path)?;
+        let mut hasher = Sha256::new();
         for chunk in bytes.chunks(crate::input::IO_CHUNK_BYTES) {
             checkpoint().map_err(StageWriteError::Control)?;
             file.write_all(chunk).map_err(|source| {
@@ -730,6 +744,7 @@ impl StageSlot {
                     source,
                 ))
             })?;
+            hasher.update(chunk);
         }
         checkpoint().map_err(StageWriteError::Control)?;
         file.sync_all().map_err(|source| {
@@ -739,7 +754,19 @@ impl StageSlot {
                 source,
             ))
         })?;
-        sync_directory(&self.transaction_dir).map_err(StageWriteError::Transaction)?;
+        let identity = same_file::Handle::from_file(file).map_err(|source| {
+            StageWriteError::Transaction(TransactionError::operational(
+                "inspect transaction stage identity",
+                &self.path,
+                source,
+            ))
+        })?;
+        let sha256: [u8; 32] = hasher.finalize().into();
+        let _ = self.stage_digests[self.index].set(CachedFileDigest {
+            identity,
+            len: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            sha256,
+        });
         self.checkpoint
             .run(Checkpoint::StageAfter { index: self.index })
             .map_err(|source| {
@@ -802,14 +829,7 @@ impl ReadyTransaction {
         mut self,
         validate: &mut dyn FnMut() -> std::result::Result<(), String>,
     ) -> Result<(), TransactionError> {
-        self.verify_unpublished_generations(0)?;
-        let generations = self.working.classify_all()?;
-        if generations.iter().any(|generation| !generation.is_old()) {
-            return Err(TransactionError::invalid_state(
-                &self.working.transaction_dir,
-                "publication targets no longer match the backed-up generation",
-            ));
-        }
+        self.verify_initial_old_generations()?;
 
         let publication_result = self.publish_all(validate);
         if let Err(commit_error) = publication_result {
@@ -850,6 +870,24 @@ impl ReadyTransaction {
         Ok(())
     }
 
+    fn verify_initial_old_generations(&self) -> Result<(), TransactionError> {
+        self.working.validate_recovery_files(true)?;
+        for index in 0..self.working.state.entries.len() {
+            let generation = self.working.verify_and_classify_entry(
+                index,
+                Some(&self.prior_generations[index]),
+                "publication target generation changed before commit",
+            )?;
+            if !generation.is_old() {
+                return Err(TransactionError::invalid_state(
+                    &self.working.transaction_dir,
+                    "publication targets no longer match the backed-up generation",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn publish_all(
         &mut self,
         validate: &mut dyn FnMut() -> std::result::Result<(), String>,
@@ -859,10 +897,14 @@ impl ReadyTransaction {
         // conflicts repaired before the next selected observation can go undetected.
         // Success/error outcomes, first diagnostics and rollback extent can therefore
         // differ from the previous schedule for arbitrary concurrent writers.
-        for index in self.working.state.next_index..self.working.state.entries.len() {
+        let entry_count = self.working.state.entries.len();
+        let mut dirty_dirs = BTreeSet::new();
+        for index in self.working.state.next_index..entry_count {
+            let is_commit_point = index + 1 == entry_count;
             self.working
                 .checkpoint(Checkpoint::CommitBefore { index })?;
-            if index + 1 == self.working.state.entries.len() {
+            if is_commit_point {
+                sync_dirty_directories(&mut dirty_dirs)?;
                 validate().map_err(|reason| {
                     TransactionError::invalid_state(
                         &self.working.transaction_dir,
@@ -872,25 +914,21 @@ impl ReadyTransaction {
                 // Observe the complete prefix after the callback and before touching the
                 // final document (or manifest/receipt when there is no document).
                 self.working.verify_publication_frontier(index)?;
+                if entry_count > 1 && self.working.state.next_index > 0 {
+                    self.working.persist()?;
+                }
             }
             let prior_generation = self.prior_generations[index].clone();
-            self.working.publish_entry(index, &prior_generation)?;
+            self.working.publish_entry(
+                index,
+                &prior_generation,
+                is_commit_point,
+                &mut dirty_dirs,
+            )?;
             self.working.checkpoint(Checkpoint::CommitAfter { index })?;
             self.working.state.next_index = index + 1;
-            self.working.persist()?;
         }
-        Ok(())
-    }
-
-    fn verify_unpublished_generations(&self, start: usize) -> Result<(), TransactionError> {
-        for index in start..self.working.state.entries.len() {
-            let target = self.working.target_path(index)?;
-            self.working.verify_target_generation(
-                &target,
-                &self.prior_generations[index],
-                "publication target generation changed before commit",
-            )?;
-        }
+        sync_dirty_directories(&mut dirty_dirs)?;
         Ok(())
     }
 
@@ -1210,6 +1248,8 @@ impl RootContext {
         source: &Path,
         target: &Path,
         operation: &'static str,
+        sync_now: bool,
+        dirty_dirs: Option<&mut BTreeSet<PathBuf>>,
     ) -> Result<(), TransactionError> {
         let (source_parent, source_name) = self.open_relative_parent(source)?;
         let (target_parent, target_name) = self.open_relative_parent(target)?;
@@ -1222,12 +1262,26 @@ impl RootContext {
                 )
             },
         )?;
-        target_parent.sync_all().map_err(|source| {
-            TransactionError::operational("sync publication target directory", target, source)
-        })?;
-        source_parent.sync_all().map_err(|source_error| {
-            TransactionError::operational("sync transaction source directory", source, source_error)
-        })
+        if sync_now {
+            target_parent.sync_all().map_err(|source| {
+                TransactionError::operational("sync publication target directory", target, source)
+            })?;
+            source_parent.sync_all().map_err(|source_error| {
+                TransactionError::operational(
+                    "sync transaction source directory",
+                    source,
+                    source_error,
+                )
+            })?;
+        } else if let Some(dirty_dirs) = dirty_dirs {
+            if let Some(parent) = target.parent() {
+                dirty_dirs.insert(parent.to_path_buf());
+            }
+            if let Some(parent) = source.parent() {
+                dirty_dirs.insert(parent.to_path_buf());
+            }
+        }
+        Ok(())
     }
 
     #[cfg(not(unix))]
@@ -1236,13 +1290,23 @@ impl RootContext {
         source: &Path,
         target: &Path,
         operation: &'static str,
+        sync_now: bool,
+        dirty_dirs: Option<&mut BTreeSet<PathBuf>>,
     ) -> Result<(), TransactionError> {
         std::fs::rename(source, target)
             .map_err(|source| TransactionError::operational(operation, target, source))?;
-        if let Some(parent) = target.parent() {
-            sync_directory(parent)?;
+        if sync_now {
+            if let Some(parent) = target.parent() {
+                sync_directory(parent)?;
+            }
+            sync_directory(&self.root)?;
+        } else if let Some(dirty_dirs) = dirty_dirs {
+            if let Some(parent) = target.parent() {
+                dirty_dirs.insert(parent.to_path_buf());
+            }
+            dirty_dirs.insert(self.root.clone());
         }
-        sync_directory(&self.root)
+        Ok(())
     }
 
     #[cfg(unix)]
@@ -1250,6 +1314,8 @@ impl RootContext {
         &self,
         path: &Path,
         operation: &'static str,
+        sync_now: bool,
+        dirty_dirs: Option<&mut BTreeSet<PathBuf>>,
     ) -> Result<(), TransactionError> {
         let (parent, name) = self.open_relative_parent(path)?;
         rustix::fs::unlinkat(&parent, &name, rustix::fs::AtFlags::empty()).map_err(|source| {
@@ -1259,9 +1325,16 @@ impl RootContext {
                 std::io::Error::from_raw_os_error(source.raw_os_error()),
             )
         })?;
-        parent.sync_all().map_err(|source| {
-            TransactionError::operational("sync publication target directory", path, source)
-        })
+        if sync_now {
+            parent.sync_all().map_err(|source| {
+                TransactionError::operational("sync publication target directory", path, source)
+            })?;
+        } else if let Some(dirty_dirs) = dirty_dirs
+            && let Some(parent) = path.parent()
+        {
+            dirty_dirs.insert(parent.to_path_buf());
+        }
+        Ok(())
     }
 
     #[cfg(not(unix))]
@@ -1269,11 +1342,19 @@ impl RootContext {
         &self,
         path: &Path,
         operation: &'static str,
+        sync_now: bool,
+        dirty_dirs: Option<&mut BTreeSet<PathBuf>>,
     ) -> Result<(), TransactionError> {
         std::fs::remove_file(path)
             .map_err(|source| TransactionError::operational(operation, path, source))?;
-        if let Some(parent) = path.parent() {
-            sync_directory(parent)?;
+        if sync_now {
+            if let Some(parent) = path.parent() {
+                sync_directory(parent)?;
+            }
+        } else if let Some(dirty_dirs) = dirty_dirs
+            && let Some(parent) = path.parent()
+        {
+            dirty_dirs.insert(parent.to_path_buf());
         }
         Ok(())
     }
@@ -1283,6 +1364,7 @@ impl RootContext {
         &self,
         evidence: &Path,
         path: &Path,
+        sync_now: bool,
     ) -> Result<(), TransactionError> {
         use rustix::fs::{Mode, OFlags, openat};
 
@@ -1327,9 +1409,12 @@ impl RootContext {
                 std::io::Error::from_raw_os_error(source.raw_os_error()),
             )
         })?;
-        parent.sync_all().map_err(|source| {
-            TransactionError::operational("sync transaction cleanup directory", path, source)
-        })
+        if sync_now {
+            parent.sync_all().map_err(|source| {
+                TransactionError::operational("sync transaction cleanup directory", path, source)
+            })?;
+        }
+        Ok(())
     }
 
     #[cfg(not(unix))]
@@ -1337,9 +1422,10 @@ impl RootContext {
         &self,
         evidence: &Path,
         path: &Path,
+        sync_now: bool,
     ) -> Result<(), TransactionError> {
         remove_owned_regular_if_present(evidence, path)?;
-        if let Some(parent) = path.parent() {
+        if sync_now && let Some(parent) = path.parent() {
             sync_directory(parent)?;
         }
         Ok(())
@@ -1375,6 +1461,13 @@ impl RootContext {
     }
 }
 
+#[derive(Debug)]
+struct CachedFileDigest {
+    identity: same_file::Handle,
+    len: u64,
+    sha256: [u8; 32],
+}
+
 struct WorkingTransaction {
     context: RootContext,
     transaction_dir: PathBuf,
@@ -1382,6 +1475,8 @@ struct WorkingTransaction {
     state: JournalState,
     active_slot: Option<StateSlot>,
     expected_generations: Vec<Option<TargetGeneration>>,
+    stage_digests: Arc<Vec<OnceLock<CachedFileDigest>>>,
+    backup_digests: Vec<Option<CachedFileDigest>>,
 }
 
 impl WorkingTransaction {
@@ -1729,41 +1824,129 @@ impl WorkingTransaction {
     }
 
     fn classify_entry(&self, index: usize) -> Result<GenerationMatch, TransactionError> {
+        self.verify_and_classify_entry(index, None, "")
+    }
+
+    fn verify_and_classify_entry(
+        &self,
+        index: usize,
+        expected_prior: Option<&TargetGeneration>,
+        mismatch_reason: &'static str,
+    ) -> Result<GenerationMatch, TransactionError> {
         let entry = &self.state.entries[index];
         let target = self.target_path(index)?;
         let presence = self.inspect_target(&target)?;
-        let mode_matches =
-            if entry.prior == PriorState::Present && presence == TargetPresence::Regular {
-                let metadata = std::fs::symlink_metadata(&target).map_err(|source| {
-                    TransactionError::operational(
-                        "inspect publication target permissions",
-                        &target,
-                        source,
-                    )
-                })?;
-                ordinary_file_mode(&target, &metadata)? == entry.prior_mode
-            } else {
-                true
+        if let Some(expected) = expected_prior
+            && presence == TargetPresence::Missing
+            && !expected.matches_identity(None)
+        {
+            return Err(TransactionError::invalid_state(
+                &self.transaction_dir,
+                format!("{mismatch_reason}: {target:?}"),
+            ));
+        }
+        if presence == TargetPresence::Missing {
+            let matches_old_bytes = match entry.prior {
+                PriorState::Unknown => {
+                    return Err(TransactionError::invalid_state(
+                        &self.transaction_dir,
+                        "cannot classify a target without its prior state",
+                    ));
+                }
+                PriorState::Missing => true,
+                PriorState::Present => false,
             };
+            let matches_new_bytes = match entry.operation {
+                TransactionOperation::Write => false,
+                TransactionOperation::Delete => true,
+            };
+            return Ok(match (matches_old_bytes, matches_new_bytes) {
+                (true, true) => GenerationMatch::Both,
+                (true, false) => GenerationMatch::Old,
+                (false, true) => GenerationMatch::New,
+                (false, false) => GenerationMatch::Unknown,
+            });
+        }
+
+        let target_metadata = std::fs::symlink_metadata(&target).map_err(|source| {
+            TransactionError::operational("inspect publication target permissions", &target, source)
+        })?;
+        let mode_matches = if entry.prior == PriorState::Present {
+            ordinary_file_mode(&target, &target_metadata)? == entry.prior_mode
+        } else {
+            true
+        };
+        if entry.prior == PriorState::Unknown {
+            return Err(TransactionError::invalid_state(
+                &self.transaction_dir,
+                "cannot classify a target without its prior state",
+            ));
+        }
+
+        let backup_cached = if entry.prior == PriorState::Present {
+            self.backup_digests[index].as_ref()
+        } else {
+            None
+        };
+        let stage_cached = if entry.operation == TransactionOperation::Write {
+            self.stage_digests[index].get()
+        } else {
+            None
+        };
+        let need_old_hash = entry.prior == PriorState::Present && backup_cached.is_some();
+        let need_new_hash =
+            entry.operation == TransactionOperation::Write && stage_cached.is_some();
+        let need_expected_content = expected_prior.and_then(TargetGeneration::content).is_some();
+        let can_short_circuit_len = expected_prior.is_none()
+            && (entry.prior != PriorState::Present || backup_cached.is_some())
+            && (entry.operation != TransactionOperation::Write || stage_cached.is_some())
+            && backup_cached.is_none_or(|digest| digest.len != target_metadata.len())
+            && stage_cached.is_none_or(|digest| digest.len != target_metadata.len());
+
+        let target_digest = if can_short_circuit_len {
+            None
+        } else if need_old_hash || need_new_hash || need_expected_content {
+            let (identity, len, sha256) = hash_verified_regular(&target, &self.transaction_dir)?;
+            if let Some(expected) = expected_prior {
+                if !expected.matches_identity(Some(&identity)) {
+                    return Err(TransactionError::invalid_state(
+                        &self.transaction_dir,
+                        format!("{mismatch_reason}: {target:?}"),
+                    ));
+                }
+                if let Some(expected_content) = expected.content()
+                    && (len != expected_content.length || sha256 != expected_content.sha256)
+                {
+                    return Err(TransactionError::invalid_state(
+                        &self.transaction_dir,
+                        format!("{mismatch_reason}: approved content changed at {target:?}"),
+                    ));
+                }
+            }
+            Some((len, sha256))
+        } else {
+            if let Some(expected) = expected_prior {
+                self.verify_target_generation(&target, expected, mismatch_reason)?;
+            }
+            None
+        };
+
         let matches_old_bytes = match entry.prior {
-            PriorState::Unknown => {
-                return Err(TransactionError::invalid_state(
-                    &self.transaction_dir,
-                    "cannot classify a target without its prior state",
-                ));
-            }
-            PriorState::Missing => presence == TargetPresence::Missing,
-            PriorState::Present => {
-                presence == TargetPresence::Regular
-                    && files_equal(&target, &self.backup_path(index), &self.transaction_dir)?
-            }
+            PriorState::Unknown => unreachable!("checked above"),
+            PriorState::Missing => false,
+            PriorState::Present => match (backup_cached, target_digest) {
+                (Some(cached), Some((len, sha256))) => len == cached.len && sha256 == cached.sha256,
+                (Some(_), None) => false,
+                (None, _) => files_equal(&target, &self.backup_path(index), &self.transaction_dir)?,
+            },
         };
         let matches_new_bytes = match entry.operation {
-            TransactionOperation::Write => {
-                presence == TargetPresence::Regular
-                    && files_equal(&target, &self.stage_path(index), &self.transaction_dir)?
-            }
-            TransactionOperation::Delete => presence == TargetPresence::Missing,
+            TransactionOperation::Write => match (stage_cached, target_digest) {
+                (Some(cached), Some((len, sha256))) => len == cached.len && sha256 == cached.sha256,
+                (Some(_), None) => false,
+                (None, _) => files_equal(&target, &self.stage_path(index), &self.transaction_dir)?,
+            },
+            TransactionOperation::Delete => false,
         };
         let generation = match (matches_old_bytes, matches_new_bytes) {
             (true, true) => GenerationMatch::Both,
@@ -1783,16 +1966,17 @@ impl WorkingTransaction {
         &mut self,
         index: usize,
         prior_generation: &TargetGeneration,
+        sync_now: bool,
+        dirty_dirs: &mut BTreeSet<PathBuf>,
     ) -> Result<(), TransactionError> {
         let target = self.target_path(index)?;
         self.verify_owned_state()?;
         self.validate_recovery_entry_files(index, true)?;
-        self.verify_target_generation(
-            &target,
-            prior_generation,
+        match self.verify_and_classify_entry(
+            index,
+            Some(prior_generation),
             "publication target generation changed before commit",
-        )?;
-        match self.classify_entry(index)? {
+        )? {
             GenerationMatch::Old => {}
             GenerationMatch::Both => return Ok(()),
             GenerationMatch::New | GenerationMatch::ModeMismatch | GenerationMatch::Unknown => {
@@ -1806,14 +1990,40 @@ impl WorkingTransaction {
         }
         match self.state.entries[index].operation {
             TransactionOperation::Write => {
-                deterministic_replace_from(
+                let published = deterministic_replace_from(
                     self,
                     index,
                     &self.stage_path(index),
                     &target,
                     TargetChange::Publish(prior_generation),
                     "publish transaction entry",
+                    sync_now,
+                    Some(dirty_dirs),
                 )?;
+                let expected_identity =
+                    same_file::Handle::from_file(published).map_err(|source| {
+                        TransactionError::operational(
+                            "inspect published target handle",
+                            &target,
+                            source,
+                        )
+                    })?;
+                let matches_published = self.inspect_target(&target)? == TargetPresence::Regular
+                    && same_file::Handle::from_path(&target).map_err(|source| {
+                        TransactionError::operational(
+                            "inspect published target identity",
+                            &target,
+                            source,
+                        )
+                    })? == expected_identity;
+                if !matches_published && !self.classify_entry(index)?.is_new() {
+                    return Err(TransactionError::recovery(
+                        &self.transaction_dir,
+                        format!(
+                            "published target does not match retained staged bytes: {target:?}"
+                        ),
+                    ));
+                }
             }
             TransactionOperation::Delete => {
                 remove_regular_if_present(
@@ -1822,15 +2032,18 @@ impl WorkingTransaction {
                     &target,
                     TargetChange::Publish(prior_generation),
                     "publish artifact deletion",
+                    sync_now,
+                    Some(dirty_dirs),
                 )?;
+                if self.inspect_target(&target)? != TargetPresence::Missing {
+                    return Err(TransactionError::recovery(
+                        &self.transaction_dir,
+                        format!(
+                            "published target does not match retained staged bytes: {target:?}"
+                        ),
+                    ));
+                }
             }
-        }
-        let generation = self.classify_entry(index)?;
-        if !generation.is_new() {
-            return Err(TransactionError::recovery(
-                &self.transaction_dir,
-                format!("published target does not match retained staged bytes: {target:?}"),
-            ));
         }
         Ok(())
     }
@@ -1852,6 +2065,8 @@ impl WorkingTransaction {
                 &target,
                 change,
                 "restore transaction backup",
+                true,
+                None,
             )?),
             PriorState::Missing => {
                 remove_regular_if_present(
@@ -1860,6 +2075,8 @@ impl WorkingTransaction {
                     &target,
                     change,
                     "remove newly published target",
+                    true,
+                    None,
                 )?;
                 None
             }
@@ -2063,10 +2280,14 @@ impl WorkingTransaction {
         }
         for (ordinal, path) in paths.into_iter().enumerate() {
             self.checkpoint(Checkpoint::CleanupFileBefore { ordinal })?;
-            self.context
-                .remove_owned_regular_within_root_if_present(&self.transaction_dir, &path)?;
+            self.context.remove_owned_regular_within_root_if_present(
+                &self.transaction_dir,
+                &path,
+                false,
+            )?;
             self.checkpoint(Checkpoint::CleanupFileAfter { ordinal })?;
         }
+        sync_directory(&self.transaction_dir)?;
         self.context
             .remove_directory_within_root(&self.transaction_dir)?;
         self.context.verify_root_and_lock()?;
@@ -2136,11 +2357,14 @@ fn recover_existing_transaction(
         return Ok(context);
     }
     let (state, active_slot) = load_journal_slots(&transaction_dir)?;
+    let entry_count = state.entries.len();
     let mut working = WorkingTransaction {
         context,
         transaction_dir,
         transaction_identity,
-        expected_generations: vec![None; state.entries.len()],
+        expected_generations: vec![None; entry_count],
+        stage_digests: Arc::new((0..entry_count).map(|_| OnceLock::new()).collect()),
+        backup_digests: (0..entry_count).map(|_| None).collect(),
         state,
         active_slot: Some(active_slot),
     };
@@ -2763,7 +2987,7 @@ fn copy_regular_to_private(
     destination: &Path,
     expected: Option<&TargetGeneration>,
     operation: &'static str,
-) -> Result<Option<u32>, TransactionError> {
+) -> Result<(Option<u32>, CachedFileDigest), TransactionError> {
     let mut source_file = open_verified_regular(source, &working.transaction_dir)?;
     let prior_mode = ordinary_file_mode(
         source,
@@ -2779,26 +3003,37 @@ fn copy_regular_to_private(
             TransactionError::operational("inspect backup source identity", source, source_error)
         })?;
     let mut destination_file = create_private_file(destination)?;
-    if let Some(content) = expected.and_then(TargetGeneration::content) {
-        copy_content_pinned(
-            &mut source_file,
-            &mut destination_file,
-            content,
-            &working.transaction_dir,
-            source,
-            destination,
-        )?;
-    } else {
-        std::io::copy(&mut source_file, &mut destination_file).map_err(|source_error| {
-            TransactionError::operational(operation, destination, source_error)
-        })?;
-    }
+    let (copied_len, copied_sha256) =
+        if let Some(content) = expected.and_then(TargetGeneration::content) {
+            copy_content_pinned(
+                &mut source_file,
+                &mut destination_file,
+                content,
+                &working.transaction_dir,
+                source,
+                destination,
+            )?;
+            (content.length, content.sha256)
+        } else {
+            copy_and_hash(
+                &mut source_file,
+                &mut destination_file,
+                source,
+                destination,
+                operation,
+            )?
+        };
     destination_file.sync_all().map_err(|source_error| {
         TransactionError::operational("sync transaction backup", destination, source_error)
     })?;
-    if let Some(parent) = destination.parent() {
-        sync_directory(parent)?;
-    }
+    let backup_identity =
+        same_file::Handle::from_file(destination_file).map_err(|source_error| {
+            TransactionError::operational(
+                "inspect transaction backup identity",
+                destination,
+                source_error,
+            )
+        })?;
     let current_source = same_file::Handle::from_path(source).map_err(|source_error| {
         TransactionError::operational("reinspect backup source identity", source, source_error)
     })?;
@@ -2812,18 +3047,48 @@ fn copy_regular_to_private(
             )
         })?,
     )?;
-    let content_matches = if expected.and_then(TargetGeneration::content).is_some() {
-        true
-    } else {
-        files_equal(source, destination, &working.transaction_dir)?
-    };
-    if current_source != source_identity || current_mode != prior_mode || !content_matches {
+    if current_source != source_identity || current_mode != prior_mode {
         return Err(TransactionError::invalid_state(
             &working.transaction_dir,
             format!("publication target changed while it was backed up: {source:?}"),
         ));
     }
-    Ok(prior_mode)
+    Ok((
+        prior_mode,
+        CachedFileDigest {
+            identity: backup_identity,
+            len: copied_len,
+            sha256: copied_sha256,
+        },
+    ))
+}
+
+fn copy_and_hash(
+    source: &mut File,
+    destination: &mut File,
+    source_path: &Path,
+    destination_path: &Path,
+    operation: &'static str,
+) -> Result<(u64, [u8; 32]), TransactionError> {
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut total = 0_u64;
+    loop {
+        let count = read_comparison_chunk(source, &mut buffer).map_err(|source_error| {
+            TransactionError::operational(operation, source_path, source_error)
+        })?;
+        if count == 0 {
+            break;
+        }
+        destination
+            .write_all(&buffer[..count])
+            .map_err(|source_error| {
+                TransactionError::operational(operation, destination_path, source_error)
+            })?;
+        hasher.update(&buffer[..count]);
+        total = total.saturating_add(count as u64);
+    }
+    Ok((total, hasher.finalize().into()))
 }
 
 #[cfg(feature = "rustdoc")]
@@ -2927,6 +3192,7 @@ impl TargetChange<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn deterministic_replace_from(
     working: &WorkingTransaction,
     index: usize,
@@ -2934,6 +3200,8 @@ fn deterministic_replace_from(
     target: &Path,
     change: TargetChange<'_>,
     operation: &'static str,
+    sync_now: bool,
+    mut dirty_dirs: Option<&mut BTreeSet<PathBuf>>,
 ) -> Result<File, TransactionError> {
     working.verify_internal_regular(source)?;
     let _ = working.inspect_target(target)?;
@@ -2952,15 +3220,19 @@ fn deterministic_replace_from(
     let put = working.put_path(index);
     working
         .context
-        .remove_owned_regular_within_root_if_present(&working.transaction_dir, &put)?;
+        .remove_owned_regular_within_root_if_present(&working.transaction_dir, &put, false)?;
     let mut destination = create_put_file(&put)?;
-    std::io::copy(&mut source_file, &mut destination)
-        .map_err(|source_error| TransactionError::operational(operation, &put, source_error))?;
+    let (copied_len, copied_sha256) =
+        copy_and_hash(&mut source_file, &mut destination, source, &put, operation)?;
     apply_ordinary_file_mode(&destination, &put, working.state.entries[index].prior_mode)?;
     destination.sync_all().map_err(|source_error| {
         TransactionError::operational("sync deterministic publication file", &put, source_error)
     })?;
-    sync_directory(&working.transaction_dir)?;
+    if sync_now {
+        sync_directory(&working.transaction_dir)?;
+    } else if let Some(dirty_dirs) = dirty_dirs.as_deref_mut() {
+        dirty_dirs.insert(working.transaction_dir.clone());
+    }
     working.verify_internal_regular(source)?;
     verify_open_put_identity(&put, &destination, working.state.entries[index].prior_mode)?;
     let current_source = same_file::Handle::from_path(source).map_err(|source_error| {
@@ -2970,9 +3242,18 @@ fn deterministic_replace_from(
             source_error,
         )
     })?;
-    if current_source != source_identity
-        || !opened_files_equal(&mut source_file, &mut destination, &working.transaction_dir)?
+    let cached_source = match change {
+        TargetChange::Publish(_) => working.stage_digests[index].get(),
+        TargetChange::Restore(_) => working.backup_digests[index].as_ref(),
+    };
+    let copied_matches = if let Some(cached) = cached_source
+        && cached.identity == source_identity
     {
+        copied_len == cached.len && copied_sha256 == cached.sha256
+    } else {
+        opened_files_equal(&mut source_file, &mut destination, &working.transaction_dir)?
+    };
+    if current_source != source_identity || !copied_matches {
         return Err(TransactionError::invalid_state(
             &working.transaction_dir,
             format!("retained publication source changed while it was copied: {source:?}"),
@@ -2982,12 +3263,14 @@ fn deterministic_replace_from(
     working.checkpoint(Checkpoint::ReplaceBefore { index })?;
     match change {
         TargetChange::Publish(expected) => {
-            working.verify_target_generation(
-                target,
-                expected,
-                "publication target generation changed at replace boundary",
-            )?;
-            if !working.classify_entry(index)?.is_old() {
+            if !working
+                .verify_and_classify_entry(
+                    index,
+                    Some(expected),
+                    "publication target generation changed at replace boundary",
+                )?
+                .is_old()
+            {
                 return Err(TransactionError::recovery(
                     &working.transaction_dir,
                     format!(
@@ -3004,7 +3287,7 @@ fn deterministic_replace_from(
     working.checkpoint(Checkpoint::ReplaceBoundary { index })?;
     working
         .context
-        .rename_within_root(&put, target, operation)?;
+        .rename_within_root(&put, target, operation, sync_now, dirty_dirs)?;
     Ok(destination)
 }
 
@@ -3014,17 +3297,21 @@ fn remove_regular_if_present(
     path: &Path,
     change: TargetChange<'_>,
     operation: &'static str,
+    sync_now: bool,
+    dirty_dirs: Option<&mut BTreeSet<PathBuf>>,
 ) -> Result<(), TransactionError> {
     working.context.verify_root_and_lock()?;
     working.checkpoint(Checkpoint::DeleteBefore { index })?;
     match change {
         TargetChange::Publish(expected) => {
-            working.verify_target_generation(
-                path,
-                expected,
-                "publication target generation changed at delete boundary",
-            )?;
-            if !working.classify_entry(index)?.is_old() {
+            if !working
+                .verify_and_classify_entry(
+                    index,
+                    Some(expected),
+                    "publication target generation changed at delete boundary",
+                )?
+                .is_old()
+            {
                 return Err(TransactionError::recovery(
                     &working.transaction_dir,
                     format!(
@@ -3037,7 +3324,9 @@ fn remove_regular_if_present(
     }
     if change.expects_existing() {
         working.checkpoint(Checkpoint::DeleteBoundary { index })?;
-        working.context.remove_within_root(path, operation)?;
+        working
+            .context
+            .remove_within_root(path, operation, sync_now, dirty_dirs)?;
     }
     Ok(())
 }
@@ -3136,6 +3425,51 @@ fn verify_open_put_identity(
     }
     #[cfg(not(unix))]
     verify_open_regular_identity(path, file, "deterministic publication file")?;
+    Ok(())
+}
+
+fn hash_verified_regular(
+    path: &Path,
+    evidence: &Path,
+) -> Result<(same_file::Handle, u64, [u8; 32]), TransactionError> {
+    let mut file = open_verified_regular(path, evidence)?;
+    let identity =
+        same_file::Handle::from_file(file.try_clone().map_err(|source| {
+            TransactionError::operational("clone comparison file", path, source)
+        })?)
+        .map_err(|source| {
+            TransactionError::operational("inspect comparison file identity", path, source)
+        })?;
+    let expected_len = file
+        .metadata()
+        .map_err(|source| TransactionError::operational("inspect comparison file", path, source))?
+        .len();
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut total = 0_u64;
+    loop {
+        let count = read_comparison_chunk(&mut file, &mut buffer).map_err(|source| {
+            TransactionError::operational("read comparison file", path, source)
+        })?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+        total = total.saturating_add(count as u64);
+    }
+    if total != expected_len {
+        return Err(TransactionError::invalid_state(
+            evidence,
+            format!("publication target length changed while reading: {path:?}"),
+        ));
+    }
+    Ok((identity, total, hasher.finalize().into()))
+}
+
+fn sync_dirty_directories(dirty_dirs: &mut BTreeSet<PathBuf>) -> Result<(), TransactionError> {
+    for dir in std::mem::take(dirty_dirs) {
+        sync_directory(&dir)?;
+    }
     Ok(())
 }
 

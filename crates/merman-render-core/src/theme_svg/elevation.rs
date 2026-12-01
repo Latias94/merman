@@ -148,22 +148,13 @@ impl<'a> HardShadows<'a> {
     }
 }
 
-/// Emits a label-free copy of a silhouette below the graph's connectors and foreground.
-pub fn write_depth(
-    out: &mut impl Write,
-    elevation: &Elevation,
-    id: &str,
-    silhouette: &BezPath,
-    center: (f64, f64),
-) -> fmt::Result {
-    write_surface_depth(out, elevation, id, silhouette, center, None)
-}
-
 /// Shares identical local blur regions across silhouettes in one SVG document.
 #[derive(Default)]
 pub struct DepthFilters(HashMap<[u64; 5], String>);
 
 impl DepthFilters {
+    /// Emits a label-free copy of a silhouette below the graph's connectors and foreground,
+    /// reusing an existing `<filter>` definition whenever the local blur region matches.
     pub fn write_depth(
         &mut self,
         out: &mut impl Write,
@@ -172,42 +163,29 @@ impl DepthFilters {
         silhouette: &BezPath,
         center: (f64, f64),
     ) -> fmt::Result {
-        write_surface_depth(out, elevation, id, silhouette, center, Some(self))
-    }
-}
+        let mut layers = visible_layers(elevation).enumerate().peekable();
+        if layers.peek().is_none() {
+            return Ok(());
+        }
 
-fn write_surface_depth(
-    out: &mut impl Write,
-    elevation: &Elevation,
-    id: &str,
-    silhouette: &BezPath,
-    center: (f64, f64),
-    mut filters: Option<&mut DepthFilters>,
-) -> fmt::Result {
-    let mut layers = visible_layers(elevation).enumerate().peekable();
-    if layers.peek().is_none() {
-        return Ok(());
-    }
-
-    let mut filter_bounds = None;
-    let id = crate::xml::escape_attr(id);
-    for (index, layer) in layers {
-        write!(
-            out,
-            r#"<g data-merman-theme-depth="node" aria-hidden="true" pointer-events="none" transform="translate({},{})">"#,
-            number(center.0 + layer.dx),
-            number(center.1 + layer.dy)
-        )?;
-        let unshared;
-        let filter = if layer.blur > 0.0 {
-            let bounds = *filter_bounds.get_or_insert_with(|| {
-                silhouette
-                    .bounding_box()
-                    .inflate(OUTLINE_OUTSET, OUTLINE_OUTSET)
-            });
-            let region = blur_region(bounds, layer.blur);
-            if let Some(cache) = filters.as_mut() {
+        let mut filter_bounds = None;
+        let id = crate::xml::escape_attr(id);
+        for (index, layer) in layers {
+            write!(
+                out,
+                r#"<g data-merman-theme-depth="node" aria-hidden="true" pointer-events="none" transform="translate({},{})">"#,
+                number(center.0 + layer.dx),
+                number(center.1 + layer.dy)
+            )?;
+            let filter = if layer.blur > 0.0 {
                 use std::collections::hash_map::Entry;
+
+                let bounds = *filter_bounds.get_or_insert_with(|| {
+                    silhouette
+                        .bounding_box()
+                        .inflate(OUTLINE_OUTSET, OUTLINE_OUTSET)
+                });
+                let region = blur_region(bounds, layer.blur);
                 let key = [
                     region.x0,
                     region.y0,
@@ -216,7 +194,7 @@ fn write_surface_depth(
                     layer.blur,
                 ]
                 .map(f64::to_bits);
-                Some(match cache.0.entry(key) {
+                Some(match self.0.entry(key) {
                     Entry::Occupied(entry) => entry.into_mut().as_str(),
                     Entry::Vacant(entry) => {
                         let name = format!("{id}-merman-depth-{index}");
@@ -225,23 +203,19 @@ fn write_surface_depth(
                     }
                 })
             } else {
-                unshared = format!("{id}-merman-depth-{index}");
-                write_blur_filter(out, &unshared, region, layer.blur)?;
-                Some(unshared.as_str())
+                None
+            };
+            out.write_str(r#"<path d=""#)?;
+            write_shadow_path(out, silhouette)?;
+            out.write_str(r#"" stroke="none" "#)?;
+            write_color(out, "fill", layer.color, layer.opacity)?;
+            if let Some(filter) = filter {
+                write!(out, r#" filter="url(#{filter})""#)?;
             }
-        } else {
-            None
-        };
-        out.write_str(r#"<path d=""#)?;
-        write_shadow_path(out, silhouette)?;
-        out.write_str(r#"" stroke="none" "#)?;
-        write_color(out, "fill", layer.color, layer.opacity)?;
-        if let Some(filter) = filter {
-            write!(out, r#" filter="url(#{filter})""#)?;
+            out.write_str("/></g>")?;
         }
-        out.write_str("/></g>")?;
+        Ok(())
     }
-    Ok(())
 }
 
 fn write_blur_filter(out: &mut impl Write, id: &str, region: Rect, blur: f64) -> fmt::Result {
@@ -306,14 +280,19 @@ mod tests {
             layers: [ShadowLayer::new(2.0, 3.0, 0.0, Color::rgb(0, 0, 0), 1.0)].into(),
         };
         let mut expected = String::new();
-        write_depth(&mut expected, &elevation, "shadow", &silhouette, (0.0, 0.0)).unwrap();
+        let mut expected_filters = DepthFilters::default();
+        expected_filters
+            .write_depth(&mut expected, &elevation, "shadow", &silhouette, (0.0, 0.0))
+            .unwrap();
         for limit in [expected.len(), expected.len() / 2] {
             let policy = RenderResourcePolicy::unbounded_for_trusted_input()
                 .with_limit(ResourceLimitId::MaxSvgBytes, limit)
                 .unwrap();
             let meter = OperationWorkMeter::new(policy);
             let mut out = BoundedSvgOutput::new(&meter);
-            let result = write_depth(&mut out, &elevation, "shadow", &silhouette, (0.0, 0.0));
+            let mut filters = DepthFilters::default();
+            let result =
+                filters.write_depth(&mut out, &elevation, "shadow", &silhouette, (0.0, 0.0));
             if limit == expected.len() {
                 assert_eq!(out.finish().unwrap(), expected);
             } else {
@@ -321,6 +300,29 @@ mod tests {
                 assert!(out.finish().is_err());
             }
         }
+    }
+
+    #[test]
+    fn equal_local_silhouettes_share_one_blur_filter_definition() {
+        let silhouette = Rect::new(0.0, 0.0, 120.0, 48.0).to_path(0.1);
+        let elevation = Elevation::Shadows {
+            layers: [ShadowLayer::new(0.0, 4.0, 6.0, Color::rgb(0, 0, 0), 0.2)].into(),
+        };
+        let mut out = String::new();
+        let mut filters = DepthFilters::default();
+        filters
+            .write_depth(&mut out, &elevation, "node-0", &silhouette, (10.0, 20.0))
+            .unwrap();
+        filters
+            .write_depth(&mut out, &elevation, "node-1", &silhouette, (200.0, 20.0))
+            .unwrap();
+        assert_eq!(out.matches("<filter ").count(), 1, "{out}");
+        assert_eq!(
+            out.matches(r#"filter="url(#node-0-merman-depth-0)""#)
+                .count(),
+            2,
+            "{out}"
+        );
     }
 
     #[test]

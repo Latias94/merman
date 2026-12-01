@@ -769,11 +769,13 @@ where
             id, hand_drawn_state_stroke, hand_drawn_state_stroke_width
         );
     }
-    let _ = write!(
-        &mut css,
-        r#"#{} .statediagram .edgeLabel{{color:red;}}"#,
-        id
-    );
+    if !theme.is_native() {
+        let _ = write!(
+            &mut css,
+            r#"#{} .statediagram .edgeLabel{{color:red;}}"#,
+            id
+        );
+    }
     // State's dependency rule uses `strokeWidth || 1`; the shared edge rule uses `?? 1`.
     let dependency_stroke_width = if theme.dependency_numeric_zero_width {
         "1"

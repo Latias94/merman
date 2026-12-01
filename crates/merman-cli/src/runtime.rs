@@ -1,10 +1,11 @@
 use std::io::{self, Read, Write};
+#[cfg(any(feature = "svg", feature = "ascii"))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::input::IO_CHUNK_BYTES;
-
+const STDIN_READ_BUFFER_BYTES: usize = 64 * 1024;
 const STDIN_CONTROL_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 #[derive(Clone)]
@@ -40,46 +41,124 @@ pub(crate) struct ExecutionContext {
     pub(crate) network: Box<dyn crate::network::NetworkAcquirer>,
     #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
     pub(crate) publication: Box<dyn crate::output::PublicationBackend>,
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    stdin_interruptible: Option<Arc<AtomicBool>>,
 }
 
 impl ExecutionContext {
     pub(crate) fn system() -> Self {
+        #[cfg(any(feature = "svg", feature = "ascii"))]
+        let stdin_interruptible = Arc::new(AtomicBool::new(false));
         Self {
-            stdin: Box::new(InterruptibleStdin::new()),
+            stdin: Box::new(InterruptibleStdin::new(
+                #[cfg(any(feature = "svg", feature = "ascii"))]
+                Arc::clone(&stdin_interruptible),
+            )),
             stdout: SharedWriter::new(io::stdout()),
             stderr: SharedWriter::new(io::stderr()),
             #[cfg(feature = "network-icons")]
-            network: Box::new(crate::network::SystemNetworkAcquirer),
+            network: Box::new(crate::network::SystemNetworkAcquirer::default()),
             #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
             publication: Box::new(crate::output::SystemPublicationBackend),
+            #[cfg(any(feature = "svg", feature = "ascii"))]
+            stdin_interruptible: Some(stdin_interruptible),
+        }
+    }
+
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    pub(crate) fn enable_interruptible_stdin(&mut self) {
+        if let Some(flag) = &self.stdin_interruptible {
+            flag.store(true, Ordering::Release);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        stdin: Box<dyn Read + Send>,
+        stdout: SharedWriter,
+        stderr: SharedWriter,
+        #[cfg(feature = "network-icons")] network: Box<dyn crate::network::NetworkAcquirer>,
+        #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))] publication: Box<
+            dyn crate::output::PublicationBackend,
+        >,
+    ) -> Self {
+        Self {
+            stdin,
+            stdout,
+            stderr,
+            #[cfg(feature = "network-icons")]
+            network,
+            #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
+            publication,
+            #[cfg(any(feature = "svg", feature = "ascii"))]
+            stdin_interruptible: None,
         }
     }
 }
 
-/// Keeps the process stdin producer bounded while giving the command thread a
-/// regular opportunity to observe cooperative cancellation and deadlines.
-///
-/// The pump is lazy so argument and preflight failures still perform no input
-/// acquisition. Dropping the receiver stops a producer that is between reads;
-/// a producer blocked in the operating-system read is detached and terminates
-/// with the process.
+/// Reads process stdin either directly (zero extra OS thread when no timeout or
+/// cooperative interrupt pump is required) or via a lazy background pump that
+/// recycles a 64 KiB read buffer so deadlines and cancellation remain responsive.
 struct InterruptibleStdin {
     source: Option<io::Stdin>,
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    interruptible: Arc<AtomicBool>,
     receiver: Option<Receiver<StdinEvent>>,
+    recycle: Option<SyncSender<Vec<u8>>>,
     pending: Vec<u8>,
     pending_offset: usize,
     start_failed: bool,
 }
 
 impl InterruptibleStdin {
-    fn new() -> Self {
+    fn new(#[cfg(any(feature = "svg", feature = "ascii"))] interruptible: Arc<AtomicBool>) -> Self {
         Self {
             source: Some(io::stdin()),
+            #[cfg(any(feature = "svg", feature = "ascii"))]
+            interruptible,
             receiver: None,
+            recycle: None,
             pending: Vec::new(),
             pending_offset: 0,
             start_failed: false,
         }
+    }
+
+    fn wants_pump(&self) -> bool {
+        #[cfg(any(feature = "svg", feature = "ascii"))]
+        {
+            self.interruptible.load(Ordering::Acquire)
+        }
+        #[cfg(not(any(feature = "svg", feature = "ascii")))]
+        {
+            false
+        }
+    }
+
+    fn read_direct(&mut self, destination: &mut [u8]) -> io::Result<usize> {
+        let source = self
+            .source
+            .as_mut()
+            .ok_or_else(|| io::Error::other("stdin acquisition source is unavailable"))?;
+        if destination.len() >= STDIN_READ_BUFFER_BYTES {
+            return source.lock().read(destination);
+        }
+        if self.pending.capacity() < STDIN_READ_BUFFER_BYTES {
+            self.pending
+                .reserve(STDIN_READ_BUFFER_BYTES - self.pending.capacity());
+        }
+        self.pending.resize(STDIN_READ_BUFFER_BYTES, 0);
+        let count = source.lock().read(&mut self.pending)?;
+        self.pending.truncate(count);
+        self.pending_offset = 0;
+        if count == 0 {
+            return Ok(0);
+        }
+        Ok(copy_pending(
+            &self.pending,
+            &mut self.pending_offset,
+            destination,
+        ))
     }
 
     fn start(&mut self) -> io::Result<()> {
@@ -94,13 +173,17 @@ impl InterruptibleStdin {
             .take()
             .ok_or_else(|| io::Error::other("stdin acquisition worker has no source"))?;
         let (sender, receiver) = mpsc::sync_channel(1);
+        let (recycle_tx, recycle_rx) = mpsc::sync_channel(2);
+        let _ = recycle_tx.try_send(Vec::with_capacity(STDIN_READ_BUFFER_BYTES));
+        let _ = recycle_tx.try_send(Vec::with_capacity(STDIN_READ_BUFFER_BYTES));
         match std::thread::Builder::new()
             .name("merman-cli-stdin".to_string())
-            .spawn(move || pump_stdin(source, &sender))
+            .spawn(move || pump_stdin(source, &sender, &recycle_rx))
         {
             Ok(handle) => {
                 drop(handle);
                 self.receiver = Some(receiver);
+                self.recycle = Some(recycle_tx);
                 Ok(())
             }
             Err(error) => {
@@ -122,6 +205,19 @@ impl Read for InterruptibleStdin {
                 &mut self.pending_offset,
                 destination,
             ));
+        }
+
+        if self.receiver.is_none() && !self.wants_pump() {
+            return self.read_direct(destination);
+        }
+
+        if let Some(recycle) = &self.recycle
+            && self.pending.capacity() >= STDIN_READ_BUFFER_BYTES
+        {
+            let mut returned = std::mem::take(&mut self.pending);
+            returned.clear();
+            self.pending_offset = 0;
+            let _ = recycle.try_send(returned);
         }
 
         self.start()?;
@@ -152,20 +248,21 @@ enum StdinEvent {
     Error(io::Error),
 }
 
-fn pump_stdin(source: io::Stdin, sender: &SyncSender<StdinEvent>) {
+fn pump_stdin(source: io::Stdin, sender: &SyncSender<StdinEvent>, recycle: &Receiver<Vec<u8>>) {
     let mut source = source.lock();
-    let mut chunk = [0_u8; IO_CHUNK_BYTES];
     loop {
-        match source.read(&mut chunk) {
+        let mut buffer = recycle
+            .try_recv()
+            .unwrap_or_else(|_| Vec::with_capacity(STDIN_READ_BUFFER_BYTES));
+        buffer.resize(STDIN_READ_BUFFER_BYTES, 0);
+        match source.read(&mut buffer) {
             Ok(0) => {
                 let _ = sender.send(StdinEvent::End);
                 break;
             }
             Ok(count) => {
-                if sender
-                    .send(StdinEvent::Bytes(chunk[..count].to_vec()))
-                    .is_err()
-                {
+                buffer.truncate(count);
+                if sender.send(StdinEvent::Bytes(buffer)).is_err() {
                     break;
                 }
             }

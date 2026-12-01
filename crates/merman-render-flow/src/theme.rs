@@ -137,6 +137,10 @@ impl FlowchartCompatibilityBinding {
         }
     }
 
+    pub fn is_native(&self) -> bool {
+        self.connector_stroke_width.is_some()
+    }
+
     pub fn normal_edge_css_width(&self) -> Cow<'_, str> {
         self.connector_stroke_width
             .map_or(Cow::Borrowed(self.stroke_width.as_str()), |width| {
@@ -170,11 +174,7 @@ impl FlowchartCompatibilityBinding {
             neo: PreparedCommonNeoCss::native_node_stroke(&border, &width),
             stroke_width: width,
             connector_stroke_width: Some(style.form.connector_width as f32),
-            stroke_width_configured: config_css_number_or_string(
-                config,
-                &["themeVariables", "strokeWidth"],
-            )
-            .is_some(),
+            stroke_width_configured: false,
             error_bkg: roles.status_danger.to_string(),
             error_text: roles.text_callout.to_string(),
             edge_label_background: "#00000000".to_owned(),
@@ -189,18 +189,13 @@ impl FlowchartCompatibilityBinding {
             html_labels: FlowchartConfigView::new(config).effective_html_labels(),
             node_stroke_width: style.form.stroke_width as f32,
             node_corner_radius: radius,
-            node_corner_radius_configured: config::config_f64(
-                config,
-                &["themeVariables", "radius"],
-            )
-            .is_some(),
+            node_corner_radius_configured: false,
             rounded_rect_radius: serde_json::json!(radius),
             rounded_rect_radius_truthy: radius > 0.0,
             rounded_rect_radius_numeric: Some(radius),
             note_fill: style.callout.to_string(),
             note_stroke: border.clone(),
-            small_state_shadow: config::value_at(config, &["themeVariables", "nodeShadow"])
-                .is_some_and(config::json_value_is_truthy),
+            small_state_shadow: false,
             collapsed_agentflow_stroke: border,
         }
     }

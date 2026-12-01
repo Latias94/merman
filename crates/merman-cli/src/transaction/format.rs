@@ -724,12 +724,10 @@ impl JournalState {
             (JournalPhase::Staging, JournalPhase::BackingUp) => true,
             (JournalPhase::BackingUp, JournalPhase::Publishing) => true,
             (JournalPhase::Publishing, JournalPhase::Publishing) => {
-                newer.next_index >= self.next_index
-                    && newer.next_index <= self.next_index.saturating_add(1)
+                newer.next_index >= self.next_index && newer.next_index <= newer.entries.len()
             }
             (JournalPhase::Publishing, JournalPhase::RollingBack) => {
-                newer.next_index >= self.next_index
-                    && newer.next_index <= self.next_index.saturating_add(1)
+                newer.next_index >= self.next_index && newer.next_index <= newer.entries.len()
             }
             (JournalPhase::Publishing, JournalPhase::Committed) => {
                 newer.next_index == newer.entries.len()

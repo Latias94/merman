@@ -339,13 +339,7 @@ fn layout_journey_diagram_typed_with_resolved_typography(
                 height: section_height,
                 fill: typography.native().map_or_else(
                     || current_fill.to_owned(),
-                    |native| {
-                        native.section_fill(
-                            section_number as usize,
-                            current_num as usize,
-                            current_fill,
-                        )
-                    },
+                    |native| native.section_fill(section_number as usize, current_fill),
                 ),
                 task_count: count as i64,
             });
@@ -411,7 +405,7 @@ fn layout_journey_diagram_typed_with_resolved_typography(
             height: task_height,
             fill: typography.native().map_or_else(
                 || current_fill.to_owned(),
-                |native| native.task_fill(current_num as usize, current_fill, section_number != 0),
+                |native| native.task_fill(current_fill, section_number != 0),
             ),
             num: current_num,
             people: task.people.clone(),

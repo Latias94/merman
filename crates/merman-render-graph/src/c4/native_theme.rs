@@ -81,11 +81,11 @@ pub(super) fn element_colors(
 }
 
 pub(super) fn authored_font_family(config: &PresentationConfig) -> Option<String> {
-    ["themeVariables.fontFamily", "fontFamily"]
-        .into_iter()
-        .filter(|path| config.explicit_config_owns_path(path))
-        .filter_map(|path| config.get_str(path))
-        .find_map(merman_render_core::config::normalized_config_font_family)
+    config
+        .explicit_config_owns_path("fontFamily")
+        .then(|| config.get_str("fontFamily"))
+        .flatten()
+        .and_then(merman_render_core::config::normalized_config_font_family)
 }
 
 pub(super) fn font_stack(theme: &FamilyTheme, role: merman_theme_contract::v2::FontRole) -> String {

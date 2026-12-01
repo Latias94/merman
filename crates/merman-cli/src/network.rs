@@ -2,12 +2,13 @@ use hickory_resolver::TokioResolver;
 use hickory_resolver::config::{LookupIpStrategy, ResolverOpts};
 use merman::{OperationCancelled, OperationControl, OperationPhase};
 use reqwest::Url;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::pin;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const CANCELLATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -318,15 +319,15 @@ fn resolver_io_error(context: &str, error: impl fmt::Display) -> io::Error {
 
 struct NetworkWait<'a> {
     control: &'a OperationControl,
-    runtime: Option<tokio::runtime::Runtime>,
+    runtime: &'a mut Option<tokio::runtime::Runtime>,
 }
 
 impl<'a> NetworkWait<'a> {
-    fn new(control: &'a OperationControl) -> Self {
-        Self {
-            control,
-            runtime: None,
-        }
+    fn new(
+        control: &'a OperationControl,
+        runtime: &'a mut Option<tokio::runtime::Runtime>,
+    ) -> Self {
+        Self { control, runtime }
     }
 
     fn checkpoint(&self) -> Result<(), NetworkError> {
@@ -340,7 +341,7 @@ impl<'a> NetworkWait<'a> {
     ) -> Result<T, NetworkError> {
         self.checkpoint()?;
         if self.runtime.is_none() {
-            self.runtime = Some(
+            *self.runtime = Some(
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -408,7 +409,103 @@ trait HttpTransport {
     ) -> Result<HttpResponse<Self::Body>, NetworkError>;
 }
 
-struct ReqwestTransport;
+#[derive(Default)]
+struct PinnedHopDnsResolver {
+    pinned: Mutex<Option<(String, Vec<SocketAddr>)>>,
+}
+
+impl PinnedHopDnsResolver {
+    fn set(&self, dns_name: Option<&str>, addresses: &[SocketAddr]) {
+        let mut guard = self
+            .pinned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = dns_name.map(|name| (name.to_owned(), addresses.to_vec()));
+    }
+}
+
+impl reqwest::dns::Resolve for PinnedHopDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let requested = name.as_str().to_owned();
+        let resolved = self
+            .pinned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|(domain, addresses)| {
+                domain
+                    .eq_ignore_ascii_case(&requested)
+                    .then(|| addresses.clone())
+            });
+        Box::pin(async move {
+            match resolved {
+                Some(addresses) => {
+                    let iter: reqwest::dns::Addrs = Box::new(addresses.into_iter());
+                    Ok(iter)
+                }
+                None => Err(Box::new(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("unpinned DNS lookup rejected for {requested}"),
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>),
+            }
+        })
+    }
+}
+
+#[derive(Default)]
+struct ReqwestTransport {
+    client: Option<reqwest::Client>,
+    connect_timeout: Option<Duration>,
+    pinned_dns: Arc<PinnedHopDnsResolver>,
+    seen_host_addresses: HashMap<String, Vec<SocketAddr>>,
+}
+
+impl ReqwestTransport {
+    fn client_for(&mut self, request: &ApprovedHop<'_>) -> Result<&reqwest::Client, NetworkError> {
+        let mut must_rebuild =
+            self.client.is_none() || self.connect_timeout != Some(request.connect_timeout);
+        if let Some(domain) = request.dns_name {
+            let key = domain.to_ascii_lowercase();
+            if let Some(previous) = self.seen_host_addresses.get(&key)
+                && previous.as_slice() != request.addresses
+            {
+                // Drop idle sockets if the same host re-resolved to a different IP set.
+                must_rebuild = true;
+            }
+            self.seen_host_addresses
+                .insert(key, request.addresses.to_vec());
+        }
+        self.pinned_dns.set(request.dns_name, request.addresses);
+        if must_rebuild {
+            if self.client.is_some() {
+                self.seen_host_addresses.clear();
+                if let Some(domain) = request.dns_name {
+                    self.seen_host_addresses
+                        .insert(domain.to_ascii_lowercase(), request.addresses.to_vec());
+                }
+            }
+            let client = reqwest::Client::builder()
+                .connect_timeout(request.connect_timeout)
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .no_proxy()
+                .referer(false)
+                .no_gzip()
+                .no_brotli()
+                .no_deflate()
+                .no_zstd()
+                .dns_resolver(Arc::clone(&self.pinned_dns))
+                .build()
+                .map_err(|_| NetworkError::TransportSetup {
+                    endpoint: request.endpoint.clone(),
+                })?;
+            self.client = Some(client);
+            self.connect_timeout = Some(request.connect_timeout);
+        }
+        Ok(self.client.as_ref().expect("reqwest client is initialized"))
+    }
+}
 
 impl HttpTransport for ReqwestTransport {
     type Body = reqwest::Response;
@@ -417,24 +514,7 @@ impl HttpTransport for ReqwestTransport {
         &mut self,
         request: ApprovedHop<'_>,
     ) -> Result<HttpResponse<Self::Body>, NetworkError> {
-        let mut builder = reqwest::Client::builder()
-            .timeout(request.timeout)
-            .connect_timeout(request.connect_timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .no_proxy()
-            .referer(false)
-            .no_gzip()
-            .no_brotli()
-            .no_deflate()
-            .no_zstd();
-        if let Some(domain) = request.dns_name {
-            builder = builder.resolve_to_addrs(domain, request.addresses);
-        }
-
-        let client = builder.build().map_err(|_| NetworkError::TransportSetup {
-            endpoint: request.endpoint.clone(),
-        })?;
+        let client = self.client_for(&request)?;
         let response = client
             .get(request.url.clone())
             .timeout(request.timeout)
@@ -586,7 +666,12 @@ pub(crate) trait NetworkAcquirer {
     ) -> Result<Vec<u8>, NetworkError>;
 }
 
-pub(crate) struct SystemNetworkAcquirer;
+#[derive(Default)]
+pub(crate) struct SystemNetworkAcquirer {
+    runtime: Option<tokio::runtime::Runtime>,
+    resolver: SystemResolver,
+    transport: ReqwestTransport,
+}
 
 impl NetworkAcquirer for SystemNetworkAcquirer {
     fn fetch(
@@ -595,16 +680,38 @@ impl NetworkAcquirer for SystemNetworkAcquirer {
         policy: NetworkPolicy,
         control: &OperationControl,
     ) -> Result<Vec<u8>, NetworkError> {
-        let mut resolver = SystemResolver::default();
-        let mut transport = ReqwestTransport;
-        fetch_http_body_with(raw_url, policy, control, &mut resolver, &mut transport)
+        fetch_http_body_with_runtime(
+            raw_url,
+            policy,
+            control,
+            &mut self.runtime,
+            &mut self.resolver,
+            &mut self.transport,
+        )
     }
 }
 
+#[cfg(test)]
 fn fetch_http_body_with<R, T>(
     raw_url: &str,
     policy: NetworkPolicy,
     control: &OperationControl,
+    resolver: &mut R,
+    transport: &mut T,
+) -> Result<Vec<u8>, NetworkError>
+where
+    R: AddressResolver,
+    T: HttpTransport,
+{
+    let mut runtime = None;
+    fetch_http_body_with_runtime(raw_url, policy, control, &mut runtime, resolver, transport)
+}
+
+fn fetch_http_body_with_runtime<R, T>(
+    raw_url: &str,
+    policy: NetworkPolicy,
+    control: &OperationControl,
+    runtime: &mut Option<tokio::runtime::Runtime>,
     resolver: &mut R,
     transport: &mut T,
 ) -> Result<Vec<u8>, NetworkError>
@@ -618,7 +725,7 @@ where
 
     let mut current_url = parse_and_validate_url(raw_url)?;
     let mut guard = FetchGuard::new(&current_url, policy.workflow_timeout, policy.max_redirects)?;
-    let mut wait = NetworkWait::new(control);
+    let mut wait = NetworkWait::new(control, runtime);
 
     loop {
         let endpoint = SanitizedEndpoint::from_url(&current_url)?;
@@ -1239,7 +1346,7 @@ mod tests {
                 content_length,
                 peer_addr,
                 body,
-            } = ReqwestTransport.get(request).await?;
+            } = ReqwestTransport::default().get(request).await?;
             Ok(HttpResponse {
                 status,
                 location,
@@ -1300,7 +1407,7 @@ mod tests {
                     &mut DeadlineTransport(&control),
                 )
             } else {
-                SystemNetworkAcquirer.fetch(&url, policy, &control)
+                SystemNetworkAcquirer::default().fetch(&url, policy, &control)
             };
 
             server.join().unwrap();
@@ -1324,7 +1431,7 @@ mod tests {
             assert_client_closed(stream);
         });
 
-        let result = SystemNetworkAcquirer.fetch(
+        let result = SystemNetworkAcquirer::default().fetch(
             &url,
             loopback_policy(Duration::from_secs(5)),
             &OperationControl::new(),
@@ -1344,7 +1451,7 @@ mod tests {
                 assert_client_closed(stream);
             });
 
-            let result = SystemNetworkAcquirer.fetch(
+            let result = SystemNetworkAcquirer::default().fetch(
                 &url,
                 loopback_policy(Duration::from_secs(1)),
                 &OperationControl::new(),

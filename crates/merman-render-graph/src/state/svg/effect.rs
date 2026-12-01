@@ -1,5 +1,4 @@
 use super::*;
-use merman_render_core::theme_svg::elevation as elevation_svg;
 
 pub(super) fn render_state_node_shadows(
     out: &mut impl SvgOutput,
@@ -38,7 +37,9 @@ pub(super) fn render_state_node_shadows(
                 elevation,
             )?;
             let shadow_id = format!("{}-state-{index}", ctx.diagram_id);
-            let _ = elevation_svg::write_depth(out, elevation, &shadow_id, &outline, center);
+            let _ = viewport
+                .depth_filters_mut()
+                .write_depth(out, elevation, &shadow_id, &outline, center);
             out.checkpoint()?;
         }
         return Ok(());

@@ -534,6 +534,7 @@ fn write_native_actor_depths(
         return Ok(None);
     }
     let mut bounds: Option<Rect> = None;
+    let mut depth_filters = elevation_svg::DepthFilters::default();
     for (index, actor_id) in ctx.model.actor_order.iter().enumerate() {
         ctx.checkpoints.checkpoint_loop(index)?;
         if !ctx
@@ -556,18 +557,13 @@ fn write_native_actor_depths(
             };
             let (x, y) = super::geometry::node_left_top(node);
             let surface = Rect::from_origin_size((x, y), (node.width, node.height));
-            let silhouette = surface.to_rounded_rect(native.form.radius).to_path(0.1);
+            let local = Rect::from_origin_size((0.0, 0.0), (node.width, node.height));
+            let silhouette = local.to_rounded_rect(native.form.radius).to_path(0.1);
             let scoped = format!(
                 "{}-actor-{index}-{placement}",
                 ctx.diagram_id.semantic_str()
             );
-            let _ = elevation_svg::write_depth(
-                out,
-                &native.elevation,
-                &scoped,
-                &silhouette,
-                (0.0, 0.0),
-            );
+            let _ = depth_filters.write_depth(out, &native.elevation, &scoped, &silhouette, (x, y));
             out.checkpoint()?;
             let depth = elevation_svg::bounds(&native.elevation, surface);
             bounds = Some(bounds.map_or(depth, |bounds| bounds.union(depth)));
