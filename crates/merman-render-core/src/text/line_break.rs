@@ -113,7 +113,7 @@ pub struct HtmlBreakSegment<'a> {
 /// Shares browser break opportunities and conditional glyphs with cancellable wrapping.
 pub fn html_break_spaces_segments_with_metadata_and_checkpoints<'a, E>(
     text: &'a str,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
+    checkpoint: &mut (impl FnMut() -> Result<(), E> + ?Sized),
 ) -> Result<Vec<HtmlBreakSegment<'a>>, E> {
     break_segments_with_metadata_and_checkpoints(text, true, checkpoint)
 }
@@ -121,7 +121,7 @@ pub fn html_break_spaces_segments_with_metadata_and_checkpoints<'a, E>(
 #[cfg(feature = "svg-output")]
 pub(super) fn svg_break_segments_with_checkpoints<'a, E>(
     text: &'a str,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
+    checkpoint: &mut (impl FnMut() -> Result<(), E> + ?Sized),
 ) -> Result<Vec<HtmlBreakSegment<'a>>, E> {
     // A collapsed SVG space still participates in the Unicode punctuation rules.
     break_segments_with_metadata_and_checkpoints(text, false, checkpoint)
@@ -130,8 +130,34 @@ pub(super) fn svg_break_segments_with_checkpoints<'a, E>(
 fn break_segments_with_metadata_and_checkpoints<'a, E>(
     text: &'a str,
     break_spaces: bool,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
+    checkpoint: &mut (impl FnMut() -> Result<(), E> + ?Sized),
 ) -> Result<Vec<HtmlBreakSegment<'a>>, E> {
+    let mut error = None;
+    let mut dyn_checkpoint = || -> Result<(), ()> {
+        match checkpoint() {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                error = Some(err);
+                Err(())
+            }
+        }
+    };
+    match break_segments_with_metadata_and_checkpoints_dyn(text, break_spaces, &mut dyn_checkpoint)
+    {
+        Ok(segments) => Ok(segments),
+        Err(()) => {
+            Err(error
+                .expect("break_segments_with_metadata_and_checkpoints_dyn failed without error"))
+        }
+    }
+}
+
+#[inline(never)]
+fn break_segments_with_metadata_and_checkpoints_dyn<'a>(
+    text: &'a str,
+    break_spaces: bool,
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<Vec<HtmlBreakSegment<'a>>, ()> {
     checkpoint()?;
     if text.is_empty() {
         return Ok(vec![HtmlBreakSegment {
@@ -146,15 +172,15 @@ fn break_segments_with_metadata_and_checkpoints<'a, E>(
         chars: text.char_indices(),
         checkpoint,
         processed: 0,
-        error: None,
+        failed: false,
     };
     let mut opportunities = unicode_linebreak::linebreaks_iter(checked_chars, text.len());
     while let Some((segment_end, opportunity)) = opportunities.next() {
         let input = opportunities.get_mut();
         // Early input termination creates a synthetic EOT break. It must never turn a cancelled
         // scan into a successful segment or expose offsets beyond the characters actually read.
-        if let Some(error) = input.error.take() {
-            return Err(error);
+        if input.failed {
+            return Err(());
         }
         (input.checkpoint)()?;
         if opportunity == unicode_linebreak::BreakOpportunity::Allowed
@@ -184,8 +210,8 @@ fn break_segments_with_metadata_and_checkpoints<'a, E>(
     }
 
     let input = opportunities.get_mut();
-    if let Some(error) = input.error.take() {
-        return Err(error);
+    if input.failed {
+        return Err(());
     }
 
     // UAX #14 emits a mandatory opportunity at the end of non-empty text. Keep the remainder as
@@ -214,24 +240,22 @@ fn break_segments_with_metadata_and_checkpoints<'a, E>(
 }
 
 /// Checks before the Unicode iterator consumes a batch, including when no break is yielded.
-struct CheckpointChars<'a, 'c, C, E> {
+struct CheckpointChars<'a, 'c> {
     chars: std::str::CharIndices<'a>,
-    checkpoint: &'c mut C,
+    checkpoint: &'c mut dyn FnMut() -> Result<(), ()>,
     processed: usize,
-    error: Option<E>,
+    failed: bool,
 }
 
-impl<C: FnMut() -> Result<(), E>, E> Iterator for CheckpointChars<'_, '_, C, E> {
+impl Iterator for CheckpointChars<'_, '_> {
     type Item = (usize, char);
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.error.is_some() {
+        if self.failed {
             return None;
         }
-        if self.processed.is_multiple_of(64)
-            && let Err(error) = (self.checkpoint)()
-        {
-            self.error = Some(error);
+        if self.processed.is_multiple_of(64) && (self.checkpoint)().is_err() {
+            self.failed = true;
             return None;
         }
         let item = self.chars.next()?;
@@ -249,15 +273,15 @@ pub fn html_has_soft_break_opportunity(text: &str) -> bool {
     html_break_spaces_segments(text).len() > 1
 }
 
-fn push_break_segments<'a, E>(
+fn push_break_segments<'a>(
     text: &'a str,
     start: usize,
     end: usize,
     end_kind: HtmlBreakKind,
     break_spaces: bool,
     segments: &mut Vec<HtmlBreakSegment<'a>>,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<(), E> {
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<(), ()> {
     if start >= end {
         return Ok(());
     }
@@ -461,19 +485,19 @@ mod tests {
             let mut calls = 0;
             let mut checkpoint = || {
                 calls += 1;
-                if calls == 2 { Err("cancelled") } else { Ok(()) }
+                if calls == 2 { Err(()) } else { Ok(()) }
             };
             let chars = CheckpointChars {
                 chars: text.char_indices(),
                 checkpoint: &mut checkpoint,
                 processed: 0,
-                error: None,
+                failed: false,
             };
             let mut opportunities = unicode_linebreak::linebreaks_iter(chars, text.len());
             while opportunities.next().is_some() {}
             let input = opportunities.get_mut();
             assert_eq!(input.processed, 64, "{text:?}");
-            assert_eq!(input.error, Some("cancelled"));
+            assert!(input.failed);
             let unread = text.char_indices().nth(64).unwrap().0;
             assert_eq!(input.chars.as_str(), &text[unread..]);
         }
@@ -488,12 +512,12 @@ mod tests {
             format!("👩{}👩", "\u{200d}".repeat(129)),
             "각나\r\n中文".repeat(32),
         ] {
-            let mut checkpoint = || Ok::<(), &'static str>(());
+            let mut checkpoint = || Ok(());
             let chars = CheckpointChars {
                 chars: text.char_indices(),
                 checkpoint: &mut checkpoint,
                 processed: 0,
-                error: None,
+                failed: false,
             };
             assert!(
                 unicode_linebreak::linebreaks_iter(chars, text.len())

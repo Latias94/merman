@@ -36,6 +36,7 @@ impl<'a> ViewportSolver<'a> {
         self.bounds
     }
 
+    #[inline(never)]
     pub fn include(&mut self, mut bounds: Bounds, stroke_outset: f64) -> Result<()> {
         self.work.charge_emit_work(1)?;
         if !stroke_outset.is_finite() || stroke_outset < 0.0 || !valid_bounds(&bounds) {
@@ -82,6 +83,7 @@ impl<'a> ViewportSolver<'a> {
         )
     }
 
+    #[inline(never)]
     pub fn place_title(&mut self, ink: TitleExtents, gap: f64) -> Result<[f64; 2]> {
         if !gap.is_finite()
             || gap < 0.0

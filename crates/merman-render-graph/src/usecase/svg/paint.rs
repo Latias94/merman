@@ -305,17 +305,16 @@ impl<'a> PanelSurfaces<'a> {
             && let Some(preferred) = preferred
             && self.surfaces.has_authored_surface(edge.paint_bounds)
             && let Some(shaft) = PaintedShaft::prepare(&edge.path, &[], self.work)?
-        {
-            if let Some((ink, outline)) = self.resolver.paint(
+            && let Some((ink, outline)) = self.resolver.paint(
                 &self.surfaces,
                 edge.paint_bounds,
                 preferred,
                 GRAPHIC_CONTRAST,
                 &mut |rect| shaft.touches(rect, edge.stroke_radius, self.work),
-            )? {
-                paint.stroke = (ink != preferred).then_some(ink);
-                paint.shaft_outline = outline;
-            }
+            )?
+        {
+            paint.stroke = (ink != preferred).then_some(ink);
+            paint.shaft_outline = outline;
         }
         for ((marker, contact), style) in edge
             .markers

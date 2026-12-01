@@ -313,7 +313,7 @@ impl CanonicalMarkerSpec {
     /// SVG resolves the reversed start orientation from the same shape and reference point.
     pub fn write_definition(
         self,
-        out: &mut impl SvgOutput,
+        out: &mut dyn SvgOutput,
         id: impl std::fmt::Display,
         ink: &str,
     ) -> Result<()> {
@@ -324,7 +324,7 @@ impl CanonicalMarkerSpec {
     #[doc(hidden)]
     pub fn write_definition_with_solid_stem(
         self,
-        out: &mut impl SvgOutput,
+        out: &mut dyn SvgOutput,
         id: impl std::fmt::Display,
         ink: &str,
         back: f64,
@@ -332,6 +332,7 @@ impl CanonicalMarkerSpec {
         self.write_definition_layers(out, &id, ink, MarkerLayer::SolidStem(back))
     }
 
+    #[inline(never)]
     fn write_definition_layers(
         self,
         out: &mut dyn SvgOutput,
@@ -506,7 +507,7 @@ impl MarkerCasing {
 
     pub fn write_definition(
         self,
-        out: &mut impl SvgOutput,
+        out: &mut dyn SvgOutput,
         id: impl std::fmt::Display,
         ink: &str,
         casing: &str,

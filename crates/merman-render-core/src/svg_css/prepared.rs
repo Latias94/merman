@@ -18,16 +18,22 @@ use super::{
 
 // Keep Mermaid@11.16.0 ordering quirks to preserve DOM parity.
 
-fn theme_token(
-    effective_config: &(impl ConfigLookup + ?Sized),
-    key: &str,
-    fallback: &str,
-) -> String {
+struct DynConfigRef<'a, C: ?Sized>(&'a C);
+
+impl<C: ConfigLookup + ?Sized> ConfigLookup for DynConfigRef<'_, C> {
+    fn get(&self, key: &str) -> Option<&serde_json::Value> {
+        self.0.get(key)
+    }
+}
+
+#[inline(never)]
+fn theme_token(effective_config: &dyn ConfigLookup, key: &str, fallback: &str) -> String {
     config_string(effective_config, &["themeVariables", key])
         .unwrap_or_else(|| fallback.to_string())
 }
 
-fn mermaid_stroke_width_px(effective_config: &(impl ConfigLookup + ?Sized)) -> String {
+#[inline(never)]
+fn mermaid_stroke_width_px(effective_config: &dyn ConfigLookup) -> String {
     let value = config_css_number_or_string(effective_config, &["themeVariables", "strokeWidth"])
         .unwrap_or_else(|| "1".to_string());
     let value = value.trim();
@@ -51,7 +57,7 @@ pub struct PreparedCommonNeoCss(MermaidCommonNeoCss);
 
 impl PreparedCommonNeoCss {
     pub fn new(config: &(impl ConfigLookup + ?Sized)) -> Self {
-        Self(MermaidCommonNeoCss::new(config))
+        Self(MermaidCommonNeoCss::new(&DynConfigRef(config)))
     }
 
     pub fn native_node_stroke(color: &str, width_px: &str) -> Self {
@@ -106,7 +112,8 @@ impl PreparedCommonNeoCss {
 }
 
 impl MermaidCommonNeoCss {
-    fn new(effective_config: &(impl ConfigLookup + ?Sized)) -> Self {
+    #[inline(never)]
+    fn new(effective_config: &dyn ConfigLookup) -> Self {
         Self {
             node_border: theme_token(effective_config, "nodeBorder", "#9370DB"),
             use_gradient: value_at(effective_config, &["themeVariables", "useGradient"])
@@ -241,16 +248,21 @@ pub struct PreparedCommonCss {
 
 impl PreparedCommonCss {
     pub fn new(config: &(impl ConfigLookup + ?Sized), resolved_font_family: Option<&str>) -> Self {
+        Self::new_dyn(&DynConfigRef(config), resolved_font_family)
+    }
+
+    #[inline(never)]
+    fn new_dyn(config: &dyn ConfigLookup, resolved_font_family: Option<&str>) -> Self {
         let font_family =
             resolved_font_family.map_or_else(|| config_font_family_css(config), str::to_owned);
         let font_size_css = config_theme_font_size_css_or_root_number_px_opt(config)
             .map(|size| format!("{}px", canonical_number(size)))
             .unwrap_or_else(|| "16px".to_owned());
-        let values = Self::with_resolved_typography(config, font_family, font_size_css);
+        let values = Self::with_resolved_typography_dyn(config, font_family, font_size_css);
         if resolved_font_family.is_some() {
             values
         } else {
-            values.with_configured_root_font_family(config)
+            values.with_configured_root_font_family_dyn(config)
         }
     }
 
@@ -383,16 +395,31 @@ impl PreparedCommonCss {
         self
     }
 
-    pub fn with_configured_root_font_family(
-        mut self,
-        config: &(impl ConfigLookup + ?Sized),
-    ) -> Self {
+    pub fn with_configured_root_font_family(self, config: &(impl ConfigLookup + ?Sized)) -> Self {
+        self.with_configured_root_font_family_dyn(&DynConfigRef(config))
+    }
+
+    #[inline(never)]
+    fn with_configured_root_font_family_dyn(mut self, config: &dyn ConfigLookup) -> Self {
         self.root_font_family = Some(config_root_font_family_css(config));
         self
     }
 
     pub fn with_resolved_typography(
         effective_config: &(impl ConfigLookup + ?Sized),
+        font_family: String,
+        font_size_css: String,
+    ) -> Self {
+        Self::with_resolved_typography_dyn(
+            &DynConfigRef(effective_config),
+            font_family,
+            font_size_css,
+        )
+    }
+
+    #[inline(never)]
+    fn with_resolved_typography_dyn(
+        effective_config: &dyn ConfigLookup,
         font_family: String,
         font_size_css: String,
     ) -> Self {

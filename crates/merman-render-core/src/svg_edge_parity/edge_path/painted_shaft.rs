@@ -16,6 +16,7 @@ pub struct PaintedShaft<'a> {
 }
 
 impl<'a> PaintedShaft<'a> {
+    #[inline(never)]
     pub fn prepare(
         d: &str,
         recorded: &'a [PathSeg],
@@ -47,14 +48,26 @@ impl<'a> PaintedShaft<'a> {
             .chain(self.parsed.iter().flat_map(BezPath::segments))
     }
 
+    #[inline(never)]
     pub fn bounds(&self, work: &OperationWorkMeter) -> Result<Option<Rect>> {
         work.charge_emit_work(self.units)?;
-        Ok(self
-            .segments()
-            .map(|segment| segment.bounding_box())
-            .reduce(|a, b| a.union(b)))
+        if !self.recorded.is_empty() {
+            Ok(self
+                .recorded
+                .iter()
+                .map(|segment| segment.bounding_box())
+                .reduce(|a, b| a.union(b)))
+        } else if let Some(parsed) = &self.parsed {
+            Ok(parsed
+                .segments()
+                .map(|segment| segment.bounding_box())
+                .reduce(|a, b| a.union(b)))
+        } else {
+            Ok(None)
+        }
     }
 
+    #[inline(never)]
     pub fn contacts(&self, work: &OperationWorkMeter) -> Result<ShaftContacts> {
         if self.recorded.len() > 2 {
             work.charge_emit_work(2)?;
@@ -65,14 +78,32 @@ impl<'a> PaintedShaft<'a> {
             }
         }
         work.charge_emit_work(self.units)?;
-        Ok(shaft_contacts(self.segments()))
+        if !self.recorded.is_empty() {
+            Ok(shaft_contacts(self.recorded.iter().copied()))
+        } else if let Some(parsed) = &self.parsed {
+            Ok(shaft_contacts(parsed.segments()))
+        } else {
+            Ok([None; 2])
+        }
     }
 
+    #[inline(never)]
     pub fn touches(&self, rect: Rect, outset: f64, work: &OperationWorkMeter) -> Result<bool> {
         work.charge_emit_work(self.units)?;
-        Ok(segments_intersect_rect(self.segments(), rect, outset))
+        if !self.recorded.is_empty() {
+            Ok(segments_intersect_rect(
+                self.recorded.iter().copied(),
+                rect,
+                outset,
+            ))
+        } else if let Some(parsed) = &self.parsed {
+            Ok(segments_intersect_rect(parsed.segments(), rect, outset))
+        } else {
+            Ok(false)
+        }
     }
 
+    #[inline(never)]
     pub fn retain_intersections(
         &self,
         rects: &mut Vec<Rect>,
@@ -80,16 +111,34 @@ impl<'a> PaintedShaft<'a> {
         work: &OperationWorkMeter,
     ) -> Result<()> {
         work.charge_emit_work(rects.len().saturating_mul(self.units))?;
-        rects.retain(|rect| segments_intersect_rect(self.segments(), *rect, outset));
+        if !self.recorded.is_empty() {
+            rects.retain(|rect| {
+                segments_intersect_rect(self.recorded.iter().copied(), *rect, outset)
+            });
+        } else if let Some(parsed) = &self.parsed {
+            rects.retain(|rect| segments_intersect_rect(parsed.segments(), *rect, outset));
+        } else {
+            rects.clear();
+        }
         Ok(())
     }
 
+    #[inline(never)]
     pub fn svg_length(&self, work: &OperationWorkMeter) -> Result<Option<f64>> {
         work.charge_emit_work(self.units)?;
-        let length = self
-            .segments()
-            .map(|segment| segment.arclen(SVG_LENGTH_ACCURACY))
-            .sum();
+        let length = if !self.recorded.is_empty() {
+            self.recorded
+                .iter()
+                .map(|segment| segment.arclen(SVG_LENGTH_ACCURACY))
+                .sum()
+        } else if let Some(parsed) = &self.parsed {
+            parsed
+                .segments()
+                .map(|segment| segment.arclen(SVG_LENGTH_ACCURACY))
+                .sum()
+        } else {
+            0.0
+        };
         Ok(crate::svg_edge_parity::path_length::svg_geometry_length(
             length,
         ))

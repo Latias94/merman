@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use kurbo::{Point, Rect, Vec2};
 use merman_model::families::block::BlockEdgeThickness;
 use merman_render_core::{
@@ -133,7 +131,7 @@ pub(super) fn write_marker_references(
     out: &mut impl SvgOutput,
     diagram_id: SvgId<'_>,
     markers: [Option<BlockMarkerReference>; 2],
-    used: &mut Option<BTreeSet<BlockMarkerReference>>,
+    used: &mut Option<Vec<BlockMarkerReference>>,
 ) {
     for (position, marker) in ["start", "end"].into_iter().zip(markers) {
         if let Some(marker) = marker {
@@ -141,8 +139,10 @@ pub(super) fn write_marker_references(
                 out,
                 r#" marker-{position}="url(#{diagram_id}_block-{marker})""#,
             );
-            if let Some(used) = used {
-                used.insert(marker);
+            if let Some(used) = used
+                && let Err(pos) = used.binary_search(&marker)
+            {
+                used.insert(pos, marker);
             }
         }
     }
@@ -151,7 +151,19 @@ pub(super) fn write_marker_references(
 pub(super) fn write_marker_definitions(
     out: &mut impl SvgOutput,
     diagram_id: SvgId<'_>,
-    used: BTreeSet<BlockMarkerReference>,
+    used: Vec<BlockMarkerReference>,
+    theme: BlockEdgeMarkerTheme,
+    default_ink: &str,
+    native: bool,
+) -> Result<()> {
+    write_marker_definitions_dyn(out, diagram_id, &used, theme, default_ink, native)
+}
+
+#[inline(never)]
+fn write_marker_definitions_dyn(
+    out: &mut dyn SvgOutput,
+    diagram_id: SvgId<'_>,
+    used: &[BlockMarkerReference],
     theme: BlockEdgeMarkerTheme,
     default_ink: &str,
     native: bool,
@@ -160,7 +172,7 @@ pub(super) fn write_marker_definitions(
         return Ok(());
     }
     out.push_str("<defs>");
-    for marker in used {
+    for &marker in used {
         let hex = |[r, g, b]: [u8; 3]| Color::rgb(r, g, b).to_string();
         let color = marker.ink.map(|ink| hex(ink.color));
         let outline = marker.ink.and_then(|ink| ink.outline).map(hex);

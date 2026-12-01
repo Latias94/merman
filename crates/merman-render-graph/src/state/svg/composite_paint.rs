@@ -195,8 +195,15 @@ pub(super) fn prepare_composite_paints<'a>(
             },
         ));
     }
-    // Parent paint is laid down before the nested composite. Preserve source order at each depth.
-    paints.sort_by_key(|(depth, _, _)| *depth);
+    // Parent paint is laid down before the nested composite. Preserve source order at each depth
+    // without monomorphizing slice::sort for the full composite paint tuple.
+    for i in 1..paints.len() {
+        let mut j = i;
+        while j > 0 && paints[j - 1].0 > paints[j].0 {
+            paints.swap(j - 1, j);
+            j -= 1;
+        }
+    }
     Ok(paints
         .into_iter()
         .map(|(_, id, paint)| (id, paint))

@@ -164,17 +164,18 @@ pub fn find_edge_intersections_where<'a>(
 ) -> crate::Result<Vec<LineHopCrossing<'a>>> {
     find_edge_intersections_with_radii(
         edges,
-        include,
-        |_| ROUNDED_CORNER_RADIUS,
+        &include,
+        &|_| ROUNDED_CORNER_RADIUS,
         OperationPhase::Layout,
         work_meter,
     )
 }
 
+#[inline(never)]
 fn find_edge_intersections_with_radii<'a>(
     edges: &[LineHopEdge<'a>],
-    include: impl Fn(usize, usize) -> bool,
-    corner_radius: impl Fn(usize) -> f64,
+    include: &dyn Fn(usize, usize) -> bool,
+    corner_radius: &dyn Fn(usize) -> f64,
     phase: OperationPhase,
     work_meter: &OperationWorkMeter,
 ) -> crate::Result<Vec<LineHopCrossing<'a>>> {
@@ -351,10 +352,29 @@ pub(crate) fn line_hop_overrides_with_radii(
     phase: OperationPhase,
     work_meter: &OperationWorkMeter,
 ) -> crate::Result<Vec<(usize, String)>> {
+    line_hop_overrides_with_radii_dyn(
+        edges,
+        config,
+        &accepts_edge,
+        &corner_radius,
+        phase,
+        work_meter,
+    )
+}
+
+#[inline(never)]
+fn line_hop_overrides_with_radii_dyn(
+    edges: &[LineHopEdge<'_>],
+    config: LineHopConfig,
+    accepts_edge: &dyn Fn(usize, LineHopEdge<'_>) -> crate::Result<bool>,
+    corner_radius: &dyn Fn(usize) -> f64,
+    phase: OperationPhase,
+    work_meter: &OperationWorkMeter,
+) -> crate::Result<Vec<(usize, String)>> {
     // Preserve the admission before intersection discovery, including on crossing-free graphs.
     work_meter.charge_work(path_emission_work_units(edges), phase)?;
     let crossings =
-        find_edge_intersections_with_radii(edges, |_, _| true, &corner_radius, phase, work_meter)?;
+        find_edge_intersections_with_radii(edges, &|_, _| true, corner_radius, phase, work_meter)?;
     if crossings.is_empty() {
         return Ok(Vec::new());
     }

@@ -225,6 +225,7 @@ impl<'a> SurfaceStack<'a> {
         self.sample_inner(contour.rect(), Some(contour), samples, &mut |_| Ok(true))
     }
 
+    #[inline(never)]
     fn sample_inner(
         &self,
         bounds: Rect,
@@ -403,6 +404,7 @@ fn surface_storage_error() -> Error {
 /// Keeps the default ink when it is readable on every sampled surface. Otherwise tries
 /// a single contrasting ink, then a contrasting outline when the path spans both tones.
 /// A caller with explicit foreground paint should preserve it without invoking this function.
+#[inline(never)]
 pub fn resolve<'a>(
     default_ink: &'a str,
     samples: &[Backdrop],

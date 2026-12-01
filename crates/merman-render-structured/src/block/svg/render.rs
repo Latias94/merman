@@ -640,7 +640,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
             look_defs.write_gradient(&mut out, diagram_id)?;
         }
     }
-    let mut used_markers = native_paint.then(std::collections::BTreeSet::new);
+    let mut used_markers = native_paint.then(Vec::new);
     if !native_paint {
         let mut base_edge_markers = String::new();
         markers::push_base_edge_markers(&mut base_edge_markers, diagram_id, "block");
