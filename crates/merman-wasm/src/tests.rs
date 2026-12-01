@@ -1060,6 +1060,8 @@ fn runtime_catalog_uses_the_wasm_transport_api_and_resource_catalog() {
 fn family_capabilities_expose_the_unique_catalog() {
     let capabilities = merman_bindings_core::diagram_family_capabilities();
     let expects_editor_parsers = cfg!(any(feature = "analysis", feature = "editor"));
+    let expects_render_parsers = cfg!(any(feature = "svg", feature = "compat-json"));
+    let expects_combined_parsers = expects_editor_parsers && cfg!(feature = "compat-json");
     assert!(capabilities.iter().any(|capability| {
         capability.diagram_type == "flowchart"
             && capability.family_id.as_str() == "flowchart"
@@ -1068,8 +1070,8 @@ fn family_capabilities_expose_the_unique_catalog() {
             && !capability.has_detector
             && capability.has_semantic_parser
             && capability.has_editor_parser == expects_editor_parsers
-            && capability.has_combined_parser == expects_editor_parsers
-            && capability.has_render_parser
+            && capability.has_combined_parser == expects_combined_parsers
+            && capability.has_render_parser == expects_render_parsers
             && !capability.has_header
             && capability.config_namespace == Some("flowchart")
     }));
@@ -1093,8 +1095,8 @@ fn family_capabilities_expose_the_unique_catalog() {
                 && capability.has_detector
                 && capability.has_semantic_parser
                 && capability.has_editor_parser == expects_editor_parsers
-                && capability.has_combined_parser == expects_editor_parsers
-                && capability.has_render_parser
+                && capability.has_combined_parser == expects_combined_parsers
+                && capability.has_render_parser == expects_render_parsers
                 && capability.has_header
                 && capability.config_namespace == Some(diagram_type)
         }));

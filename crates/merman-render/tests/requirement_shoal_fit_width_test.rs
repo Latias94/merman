@@ -106,6 +106,58 @@ fn text(node: Node<'_, '_>) -> String {
         .collect()
 }
 
+#[test]
+fn shoal_requirement_marks_only_used_ends_with_full_width_open_shapes() {
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"paper-cut","form":{"connector_width":3,"marker_style":"open"}}"#,
+            None,
+        )
+        .unwrap();
+    for (relationship, slot, suffix) in [
+        ("satisfies", "marker-end", "arrowEnd"),
+        ("contains", "marker-start", "containsStart"),
+    ] {
+        let source = format!(
+            "---\nconfig: {{layout: shoal, htmlLabels: false}}\n---\nrequirementDiagram\n  requirement A {{\n    id: 1\n  }}\n  requirement B {{\n    id: 2\n  }}\n  A - {relationship} -> B\n"
+        );
+        let diagram = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap();
+        let rendered = family::prepare(diagram.presentation(), &LayoutOptions::default(), session)
+            .unwrap()
+            .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+            .unwrap();
+        let full = rendered.svg().to_owned();
+        let portable = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();
+        for svg in [full.as_str(), portable.svg().as_str()] {
+            let document = Document::parse(svg).unwrap();
+            let mut definitions = document
+                .descendants()
+                .filter(|node| node.has_tag_name("marker"));
+            let marker = definitions.next().expect("referenced marker");
+            assert!(definitions.next().is_none());
+            let id = marker.attribute("id").unwrap();
+            assert!(id.ends_with(suffix));
+            assert!(document.descendants().any(|node| {
+                node.attribute(slot)
+                    .is_some_and(|reference| reference == format!("url(#{id})"))
+            }));
+            assert_eq!(marker.attribute("overflow"), Some("visible"));
+            assert_eq!(marker.attribute("orient"), Some("auto-start-reverse"));
+            let path = marker.first_element_child().unwrap();
+            assert_eq!(path.attribute("fill"), Some("none"));
+            assert_eq!(path.attribute("stroke-width"), Some("1.5"));
+            assert_eq!(path.attribute("stroke-linecap"), Some("round"));
+            assert_eq!(path.attribute("stroke-linejoin"), Some("round"));
+        }
+    }
+}
+
 fn node_by_id<'a, 'input>(document: &'a Document<'input>, id: &str) -> Node<'a, 'input> {
     document
         .descendants()

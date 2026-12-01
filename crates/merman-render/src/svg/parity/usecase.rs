@@ -2,7 +2,7 @@
 
 use super::SvgExecution;
 #[cfg(feature = "layout-shoal")]
-use crate::{Error, model::Bounds};
+use crate::model::Bounds;
 use crate::{Result, usecase::UsecasePreparedArtifact};
 use merman_model::{
     families::usecase::UsecaseDiagramModel, family::DiagramFamilyId,

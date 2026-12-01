@@ -423,7 +423,13 @@ style N3 fill:#FFFBEB,stroke:#D97706";
             .rfind(|(name, _)| name.trim() == property)
             .map(|(_, value)| value.trim().trim_end_matches("!important").trim_end())
             .or_else(|| node.attribute(property))
-            .map(|value| Color::parse(value).unwrap())
+            .map(|value| {
+                if value == "none" {
+                    Color::TRANSPARENT
+                } else {
+                    Color::parse(value).unwrap_or_else(|_| panic!("{property}: {value}"))
+                }
+            })
     };
     let owner = |id, kind| {
         document
@@ -564,14 +570,20 @@ style N3 fill:#FFFBEB,stroke:#D97706";
             .unwrap()
             .first_element_child()
             .unwrap();
+        let mut painted = 0;
         for property in ["fill", "stroke"] {
             let ink = paint(marker, property).unwrap_or(default_connector);
+            if ink.channels()[3] == 0 {
+                continue;
+            }
+            painted += 1;
             assert_eq!(
                 ink, stroke,
                 "{label} marker and shaft have different {property} paint"
             );
             record(format!("{label} marker {property}"), ink, fill);
         }
+        assert!(painted > 0, "{label} marker must carry visible ink");
     }
     let failures: Vec<_> = measured.iter().filter(|(_, ratio)| *ratio < 3.0).collect();
     assert!(failures.is_empty(), "sub-3:1 contrast: {failures:?}");

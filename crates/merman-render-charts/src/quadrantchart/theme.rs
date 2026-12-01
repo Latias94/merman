@@ -98,9 +98,7 @@ impl QuadrantChartPointThemePlan {
     }
 
     fn native_point_inks(&self) -> Option<&[String]> {
-        self.native
-            .as_ref()
-            .and_then(|style| style.points.as_deref())
+        self.native.as_ref().map(|style| style.points.as_ref())
     }
 
     pub(super) fn common_css(&self) -> &PreparedCommonCss {

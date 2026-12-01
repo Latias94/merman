@@ -29,6 +29,14 @@ pub(super) fn bounds_from_rect(x: f64, y: f64, w: f64, h: f64) -> Bounds {
     }
 }
 
+pub(super) fn translate_bounds(mut bounds: Bounds, x: f64, y: f64) -> Bounds {
+    bounds.min_x += x;
+    bounds.min_y += y;
+    bounds.max_x += x;
+    bounds.max_y += y;
+    bounds
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct GroupRect<'a> {
     pub(super) id: &'a str,

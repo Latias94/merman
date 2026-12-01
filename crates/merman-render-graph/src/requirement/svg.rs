@@ -24,12 +24,16 @@ use merman_render_core::{
     },
     svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
     text::{TextMeasurer, TextStyle, svg_label as label},
+    theme_svg::viewport::{MeasuredTitle, ViewportSolver},
     xml::{escape_attr, escape_attr_display, escape_xml},
 };
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::{
     LayoutEdge,
-    rough_svg::{controlled, element_randomness, ops_to_compact_svg_path_d},
+    rough_svg::{
+        controlled, element_randomness, ops_to_compact_svg_path_d,
+        paths::{CompactRoughOutline, compact_rough_outline},
+    },
     svg_output::cutout,
     theme_svg::edge_label_background::{adaptive_text_ink, literal_fill},
 };
@@ -42,13 +46,11 @@ use merman_render_core::{
 use merman_theme_contract::v2::{EdgeStyle, MarkerStyle};
 use roughr::core::RoughRandomness;
 #[cfg(feature = "layout-shoal")]
-use roughr::core::{OpType, OptionsBuilder};
+use roughr::{core::OptionsBuilder, work::WorkError};
 use std::fmt::Write as _;
 use std::{borrow::Cow, collections::HashSet};
 
 mod css;
-
-const REQUIREMENT_ROUGH_GEOMETRY_COLOR: &str = "#000000";
 
 /// An owned canonical edge, retained across the root and edge-label passes.
 pub struct RequirementCanonicalEdge {
@@ -70,7 +72,7 @@ fn shoal_hand_drawn_box(
     divider_y: Option<f64>,
     work_meter: &OperationWorkMeter,
     randomness: &RoughRandomness,
-) -> Result<(String, Option<String>)> {
+) -> Result<(CompactRoughOutline, Option<String>)> {
     // Keep a visible pencil wobble on the outline while capping the bow on long sides.
     const OUTLINE_OFFSET: f32 = 3.0;
     let longest_side = (right - left).max(bottom - top);
@@ -95,15 +97,11 @@ fn shoal_hand_drawn_box(
         if let Some(y) = side_anchor {
             vertices.push(point(left, y));
         }
-        let mut outline =
+        let outline =
             roughr::renderer::linear_path_with_control(&vertices, true, &mut options, control)?;
         // Join the sides into a single closed fill and preserve the divider's two contacts.
-        let mut first = true;
-        outline
-            .ops
-            .retain(|op| std::mem::take(&mut first) || op.op != OpType::Move);
-        let mut d = ops_to_compact_svg_path_d(&outline);
-        d.push('Z');
+        let outline =
+            compact_rough_outline(outline, true, control)?.ok_or(WorkError::InvalidGeometry)?;
 
         // A little jitter gives the divider a pencil stroke without a second bowed line.
         options.bowing = Some(0.0);
@@ -114,7 +112,7 @@ fn shoal_hand_drawn_box(
                     .map(|ops| ops_to_compact_svg_path_d(&ops))
             })
             .transpose()?;
-        Ok((d, divider))
+        Ok((outline, divider))
     })
 }
 
@@ -484,6 +482,8 @@ pub fn render_requirement_diagram_svg_model(
     };
 
     let mut painted_edges = std::collections::HashMap::with_capacity(layout.edges.len());
+    #[cfg(feature = "layout-shoal")]
+    let mut referenced_markers = [false; 2];
     for (edge_index, edge) in layout.edges.iter().enumerate() {
         #[cfg(not(feature = "layout-layered"))]
         let _ = edge_index;
@@ -496,6 +496,11 @@ pub fn render_requirement_diagram_svg_model(
                     edge.from, edge.to, edge.id
                 ),
             })?;
+        #[cfg(feature = "layout-shoal")]
+        {
+            referenced_markers[0] |= prepared_edge.marker_start;
+            referenced_markers[1] |= prepared_edge.marker_end;
+        }
         let sketch_path = |d: &str| {
             let (contains, arrow) = compatibility_sketch_markers.unwrap_or_default();
             let markers = (
@@ -776,24 +781,17 @@ pub fn render_requirement_diagram_svg_model(
     let diagram_title = diagram_title
         .map(str::trim)
         .filter(|title| !title.is_empty());
-    let title_position = diagram_title.map(|title| {
-        let x = (content_bounds.min_x + content_bounds.max_x) / 2.0;
-        let y = -render_settings.title_top_margin;
-        let title_style = native.map_or_else(
-            || html_style_regular.clone(),
-            |native| TextStyle {
-                font_family: Some(native.title_family.clone()),
-                font_weight: Some(native.title_weight.clone()),
-                ..html_style_regular.clone()
-            },
-        );
-        let (left, right) = measurer.measure_svg_title_bbox_x(title, &title_style);
+    let uses_measured_title = uses_canonical_routes || native.is_some();
+    let legacy_title_position = diagram_title.filter(|_| !uses_measured_title).map(|title| {
+        let (left, right) = measurer.measure_svg_title_bbox_x(title, &html_style_regular);
         let (ascent, descent) = merman_render_core::text::svg_text_vertical_extents_px(
             measurer,
             title,
-            &title_style,
-            merman_render_core::text::svg_title_bbox_vertical_extents_px(&title_style),
+            &html_style_regular,
+            merman_render_core::text::svg_title_bbox_vertical_extents_px(&html_style_regular),
         );
+        let x = (content_bounds.min_x + content_bounds.max_x) / 2.0;
+        let y = -render_settings.title_top_margin;
         content_bounds.min_x = content_bounds.min_x.min(x - left);
         content_bounds.max_x = content_bounds.max_x.max(x + right);
         content_bounds.min_y = content_bounds.min_y.min(y - ascent);
@@ -902,25 +900,62 @@ pub fn render_requirement_diagram_svg_model(
     } else {
         ""
     };
-    let _ = write!(
-        &mut out,
-        r#"<defs><marker id="{diagram_id}_requirement-requirement_containsStart" refX="0" refY="10" markerWidth="20" markerHeight="20" orient="auto"{marker_units}><g><circle cx="10" cy="10" r="9" fill="none"{marker_stroke}/><line x1="1" x2="19" y1="10" y2="10"{marker_stroke}/><line y1="1" y2="19" x1="10" x2="10"{marker_stroke}/></g></marker></defs>"#,
-    );
-    if let Some((native, path)) =
-        native.and_then(|style| style.arrow_path().map(|path| (style, path)))
-    {
-        let size = fmt(RequirementNativeStyle::ARROW_SIZE);
-        let width = fmt(native.connector_width * 10.0 / RequirementNativeStyle::ARROW_SIZE);
-        let open = if native.marker_style == MarkerStyle::Open {
-            r#" fill="none" stroke-linecap="round" stroke-linejoin="round""#
+    #[cfg(feature = "layout-shoal")]
+    let written = if uses_canonical_routes && native.is_some() {
+        let mut handled = [false; 2];
+        for (index, (suffix, spec)) in ["containsStart", "arrowEnd"]
+            .into_iter()
+            .zip(binding.native_relation_markers())
+            .enumerate()
+        {
+            if !referenced_markers[index] {
+                handled[index] = true;
+            } else if let Some(spec) = spec {
+                out.push_str("<defs>");
+                spec.write_definition(
+                    &mut out,
+                    format_args!("{diagram_id}_requirement-requirement_{suffix}"),
+                    &binding.relation_color,
+                )?;
+                out.push_str("</defs>");
+                handled[index] = true;
+            }
+        }
+        handled
+    } else {
+        [false; 2]
+    };
+    #[cfg(not(feature = "layout-shoal"))]
+    let written = [false; 2];
+    if !written[0] {
+        let overflow = if native.is_some() {
+            r#" overflow="visible""#
         } else {
             ""
         };
         let _ = write!(
             &mut out,
-            r#"<defs><marker id="{diagram_id}_requirement-requirement_arrowEnd" refX="10" refY="5" markerWidth="{size}" markerHeight="{size}" viewBox="0 0 10 10" orient="auto"{marker_units}><path d="{path}" stroke-width="{width}"{open}/></marker></defs>"#,
+            r#"<defs><marker id="{diagram_id}_requirement-requirement_containsStart" refX="0" refY="10" markerWidth="20" markerHeight="20" orient="auto"{overflow}{marker_units}><g><circle cx="10" cy="10" r="9" fill="none"{marker_stroke}/><line x1="1" x2="19" y1="10" y2="10"{marker_stroke}/><line y1="1" y2="19" x1="10" x2="10"{marker_stroke}/></g></marker></defs>"#,
         );
-    } else {
+    }
+    if !written[1]
+        && let Some((native, path)) =
+            native.and_then(|style| style.arrow_path().map(|path| (style, path)))
+    {
+        let size = fmt(RequirementNativeStyle::ARROW_SIZE);
+        let width = fmt(native.connector_width * 10.0 / RequirementNativeStyle::ARROW_SIZE);
+        let paint = if native.marker_style == MarkerStyle::Open {
+            format!(
+                r#" stroke-width="{width}" fill="none" stroke-linecap="round" stroke-linejoin="round""#
+            )
+        } else {
+            r#" stroke="none""#.to_owned()
+        };
+        let _ = write!(
+            &mut out,
+            r#"<defs><marker id="{diagram_id}_requirement-requirement_arrowEnd" refX="10" refY="5" markerWidth="{size}" markerHeight="{size}" viewBox="0 0 10 10" orient="auto" overflow="visible"{marker_units}><path d="{path}"{paint}/></marker></defs>"#,
+        );
+    } else if !written[1] {
         let _ = write!(
             &mut out,
             r#"<defs><marker id="{diagram_id}_requirement-requirement_arrowEnd" refX="20" refY="10" markerWidth="20" markerHeight="20" orient="auto"{marker_units}{marker_stroke}{arrow_view_box}><path d="M0,0&#10;      L20,10&#10;      M20,10&#10;      L0,20"{arrow_join}/></marker></defs>"#,
@@ -993,14 +1028,14 @@ pub fn render_requirement_diagram_svg_model(
             && look == "neo"
             && let Some(length) = svg_path_length_from_d(d)
         {
-            edge_path::write_neo_edge_mask(
+            edge_path::write_metered_neo_edge_mask(
                 &mut masked_style,
                 length,
-                None,
-                None,
+                [None, None],
                 !is_contains,
                 false,
-            );
+                options.work_meter,
+            )?;
         }
         masked_style.push_str(style);
         let hopped_d = hop_paths.get(e.id.as_str()).map(String::as_str);
@@ -1067,7 +1102,7 @@ pub fn render_requirement_diagram_svg_model(
                 let id = format!("{diagram_id}_requirement-edge-label-{edge_index}");
                 cutout::write_defs(&mut out, &id, bounds, 1.0, &holes, options.work_meter)?;
                 let separate = !marker_attr.is_empty() && {
-                    let (start, end) = binding.relation_markers(&requirement_config);
+                    let (start, end) = binding.canonical_relation_markers(&requirement_config);
                     [
                         (prepared_label.marker_start, canonical.points.first(), start),
                         (prepared_label.marker_end, canonical.points.last(), end),
@@ -1403,8 +1438,8 @@ pub fn render_requirement_diagram_svg_model(
 
         // RoughJS path geometry does not depend on RGB values. Keep paint-only values such as
         // `transparent` from selecting a different geometry fallback than an opaque color.
-        let geometry_stroke_color = roughjs_parse_hex_color_to_srgba(stroke_color)
-            .map_or(REQUIREMENT_ROUGH_GEOMETRY_COLOR, |_| stroke_color);
+        let geometry_stroke = roughjs_parse_hex_color_to_srgba(stroke_color)
+            .unwrap_or_else(|| roughr::Srgba::new(0.0, 0.0, 0.0, 1.0));
 
         let x = -n.width / 2.0;
         let y = -n.height / 2.0;
@@ -1422,16 +1457,13 @@ pub fn render_requirement_diagram_svg_model(
                 options.work_meter,
                 &randomness,
             )?;
-            options.work_meter.charge_emit_work(outline.len())?;
-            let bounds = svg_path_bounds_from_d(&outline).ok_or_else(|| Error::InvalidModel {
-                message: format!("Requirement node `{}` has no hand-drawn paint bounds", n.id),
-            })?;
+            let bounds = outline.bounds;
             let outset = stroke_width / 2.0 * std::f64::consts::SQRT_2;
             content_bounds.min_x = content_bounds.min_x.min(cx + bounds.min_x - outset);
             content_bounds.min_y = content_bounds.min_y.min(cy + bounds.min_y - outset);
             content_bounds.max_x = content_bounds.max_x.max(cx + bounds.max_x + outset);
             content_bounds.max_y = content_bounds.max_y.max(cy + bounds.max_y + outset);
-            Some((outline, divider))
+            Some((outline.d, divider))
         } else {
             None
         };
@@ -1440,7 +1472,7 @@ pub fn render_requirement_diagram_svg_model(
             if visual.source_owns_fill {
                 return None;
             }
-            let fill = native.emphasis.as_deref()?;
+            let fill = native.emphasis.as_str();
             let height = rendered_node.divider_y_offset?.clamp(0.0, n.height);
             (height > 0.0).then_some((fill, height))
         });
@@ -1571,12 +1603,12 @@ pub fn render_requirement_diagram_svg_model(
                 .filter(|_| source_text_color.is_none())
                 .and_then(|native| {
                     if line.keep_centered && heading.is_some() {
-                        return native.emphasis_ink.as_deref();
+                        return Some(native.emphasis_ink.as_str());
                     }
                     if line.source_index == 4 {
                         let req = source_requirement?;
                         if !req.risk.trim().is_empty() {
-                            return native.risk_ink(&req.risk);
+                            return Some(native.risk_ink(&req.risk));
                         }
                     }
                     None
@@ -1708,6 +1740,11 @@ pub fn render_requirement_diagram_svg_model(
                 } else {
                     &native.guide
                 };
+                let stroke = merman_render_core::theme_svg::contrast::divider_ink(
+                    stroke,
+                    (visual.source_fill_is_opaque && !visual.source_owns_stroke)
+                        .then_some(fill_color),
+                );
                 let _ = write!(
                     &mut out,
                     r#"<line class="requirement-native-divider" x1="{}" x2="{}" y1="{}" y2="{}" style="stroke:{};stroke-width:{}"/>"#,
@@ -1715,7 +1752,7 @@ pub fn render_requirement_diagram_svg_model(
                     fmt(x + n.width),
                     fmt(divider_y),
                     fmt(divider_y),
-                    escape_attr(stroke),
+                    escape_attr(stroke.as_ref()),
                     fmt(stroke_width),
                 );
             } else if look == "neo" {
@@ -1764,20 +1801,19 @@ pub fn render_requirement_diagram_svg_model(
                 })?;
             } else {
                 let legacy_divider = || {
-                    if let Some(stroke) = roughjs_parse_hex_color_to_srgba(geometry_stroke_color)
-                        && let Ok(mut opts) = roughr::core::OptionsBuilder::default()
-                            .randomness(hand_drawn_seed.clone())
-                            .roughness(0.0)
-                            .fill_style(roughr::core::FillStyle::Solid)
-                            .stroke(stroke)
-                            .stroke_width(stroke_width as f32)
-                            .stroke_line_dash(vec![0.0, 0.0])
-                            .stroke_line_dash_offset(0.0)
-                            .fill_line_dash(vec![0.0, 0.0])
-                            .fill_line_dash_offset(0.0)
-                            .disable_multi_stroke(false)
-                            .disable_multi_stroke_fill(false)
-                            .build()
+                    if let Ok(mut opts) = roughr::core::OptionsBuilder::default()
+                        .randomness(hand_drawn_seed.clone())
+                        .roughness(0.0)
+                        .fill_style(roughr::core::FillStyle::Solid)
+                        .stroke(geometry_stroke)
+                        .stroke_width(stroke_width as f32)
+                        .stroke_line_dash(vec![0.0, 0.0])
+                        .stroke_line_dash_offset(0.0)
+                        .fill_line_dash(vec![0.0, 0.0])
+                        .fill_line_dash_offset(0.0)
+                        .disable_multi_stroke(false)
+                        .disable_multi_stroke_fill(false)
+                        .build()
                     {
                         roughjs_ops_to_svg_path_d(&roughr::renderer::line::<f64>(
                             x,
@@ -1848,7 +1884,34 @@ pub fn render_requirement_diagram_svg_model(
 
     out.push_str("</g></g>");
 
-    if let Some((title, title_x, title_y)) = title_position {
+    let viewport_padding = render_settings.viewport_padding;
+    if let Some(title) = diagram_title.filter(|_| uses_measured_title) {
+        let native_style;
+        let title_style = if let Some(native) = native {
+            native_style = TextStyle {
+                font_family: Some(native.title_family.clone()),
+                font_weight: Some(native.title_weight.clone()),
+                ..html_style_regular.clone()
+            };
+            &native_style
+        } else {
+            &html_style_regular
+        };
+        let title = MeasuredTitle::prepare(
+            title,
+            title_style,
+            options.viewport.fit_ink_width(viewport_padding),
+            measurer,
+            options.work_meter,
+        )?;
+        let mut viewport = ViewportSolver::new(options.work_meter);
+        viewport.include(content_bounds.clone(), 0.0)?;
+        let at = viewport.place_title(title.extents(), render_settings.title_top_margin)?;
+        title.write_text(&mut out, "requirementDiagramTitleText", at, "")?;
+        if let Some(bounds) = viewport.into_bounds() {
+            content_bounds = bounds;
+        }
+    } else if let Some((title, title_x, title_y)) = legacy_title_position {
         let _ = write!(
             &mut out,
             r#"<text text-anchor="middle" x="{x}" y="{y}" class="requirementDiagramTitleText""#,
@@ -1862,7 +1925,6 @@ pub fn render_requirement_diagram_svg_model(
     look_defs.write_shadow_defs(&mut out, diagram_id)?;
 
     out.push_str("</svg>\n");
-    let viewport_padding = render_settings.viewport_padding;
     let vb_x = content_bounds.min_x - viewport_padding;
     let vb_y = content_bounds.min_y - viewport_padding;
     let vb_w = ((content_bounds.max_x - content_bounds.min_x) + 2.0 * viewport_padding).max(1.0);
@@ -1904,8 +1966,8 @@ mod tests {
             .unwrap()
         };
         let (outline, divider) = draw(73.0);
-        assert_ne!(outline, draw(74.0).0);
-        let outline = BezPath::from_svg(&outline).unwrap();
+        assert_ne!(outline.d, draw(74.0).0.d);
+        let outline = BezPath::from_svg(&outline.d).unwrap();
         let sides: Vec<_> = outline.segments().collect();
         assert_eq!(sides.len(), 6);
         let max_bow = sides

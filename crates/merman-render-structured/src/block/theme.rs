@@ -8,9 +8,25 @@ use merman_render_core::{
 };
 #[cfg(feature = "layout-shoal")]
 use merman_theme_contract::v2::EdgeLabelBackground;
-use merman_theme_contract::v2::{Color, MarkerStyle};
+use merman_theme_contract::v2::{Color, Paint};
 
-use super::{BlockCssThemeBinding, BlockNativeStyle};
+use super::{BlockCssThemeBinding, BlockEdgeMarkerTheme, BlockNativeStyle};
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BlockSurfaceInk {
+    pub(crate) canvas: Color,
+    pub(crate) markers: bool,
+}
+
+impl BlockSurfaceInk {
+    fn for_config(self, config: &serde_json::Value) -> Option<Self> {
+        let custom_css = config
+            .get("themeCSS")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|css| !css.trim().is_empty());
+        (!custom_css).then_some(self)
+    }
+}
 
 /// Final Block typography shared by layout measurement and SVG CSS.
 #[derive(Debug)]
@@ -19,26 +35,36 @@ pub struct BlockTypographyThemePlan {
     native: Option<BlockNativeStyle>,
     #[cfg(feature = "layout-shoal")]
     uses_default_compatibility_edge_background: bool,
+    surface_ink: Option<BlockSurfaceInk>,
     pub(super) padding: f64,
     text_style: TextStyle,
 }
 
 impl BlockTypographyThemePlan {
     #[doc(hidden)]
-    pub fn shoal_marker_style(&self) -> MarkerStyle {
+    pub fn edge_marker_theme(&self) -> BlockEdgeMarkerTheme {
         self.native
             .as_ref()
-            .map_or(MarkerStyle::Classic, |style| style.form.marker_style)
+            .map_or(BlockEdgeMarkerTheme::CLASSIC, |style| {
+                BlockEdgeMarkerTheme::native(style.form)
+            })
     }
 
     pub(crate) fn resolve(config: &PresentationConfig) -> merman_render_core::Result<Self> {
         let settings = super::config::BlockConfigView::new(config.as_value()).layout_settings();
+        let default_line = !config.explicit_config_owns_path("themeVariables.lineColor");
         Ok(Self {
             css_binding: BlockCssThemeBinding::resolve(config.as_value())?,
             native: None,
             #[cfg(feature = "layout-shoal")]
             uses_default_compatibility_edge_background: !config
                 .explicit_config_owns_path("themeVariables.edgeLabelBackground"),
+            surface_ink: default_line
+                .then(|| BlockSurfaceInk {
+                    canvas: Color::TRANSPARENT,
+                    markers: !config.explicit_config_owns_path("themeVariables.arrowheadColor"),
+                })
+                .and_then(|ink| ink.for_config(config.as_value())),
             padding: settings.padding,
             text_style: settings.text_style,
         })
@@ -61,6 +87,18 @@ impl BlockTypographyThemePlan {
             native: Some(native),
             #[cfg(feature = "layout-shoal")]
             uses_default_compatibility_edge_background: false,
+            surface_ink: background
+                .or(match &theme.roles.canvas {
+                    Paint::Solid(color) => Some(*color),
+                    Paint::LinearGradient(_) => None,
+                })
+                .and_then(|canvas| {
+                    BlockSurfaceInk {
+                        canvas,
+                        markers: true,
+                    }
+                    .for_config(config)
+                }),
             padding: super::config::BlockConfigView::new(config).padding(),
             text_style,
         }
@@ -71,6 +109,13 @@ impl BlockTypographyThemePlan {
         definitions: &IndexMap<String, BlockClassDef>,
     ) {
         self.css_binding.prepare_class_definitions(definitions);
+    }
+
+    pub(crate) fn surface_ink(&self, canvas: Option<Color>) -> Option<BlockSurfaceInk> {
+        self.surface_ink.map(|mut ink| {
+            ink.canvas = canvas.unwrap_or(ink.canvas);
+            ink
+        })
     }
 
     #[cfg(feature = "layout-shoal")]

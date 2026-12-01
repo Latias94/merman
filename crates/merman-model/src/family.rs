@@ -1029,7 +1029,7 @@ define_family_catalog! {
                 render_kind: Some("agentflow"),
                 metadata: Some(metadata("agentflow", Some(35))),
                 headers: AGENTFLOW_HEADERS,
-                config_alias_order: Some(36),
+                config_alias_order: None,
             },
         ],
     },
@@ -1145,5 +1145,28 @@ mod tests {
             diagram_type_render_model_kind("agentflow"),
             Some("agentflow")
         );
+    }
+
+    #[test]
+    fn frontmatter_config_aliases_are_distinct_from_canonical_namespaces() {
+        let namespaces: BTreeSet<_> = FAMILY_CATALOG
+            .iter()
+            .filter_map(|family| family.config.map(|config| config.namespace))
+            .collect();
+        let mut alias_keys = BTreeSet::new();
+        let mut alias_orders = BTreeSet::new();
+        for family in FAMILY_CATALOG {
+            for variant in family.variants {
+                if let Some(order) = variant.frontmatter_alias_order {
+                    assert!(
+                        !namespaces.contains(variant.id),
+                        "variant `{}` duplicates a canonical config namespace",
+                        variant.id
+                    );
+                    assert!(alias_keys.insert(variant.id));
+                    assert!(alias_orders.insert(order));
+                }
+            }
+        }
     }
 }

@@ -507,7 +507,8 @@ impl<'a> SvgExecution<'a> {
         family: crate::DiagramFamilyId,
         diagram_id: SvgDiagramId<'execution>,
     ) -> root_svg::RootViewportContext<'execution> {
-        let viewport = root_svg::RootViewportContext::new(family, diagram_id);
+        let viewport = root_svg::RootViewportContext::new(family, diagram_id)
+            .with_fit_width(self.family.fit_width());
         match self.family.session().native_theme() {
             Some(theme) => viewport
                 .with_canvas_padding(theme.resolved().canvas().padding_px)
@@ -1160,6 +1161,8 @@ fn render_builtin_family_artifact_raw(
                 viewport: options.root_viewport(crate::DiagramFamilyId::XY_CHART, diagram_id),
                 work_meter: options.work_meter(),
                 native_theme: options.native_family_theme(),
+                canvas_background: options.family.session().canvas_background(),
+                export_backdrop: options.family.session().export_backdrop(),
             };
             render_xychart_svg_with_measurer(
                 artifact.pair().layout(),

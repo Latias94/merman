@@ -6,18 +6,25 @@ use merman_render_core::svg_bounds::svg_path_bounds_from_d;
 #[cfg(test)]
 use merman_render_core::svg_edge_parity::curve::curve_basis_path_d;
 #[cfg(feature = "layout-shoal")]
-use merman_render_core::svg_output::cutout;
+use merman_render_core::{
+    svg_edge_parity::edge_path::PaintedShaft,
+    svg_output::cutout,
+    theme_svg::contrast::{GRAPHIC_CONTRAST, InkResolver, SurfaceStack},
+};
 use merman_render_core::{
     svg_edge_parity::{
         curve::interpolated_path_d,
         edge_label_geometry::position_edge_label,
-        edge_path::{render_path, write_neo_edge_mask},
+        edge_path::{maybe_fix_corners, render_path, write_metered_neo_edge_mask},
         line_hops::rewrite_style_after_line_hop,
         svg_path_length_from_d,
     },
     svg_output::{FALLBACK_BACKGROUND_FILL_DATA_ATTR, FALLBACK_OCCURRENCE_DATA_ATTR},
     text::{MERMAID_CREATE_TEXT_DEFAULT_WIDTH_PX, line_break::mermaid_html_breaks_to_newlines},
-    theme_svg::edge_label_background::{adaptive_text_ink, literal_fill, write_backplate},
+    theme_svg::{
+        edge_label_background::{adaptive_text_ink, literal_fill, prepare_backplate},
+        marker::CanonicalMarkerSpec,
+    },
     xml::escape_attr_into,
 };
 use merman_theme_contract::v2::{Color, EdgeLabelBackground};
@@ -439,11 +446,49 @@ pub(super) struct StatePreparedEdgeGeometry {
     points_were_explicitly_updated: bool,
 }
 
+pub(super) fn state_trim_native_end(points: &mut Vec<LayoutPoint>, trim: f64, curve: &str) {
+    if trim == 0.0 {
+        return;
+    }
+    let Some(end) = points.last() else {
+        return;
+    };
+    let Some(previous) = points
+        .iter()
+        .rposition(|point| point.x != end.x || point.y != end.y)
+    else {
+        return;
+    };
+    let dx = end.x - points[previous].x;
+    let dy = end.y - points[previous].y;
+    let direction = match curve {
+        "step" | "stepBefore" if dx != 0.0 => kurbo::Vec2::new(dx, 0.0),
+        "stepAfter" if dy != 0.0 => kurbo::Vec2::new(0.0, dy),
+        _ => kurbo::Vec2::new(dx, dy),
+    };
+    let length = direction.hypot();
+    if length.is_finite() && length > trim {
+        let setback = direction * (trim / length);
+        let reference = LayoutPoint {
+            x: end.x - setback.x,
+            y: end.y - setback.y,
+        };
+        points.truncate(previous + 1);
+        points.push(reference);
+    }
+}
+
+pub(super) fn state_transition_marker_trim(ctx: &StateRenderCtx<'_>, arrow: &str) -> Option<f64> {
+    transition_end_barb(arrow)?;
+    state_native_marker(ctx.style_plan.compatibility()).map(|marker| marker.routing().trim)
+}
+
 fn state_edge_finish_geometry(
     original_label_path_points: Vec<LayoutPoint>,
     data_points: Vec<LayoutPoint>,
     label_path_points: Vec<LayoutPoint>,
     arrow_type_end: Option<&str>,
+    native_marker: Option<CanonicalMarkerSpec>,
     curve: &str,
     points_were_explicitly_updated: bool,
 ) -> StatePreparedEdgeGeometry {
@@ -457,7 +502,12 @@ fn state_edge_finish_geometry(
     if curve == "basis" {
         points_for_curve = state_edge_fix_corners(&points_for_curve);
     }
-    points_for_curve = state_line_with_end_marker_offset_points(&points_for_curve, arrow_type_end);
+    if let Some(marker) = native_marker {
+        state_trim_native_end(&mut points_for_curve, marker.routing().trim, curve);
+    } else {
+        points_for_curve =
+            state_line_with_end_marker_offset_points(&points_for_curve, arrow_type_end);
+    }
 
     StatePreparedEdgeGeometry {
         original_label_path_points,
@@ -486,6 +536,10 @@ pub(super) fn state_edge_prepare_geometry(
     origin_x: f64,
     origin_y: f64,
 ) -> StatePreparedEdgeGeometry {
+    let compatibility = ctx.style_plan.compatibility();
+    let native_marker = arrow_type_end
+        .and_then(transition_end_barb)
+        .and_then(|_| state_native_marker(compatibility));
     if ctx.uses_elk_adapter_dom {
         let points = ctx
             .elk_edge_paths
@@ -501,13 +555,20 @@ pub(super) fn state_edge_prepare_geometry(
             .collect();
         let curve = state_elk_edge_curve(ctx, le);
         let mut curve_points = data_points.clone();
-        let marker_end = if curve == "rounded" {
-            curve_points = state_rounded_end_marker_offset_points(&curve_points, arrow_type_end);
-            None
+        let rendered_d = if let Some(marker) = native_marker {
+            maybe_fix_corners(&mut curve_points);
+            state_trim_native_end(&mut curve_points, marker.routing().trim, curve);
+            interpolated_path_d(&curve_points, curve)
         } else {
-            arrow_type_end
+            let marker_end = if curve == "rounded" {
+                curve_points =
+                    state_rounded_end_marker_offset_points(&curve_points, arrow_type_end);
+                None
+            } else {
+                arrow_type_end
+            };
+            render_path(&mut curve_points, curve, None, marker_end)
         };
-        let rendered_d = render_path(&mut curve_points, curve, None, marker_end);
         return StatePreparedEdgeGeometry {
             original_label_path_points: data_points.clone(),
             label_path_points: data_points.clone(),
@@ -555,10 +616,8 @@ pub(super) fn state_edge_prepare_geometry(
         data_points,
         label_path_points,
         arrow_type_end,
-        ctx.style_plan
-            .compatibility()
-            .native_edge_curve()
-            .unwrap_or("basis"),
+        native_marker,
+        compatibility.native_edge_curve().unwrap_or("basis"),
         points_were_explicitly_updated,
     )
 }
@@ -575,9 +634,13 @@ fn state_edge_stroke_outset(ctx: &StateRenderCtx<'_>) -> f64 {
 fn state_canonical_edge_bounds(
     geometry: &StateCanonicalEdge<'_>,
     stroke_outset: f64,
-    open_marker: bool,
-) -> kurbo::Rect {
+    native_marker: Option<CanonicalMarkerSpec>,
+    work: &OperationWorkMeter,
+) -> Result<(kurbo::Rect, Option<kurbo::Rect>)> {
     let bounds = &geometry.bounds;
+    if let Some(d) = &geometry.rough_d {
+        work.charge_emit_work(d.len().div_ceil(16))?;
+    }
     let path_bounds = geometry
         .rough_d
         .as_deref()
@@ -587,42 +650,112 @@ fn state_canonical_edge_bounds(
             |bounds| kurbo::Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
         );
     let mut bounds = path_bounds.inflate(stroke_outset, stroke_outset);
-    if geometry.end_marker.depth > 0.0 {
-        let [_, _, shoulder, reference] = &geometry.marker_points;
-        let reference = kurbo::Point::new(reference.x, reference.y);
-        let forward = (reference - kurbo::Point::new(shoulder.x, shoulder.y)).normalize();
-        let across = kurbo::Vec2::new(-forward.y, forward.x);
-        let ref_x = f64::from(STATE_BARB_TIP_X)
-            - if open_marker {
-                0.0
-            } else {
-                geometry.end_marker.trim
-            };
-        let ref_y = f64::from(STATE_BARB_CENTER_Y);
-        let pad = if open_marker { stroke_outset } else { 0.0 };
-        for dx in [
-            -ref_x - pad,
-            f64::from(STATE_BARB_VIEWPORT_WIDTH) - ref_x + pad,
-        ] {
-            for dy in [-ref_y - pad, ref_y + pad] {
-                bounds = bounds.union_pt(reference + forward * dx + across * dy);
-            }
+    if geometry.end_marker.depth <= 0.0 {
+        return Ok((bounds, None));
+    }
+
+    let [_, _, shoulder, reference] = &geometry.marker_points;
+    let reference = kurbo::Point::new(reference.x, reference.y);
+    let direction = reference - kurbo::Point::new(shoulder.x, shoulder.y);
+    if let Some(marker) = native_marker {
+        let marker_bounds = marker
+            .bounds([reference.x, reference.y], [direction.x, direction.y])
+            .map(|b| kurbo::Rect::new(b.min_x, b.min_y, b.max_x, b.max_y));
+        return Ok((
+            marker_bounds.map_or(bounds, |marker| bounds.union(marker)),
+            marker_bounds,
+        ));
+    }
+
+    let forward = direction.normalize();
+    let across = kurbo::Vec2::new(-forward.y, forward.x);
+    let ref_x = f64::from(STATE_BARB_TIP_X) - geometry.end_marker.trim;
+    let ref_y = f64::from(STATE_BARB_CENTER_Y);
+    for dx in [-ref_x, f64::from(STATE_BARB_VIEWPORT_WIDTH) - ref_x] {
+        for dy in [-ref_y, ref_y] {
+            bounds = bounds.union_pt(reference + forward * dx + across * dy);
         }
     }
-    bounds
+    Ok((bounds, None))
 }
+
+#[cfg(feature = "layout-shoal")]
+const TRANSITION_CASING_OUTSET: f64 = 1.0;
+
+#[cfg(feature = "layout-shoal")]
+#[derive(Default)]
+struct StateTransitionInk<'a> {
+    shaft: Option<(&'a str, Option<Color>)>,
+    end: Option<(&'a str, Option<Color>)>,
+}
+
+#[cfg(feature = "layout-shoal")]
+impl<'a> StateTransitionInk<'a> {
+    fn prepare(
+        ctx: &StateRenderCtx<'a>,
+        surfaces: &SurfaceStack<'_>,
+        shaft: &PaintedShaft<'_>,
+        marker: Option<kurbo::Rect>,
+        origin: kurbo::Vec2,
+        outset: f64,
+        resolver: &mut InkResolver,
+    ) -> Result<Self> {
+        let default_ink = &ctx.style_plan.compatibility().transition_color;
+        let Some(shaft_bounds) = shaft.bounds(ctx.work_meter)? else {
+            return Ok(Self::default());
+        };
+        let shaft = resolver.paint(
+            surfaces,
+            shaft_bounds.inflate(outset, outset) + origin,
+            default_ink,
+            GRAPHIC_CONTRAST,
+            &mut |rect| shaft.touches(rect - origin, outset, ctx.work_meter),
+        )?;
+        let end = marker
+            .map(|rect| {
+                resolver.paint(
+                    surfaces,
+                    rect + origin,
+                    default_ink,
+                    GRAPHIC_CONTRAST,
+                    &mut |_| Ok(true),
+                )
+            })
+            .transpose()?
+            .flatten();
+        Ok(Self { shaft, end })
+    }
+
+    fn casing_outset(&self) -> f64 {
+        if self.shaft.and_then(|(_, outline)| outline).is_some()
+            || self.end.and_then(|(_, outline)| outline).is_some()
+        {
+            TRANSITION_CASING_OUTSET
+        } else {
+            0.0
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[derive(PartialEq, Eq)]
+struct TransitionInkKey([u8; 4], Option<[u8; 4]>);
 
 #[derive(Default)]
 pub(super) struct StateEdgePathScratch {
     #[cfg(feature = "layout-shoal")]
     canonical: CanonicalPaintScratch,
+    #[cfg(feature = "layout-shoal")]
+    ink: InkResolver,
+    #[cfg(feature = "layout-shoal")]
+    ink_markers: merman_render_core::theme_svg::contrast::InkSlotTable<TransitionInkKey>,
     json: Vec<u8>,
     #[cfg(feature = "layout-layered")]
     layered_json: String,
     base64: String,
     style: String,
     classes: String,
-    marker_end: String,
+    marker_written: bool,
     ryu: ryu_js::Buffer,
 }
 
@@ -674,13 +807,12 @@ fn write_state_edge_path(
     le: &LayoutEdge,
     edge_id: &str,
     classes: &str,
-    marker_end: Option<&str>,
     arrow_type_end: Option<&str>,
     origin_x: f64,
     origin_y: f64,
     scratch: &mut StateEdgePathScratch,
+    viewport: &mut StateViewport<'_>,
     #[cfg(feature = "layout-shoal")] ordinal: usize,
-    #[cfg(feature = "layout-shoal")] canonical_bounds: &mut Option<kurbo::Rect>,
 ) -> Result<()> {
     if !ctx.uses_elk_adapter_dom && !ctx.uses_canonical_routes() && le.points.len() < 2 {
         return Ok(());
@@ -689,15 +821,22 @@ fn write_state_edge_path(
     let work_meter = ctx.work_meter;
     let look = state_data_look(ctx);
     let compatibility = ctx.style_plan.compatibility();
+    let marker_end = arrow_type_end.is_some();
+    let neo_marker = if ctx.uses_canonical_routes() || ctx.uses_flat_routes() {
+        compatibility.is_neo()
+    } else {
+        look == "neo"
+    };
     let sketch =
         compatibility.native_edge_style == Some(merman_theme_contract::v2::EdgeStyle::Sketch);
-    let open_marker = ctx.uses_canonical_routes()
-        && compatibility.native_marker == merman_theme_contract::v2::MarkerStyle::Open;
-    let mask_terminal = look == "neo" && !sketch && !open_marker;
+    let native_marker = state_native_marker(compatibility);
+    let mask_terminal = look == "neo" && !sketch && native_marker.is_none();
     #[cfg(feature = "layout-shoal")]
     let mut label_cutout = false;
     #[cfg(feature = "layout-shoal")]
     let mut separate_caption_marker = false;
+    #[cfg(feature = "layout-shoal")]
+    let mut ink = StateTransitionInk::default();
     #[cfg(feature = "layout-shoal")]
     let canonical = match ctx.canonical_routes {
         Some(paint) => {
@@ -720,12 +859,79 @@ fn write_state_edge_path(
                 randomness.as_ref(),
                 &mut scratch.canonical,
             )?;
-            let bounds = state_canonical_edge_bounds(&geometry, outset, open_marker);
+            let (mut bounds, marker_bounds) = state_canonical_edge_bounds(
+                &geometry,
+                outset,
+                native_marker.filter(|_| marker_end),
+                work_meter,
+            )?;
             let d = geometry.rough_d.as_deref().unwrap_or(&geometry.d);
+            let marker_ink_bounds = marker_bounds.or_else(|| {
+                if !marker_end || geometry.end_marker.depth <= 0.0 {
+                    return None;
+                }
+                let reference = &geometry.marker_points[3];
+                let reach = geometry
+                    .end_marker
+                    .depth
+                    .max(geometry.end_marker.width * 0.5);
+                Some(
+                    kurbo::Rect::from_points(
+                        (reference.x, reference.y),
+                        (reference.x, reference.y),
+                    )
+                    .inflate(reach, reach),
+                )
+            });
+            let mut shaft = None;
+            if let Some(surfaces) = ctx
+                .transition_surfaces
+                .as_ref()
+                .filter(|surfaces| surfaces.has_authored_surface(bounds + origin))
+            {
+                shaft = PaintedShaft::prepare(d, &[], work_meter)?;
+                if let Some(shaft) = &shaft {
+                    ink = StateTransitionInk::prepare(
+                        ctx,
+                        surfaces,
+                        shaft,
+                        marker_ink_bounds,
+                        origin,
+                        outset,
+                        &mut scratch.ink,
+                    )?;
+                }
+            }
+            let casing_outset = ink.casing_outset();
+            let marker_casing_outset = if ink.end.is_some_and(|(_, outline)| outline.is_some()) {
+                // Account for both the lateral stroke radius and rear setback of filled/classic marker casings.
+                let radius = state_edge_stroke_outset(ctx) + TRANSITION_CASING_OUTSET;
+                2.0 * radius
+            } else {
+                0.0
+            };
+            bounds = bounds.inflate(casing_outset, casing_outset);
+            if let Some(marker_rect) = marker_bounds.filter(|_| marker_casing_outset > 0.0) {
+                bounds =
+                    bounds.union(marker_rect.inflate(marker_casing_outset, marker_casing_outset));
+            }
             let mut holes = ctx
                 .caption_cutouts
                 .as_ref()
-                .map(|captions| captions.shaft_holes(d, bounds, outset, origin, work_meter))
+                .map(|captions| match &shaft {
+                    Some(shaft) => captions.filter_shaft_holes(
+                        bounds,
+                        outset + casing_outset,
+                        origin,
+                        work_meter,
+                        &mut |holes| {
+                            shaft.retain_intersections(holes, outset + casing_outset, work_meter)
+                        },
+                    ),
+                    None => {
+                        captions.shaft_holes(d, bounds, outset + casing_outset, origin, work_meter)
+                    }
+                })
                 .transpose()?
                 .unwrap_or_default();
             if compatibility
@@ -756,17 +962,25 @@ fn write_state_edge_path(
                     work_meter,
                 )?;
                 label_cutout = true;
-                let reference = &geometry.marker_points[3];
-                let marker = geometry.end_marker;
-                separate_caption_marker = marker_end.is_some()
-                    && cutout::marker_overlaps(
-                        &holes,
-                        (reference.x, reference.y).into(),
-                        (marker.trim + marker.depth).max(marker.width / 2.0),
-                    );
+                separate_caption_marker = marker_end
+                    && if let Some(marker_bounds) = marker_bounds {
+                        let expand = casing_outset.max(marker_casing_outset);
+                        let marker_bounds = marker_bounds.inflate(expand, expand);
+                        holes
+                            .iter()
+                            .any(|hole| marker_bounds.intersect(*hole).area() > 0.0)
+                    } else {
+                        let reference = &geometry.marker_points[3];
+                        let marker = geometry.end_marker;
+                        cutout::marker_overlaps(
+                            &holes,
+                            (reference.x, reference.y).into(),
+                            (marker.trim + marker.depth).max(marker.width / 2.0)
+                                + casing_outset.max(marker_casing_outset),
+                        )
+                    };
             }
-            let bounds = bounds + origin;
-            *canonical_bounds = Some(canonical_bounds.map_or(bounds, |cur| cur.union(bounds)));
+            viewport.include_world_rect(bounds + origin, 0.0)?;
             Some(geometry)
         }
         None => None,
@@ -889,16 +1103,16 @@ fn write_state_edge_path(
         #[cfg(not(feature = "layout-shoal"))]
         let length: Option<f64> = None;
         if let Some(length) = length.or_else(|| svg_path_length_from_d(base_d)) {
-            write_neo_edge_mask(
+            write_metered_neo_edge_mask(
                 original_style,
                 length,
-                None,
-                arrow_type_end,
+                [None, arrow_type_end],
                 classes
                     .split_whitespace()
                     .any(|class| class == "edge-pattern-dashed"),
                 false,
-            );
+                work_meter,
+            )?;
         }
     }
     original_style.push_str(if ctx.uses_canonical_routes() {
@@ -906,6 +1120,12 @@ fn write_state_edge_path(
     } else {
         "fill:none;;;fill:none"
     });
+    #[cfg(feature = "layout-shoal")]
+    if let Some((color, _)) = ink.shaft
+        && color != compatibility.transition_color
+    {
+        let _ = write!(original_style, ";stroke:{color}");
+    }
     let style = if let Some(path) = hopped_d {
         if ctx.uses_layered() {
             merman_render_core::svg_edge_parity::line_hops::rewrite_style_after_line_hop_with_phase(
@@ -920,6 +1140,65 @@ fn write_state_edge_path(
     } else {
         std::borrow::Cow::Borrowed(original_style.as_str())
     };
+    #[cfg(feature = "layout-shoal")]
+    let adapted_marker = if let Some((color, outline)) = ink.end
+        && let Some(color_key) = literal_fill(color).map(Color::channels)
+    {
+        let key = TransitionInkKey(color_key, outline.map(Color::channels));
+        let (slot, is_new) = scratch.ink_markers.intern(key, work_meter)?;
+        if is_new {
+            write_state_ink_marker(
+                out,
+                format_args!("{}_state-transition-ink-{slot}", ctx.diagram_id),
+                neo_marker,
+                native_marker,
+                (color, outline),
+                state_edge_stroke_outset(ctx) + TRANSITION_CASING_OUTSET,
+            )?;
+        }
+        Some(slot)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "layout-shoal"))]
+    let adapted_marker: Option<usize> = None;
+    if marker_end
+        && adapted_marker.is_none()
+        && !scratch.marker_written
+        && state_uses_referenced_markers(ctx)
+    {
+        write_state_referenced_marker(out, ctx, neo_marker, native_marker)?;
+        scratch.marker_written = true;
+    }
+    if viewport.is_painted() && !ctx.uses_canonical_routes() {
+        let stroke_width = state_paint_stroke_width(compatibility.transition_width());
+        viewport.include_prepared_edge(
+            rendered_d,
+            stroke_width,
+            marker_end.then_some((native_marker, neo_marker)),
+        )?;
+    }
+    #[cfg(feature = "layout-shoal")]
+    if let Some((_, Some(outline))) = ink.shaft {
+        work_meter.charge_emit_work(rendered_d.len().div_ceil(16))?;
+        let width = 2.0 * (state_edge_stroke_outset(ctx) + TRANSITION_CASING_OUTSET);
+        let _ = write!(
+            out,
+            r#"<path class="{}" aria-hidden="true" pointer-events="none" d="{}" style="{};stroke:{outline};stroke-width:{};stroke-linejoin:round""#,
+            escape_attr_display(classes),
+            escape_attr_display(rendered_d),
+            escape_attr_display(&style),
+            fmt(width),
+        );
+        if label_cutout {
+            cutout::write_reference(
+                out,
+                format_args!("{}_state-edge-label-{ordinal}", ctx.diagram_id),
+            );
+        }
+        out.push_str("/>");
+        out.checkpoint()?;
+    }
     out.push_str(r#"<path d=""#);
     out.push_str(rendered_d);
     out.push_str(r#"" id=""#);
@@ -953,10 +1232,19 @@ fn write_state_edge_path(
         out.push_str("/>");
         cutout::open_marker_carrier(out, rendered_d, work_meter)?;
     }
-    if let Some(marker_end) = marker_end {
-        out.push_str(r#" marker-end=""#);
-        escape_attr_into(out, marker_end);
-        out.push('"');
+    if let Some(slot) = adapted_marker {
+        let _ = write!(
+            out,
+            r#" marker-end="url(#{}_state-transition-ink-{slot})""#,
+            escape_attr_display(ctx.diagram_id)
+        );
+    } else if marker_end {
+        let suffix = state_transition_marker_suffix(neo_marker);
+        let _ = write!(
+            out,
+            r#" marker-end="url(#{}{suffix})""#,
+            escape_attr_display(ctx.diagram_id),
+        );
     }
     out.push_str("/>");
     out.checkpoint()?;
@@ -969,8 +1257,8 @@ pub(super) fn render_state_edge_path(
     edge: &StateSvgEdge,
     (origin_x, origin_y): (f64, f64),
     scratch: &mut StateEdgePathScratch,
+    viewport: &mut StateViewport<'_>,
     #[cfg(feature = "layout-shoal")] ordinal: usize,
-    #[cfg(feature = "layout-shoal")] canonical_bounds: &mut Option<kurbo::Rect>,
 ) -> Result<()> {
     let Some(le) = ctx.layout_edges_by_id.get(edge.id.as_str()).copied() else {
         return Ok(());
@@ -996,41 +1284,21 @@ pub(super) fn render_state_edge_path(
         classes.push_str(trimmed);
     }
 
-    let mut marker_end_buf = std::mem::take(&mut scratch.marker_end);
-    marker_end_buf.clear();
-    let arrow_type_end = transition_end_barb(&edge.arrow_type_end);
-    if arrow_type_end.is_some() {
-        let neo = if ctx.uses_canonical_routes() || ctx.uses_flat_routes() {
-            ctx.style_plan.compatibility().is_neo()
-        } else {
-            state_data_look(ctx) == "neo"
-        };
-        let suffix = if neo { "-margin" } else { "" };
-        let _ = write!(
-            marker_end_buf,
-            "url(#{}_stateDiagram-barbEnd{suffix})",
-            ctx.diagram_id
-        );
-    }
-
     let result = write_state_edge_path(
         out,
         ctx,
         le,
         edge.id.as_str(),
         &classes,
-        arrow_type_end.map(|_| marker_end_buf.as_str()),
-        arrow_type_end,
+        transition_end_barb(&edge.arrow_type_end),
         origin_x,
         origin_y,
         scratch,
+        viewport,
         #[cfg(feature = "layout-shoal")]
         ordinal,
-        #[cfg(feature = "layout-shoal")]
-        canonical_bounds,
     );
     scratch.classes = classes;
-    scratch.marker_end = marker_end_buf;
     result
 }
 
@@ -1061,6 +1329,7 @@ pub(super) fn render_state_edge_label(
     edge: &StateSvgEdge,
     origin_x: f64,
     origin_y: f64,
+    viewport: &mut StateViewport<'_>,
 ) -> Result<()> {
     fn fallback_background_metadata_attr(id: &str, fill: Option<&str>) -> String {
         let Some(fill) = fill else {
@@ -1287,6 +1556,20 @@ pub(super) fn render_state_edge_label(
     };
     let w = lbl.width.max(0.0);
     let h = lbl.height.max(0.0);
+    let anchor = state_svg_offset(label_position.x, label_position.y);
+    let measured_geometry = (!ctx.html_labels)
+        .then(|| {
+            ctx.label_sidecar
+                .measured_native_geometry(crate::state::StateLabelOwner::Edge(&edge.id))
+        })
+        .flatten();
+    let (paint_w, paint_h) = measured_geometry.map_or((w, h), |geometry| {
+        (geometry.width_px(), geometry.height_px())
+    });
+    viewport.include_rect(
+        state_svg_rect(-paint_w / 2.0, -paint_h / 2.0, paint_w, paint_h) + anchor,
+        0.0,
+    )?;
     let html_inset_backdrop =
         if ctx.html_labels && ctx.uses_canonical_routes() && w > 0.0 && h > 0.0 {
             let inset = ctx.style_plan.shoal_html_edge_label_inset();
@@ -1331,14 +1614,14 @@ pub(super) fn render_state_edge_label(
         }
         let bounds = kurbo::Rect::from_center_size((0.0, 0.0), (w, h));
         #[cfg(feature = "layout-shoal")]
-        let painted_automatic_backplate = plate.is_some_and(|plate| {
-            let _ = plate.write(out, bounds);
-            true
-        });
+        let automatic = plate.and_then(|plate| plate.prepare(bounds));
         #[cfg(not(feature = "layout-shoal"))]
-        let painted_automatic_backplate = false;
-        if !painted_automatic_backplate {
-            let _ = write_backplate(out, bounds, paint.mode, fill, paint.border);
+        let automatic = None;
+        if let Some(backplate) =
+            automatic.or_else(|| prepare_backplate(bounds, paint.mode, fill, paint.border))
+        {
+            viewport.include_rect(backplate.paint_bounds() + anchor, 0.0)?;
+            let _ = backplate.write(out);
         }
         out.checkpoint()?;
     }
@@ -1346,8 +1629,7 @@ pub(super) fn render_state_edge_label(
         out,
         &edge.id,
         label_text,
-        ctx.label_sidecar
-            .measured_native_geometry(crate::state::StateLabelOwner::Edge(&edge.id)),
+        measured_geometry,
         w,
         h,
         ctx.html_labels,
@@ -1412,6 +1694,7 @@ mod tests {
             label_path_points.clone(),
             label_path_points.clone(),
             Some("arrow_barb_neo"),
+            None,
             "basis",
             true,
         );
@@ -1449,6 +1732,7 @@ mod tests {
             clipped.clone(),
             clipped,
             Some("arrow_barb_neo"),
+            None,
             "basis",
             true,
         );

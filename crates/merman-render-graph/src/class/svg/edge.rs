@@ -5,11 +5,15 @@ use super::bounds::{
     include_class_marker_paint_bounds, include_path_bounds_with_outset, include_rect, include_xywh,
 };
 use super::context::{ClassEmitCheckpoint, ClassRenderDetails};
-use super::defs::{class_canonical_marker, class_marker_name, class_marker_paint_spec};
+use super::defs::CLASS_RELATION_CASING_OUTSET;
+use super::defs::{
+    class_canonical_marker, class_marker_name, class_marker_paint_spec, mark_class_marker,
+};
 use super::label::{
     ClassHtmlLabelSpec, class_html_div_style, class_math_html_label, render_class_html_label,
     write_class_svg_edge_text,
 };
+use super::relation_ink::{ClassEdgeInk, ClassRelationInk};
 use super::rough::class_rough_hand_drawn_stroke_path_for_svg_path;
 use base64::Engine as _;
 use merman_render_core::entities::decode_entities_minimal_cow;
@@ -56,6 +60,7 @@ pub(super) struct ClassEdgeGroupsRenderContext<'a> {
     pub canonical_routes: Option<&'a ClassCanonicalRoutes<'a>>,
     #[cfg(feature = "layout-shoal")]
     pub title_cutouts: &'a [kurbo::Rect],
+    pub used_markers: Option<&'a std::cell::Cell<u32>>,
     pub diagram_marker_class: &'a str,
     pub diagram_id: SvgDiagramId<'a>,
     pub content_tx: f64,
@@ -168,6 +173,7 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
     content_bounds: &mut Option<Bounds>,
     detail: &mut ClassRenderDetails,
     ctx: &ClassEdgeGroupsRenderContext<'edges>,
+    mut relation_ink: Option<&mut ClassRelationInk<'_>>,
 ) -> merman_render_core::Result<ClassEdgePathEmission<'edges>> {
     let mut edge_points_json_buf = String::new();
     let mut edge_points_json_ryu = ryu_js::Buffer::new();
@@ -323,12 +329,11 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             .and(width_binding.paint_width())
             .or(uses_canonical_routes.then_some(1.0));
         let stroke_outset = relation_stroke_width.map_or(0.0, |width| f64::from(width) / 2.0);
-        let shaft_markers = [
+        let mut shaft_markers = [
             relation.and_then(|relation| class_marker_name(relation.relation.type1, true)),
             relation.and_then(|relation| class_marker_name(relation.relation.type2, false)),
-        ];
-        #[cfg(feature = "layout-shoal")]
-        let mut shaft_markers = shaft_markers;
+        ]
+        .map(|marker| marker.map(ClassMarkerReference::Shared));
         let start_marker_paint = relation
             .and_then(|rel| class_marker_paint_spec(rel.relation.type1, true, ctx.look == "neo"));
         let end_marker_paint = relation
@@ -339,6 +344,13 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             .map(|routes| {
                 if use_neo_mask {
                     paint_scratch.route.measure_length();
+                }
+                if relation_ink.is_some()
+                    && relation.is_some()
+                    && !sketch
+                    && ctx.look != "handDrawn"
+                {
+                    paint_scratch.route.record_segments();
                 }
                 (routes.paint)(
                     e,
@@ -558,11 +570,11 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
         let rough_marker_outset = if stable_marker_points {
             0.0
         } else {
-            relation_stroke_width.map_or(0.0, |width| {
+            relation_stroke_width.map_or(0.0, |_| {
                 [start_marker_paint, end_marker_paint]
                     .into_iter()
                     .flatten()
-                    .map(|marker| marker.conservative_radius(f64::from(width)))
+                    .map(|marker| marker.conservative_radius())
                     .fold(0.0, f64::max)
             })
         };
@@ -576,6 +588,43 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             None
         }
         .or_else(|| svg_path_bounds_from_d(render_d));
+        let ink_stroke_outset = if ctx.look == "handDrawn" && stroke_outset > 0.0 {
+            let hand_drawn_width = ctx
+                .native_style
+                .map_or(CLASS_HAND_DRAWN_EDGE_STROKE_WIDTH, |native| {
+                    native.connector_width
+                });
+            stroke_outset.max(hand_drawn_width / 2.0)
+        } else {
+            stroke_outset
+        };
+        let edge_ink = if let (Some(ink), Some(bounds), Some(_)) =
+            (relation_ink.as_deref_mut(), &path_bounds, relation)
+        {
+            #[cfg(feature = "layout-shoal")]
+            let segments = if canonical.is_some() && rough_d.is_none() && hopped_d.is_none() {
+                paint_scratch.route.segments()
+            } else {
+                &[]
+            };
+            #[cfg(not(feature = "layout-shoal"))]
+            let segments = &[];
+            ink.paint(
+                (render_d, segments),
+                kurbo::Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
+                kurbo::Vec2::new(ctx.bounds_dx, ctx.bounds_dy),
+                ink_stroke_outset,
+                [start_marker_paint, end_marker_paint],
+            )?
+        } else {
+            ClassEdgeInk::default()
+        };
+        let casing = edge_ink.shaft.and_then(|(_, outline)| outline);
+        let path_paint_outset = if casing.is_some() {
+            path_paint_outset.max(ink_stroke_outset + CLASS_RELATION_CASING_OUTSET)
+        } else {
+            path_paint_outset
+        };
         if let Some(pb) = &path_bounds {
             include_path_bounds_with_outset(
                 content_bounds,
@@ -585,14 +634,13 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
                 path_paint_outset,
             );
         }
-        if stable_marker_points && let Some(width) = relation_stroke_width.map(f64::from) {
+        if stable_marker_points && relation_stroke_width.is_some() {
             if let Some(marker) = start_marker_paint {
                 include_class_marker_paint_bounds(
                     content_bounds,
                     marker_points,
                     true,
                     marker,
-                    width,
                     ctx.bounds_dx,
                     ctx.bounds_dy,
                 );
@@ -603,7 +651,6 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
                     marker_points,
                     false,
                     marker,
-                    width,
                     ctx.bounds_dx,
                     ctx.bounds_dy,
                 );
@@ -612,6 +659,32 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
         if let Some(s) = path_bounds_start {
             detail.path_bounds += s.elapsed();
             detail.path_bounds_calls += 1;
+        }
+
+        #[cfg(feature = "layout-shoal")]
+        let mut marker_casing = [0.0; 2];
+        if let Some(ink) = relation_ink.as_deref_mut() {
+            for (index, (paint, spec)) in edge_ink
+                .markers
+                .into_iter()
+                .zip([start_marker_paint, end_marker_paint])
+                .enumerate()
+            {
+                if let (Some((paint, bounds)), Some(spec)) = (paint, spec) {
+                    let slot =
+                        ink.marker(out, ctx.diagram_id, ctx.diagram_marker_class, spec, paint)?;
+                    shaft_markers[index] = Some(ClassMarkerReference::Adapted(slot));
+                    if paint.1.is_some() {
+                        let outset = CLASS_RELATION_CASING_OUTSET;
+                        #[cfg(feature = "layout-shoal")]
+                        {
+                            marker_casing[index] = outset;
+                        }
+                        let bounds = bounds.inflate(outset, outset);
+                        include_rect(content_bounds, bounds.x0, bounds.y0, bounds.x1, bounds.y1);
+                    }
+                }
+            }
         }
 
         let json_start = ctx.timing.start();
@@ -656,13 +729,14 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
 
         edge_class_buf.clear();
         edge_class_buf.push_str("edge-thickness-normal ");
-        if is_note_edge {
-            edge_class_buf.push_str(class_note_edge_pattern());
+        let edge_pattern = if is_note_edge {
+            class_note_edge_pattern()
         } else if let Some(rel) = relation {
-            edge_class_buf.push_str(class_edge_pattern(rel.relation.line_type));
+            class_edge_pattern(rel.relation.line_type)
         } else {
-            edge_class_buf.push_str("edge-pattern-solid");
-        }
+            "edge-pattern-solid"
+        };
+        edge_class_buf.push_str(edge_pattern);
         if ctx.look == "handDrawn" {
             edge_class_buf.push_str(" transition");
         }
@@ -701,11 +775,8 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             };
             let shaft = kurbo::Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y);
             #[cfg(feature = "layout-shoal")]
-            let stroke_outset = if ctx.look == "handDrawn" {
-                stroke_outset.max(CLASS_HAND_DRAWN_EDGE_STROKE_WIDTH / 2.0)
-            } else {
-                stroke_outset
-            };
+            let stroke_outset =
+                ink_stroke_outset + casing.map_or(0.0, |_| CLASS_RELATION_CASING_OUTSET);
             let holes = host_gap.as_slice();
             #[cfg(feature = "layout-shoal")]
             let combined_holes;
@@ -725,10 +796,16 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             if !holes.is_empty() {
                 let width = relation_stroke_width.map_or(1.0, f64::from);
                 let radii = [start_marker_paint, end_marker_paint]
-                    .map(|marker| marker.map_or(0.0, |marker| marker.conservative_radius(width)));
+                    .map(|marker| marker.map_or(0.0, |marker| marker.conservative_radius()));
+                #[cfg(feature = "layout-shoal")]
+                let radii = std::array::from_fn(|index| radii[index] + marker_casing[index]);
                 let outset = radii.into_iter().fold(width, f64::max);
                 #[cfg(feature = "layout-shoal")]
                 if uses_canonical_routes {
+                    if casing.is_some() || marker_casing.into_iter().any(|outset| outset > 0.0) {
+                        ctx.work_meter
+                            .charge_emit_work(holes.len().saturating_mul(2))?;
+                    }
                     separate_markers = separate_class_edge_markers(
                         holes,
                         marker_points,
@@ -754,38 +831,6 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             None
         };
 
-        let _ = write!(out, r#"<path d="{}""#, escape_attr_display(render_d));
-        if uses_canonical_routes && rough_d.is_some() && hopped_d.is_none() {
-            let _ = write!(
-                out,
-                "{}",
-                merman_render_core::rough_svg::RoughCenterlineAttribute(Some(d))
-            );
-        }
-        if let Some((suffix, ordinal)) = label_cutout {
-            let id = ctx.diagram_id;
-            cutout::write_reference(out, format_args!("{id}{suffix}{ordinal}"));
-        }
-        if ctx.look == "handDrawn" {
-            let _ = write!(
-                out,
-                r#" stroke="{}" stroke-width="{}" fill="none""#,
-                CLASS_HAND_DRAWN_EDGE_STROKE, CLASS_HAND_DRAWN_EDGE_STROKE_WIDTH,
-            );
-        }
-        out.push_str(r#" id=""#);
-        let _ = write!(out, "{}", ctx.diagram_id);
-        ctx.emit.checkpoint()?;
-        let _ = write!(
-            out,
-            r#"-{}" class="{}" data-edge="true" data-et="edge" data-id="{}" data-points="{}""#,
-            escape_attr_display(&edge_dom_id_buf),
-            escape_attr_display(&edge_class_buf),
-            escape_attr_display(&edge_dom_id_buf),
-            edge_points_b64_buf,
-        );
-        let _ = write!(out, r#" data-look="{}""#, escape_attr_display(ctx.look));
-        write_class_marker_references(out, ctx, shaft_markers)?;
         edge_style_buf.clear();
         if use_neo_mask {
             #[cfg(feature = "layout-shoal")]
@@ -801,16 +846,21 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             if let Some(length) = length
                 .or_else(|| merman_render_core::svg_edge_parity::svg_path_length_from_d(paint_d))
             {
-                merman_render_core::svg_edge_parity::edge_path::write_neo_edge_mask(
+                merman_render_core::svg_edge_parity::edge_path::write_metered_neo_edge_mask(
                     &mut edge_style_buf,
                     length,
-                    relation.and_then(|rel| class_arrow_type_for_relation_end(rel.relation.type1)),
-                    relation.and_then(|rel| class_arrow_type_for_relation_end(rel.relation.type2)),
+                    [
+                        relation
+                            .and_then(|rel| class_arrow_type_for_relation_end(rel.relation.type1)),
+                        relation
+                            .and_then(|rel| class_arrow_type_for_relation_end(rel.relation.type2)),
+                    ],
                     edge_class_buf
                         .split_whitespace()
                         .any(|class| class == "edge-pattern-dashed"),
                     false,
-                );
+                    ctx.work_meter,
+                )?;
             }
         }
         if uses_canonical_routes {
@@ -826,6 +876,14 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
                 ctx.look == "handDrawn",
             ));
         }
+        if let Some((ink, _)) = edge_ink.shaft
+            && ink != ctx.relation_theme.relation_css_default()
+        {
+            if !edge_style_buf.is_empty() && !edge_style_buf.ends_with(';') {
+                edge_style_buf.push(';');
+            }
+            let _ = write!(edge_style_buf, "stroke:{ink}");
+        }
         let path_style = if let Some(hopped_d) = hopped_d {
             merman_render_core::svg_edge_parity::line_hops::rewrite_style_after_line_hop(
                 &edge_style_buf,
@@ -835,6 +893,68 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
         } else {
             std::borrow::Cow::Borrowed(edge_style_buf.as_str())
         };
+        if let Some(outline) = casing {
+            ctx.work_meter
+                .charge_emit_work(render_d.len().div_ceil(16))?;
+            let width = 2.0 * (ink_stroke_outset + CLASS_RELATION_CASING_OUTSET);
+            let _ = write!(
+                out,
+                r#"<path class="{edge_pattern}" aria-hidden="true" pointer-events="none" d="{}" style="{};fill:none;stroke:{outline};stroke-width:{};stroke-linejoin:round""#,
+                escape_attr_display(render_d),
+                escape_attr_display(&path_style),
+                fmt(width),
+            );
+            if let Some((suffix, ordinal)) = label_cutout {
+                let id = ctx.diagram_id;
+                cutout::write_reference(out, format_args!("{id}{suffix}{ordinal}"));
+            }
+            out.push_str("/>");
+            out.checkpoint()?;
+        }
+        let _ = write!(out, r#"<path d="{}""#, escape_attr_display(render_d));
+        if uses_canonical_routes && rough_d.is_some() && hopped_d.is_none() {
+            let _ = write!(
+                out,
+                "{}",
+                merman_render_core::rough_svg::RoughCenterlineAttribute(Some(d))
+            );
+        }
+        if let Some((suffix, ordinal)) = label_cutout {
+            let id = ctx.diagram_id;
+            cutout::write_reference(out, format_args!("{id}{suffix}{ordinal}"));
+        }
+        if ctx.look == "handDrawn" {
+            let (stroke, stroke_width) = if let Some(native) = ctx.native_style {
+                (
+                    ctx.relation_theme.relation_css_default(),
+                    native.connector_width,
+                )
+            } else {
+                (
+                    CLASS_HAND_DRAWN_EDGE_STROKE,
+                    CLASS_HAND_DRAWN_EDGE_STROKE_WIDTH,
+                )
+            };
+            let _ = write!(
+                out,
+                r#" stroke="{}" stroke-width="{}" fill="none""#,
+                escape_attr_display(stroke),
+                fmt(stroke_width),
+            );
+        }
+        out.push_str(r#" id=""#);
+        let _ = write!(out, "{}", ctx.diagram_id);
+        ctx.emit.checkpoint()?;
+        let _ = write!(
+            out,
+            r#"-{}" class="{}" data-edge="true" data-et="edge" data-id="{}" data-points="{}""#,
+            escape_attr_display(&edge_dom_id_buf),
+            escape_attr_display(&edge_class_buf),
+            escape_attr_display(&edge_dom_id_buf),
+            edge_points_b64_buf,
+        );
+        let _ = write!(out, r#" data-look="{}""#, escape_attr_display(ctx.look));
+        write_class_marker_references(out, ctx, shaft_markers)?;
         if !uses_canonical_routes || !path_style.is_empty() {
             let _ = write!(out, r#" style="{}""#, escape_attr_display(&path_style));
         }
@@ -864,8 +984,8 @@ fn separate_class_edge_markers(
     holes: &[kurbo::Rect],
     points: &[LayoutPoint],
     radii: [f64; 2],
-    shaft_markers: &mut [Option<&'static str>; 2],
-) -> [Option<&'static str>; 2] {
+    shaft_markers: &mut [Option<ClassMarkerReference>; 2],
+) -> [Option<ClassMarkerReference>; 2] {
     // SVG applies the shaft clip to its markers too. Keep intersecting markers on
     // a separate carrier with the same path geometry and marker orientations.
     std::array::from_fn(|end| {
@@ -878,23 +998,43 @@ fn separate_class_edge_markers(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClassMarkerReference {
+    Shared(&'static str),
+    Adapted(usize),
+}
+
 fn write_class_marker_references(
     out: &mut impl SvgOutput,
     ctx: &ClassEdgeGroupsRenderContext<'_>,
-    markers: [Option<&'static str>; 2],
+    markers: [Option<ClassMarkerReference>; 2],
 ) -> merman_render_core::Result<()> {
-    for (attribute, name) in ["marker-start", "marker-end"].into_iter().zip(markers) {
-        if let Some(name) = name {
-            let _ = write!(out, r#" {attribute}="url(#{}"#, ctx.diagram_id);
-            ctx.emit.checkpoint()?;
-            let _ = write!(
-                out,
-                r#"_{}-{}{})""#,
-                escape_attr_display(ctx.diagram_marker_class),
-                name,
-                if ctx.look == "neo" { "-margin" } else { "" },
-            );
+    for (attribute, marker) in ["marker-start", "marker-end"].into_iter().zip(markers) {
+        let name = match marker {
+            None => continue,
+            Some(ClassMarkerReference::Shared(name)) => name,
+            Some(ClassMarkerReference::Adapted(slot)) => {
+                let _ = write!(
+                    out,
+                    r#" {attribute}="url(#{}_class-marker-ink-{slot})""#,
+                    ctx.diagram_id
+                );
+                continue;
+            }
+        };
+        let margin = ctx.look == "neo";
+        if let Some(used) = ctx.used_markers {
+            mark_class_marker(used, name, margin);
         }
+        let _ = write!(out, r#" {attribute}="url(#{}"#, ctx.diagram_id);
+        ctx.emit.checkpoint()?;
+        let _ = write!(
+            out,
+            r#"_{}-{}{})""#,
+            escape_attr_display(ctx.diagram_marker_class),
+            name,
+            if margin { "-margin" } else { "" },
+        );
     }
     Ok(())
 }
@@ -1497,11 +1637,13 @@ mod tests {
             LayoutPoint { x: 0.0, y: 0.0 },
             LayoutPoint { x: 50.0, y: 0.0 },
         ];
-        let mut shaft_markers = [Some("compositionStart"), Some("dependencyEnd")];
+        let start = Some(ClassMarkerReference::Adapted(0));
+        let end = Some(ClassMarkerReference::Shared("dependencyEnd"));
+        let mut shaft_markers = [start, end];
         let carriers =
             separate_class_edge_markers(&[gap], &points, [17.0, 8.0], &mut shaft_markers);
-        assert_eq!(carriers, [Some("compositionStart"), None]);
-        assert_eq!(shaft_markers, [None, Some("dependencyEnd")]);
+        assert_eq!(carriers, [start, None]);
+        assert_eq!(shaft_markers, [None, end]);
     }
 
     fn label_at(x: f64, y: f64) -> LayoutLabel {

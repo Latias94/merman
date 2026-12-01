@@ -1,13 +1,45 @@
 use merman_render_core::Bounds;
 
-use super::SvgOutput;
-use merman_render_core::{root_svg, svg_bounds::svg_emitted_bounds_from_svg};
+use super::{SvgOutput, geometry::extend_bounds};
+use merman_render_core::{
+    Result, resources::OperationWorkMeter, root_svg, svg_bounds::svg_emitted_bounds_from_svg,
+    theme_svg::viewport::ViewportSolver,
+};
+
+pub(super) enum ArchitectureViewport<'a> {
+    Classic(Option<Bounds>),
+    Painted(ViewportSolver<'a>),
+}
+
+impl ArchitectureViewport<'_> {
+    pub(super) fn classic_bounds(&mut self) -> Option<&mut Option<Bounds>> {
+        match self {
+            Self::Classic(bounds) => Some(bounds),
+            Self::Painted(_) => None,
+        }
+    }
+
+    pub(super) fn include(&mut self, mut bounds: Bounds, stroke: f64) -> Result<()> {
+        match self {
+            Self::Classic(content) => {
+                bounds.min_x -= stroke;
+                bounds.min_y -= stroke;
+                bounds.max_x += stroke;
+                bounds.max_y += stroke;
+                extend_bounds(content, bounds);
+                Ok(())
+            }
+            Self::Painted(viewport) => viewport.include(bounds, stroke),
+        }
+    }
+}
 
 pub(super) struct ArchitectureRootViewportContext<'out, 'root, 'id, O: SvgOutput> {
     pub(super) out: &'out mut O,
     pub(super) root_viewport: &'root root_svg::RootViewportContext<'id>,
     pub(super) root_document: root_svg::RootDocument,
-    pub(super) content_bounds: Option<Bounds>,
+    pub(super) viewport: ArchitectureViewport<'root>,
+    pub(super) work_meter: &'root OperationWorkMeter,
     pub(super) padding_px: f64,
     pub(super) half_icon: f64,
     pub(super) icon_size_px: f64,
@@ -16,7 +48,7 @@ pub(super) struct ArchitectureRootViewportContext<'out, 'root, 'id, O: SvgOutput
     pub(super) trust_content_bounds: bool,
 }
 
-fn architecture_root_bbox_from_svg(
+fn architecture_classic_root_bbox_from_svg(
     out: &str,
     content_bounds: Option<Bounds>,
     icon_size_px: f64,
@@ -50,12 +82,13 @@ fn architecture_root_bbox_from_svg(
 
 pub(super) fn finalize_architecture_root_viewport<O: SvgOutput>(
     ctx: ArchitectureRootViewportContext<'_, '_, '_, O>,
-) -> merman_render_core::Result<root_svg::RootDocument> {
+) -> Result<root_svg::RootDocument> {
     let ArchitectureRootViewportContext {
         out,
         root_viewport,
         root_document,
-        content_bounds,
+        viewport,
+        work_meter,
         padding_px,
         half_icon,
         icon_size_px,
@@ -68,12 +101,30 @@ pub(super) fn finalize_architecture_root_viewport<O: SvgOutput>(
     let root_bounds = if is_empty {
         root_svg::DiagramBounds::from_view_box(-half_icon, -half_icon, icon_size_px, icon_size_px)
     } else {
-        let bounds = architecture_root_bbox_from_svg(
-            out.as_str(),
-            content_bounds,
-            icon_size_px,
-            trust_content_bounds,
-        );
+        let bounds = match viewport {
+            ArchitectureViewport::Classic(content_bounds) => {
+                let scans = !trust_content_bounds || content_bounds.is_none();
+                if scans {
+                    work_meter.charge_emit_work(out.len().div_ceil(16))?;
+                }
+                let bounds = architecture_classic_root_bbox_from_svg(
+                    out.as_str(),
+                    content_bounds,
+                    icon_size_px,
+                    trust_content_bounds,
+                );
+                if scans {
+                    work_meter.checkpoint(merman_model::OperationPhase::Emit)?;
+                }
+                bounds
+            }
+            ArchitectureViewport::Painted(viewport) => viewport.into_bounds().unwrap_or(Bounds {
+                min_x: 0.0,
+                min_y: 0.0,
+                max_x: icon_size_px,
+                max_y: icon_size_px,
+            }),
+        };
         root_svg::DiagramBounds::from_extents(
             bounds.min_x,
             bounds.min_y,
@@ -103,7 +154,8 @@ mod tests {
     fn architecture_root_bbox_uses_content_bounds_when_svg_bbox_is_unavailable() {
         let content = bounds(-10.0, -20.0, 30.0, 40.0);
 
-        let b = architecture_root_bbox_from_svg("<not-svg", Some(content.clone()), 80.0, false);
+        let b =
+            architecture_classic_root_bbox_from_svg("<not-svg", Some(content.clone()), 80.0, false);
 
         assert_eq!(b.min_x, content.min_x);
         assert_eq!(b.min_y, content.min_y);
@@ -116,7 +168,7 @@ mod tests {
         let content = bounds(1.0, 2.0, 3.0, 4.0);
         let svg = r#"<svg><rect x="-100" y="-200" width="300" height="400"/></svg>"#;
 
-        let b = architecture_root_bbox_from_svg(svg, Some(content.clone()), 80.0, true);
+        let b = architecture_classic_root_bbox_from_svg(svg, Some(content.clone()), 80.0, true);
 
         assert_eq!(b.min_x, content.min_x);
         assert_eq!(b.min_y, content.min_y);
@@ -129,7 +181,7 @@ mod tests {
         let content = bounds(1.0, 2.0, 3.0, 4.0);
         let svg = r#"<svg><rect x="-100" y="-200" width="300" height="400"/></svg>"#;
 
-        let b = architecture_root_bbox_from_svg(svg, Some(content), 80.0, false);
+        let b = architecture_classic_root_bbox_from_svg(svg, Some(content), 80.0, false);
 
         assert_eq!(b.min_x, -100.0);
         assert_eq!(b.min_y, -200.0);
@@ -145,7 +197,7 @@ mod tests {
             r#"<rect x="-1000" y="-1000" width="2000" height="2000"/></defs>"#,
             r#"<rect x="-10" y="-20" width="30" height="40"/></svg>"#,
         );
-        let visible = architecture_root_bbox_from_svg(svg, Some(content), 80.0, false);
+        let visible = architecture_classic_root_bbox_from_svg(svg, Some(content), 80.0, false);
         assert_eq!(visible.min_x, -10.0);
         assert_eq!(visible.min_y, -20.0);
         assert_eq!(visible.max_x, 20.0);
@@ -153,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn architecture_root_viewport_preserves_f64_bbox_and_padding() {
+    fn architecture_painted_root_uses_metered_bounds_and_padding() {
         let diagram_id = "architecture-f64-root";
         let root_viewport = root_svg::RootViewportContext::new(
             merman_model::family::DiagramFamilyId::ARCHITECTURE,
@@ -167,7 +219,7 @@ mod tests {
                 root_svg::RootChrome::new(diagram_id, "architecture"),
             )
             .unwrap();
-        out.push_str("</svg>");
+        out.push_str(r#"<rect x="-1000" y="-1000" width="2000" height="2000"/></svg>"#);
         let content = bounds(
             1.123_456_789,
             2.123_456_789,
@@ -176,17 +228,21 @@ mod tests {
         );
         let padding = 40.0;
 
+        let work = merman_render_core::resources::OperationWorkMeter::new(Default::default());
+        let mut viewport = ViewportSolver::new(&work);
+        viewport.include(content.clone(), 0.0).unwrap();
         let root_document = finalize_architecture_root_viewport(ArchitectureRootViewportContext {
             out: &mut out,
             root_viewport: &root_viewport,
             root_document,
-            content_bounds: Some(content.clone()),
+            viewport: ArchitectureViewport::Painted(viewport),
+            work_meter: &work,
             padding_px: padding,
             half_icon: 40.0,
             icon_size_px: 80.0,
             use_max_width: true,
             is_empty: false,
-            trust_content_bounds: true,
+            trust_content_bounds: false,
         })
         .unwrap();
         let svg = root_document

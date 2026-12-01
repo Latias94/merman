@@ -1,7 +1,53 @@
 //! Shared Mermaid edge marker offsets and corner preparation.
 
+use kurbo::{PathSeg, Point, Vec2};
+
+use crate::resources::OperationWorkMeter;
+
 mod fix_corners;
 pub use fix_corners::maybe_fix_corners;
+mod painted_shaft;
+pub use painted_shaft::PaintedShaft;
+
+/// Returns a marker's SVG reference and the tangent pointing out of the shaft.
+#[doc(hidden)]
+pub fn outward_marker_contact(segment: PathSeg, start: bool) -> Option<(Point, Vec2)> {
+    use kurbo::ParamCurve;
+
+    let (a, b) = (segment.start(), segment.end());
+    let [first, last] = match segment {
+        PathSeg::Line(_) => [b, a],
+        PathSeg::Quad(quad) => [quad.p1; 2],
+        PathSeg::Cubic(cubic) => [cubic.p1, cubic.p2],
+    };
+    let (reference, toward_shaft) = if start {
+        (a, [first, last, b])
+    } else {
+        (b, [last, first, a])
+    };
+    toward_shaft
+        .into_iter()
+        .find(|&point| point != reference)
+        .map(|point| (reference, reference - point))
+}
+
+#[doc(hidden)]
+pub type ShaftContacts = [Option<(Point, Vec2)>; 2];
+
+/// The first and last usable marker tangents of a painted shaft.
+#[doc(hidden)]
+pub fn shaft_contacts(segments: impl IntoIterator<Item = PathSeg>) -> ShaftContacts {
+    let mut contacts = [None; 2];
+    for segment in segments {
+        if contacts[0].is_none() {
+            contacts[0] = outward_marker_contact(segment, true);
+        }
+        if let Some(contact) = outward_marker_contact(segment, false) {
+            contacts[1] = Some(contact);
+        }
+    }
+    contacts
+}
 
 /// Mirrors Mermaid `edges.js`'s static Neo marker mask, independently of path clipping.
 /// Class, State, ER, and Requirement markers have no entry in `markerOffsets2`.
@@ -13,15 +59,71 @@ pub fn write_neo_edge_mask(
     dashed: bool,
     line_hop_applied: bool,
 ) {
+    let _ = write_neo_mask(
+        out,
+        path_length,
+        [arrow_type_start, arrow_type_end],
+        dashed,
+        line_hop_applied,
+        None,
+    );
+}
+
+/// Admit the length-dependent dash expansion before building a style attribute.
+#[doc(hidden)]
+pub fn write_metered_neo_edge_mask(
+    out: &mut String,
+    path_length: f64,
+    arrows: [Option<&str>; 2],
+    dashed: bool,
+    line_hop_applied: bool,
+    work: &OperationWorkMeter,
+) -> crate::Result<()> {
+    write_neo_mask(
+        out,
+        path_length,
+        arrows,
+        dashed,
+        line_hop_applied,
+        Some(work),
+    )
+}
+
+fn write_neo_mask(
+    out: &mut String,
+    path_length: f64,
+    arrows: [Option<&str>; 2],
+    dashed: bool,
+    line_hop_applied: bool,
+    work: Option<&OperationWorkMeter>,
+) -> crate::Result<()> {
     use std::fmt::Write as _;
 
-    let start_offset = neo_marker_mask_offset(arrow_type_start);
-    let end_offset = neo_marker_mask_offset(arrow_type_end);
+    const DASH_PAIR: &str = "2 2 ";
+    let [start_offset, end_offset] = arrows.map(neo_marker_mask_offset);
     let middle_length = if line_hop_applied {
         (path_length - start_offset - end_offset).max(0.0)
     } else {
         path_length - start_offset - end_offset
     };
+    let pairs = (middle_length / 4.0).floor();
+    let pairs = if dashed && pairs.is_finite() {
+        pairs.max(0.0) as usize
+    } else {
+        0
+    };
+    if pairs > 0
+        && let Some(work) = work
+    {
+        let bytes = pairs.saturating_mul(DASH_PAIR.len());
+        work.check_svg_append(out.len(), bytes)?;
+        work.charge_emit_work(bytes)?;
+        out.try_reserve(bytes)
+            .map_err(|_| crate::Error::LayoutAllocationFailed {
+                backend: "SVG edge dash mask",
+            })?;
+    }
+
     out.push_str("stroke-dasharray: 0 ");
     let _ = write!(
         out,
@@ -29,14 +131,8 @@ pub fn write_neo_edge_mask(
         crate::number_format::canonical_number(start_offset)
     );
     if dashed {
-        let pairs = (middle_length / 4.0).floor();
-        let pairs = if pairs.is_finite() {
-            pairs.max(0.0) as usize
-        } else {
-            0
-        };
         for _ in 0..pairs {
-            out.push_str("2 2 ");
+            out.push_str(DASH_PAIR);
         }
     } else {
         let _ = write!(
@@ -50,6 +146,7 @@ pub fn write_neo_edge_mask(
         "{}; stroke-dashoffset: 0;",
         crate::number_format::canonical_number(end_offset)
     );
+    Ok(())
 }
 
 pub fn neo_marker_mask_offset(arrow_type: Option<&str>) -> f64 {
@@ -230,6 +327,48 @@ pub fn render_path(
 mod tests {
     use super::*;
     use crate::LayoutPoint;
+
+    #[test]
+    fn neo_dash_growth_observes_the_svg_budget_before_appending() {
+        use crate::resources::{RenderResourcePolicy, ResourceLimitId};
+
+        let work = OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxSvgBytes, 256)
+                .unwrap(),
+        );
+        let mut style = String::from("fill:none;");
+        let error =
+            write_metered_neo_edge_mask(&mut style, 400.0, [None, None], true, false, &work)
+                .unwrap_err();
+        assert!(
+            matches!(error, crate::Error::ResourceLimitExceeded(details) if details.limit == "max_svg_bytes")
+        );
+        assert_eq!(style, "fill:none;");
+    }
+
+    #[test]
+    fn marker_contacts_use_the_first_distinct_control_at_each_reference() {
+        use kurbo::{CubicBez, Line, PathSeg, Point, Vec2};
+
+        let start = Point::new(1.0, 2.0);
+        let end = Point::new(9.0, 5.0);
+        let cubic = PathSeg::Cubic(CubicBez::new(start, start, Point::new(5.0, 2.0), end));
+        assert_eq!(
+            outward_marker_contact(cubic, true),
+            Some((start, Vec2::new(-4.0, 0.0)))
+        );
+        assert_eq!(
+            outward_marker_contact(cubic, false),
+            Some((end, Vec2::new(4.0, 3.0)))
+        );
+        for start_of_shaft in [true, false] {
+            assert_eq!(
+                outward_marker_contact(PathSeg::Line(Line::new(start, start)), start_of_shaft),
+                None
+            );
+        }
+    }
 
     #[test]
     fn ordinary_marker_offsets_match_fixed_horizontal_endpoints() {

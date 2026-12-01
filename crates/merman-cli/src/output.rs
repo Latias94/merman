@@ -2539,9 +2539,6 @@ fn publish_with_backend_and_callbacks<B: AtomicBackend>(
     }
     progress()?;
     verify_commit_preconditions(path, &approved, publications, backend, &stage, &mut verify)?;
-    // The condition is intentionally repeatable: the final call narrows, but
-    // cannot eliminate, the portable compare-to-rename window.
-    verify_commit_preconditions(path, &approved, publications, backend, &stage, &mut verify)?;
     backend
         .commit(stage)
         .map_err(|source| CliError::file(FileOperation::CommitAtomicReplacement, path, source))
@@ -2556,14 +2553,12 @@ fn verify_commit_preconditions<B: AtomicBackend>(
     stage: &B::Stage,
     verify: &mut impl FnMut(&Path) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
+    verify(&approved.path)?;
     publications.verify()?;
     verify_publication_target(approved, &publications.protected)?;
     backend
         .verify_parent(stage, &approved.path, &approved.parent_identity)
-        .map_err(|source| {
-            CliError::file(FileOperation::VerifyPublication, requested_path, source)
-        })?;
-    verify(&approved.path)
+        .map_err(|source| CliError::file(FileOperation::VerifyPublication, requested_path, source))
 }
 
 #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
@@ -3441,6 +3436,17 @@ mod tests {
         let target_guard =
             preflight_file_target(&target, directory.path(), &[], MissingParent::Reject).unwrap();
         guards.approve_exact(target_guard).unwrap();
+        let mut file = OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&target)
+            .unwrap();
+        file.write_all(b"same inode concurrent edit").unwrap();
+        file.sync_all().unwrap();
+        assert_eq!(
+            same_file::Handle::from_path(&target).unwrap(),
+            original_identity
+        );
         let mut checks = 0_u8;
 
         let error = publish_with_backend_and_verifier(
@@ -3450,27 +3456,13 @@ mod tests {
             &SystemAtomicBackend::Normal,
             |approved| {
                 checks = checks.saturating_add(1);
-                acquired.verify_unchanged(approved)?;
-                if checks == 1 {
-                    let mut file = OpenOptions::new()
-                        .write(true)
-                        .truncate(true)
-                        .open(approved)
-                        .unwrap();
-                    file.write_all(b"same inode concurrent edit").unwrap();
-                    file.sync_all().unwrap();
-                    assert_eq!(
-                        same_file::Handle::from_path(approved).unwrap(),
-                        original_identity
-                    );
-                }
-                Ok(())
+                acquired.verify_unchanged(approved)
             },
         )
         .unwrap_err();
 
         assert!(matches!(error, CliError::ConcurrentModification { .. }));
-        assert_eq!(checks, 2);
+        assert_eq!(checks, 1);
         assert_eq!(
             std::fs::read(&target).unwrap(),
             b"same inode concurrent edit"

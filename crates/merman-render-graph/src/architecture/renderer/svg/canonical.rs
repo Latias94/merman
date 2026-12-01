@@ -1,6 +1,7 @@
 use merman_render_core::{
     Bounds, LayoutEdge, LayoutLabel, LayoutPoint, Result,
     resources::OperationWorkMeter,
+    rough_svg::RoughRandomness,
     route_paint::{CanonicalPaintScratch, PaintedRoute},
     route_types::Marker,
 };
@@ -27,6 +28,8 @@ pub struct ArchitectureCanonicalEdge<'points> {
     pub data_points: &'points [LayoutPoint],
     pub marker_points: [LayoutPoint; 4],
     pub markers: (Marker, Marker),
+    /// The clean shaft and the typed operations used to emit its rough replacement.
+    pub sketch: Option<(String, kurbo::BezPath)>,
 }
 
 /// Views of the prepared groups and labels in semantic occurrence order, plus late route paint.
@@ -34,7 +37,7 @@ pub struct ArchitectureCanonicalEdge<'points> {
 pub trait ArchitectureCanonicalSvg {
     fn group_count(&self) -> usize;
     fn group(&self, ordinal: usize) -> ArchitectureCanonicalGroup;
-    fn service_title(&self, ordinal: usize) -> Option<(&[SvgLine], LayoutPoint)>;
+    fn service_title(&self, ordinal: usize) -> Option<ArchitecturePlacedText<'_>>;
     /// Diameter of the dot or rounded ends. A zero diameter hides the junction.
     /// The corresponding layout node supplies its full visible width and height.
     fn junction_diameter(&self, _ordinal: usize) -> Option<f64> {
@@ -63,6 +66,7 @@ pub trait ArchitectureCanonicalSvg {
         &self,
         edge: &LayoutEdge,
         work_meter: &OperationWorkMeter,
+        randomness: Option<&RoughRandomness>,
         scratch: &'points mut CanonicalPaintScratch,
     ) -> Result<ArchitectureCanonicalEdge<'points>>;
 }

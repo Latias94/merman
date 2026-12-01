@@ -6,7 +6,7 @@ mod html_text;
 #[doc(hidden)]
 pub mod native_typography;
 mod typography;
-pub use declaration_winner::{CssCascadedValue, CssDeclarationWinner};
+pub use declaration_winner::{CssCascadedValue, CssDeclarationWinner, parse_authored_style};
 pub use html_text::{
     HtmlTextGeometry, HtmlTextGeometryDeclarations, HtmlTextProperty, HtmlTextSpacing,
 };
@@ -501,6 +501,45 @@ fn visit_declaration_boundaries<'a, E>(
     checkpoint: &mut impl FnMut() -> Result<(), E>,
     mut visit: impl FnMut(StyleDeclarationBoundary<'a>) -> Result<bool, E>,
 ) -> Result<(), E> {
+    let error: std::cell::Cell<Option<E>> = std::cell::Cell::new(None);
+    let mut dyn_checkpoint = || -> Result<(), ()> {
+        match checkpoint() {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                error.set(Some(err));
+                Err(())
+            }
+        }
+    };
+    let mut dyn_visit = |boundary: StyleDeclarationBoundary<'a>| -> Result<bool, ()> {
+        match visit(boundary) {
+            Ok(keep_going) => Ok(keep_going),
+            Err(err) => {
+                error.set(Some(err));
+                Err(())
+            }
+        }
+    };
+    match visit_declaration_boundaries_dyn(
+        declaration_list,
+        delimiters,
+        &mut dyn_checkpoint,
+        &mut dyn_visit,
+    ) {
+        Ok(()) => Ok(()),
+        Err(()) => Err(error
+            .into_inner()
+            .expect("visit_declaration_boundaries_dyn failed without error")),
+    }
+}
+
+#[inline(never)]
+fn visit_declaration_boundaries_dyn<'a>(
+    declaration_list: &'a str,
+    delimiters: Delimiters,
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+    visit: &mut dyn FnMut(StyleDeclarationBoundary<'a>) -> Result<bool, ()>,
+) -> Result<(), ()> {
     let mut parser = Parser::new(declaration_list);
     while !parser.is_exhausted() {
         checkpoint()?;
@@ -1544,11 +1583,52 @@ pub(crate) fn parse_closed_css_block<'i, T, E>(
     parse: impl FnOnce(&mut Parser<'i>) -> Result<T, ParseError<E>>,
     unclosed: E,
 ) -> Result<T, ParseError<E>> {
-    let (value, close_start) = parser.parse_nested_block(|nested| -> Result<_, ParseError<E>> {
-        let value = parse(nested)?;
+    let mut value: Option<T> = None;
+    let mut custom_error: Option<ParseError<E>> = None;
+    let mut parse = Some(parse);
+    let mut dyn_parse = |nested: &mut Parser<'i>| -> Result<(), ParseError<()>> {
+        let parse = parse
+            .take()
+            .expect("parse_closed_css_block invokes callback once");
+        match parse(nested) {
+            Ok(parsed) => {
+                value = Some(parsed);
+                Ok(())
+            }
+            Err(error) => {
+                custom_error = Some(error);
+                Err(ParseError::custom(()))
+            }
+        }
+    };
+    match parse_closed_css_block_dyn(parser, &mut dyn_parse) {
+        Ok(true) => Ok(value.expect("parse_closed_css_block succeeded without value")),
+        Ok(false) => Err(ParseError::custom(unclosed)),
+        Err(error) => {
+            if let Some(error) = custom_error {
+                Err(error)
+            } else {
+                Err(match error.kind {
+                    cssparser::ParseErrorKind::Basic(basic) => ParseError {
+                        kind: cssparser::ParseErrorKind::Basic(basic),
+                    },
+                    cssparser::ParseErrorKind::Custom(()) => ParseError::custom(unclosed),
+                })
+            }
+        }
+    }
+}
+
+#[inline(never)]
+fn parse_closed_css_block_dyn<'i>(
+    parser: &mut Parser<'i>,
+    parse: &mut dyn FnMut(&mut Parser<'i>) -> Result<(), ParseError<()>>,
+) -> Result<bool, ParseError<()>> {
+    let close_start = parser.parse_nested_block(|nested| -> Result<_, ParseError<()>> {
+        parse(nested)?;
         match nested.next() {
             Err(error) if matches!(error.kind, BasicParseErrorKind::EndOfInput) => {
-                Ok((value, nested.position()))
+                Ok(nested.position())
             }
             Err(error) => Err(error.into()),
             Ok(_) => Err(ParseError::unexpected_token()),
@@ -1557,11 +1637,7 @@ pub(crate) fn parse_closed_css_block<'i, T, E>(
 
     // A successful nested parser stopped at the matching delimiter or at EOF. Only
     // the first case advances the outer parser past one byte.
-    if matches!(parser.slice_from(close_start), ")" | "]" | "}") {
-        Ok(value)
-    } else {
-        Err(ParseError::custom(unclosed))
-    }
+    Ok(matches!(parser.slice_from(close_start), ")" | "]" | "}"))
 }
 
 fn validate_css_component<'i>(

@@ -6,10 +6,14 @@ use merman_render_core::{
 
 use merman_theme_contract::v2::Color;
 
+mod markers;
 mod native;
 mod palette;
 mod render;
+mod surface_ink;
 
+#[doc(hidden)]
+pub use render::render_block_diagram_svg_model_with_route_paint;
 pub use render::render_block_diagram_svg_model_with_theme;
 
 /// Borrowed operation services for the complete Block SVG writer.

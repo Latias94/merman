@@ -1,5 +1,6 @@
-//! Admission checks for values authored through Mermaid directives.
+//! Admission checks for values authored through Mermaid directives and frontmatter.
 
+use crate::generated::ConfigSchemaNode;
 use crate::{OperationControl, OperationControlResult};
 use merman_model::family::FAMILY_CATALOG;
 use merman_model::text::is_ecmascript_whitespace;
@@ -10,6 +11,13 @@ enum SourceConfigLocation<'a> {
     Root,
     Section(&'a str),
     Nested,
+}
+
+#[derive(Clone, Copy)]
+enum SchemaState<'a> {
+    Known(&'a ConfigSchemaNode),
+    ThemeVariables,
+    ExtensionSection,
 }
 
 #[derive(Clone, Copy)]
@@ -38,6 +46,7 @@ pub(in crate::preprocess) fn sanitize_directive_controlled(
     sanitize_source_shape(
         value,
         SourceConfigLocation::Root,
+        SchemaState::Known(crate::generated::default_config_schema()),
         SourceConfigSyntax::Directive,
         control,
     )
@@ -54,6 +63,7 @@ pub(super) fn sanitize_frontmatter_config_controlled(
     sanitize_source_shape(
         config,
         SourceConfigLocation::Root,
+        SchemaState::Known(crate::generated::default_config_schema()),
         SourceConfigSyntax::Frontmatter(admits_extension),
         control,
     )
@@ -66,6 +76,9 @@ pub(in crate::preprocess) fn sanitize_grid_config_controlled(
     let Some(config_object) = config.as_object_mut() else {
         return Ok(());
     };
+    let grid_schema = crate::generated::default_config_schema()
+        .child("grid")
+        .expect("generated config schema includes grid");
     match config_object.get_mut("grid") {
         Some(Value::Null) => {
             config_object.remove("grid");
@@ -73,6 +86,7 @@ pub(in crate::preprocess) fn sanitize_grid_config_controlled(
         Some(grid) => sanitize_source_shape(
             grid,
             SourceConfigLocation::Section("grid"),
+            SchemaState::Known(grid_schema),
             SourceConfigSyntax::Directive,
             control,
         )?,
@@ -84,15 +98,16 @@ pub(in crate::preprocess) fn sanitize_grid_config_controlled(
 fn sanitize_source_shape(
     value: &mut Value,
     location: SourceConfigLocation<'_>,
+    schema: SchemaState<'_>,
     syntax: SourceConfigSyntax<'_>,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
     control.checkpoint()?;
     let directive = matches!(syntax, SourceConfigSyntax::Directive);
-    let mut stack = vec![(value, location, true, false)];
+    let mut stack = vec![(value, location, schema, true, false)];
     let mut visited = 0usize;
 
-    while let Some((current, location, literal_path, in_presentation)) = stack.pop() {
+    while let Some((current, location, schema, literal_path, in_presentation)) = stack.pop() {
         if visited.is_multiple_of(64) {
             control.checkpoint()?;
         }
@@ -102,7 +117,7 @@ fn sanitize_source_shape(
             Value::Object(map) => {
                 retain_config_keys(map, control, |key, value| {
                     !(directive && value.is_null())
-                        && admits_config_key(syntax, location, literal_path, key)
+                        && admits_config_key(syntax, location, schema, key)
                 })?;
                 for (key, child) in map.iter_mut().rev() {
                     // Defer frontmatter Grid until source merging and ordered coordinate
@@ -133,18 +148,37 @@ fn sanitize_source_shape(
                     }
                     let in_presentation =
                         in_presentation || crate::config::is_presentation_field(key);
+                    let child_schema = match (location, key.as_str(), schema) {
+                        (SourceConfigLocation::Root, "themeVariables", _) if !directive => {
+                            SchemaState::ThemeVariables
+                        }
+                        (_, _, SchemaState::Known(node)) => node
+                            .child(key)
+                            .map_or(SchemaState::ExtensionSection, SchemaState::Known),
+                        (
+                            _,
+                            _,
+                            state @ (SchemaState::ThemeVariables | SchemaState::ExtensionSection),
+                        ) => state,
+                    };
                     let child_location = match location {
                         SourceConfigLocation::Root => SourceConfigLocation::Section(key),
                         _ => SourceConfigLocation::Nested,
                     };
-                    stack.push((child, child_location, literal_path, in_presentation));
+                    stack.push((
+                        child,
+                        child_location,
+                        child_schema,
+                        literal_path,
+                        in_presentation,
+                    ));
                 }
             }
             Value::Array(items) => stack.extend(
                 items
                     .iter_mut()
                     .rev()
-                    .map(|child| (child, location, false, in_presentation)),
+                    .map(|child| (child, location, schema, false, in_presentation)),
             ),
             _ => {}
         }
@@ -177,23 +211,25 @@ fn retain_config_keys(
 fn admits_config_key(
     syntax: SourceConfigSyntax<'_>,
     location: SourceConfigLocation<'_>,
-    literal_path: bool,
+    schema: SchemaState<'_>,
     key: &str,
 ) -> bool {
-    if key == "secure" || is_reserved_object_key(key) || is_misplaced_host_key(location, key) {
+    if key == "secure"
+        || key == "dompurifyConfig"
+        || is_reserved_object_key(key)
+        || is_suspicious_directive_key(key)
+        || is_misplaced_host_key(location, key)
+    {
         return false;
     }
-    let is_known = || {
-        crate::generated::is_default_config_key(key)
-            || literal_path && is_mermaid_12_4_layout_key(location, key)
-    };
-    match (syntax, location) {
-        (SourceConfigSyntax::Directive, _) => !is_suspicious_directive_key(key) && is_known(),
-        (SourceConfigSyntax::Frontmatter(admits_extension), SourceConfigLocation::Root) => {
-            !is_suspicious_directive_key(key)
-                && (is_known() || is_builtin_section(key) || admits_extension(key))
-        }
-        (SourceConfigSyntax::Frontmatter(_), _) => !is_suspicious_directive_key(key),
+    match schema {
+        SchemaState::Known(node) => match (syntax, location) {
+            (SourceConfigSyntax::Frontmatter(admits_extension), SourceConfigLocation::Root) => {
+                node.child(key).is_some() || is_builtin_section(key) || admits_extension(key)
+            }
+            _ => node.child(key).is_some(),
+        },
+        SchemaState::ThemeVariables | SchemaState::ExtensionSection => true,
     }
 }
 
@@ -209,43 +245,17 @@ fn is_builtin_section(key: &str) -> bool {
 }
 
 fn is_misplaced_host_key(location: SourceConfigLocation<'_>, key: &str) -> bool {
-    matches!(
-        key,
-        "themeCSS"
-            | "securityLevel"
-            | "startOnLoad"
-            | "maxTextSize"
-            | "suppressErrorRendering"
-            | "maxEdges"
-            | "dompurifyConfig"
-    ) && matches!(location, SourceConfigLocation::Section(section)
-        if matches!(section, "grid" | "layered") || is_builtin_section(section))
-}
-
-fn is_mermaid_12_4_layout_key(location: SourceConfigLocation<'_>, key: &str) -> bool {
-    // Keep these layout options available until the selected reference's generated config moves.
-    match location {
-        SourceConfigLocation::Root => matches!(key, "grid" | "layered"),
-        SourceConfigLocation::Section("grid") => matches!(
+    !matches!(location, SourceConfigLocation::Root)
+        && matches!(
             key,
-            "cellGap"
-                | "columnGap"
-                | "columns"
-                | "containerPadding"
-                | "curve"
-                | "edgeCornerRadius"
-                | "horizontalAlign"
-                | "lineHops"
-                | "placements"
-                | "rowGap"
-                | "titleGap"
-                | "verticalAlign"
-        ),
-        SourceConfigLocation::Section("layered") => {
-            matches!(key, "edgeRouting" | "lineHops")
-        }
-        _ => false,
-    }
+            "themeCSS"
+                | "securityLevel"
+                | "startOnLoad"
+                | "maxTextSize"
+                | "suppressErrorRendering"
+                | "maxEdges"
+                | "dompurifyConfig"
+        )
 }
 
 fn is_reserved_object_key(key: &str) -> bool {

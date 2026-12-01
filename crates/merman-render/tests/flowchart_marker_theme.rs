@@ -116,17 +116,21 @@ fn native_shoal_open_arrows_touch_both_contours() {
                     .unwrap(),
             )
             .unwrap();
-            for (start, attribute, terminal, point) in [
+            let first = shaft.segments().next().unwrap();
+            let last = shaft.segments().last().unwrap();
+            for (start, attribute, terminal, tangent, point) in [
                 (
                     true,
                     "marker-start",
-                    shaft.segments().next().unwrap().start(),
+                    first.start(),
+                    first.start() - first.end(),
                     &points[0],
                 ),
                 (
                     false,
                     "marker-end",
-                    shaft.segments().last().unwrap().end(),
+                    last.end(),
+                    last.end() - last.start(),
                     points.last().unwrap(),
                 ),
             ] {
@@ -135,20 +139,36 @@ fn native_shoal_open_arrows_touch_both_contours() {
                 }
                 let path = marker_path(&doc, edge, attribute);
                 let marker = path.parent_element().unwrap();
-                let width = marker
+                let number = |node: Node<'_, '_>, name| {
+                    node.attribute(name).unwrap().parse::<f64>().unwrap()
+                };
+                let glyph_width = marker
                     .attribute("viewBox")
                     .unwrap()
                     .split_whitespace()
                     .nth(2)
+                    .unwrap()
+                    .parse::<f64>()
                     .unwrap();
-                assert_eq!(
-                    marker.attribute("refX"),
-                    Some(if start { "0" } else { width }),
-                    "{kind}, {look}"
-                );
+                assert_eq!(number(marker, "refX"), glyph_width, "{kind}, {look}");
+                assert_eq!(marker.attribute("orient"), Some("auto-start-reverse"));
                 assert_eq!(marker.attribute("overflow"), Some("visible"));
-                let gap = terminal.distance(Point::new(point.x, point.y));
-                assert!(gap <= 0.65, "{kind}, {look}, {attribute}: {gap}");
+                let style = path.attribute("style").unwrap();
+                let property = |name| {
+                    style
+                        .split(';')
+                        .filter_map(|value| value.split_once(':'))
+                        .find_map(|(key, value)| (key == name).then_some(value))
+                        .unwrap()
+                };
+                assert_eq!(property("stroke-linecap"), "round");
+                assert_eq!(property("stroke-linejoin"), "round");
+                let stroke_width = property("stroke-width").parse::<f64>().unwrap()
+                    * number(marker, "markerWidth")
+                    / glyph_width;
+                let tip = terminal + tangent.normalize() * (stroke_width / 2.0);
+                let gap = tip.distance(Point::new(point.x, point.y));
+                assert!(gap < 1e-6, "{kind}, {look}, {attribute}: {gap}");
             }
         }
     }

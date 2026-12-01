@@ -136,6 +136,11 @@ impl ClassNodeVisualBinding {
         self.fill_override.is_some()
     }
 
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) fn has_stroke_override(&self) -> bool {
+        self.stroke_override.is_some()
+    }
+
     pub(crate) fn guide_stroke<'a>(&'a self, guide: &'a str) -> &'a str {
         self.stroke_override.as_deref().unwrap_or(guide)
     }

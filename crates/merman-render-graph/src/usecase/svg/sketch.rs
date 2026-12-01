@@ -3,10 +3,10 @@ use kurbo::PathEl;
 use merman_render_core::{
     mermaid_style::visit_parsed_style_declarations,
     rough_svg::{
-        RoughRandomness, element_randomness, ops_to_svg_path_d,
+        RoughRandomness, element_randomness, ops_to_compact_svg_path_d,
         paths::{
-            RoughGeometryTarget, roughjs_prepare_hand_drawn_stroke_path_for_svg_path,
-            svg_path_bounds_from_rough_ops,
+            RoughGeometryTarget, compact_rough_path_bounds,
+            roughjs_prepare_hand_drawn_stroke_path_for_svg_path,
         },
     },
 };
@@ -54,7 +54,7 @@ impl UsecaseSketch<'_> {
             ShapeStyle::Local(style) => (style, true),
             ShapeStyle::Inherited(style) => (style, false),
         };
-        if let Some(bounds) = svg_path_bounds_from_rough_ops(&operations) {
+        if let Some(bounds) = compact_rough_path_bounds(&operations) {
             let mut outset = 1.0;
             visit_parsed_style_declarations(style, |declaration| {
                 if declaration.property() == "stroke-width"
@@ -82,7 +82,7 @@ impl UsecaseSketch<'_> {
         if filled {
             let _ = write!(out, r#"<path d="{outline}" stroke="none"/>"#);
         }
-        let stroke = ops_to_svg_path_d(&operations);
+        let stroke = ops_to_compact_svg_path_d(&operations);
         let _ = write!(
             out,
             r#"<path d="{stroke}" fill="none" stroke-linecap="round" stroke-linejoin="round"/></g>"#,

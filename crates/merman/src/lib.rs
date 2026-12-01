@@ -124,7 +124,8 @@ pub use merman_core::{
 };
 #[doc(hidden)]
 pub use merman_core::{
-    UntrustedSiteConfigError, lock_site_theme, validate_untrusted_site_config_ordered,
+    UntrustedSiteConfigError, lock_site_theme, merge_site_config_layers,
+    validate_untrusted_site_config_ordered,
 };
 pub use merman_model::baseline;
 pub use merman_model::config::{MermaidThemeId, MermaidThemeIdParseError};

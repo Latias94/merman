@@ -90,7 +90,7 @@ pub(super) fn layout(
     }
 
     let (contains_marker, arrow_marker) =
-        css_binding.relation_markers(&RequirementConfigView::new(config.as_value()));
+        css_binding.canonical_relation_markers(&RequirementConfigView::new(config.as_value()));
     let endpoint = |id: &str, terminal: &str| {
         relationship_node_index(&nodes, id)
             .map(|index| Endpoint::Node(index as u32))

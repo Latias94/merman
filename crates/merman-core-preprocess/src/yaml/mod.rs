@@ -2,11 +2,17 @@
 
 #[cfg(feature = "yaml-editor")]
 mod editor;
-#[path = "grid_config.rs"]
+mod grid;
+#[path = "../grid_config.rs"]
 pub(crate) mod grid_config;
 mod ordered;
 mod scalar;
 
+#[cfg(feature = "yaml-editor")]
+pub use editor::{
+    YamlConfigKeyEvidence, YamlConfigReplacement, YamlInsertOrder, YamlInsertOrderRequest,
+};
+pub use grid::InlineGridNonfinite;
 pub use grid_config::{
     GridPlacementFieldSource, GridPlacementOccurrenceSource, GridPlacementSource,
     GridPlacementsSource,
@@ -19,12 +25,12 @@ pub use grid_config::{
 
 #[cfg(feature = "yaml-editor")]
 use crate::SourceConfigPath;
-use crate::grid_coordinate::GridCoordinateField;
 #[cfg(feature = "yaml-editor")]
-use editor::ConfigSlot;
+use editor::{ConfigSlot, InsertOrderCapture, YamlKeySource, yaml_key_span_is_rewrite_safe};
 #[cfg(feature = "yaml-editor")]
 use granit_parser::StructureStyle;
 use granit_parser::{Event, Parser, ScalarStyle, Span};
+use grid::GridYamlScope;
 use merman_model::json::{
     JSON_OBJECT_ENTRY_CHARGE_BYTES, JSON_VALUE_CHARGE_BYTES, clone_value_nonrecursive,
     drop_value_nonrecursive,
@@ -37,16 +43,14 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::size_of;
 use std::ops::Range;
-#[cfg(feature = "yaml-editor")]
-use std::sync::Arc;
 
 const YAML_MATERIALIZATION_MIN_BYTES: usize = 64 * 1024;
 const YAML_MATERIALIZATION_INPUT_MULTIPLIER: usize = 16;
 const YAML_PARSER_MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 /// Covers `serde_json`'s decimal integer and finite binary64 spellings.
 const YAML_NUMBER_TEXT_BYTES: usize = 32;
-#[cfg(feature = "yaml-editor")]
-const YAML_KEY_PATH_SEGMENT_BYTES: usize = size_of::<String>() + 4 * size_of::<usize>();
+/// Mappings up to this size scan `entries` linearly for duplicate keys before promoting to a `HashSet`.
+const SMALL_MAPPING_LINEAR_LIMIT: usize = 16;
 
 fn mermaid_inline_yaml(input: &str) -> String {
     if input.contains('\n') {
@@ -110,14 +114,6 @@ fn default_materialization_budget(input: &str) -> usize {
         .max(YAML_MATERIALIZATION_MIN_BYTES)
 }
 
-#[cfg(feature = "yaml-editor")]
-#[derive(Debug)]
-pub struct YamlConfigKeyEvidence {
-    pub path: SourceConfigPath,
-    pub span: Option<std::ops::Range<usize>>,
-    pub rewrite_safe: bool,
-}
-
 pub struct YamlValueCapture {
     pub value: Result<Value, String>,
     /// Location of a scanner error in the YAML input, when available.
@@ -135,24 +131,6 @@ pub struct YamlValueCapture {
 /// Ordered JSON text for requested top-level collection fields.
 pub type YamlCollectionText = BTreeMap<&'static str, String>;
 
-/// Numeric values that cannot be represented in the decoded inline JSON object.
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct InlineGridNonfinite {
-    row: Option<YamlNonfiniteNumber>,
-    column: Option<YamlNonfiniteNumber>,
-}
-
-impl InlineGridNonfinite {
-    pub fn get(self, field: GridCoordinateField) -> Option<f64> {
-        match field {
-            GridCoordinateField::Row => self.row,
-            GridCoordinateField::Column => self.column,
-        }
-        .map(YamlNonfiniteNumber::as_f64)
-    }
-}
-
 #[derive(Default)]
 struct Capture<'a> {
     collection_text_keys: &'a [&'static str],
@@ -165,43 +143,6 @@ struct Capture<'a> {
     insert_order: Option<InsertOrderCapture<'a>>,
     #[cfg(feature = "yaml-editor")]
     keys: bool,
-}
-
-/// Selects the ordered roots to project for a proposed insertion.
-#[cfg(feature = "yaml-editor")]
-pub struct YamlInsertOrderRequest<'a> {
-    /// Source keys and destination names in the caller's precedence order.
-    pub routes: &'a [(&'static str, &'static str)],
-    /// Root key whose presence makes the insertion unnecessary.
-    pub insert_key: &'static str,
-    pub max_bytes: usize,
-    pub max_depth: usize,
-}
-
-/// Order evidence for a YAML document that admits insertion of the requested key.
-#[cfg(feature = "yaml-editor")]
-#[derive(Debug, Clone, PartialEq)]
-pub enum YamlInsertOrder {
-    /// The document is appendable and contains none of the requested routes.
-    NoRoutes,
-    /// The selected routes were projected into ordered JSON.
-    Captured(Arc<str>),
-    /// The selected routes exceeded the projection budget.
-    ExceededBudget,
-}
-
-#[cfg(feature = "yaml-editor")]
-#[derive(Debug, Clone, PartialEq)]
-pub struct YamlConfigReplacement {
-    pub value_span: SourceSpan,
-    pub ordered_config: Arc<str>,
-    pub compatibility: YamlInsertOrder,
-}
-
-#[cfg(feature = "yaml-editor")]
-struct InsertOrderCapture<'a> {
-    request: YamlInsertOrderRequest<'a>,
-    output: &'a mut Option<YamlInsertOrder>,
 }
 
 pub fn parse_yaml_with_capture_controlled(
@@ -328,31 +269,6 @@ pub fn parse_yaml_value_with_limits_controlled(
         control,
     )?
     .value)
-}
-
-#[cfg(all(test, feature = "yaml-editor"))]
-fn parse_yaml_ordered_document_controlled(
-    input: &str,
-    max_bytes: usize,
-    max_nesting_depth: usize,
-    control: &OperationControl,
-) -> OperationControlResult<Option<String>> {
-    let mut ordered_document = String::new();
-    let captured = parse_yaml_controlled(
-        input,
-        max_bytes,
-        max_nesting_depth,
-        max_bytes,
-        Capture {
-            ordered_document: Some(&mut ordered_document),
-            ..Capture::default()
-        },
-        control,
-    )?;
-    Ok(captured.value.ok().map(|value| {
-        drop_value_nonrecursive(value);
-        ordered_document
-    }))
 }
 
 fn parse_yaml_controlled(
@@ -526,7 +442,8 @@ fn project_yaml_capture(
 ) -> OperationControlResult<YamlValueCapture> {
     #[cfg(feature = "yaml-editor")]
     let (keys, mut rewrite_safe) = builder.take_capture();
-    let mut value = builder.finish_controlled(control)?;
+    let take_values = !builder.needs_arena_after_materialize_controlled(&capture, control)?;
+    let mut value = builder.finish_controlled(take_values, control)?;
     #[cfg(feature = "yaml-editor")]
     let insert_order = capture.insert_order;
     #[cfg(feature = "yaml-editor")]
@@ -541,6 +458,12 @@ fn project_yaml_capture(
                 && matches!(&value, Ok(Value::Null))
             {
                 *insert_order.output = Some(YamlInsertOrder::NoRoutes);
+            }
+            return Ok(Some((YamlCollectionText::new(), None)));
+        }
+        if take_values {
+            if let Some(nonfinite) = capture.inline_grid_nonfinite {
+                *nonfinite = InlineGridNonfinite::default();
             }
             return Ok(Some((YamlCollectionText::new(), None)));
         }
@@ -647,41 +570,6 @@ fn yaml_key_span(input: &str, span: Span, style: ScalarStyle) -> Option<Range<us
         range.end = range.end.saturating_sub(quote.len_utf8());
     }
     input.get(range.clone()).map(|_| range)
-}
-
-#[cfg(feature = "yaml-editor")]
-fn yaml_key_span_is_rewrite_safe(
-    input: &str,
-    span: Span,
-    style: ScalarStyle,
-    decoded: &str,
-) -> bool {
-    yaml_key_span(input, span, style)
-        .and_then(|range| input.get(range))
-        .is_some_and(|source| source == decoded)
-}
-
-#[derive(Clone, Copy)]
-enum GridYamlScope {
-    Ignore,
-    Root,
-    InlineRoot,
-    Config,
-    GridSection,
-    Placements,
-    Placement,
-    Occurrence,
-    Coordinate,
-}
-
-impl GridYamlScope {
-    fn captures_key(self, key: &str) -> bool {
-        match self {
-            Self::GridSection => key == "placements",
-            Self::Placements | Self::Placement | Self::Occurrence => true,
-            _ => false,
-        }
-    }
 }
 
 fn yaml_arena_budget_error() -> String {
@@ -830,14 +718,7 @@ impl YamlValueBuilder {
                     .get(&anchor_id)
                     .copied()
                     .ok_or_else(|| "unsupported forward YAML alias".to_string())?;
-                self.complete_node(
-                    node,
-                    role,
-                    0,
-                    None,
-                    #[cfg(feature = "yaml-editor")]
-                    false,
-                )
+                self.complete_node(node, role, 0, None, true)
             }
             Event::Scalar(raw, style, anchor_id, tag) => {
                 #[cfg(feature = "yaml-editor")]
@@ -919,14 +800,7 @@ impl YamlValueBuilder {
                     )?;
                     self.grid_nonfinite_scalars.insert(node, number);
                 }
-                self.complete_node(
-                    node,
-                    role,
-                    anchor_id,
-                    grid_key_span,
-                    #[cfg(feature = "yaml-editor")]
-                    true,
-                )
+                self.complete_node(node, role, anchor_id, grid_key_span, false)
             }
             Event::SequenceStart(_, anchor_id, _tag) => {
                 #[cfg(feature = "yaml-editor")]
@@ -965,7 +839,7 @@ impl YamlValueBuilder {
                 self.push_frame(Frame {
                     container: Container::Mapping {
                         entries: Vec::new(),
-                        keys: HashSet::new(),
+                        keys: MappingKeys::Linear,
                         pending_key: None,
                     },
                     role,
@@ -1005,65 +879,9 @@ impl YamlValueBuilder {
                     )?;
                     self.grid_key_spans.insert(node, frame.grid_key_spans);
                 }
-                self.complete_node(
-                    node,
-                    frame.role,
-                    frame.anchor_id,
-                    None,
-                    #[cfg(feature = "yaml-editor")]
-                    true,
-                )
+                self.complete_node(node, frame.role, frame.anchor_id, None, false)
             }
             _ => Err("unsupported YAML parser event".to_string()),
-        }
-    }
-
-    #[cfg(feature = "yaml-editor")]
-    fn take_capture(&mut self) -> (Vec<YamlConfigKeyEvidence>, bool) {
-        (std::mem::take(&mut self.key_evidence), self.rewrite_safe)
-    }
-
-    #[cfg(feature = "yaml-editor")]
-    fn path_for_role(&self, role: &Role) -> Option<SourceConfigPath> {
-        if !self.capture_keys {
-            return None;
-        }
-        match role {
-            Role::MappingValue(MappingKey::String { path, .. }) => path.clone(),
-            Role::Root => Some(SourceConfigPath::root()),
-            // Collection-valued mapping keys are discarded by materialization. Their descendants
-            // must not publish paths as if they belonged to the surrounding object.
-            Role::MappingKey => None,
-            Role::SequenceItem | Role::MappingValue(MappingKey::Ignored) => None,
-        }
-    }
-
-    fn grid_scope_for_role(&self, role: &Role) -> GridYamlScope {
-        use GridYamlScope as Grid;
-
-        if matches!(self.grid_root_scope, Grid::Ignore) {
-            return Grid::Ignore;
-        }
-        let parent = self
-            .stack
-            .last()
-            .map_or(Grid::Ignore, |frame| frame.grid_scope);
-        match (parent, role) {
-            (_, Role::Root) => self.grid_root_scope,
-            (Grid::Placement, Role::SequenceItem) => Grid::Occurrence,
-            (parent, Role::MappingValue(MappingKey::String { name, .. })) => {
-                match (parent, name.as_str()) {
-                    (Grid::Root, "config") => Grid::Config,
-                    (Grid::Config, "grid") => Grid::GridSection,
-                    (Grid::GridSection, "placements") => Grid::Placements,
-                    (Grid::Placements, _) => Grid::Placement,
-                    (Grid::Placement | Grid::Occurrence | Grid::InlineRoot, "row" | "column") => {
-                        Grid::Coordinate
-                    }
-                    _ => Grid::Ignore,
-                }
-            }
-            _ => Grid::Ignore,
         }
     }
 
@@ -1108,7 +926,7 @@ impl YamlValueBuilder {
         role: Role,
         anchor_id: usize,
         grid_key_span: Option<Range<usize>>,
-        #[cfg(feature = "yaml-editor")] source_addressable: bool,
+        from_alias: bool,
     ) -> Result<(), String> {
         if anchor_id != 0 {
             charge_yaml_arena(
@@ -1136,61 +954,21 @@ impl YamlValueBuilder {
                 Ok(())
             }
             Role::MappingKey => {
-                let key =
-                    node_to_mapping_key(&self.arena[node.0], &mut self.remaining_arena_bytes)?;
+                let move_unanchored_key = !from_alias && anchor_id == 0;
                 #[cfg(feature = "yaml-editor")]
-                if self.stack.len() > 1
-                    && let Some(slot) = &mut self.config_slot
-                    && (!source_addressable
-                        || !matches!(&key, MappingKey::String { name, rewrite_safe: true, .. } if name != "<<"))
-                {
-                    slot.reject_open_slot();
-                }
+                let mut key = node_to_mapping_key(
+                    &mut self.arena[node.0],
+                    move_unanchored_key,
+                    &mut self.remaining_arena_bytes,
+                )?;
+                #[cfg(not(feature = "yaml-editor"))]
+                let key = node_to_mapping_key(
+                    &mut self.arena[node.0],
+                    move_unanchored_key,
+                    &mut self.remaining_arena_bytes,
+                )?;
                 #[cfg(feature = "yaml-editor")]
-                let mut key = key;
-                #[cfg(feature = "yaml-editor")]
-                if self.capture_keys {
-                    let parent_path = self.stack.last().and_then(|frame| frame.path.clone());
-                    match (&mut key, source_addressable, parent_path) {
-                        (
-                            MappingKey::String {
-                                name,
-                                span,
-                                rewrite_safe,
-                                path,
-                            },
-                            true,
-                            Some(parent_path),
-                        ) => {
-                            if reserve_yaml_slot(
-                                &mut self.remaining_key_evidence_bytes,
-                                &mut self.key_evidence,
-                                YAML_KEY_PATH_SEGMENT_BYTES.saturating_add(name.len()),
-                            )
-                            .is_some()
-                            {
-                                let key_path = parent_path.child(name.clone());
-                                self.key_evidence.push(YamlConfigKeyEvidence {
-                                    path: key_path.clone(),
-                                    span: span.clone(),
-                                    rewrite_safe: *rewrite_safe,
-                                });
-                                *path = Some(key_path);
-                            } else {
-                                self.capture_keys = false;
-                                self.key_evidence = Vec::new();
-                                self.rewrite_safe = false;
-                            }
-                            if name.as_str() == "<<" || !*rewrite_safe {
-                                self.rewrite_safe = false;
-                            }
-                        }
-                        (MappingKey::Ignored, true, _) | (_, false, _) => {
-                            self.rewrite_safe = false;
-                        }
-                        (MappingKey::String { .. }, true, None) => {}
-                    }
-                }
+                self.record_mapping_key_evidence(&mut key, !from_alias);
                 let Some(Frame {
                     container:
                         Container::Mapping {
@@ -1230,19 +1008,51 @@ impl YamlValueBuilder {
                 };
                 match key {
                     MappingKey::String { name, .. } => {
-                        if let Err(error) = reserve_yaml_arena_slot(
-                            &mut self.remaining_arena_bytes,
-                            entries,
-                            yaml_hash_entry_bytes::<String>().saturating_add(name.len()),
-                        ) {
-                            return Err(if keys.contains(&name) {
-                                "duplicated mapping key".to_owned()
-                            } else {
-                                error
-                            });
+                        let is_duplicate = match keys {
+                            MappingKeys::Linear => {
+                                entries.iter().any(|(existing, _)| existing == &name)
+                            }
+                            MappingKeys::Hashed(seen) => seen.contains(&name),
+                        };
+                        if is_duplicate {
+                            return Err("duplicated mapping key".to_owned());
                         }
-                        if !keys.insert(name.clone()) {
-                            return Err("duplicated mapping key".to_string());
+                        match keys {
+                            MappingKeys::Linear if entries.len() < SMALL_MAPPING_LINEAR_LIMIT => {
+                                reserve_yaml_arena_slot(
+                                    &mut self.remaining_arena_bytes,
+                                    entries,
+                                    0,
+                                )?;
+                            }
+                            MappingKeys::Linear => {
+                                let mut hash_charge =
+                                    yaml_hash_entry_bytes::<String>().saturating_add(name.len());
+                                for (existing, _) in entries.iter() {
+                                    hash_charge = hash_charge
+                                        .saturating_add(yaml_hash_entry_bytes::<String>())
+                                        .saturating_add(existing.len());
+                                }
+                                reserve_yaml_arena_slot(
+                                    &mut self.remaining_arena_bytes,
+                                    entries,
+                                    hash_charge,
+                                )?;
+                                let mut seen = HashSet::with_capacity(entries.len() + 1);
+                                for (existing, _) in entries.iter() {
+                                    seen.insert(existing.clone());
+                                }
+                                seen.insert(name.clone());
+                                *keys = MappingKeys::Hashed(seen);
+                            }
+                            MappingKeys::Hashed(seen) => {
+                                reserve_yaml_arena_slot(
+                                    &mut self.remaining_arena_bytes,
+                                    entries,
+                                    yaml_hash_entry_bytes::<String>().saturating_add(name.len()),
+                                )?;
+                                seen.insert(name.clone());
+                            }
                         }
                         entries.push((name, node));
                     }
@@ -1253,8 +1063,78 @@ impl YamlValueBuilder {
         }
     }
 
-    fn finish_controlled(
+    fn needs_arena_after_materialize_controlled(
         &self,
+        capture: &Capture<'_>,
+        control: &OperationControl,
+    ) -> OperationControlResult<bool> {
+        if !self.anchors.is_empty() || !self.stack.is_empty() {
+            return Ok(true);
+        }
+        #[cfg(all(test, feature = "yaml-editor"))]
+        if capture.ordered_document.is_some() {
+            return Ok(true);
+        }
+        #[cfg(feature = "yaml-editor")]
+        if capture.insert_order.is_some() {
+            return Ok(true);
+        }
+        if capture.root_key_order.is_some() {
+            return Ok(true);
+        }
+        if capture.inline_grid_nonfinite.is_some() && !self.grid_nonfinite_scalars.is_empty() {
+            return Ok(true);
+        }
+        let Some(root) = self.root else {
+            return Ok(false);
+        };
+        if !matches!(self.arena[root.0], YamlNode::Mapping(_)) {
+            return Ok(false);
+        }
+        if self.has_collection_text_targets_controlled(capture.collection_text_keys, control)? {
+            return Ok(true);
+        }
+        if capture.grid_placements && self.has_grid_placements_path_controlled(control)? {
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn has_collection_text_targets_controlled(
+        &self,
+        allowed_keys: &[&'static str],
+        control: &OperationControl,
+    ) -> OperationControlResult<bool> {
+        if allowed_keys.is_empty() {
+            return Ok(false);
+        }
+        let Some(YamlNode::Mapping(entries)) = self.root.map(|root| &self.arena[root.0]) else {
+            return Ok(false);
+        };
+        for (index, (key, node)) in entries.iter().enumerate() {
+            if index.is_multiple_of(64) {
+                control.checkpoint()?;
+            }
+            if matches!(
+                self.arena[node.0],
+                YamlNode::Sequence(_) | YamlNode::Mapping(_)
+            ) {
+                for (key_index, &allowed) in allowed_keys.iter().enumerate() {
+                    if key_index != 0 && key_index.is_multiple_of(64) {
+                        control.checkpoint()?;
+                    }
+                    if allowed == key.as_str() {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn finish_controlled(
+        &mut self,
+        take_values: bool,
         control: &OperationControl,
     ) -> OperationControlResult<Result<Value, String>> {
         if !self.stack.is_empty() {
@@ -1265,92 +1145,13 @@ impl YamlValueBuilder {
             return Ok(Ok(Value::Null));
         };
         materialize_yaml_controlled(
-            &self.arena,
+            &mut self.arena,
             root,
             self.max_nesting_depth,
             self.materialization_budget,
+            take_values && self.anchors.is_empty(),
             control,
         )
-    }
-
-    /// Runs only after successful materialization. Entries and fields copy disjoint materialized
-    /// object keys, occurrences correspond to materialized mapping nodes, and no vector reserves
-    /// for skipped items. Each alias use is charged independently by materialization.
-    fn grid_placements_source(
-        &self,
-        control: &OperationControl,
-    ) -> OperationControlResult<Option<GridPlacementsSource>> {
-        let Some(root) = self.root else {
-            return Ok(None);
-        };
-        let Some((_, config)) = self.mapping_member(root, "config", control)? else {
-            return Ok(None);
-        };
-        let Some((_, grid)) = self.mapping_member(config, "grid", control)? else {
-            return Ok(None);
-        };
-        let Some((slot, placements)) = self.mapping_member(grid, "placements", control)? else {
-            return Ok(None);
-        };
-        let mut source = GridPlacementsSource {
-            key_span: self.grid_key_span(grid, slot),
-            entries: Vec::new(),
-        };
-        for (slot, (id, node)) in self.mapping_entries(placements).iter().enumerate() {
-            if slot.is_multiple_of(64) {
-                control.checkpoint()?;
-            }
-            let mut occurrences = Vec::new();
-            match &self.arena[node.0] {
-                YamlNode::Mapping(_) => {
-                    occurrences.push(self.grid_occurrence(*node, None, control)?);
-                }
-                YamlNode::Sequence(items) => {
-                    for (index, item) in items.iter().copied().enumerate() {
-                        if index.is_multiple_of(64) {
-                            control.checkpoint()?;
-                        }
-                        if matches!(self.arena[item.0], YamlNode::Mapping(_)) {
-                            occurrences.push(self.grid_occurrence(item, Some(index), control)?);
-                        }
-                    }
-                }
-                YamlNode::Scalar { .. } => {}
-            }
-            source.entries.push(GridPlacementSource {
-                id: id.clone(),
-                key_span: self.grid_key_span(placements, slot),
-                occurrences,
-            });
-        }
-        Ok(Some(source))
-    }
-
-    fn grid_occurrence(
-        &self,
-        node: NodeId,
-        index: Option<usize>,
-        control: &OperationControl,
-    ) -> OperationControlResult<GridPlacementOccurrenceSource> {
-        let mut fields = Vec::new();
-        for (slot, (name, value)) in self.mapping_entries(node).iter().enumerate() {
-            if slot.is_multiple_of(64) {
-                control.checkpoint()?;
-            }
-            fields.push(GridPlacementFieldSource {
-                name: name.clone(),
-                key_span: self.grid_key_span(node, slot),
-                nonfinite: match name.as_str() {
-                    "row" | "column" => self
-                        .grid_nonfinite_scalars
-                        .get(value)
-                        .copied()
-                        .map(YamlNonfiniteNumber::as_f64),
-                    _ => None,
-                },
-            });
-        }
-        Ok(GridPlacementOccurrenceSource { index, fields })
     }
 
     fn mapping_entries(&self, node: NodeId) -> &[(String, NodeId)] {
@@ -1375,50 +1176,6 @@ impl YamlValueBuilder {
             }
         }
         Ok(None)
-    }
-
-    fn grid_key_span(&self, node: NodeId, slot: usize) -> Option<Range<usize>> {
-        let spans = self.grid_key_spans.get(&node)?;
-        let index = spans
-            .binary_search_by_key(&slot, |(entry, _)| *entry)
-            .ok()?;
-        Some(spans[index].1.clone())
-    }
-
-    fn take_inline_root_fields(
-        &mut self,
-        mut order: Option<&mut Vec<String>>,
-        nonfinite: Option<&mut InlineGridNonfinite>,
-        control: &OperationControl,
-    ) -> OperationControlResult<()> {
-        let mut found = InlineGridNonfinite::default();
-        let capture_nonfinite = nonfinite.is_some() && !self.grid_nonfinite_scalars.is_empty();
-        if (order.is_some() || capture_nonfinite)
-            && let Some(YamlNode::Mapping(entries)) = self.root.map(|root| &mut self.arena[root.0])
-        {
-            if let Some(order) = &mut order {
-                order.reserve(entries.len());
-            }
-            for (index, (key, value)) in entries.drain(..).enumerate() {
-                if index.is_multiple_of(64) {
-                    control.checkpoint()?;
-                }
-                if capture_nonfinite && let Some(&value) = self.grid_nonfinite_scalars.get(&value) {
-                    match GridCoordinateField::from_key(&key) {
-                        Some(GridCoordinateField::Row) => found.row = Some(value),
-                        Some(GridCoordinateField::Column) => found.column = Some(value),
-                        None => {}
-                    }
-                }
-                if let Some(order) = &mut order {
-                    order.push(key);
-                }
-            }
-        }
-        if let Some(nonfinite) = nonfinite {
-            *nonfinite = found;
-        }
-        Ok(())
     }
 }
 
@@ -1445,17 +1202,16 @@ struct Frame {
     path: Option<SourceConfigPath>,
 }
 
-#[cfg(feature = "yaml-editor")]
-struct YamlKeySource {
-    span: Option<std::ops::Range<usize>>,
-    rewrite_safe: bool,
+enum MappingKeys {
+    Linear,
+    Hashed(HashSet<String>),
 }
 
 enum Container {
     Sequence(Vec<NodeId>),
     Mapping {
         entries: Vec<(String, NodeId)>,
-        keys: HashSet<String>,
+        keys: MappingKeys,
         pending_key: Option<MappingKey>,
     },
 }
@@ -1471,7 +1227,7 @@ enum MappingKey {
     String {
         name: String,
         #[cfg(feature = "yaml-editor")]
-        span: Option<std::ops::Range<usize>>,
+        span: Option<Range<usize>>,
         #[cfg(feature = "yaml-editor")]
         rewrite_safe: bool,
         #[cfg(feature = "yaml-editor")]
@@ -1480,7 +1236,11 @@ enum MappingKey {
     Ignored,
 }
 
-fn node_to_mapping_key(node: &YamlNode, remaining: &mut usize) -> Result<MappingKey, String> {
+fn node_to_mapping_key(
+    node: &mut YamlNode,
+    move_unanchored_key: bool,
+    remaining: &mut usize,
+) -> Result<MappingKey, String> {
     let YamlNode::Scalar {
         value,
         #[cfg(feature = "yaml-editor")]
@@ -1489,7 +1249,13 @@ fn node_to_mapping_key(node: &YamlNode, remaining: &mut usize) -> Result<Mapping
     else {
         return Ok(MappingKey::Ignored);
     };
+    #[cfg(feature = "yaml-editor")]
+    let rewrite_safe = matches!(value, Value::String(_))
+        && key_source.as_ref().is_none_or(|source| source.rewrite_safe);
+    #[cfg(feature = "yaml-editor")]
+    let span = key_source.as_ref().and_then(|source| source.span.clone());
     let name = match value {
+        Value::String(key) if move_unanchored_key => std::mem::take(key),
         Value::String(key) => {
             charge_yaml_arena(remaining, key.len())?;
             key.clone()
@@ -1512,10 +1278,9 @@ fn node_to_mapping_key(node: &YamlNode, remaining: &mut usize) -> Result<Mapping
     Ok(MappingKey::String {
         name,
         #[cfg(feature = "yaml-editor")]
-        span: key_source.as_ref().and_then(|source| source.span.clone()),
+        span,
         #[cfg(feature = "yaml-editor")]
-        rewrite_safe: matches!(value, Value::String(_))
-            && key_source.as_ref().is_none_or(|source| source.rewrite_safe),
+        rewrite_safe,
         #[cfg(feature = "yaml-editor")]
         path: None,
     })
@@ -1528,10 +1293,11 @@ enum MaterializeTask {
 }
 
 fn materialize_yaml_controlled(
-    arena: &[YamlNode],
+    arena: &mut [YamlNode],
     root: NodeId,
     max_nesting_depth: usize,
     materialization_budget: usize,
+    take_values: bool,
     control: &OperationControl,
 ) -> OperationControlResult<Result<Value, String>> {
     control.checkpoint()?;
@@ -1560,7 +1326,7 @@ fn materialize_yaml_controlled(
                     )));
                 }
 
-                let yaml_node = &arena[node.0];
+                let yaml_node = &mut arena[node.0];
                 materialized_bytes =
                     materialized_bytes.saturating_add(yaml_node_materialized_cost(yaml_node));
                 if materialized_bytes > materialization_budget {
@@ -1572,7 +1338,12 @@ fn materialize_yaml_controlled(
 
                 match yaml_node {
                     YamlNode::Scalar { value, .. } => {
-                        values.push(clone_value_nonrecursive(value));
+                        let materialized = if take_values {
+                            std::mem::take(value)
+                        } else {
+                            clone_value_nonrecursive(value)
+                        };
+                        values.push(materialized);
                     }
                     YamlNode::Sequence(items) => {
                         tasks.push(MaterializeTask::CompleteSequence { len: items.len() });
@@ -1617,14 +1388,14 @@ fn materialize_yaml_controlled(
             MaterializeTask::CompleteMapping { node, len } => {
                 let start = values.len().saturating_sub(len);
                 let children = values.split_off(start);
-                let YamlNode::Mapping(entries) = &arena[node.0] else {
+                let YamlNode::Mapping(entries) = &mut arena[node.0] else {
                     drop_materialized_values(values);
                     drop_materialized_values(children);
                     return Ok(Err("invalid YAML materialization state".to_string()));
                 };
                 let mut map = Map::with_capacity(len);
                 let mut children = children.into_iter();
-                for (index, (key, _)) in entries.iter().enumerate() {
+                for (index, (key, _)) in entries.iter_mut().enumerate() {
                     if index % 64 == 0
                         && let Err(cancelled) = control.checkpoint()
                     {
@@ -1639,7 +1410,12 @@ fn materialize_yaml_controlled(
                         drop_value_nonrecursive(Value::Object(map));
                         return Ok(Err("invalid YAML materialization state".to_string()));
                     };
-                    map.insert(key.clone(), value);
+                    let owned_key = if take_values {
+                        std::mem::take(key)
+                    } else {
+                        key.clone()
+                    };
+                    map.insert(owned_key, value);
                 }
                 values.push(Value::Object(map));
             }
@@ -1796,50 +1572,6 @@ mod tests {
         assert!(both.collection_text.is_empty());
     }
 
-    #[cfg(feature = "yaml-editor")]
-    #[test]
-    fn ordered_document_honors_the_callers_output_budget() {
-        let input = format!("data: &text \"{}\"\ncopy: *text\n", "\t".repeat(2048));
-        let control = OperationControl::new();
-        let parse =
-            |budget| parse_yaml_ordered_document_controlled(&input, budget, 16, &control).unwrap();
-        let expected = format!(
-            r#"{{"data":"{value}","copy":"{value}"}}"#,
-            value = "\\t".repeat(2048)
-        );
-        assert!(parse(5120).is_none());
-        assert_eq!(parse(expected.len()), Some(expected));
-    }
-
-    #[cfg(feature = "yaml-editor")]
-    #[test]
-    fn ordered_document_keeps_empty_aliases_at_the_materialization_depth_limit() {
-        let control = OperationControl::new();
-        let parse =
-            |source| parse_yaml_ordered_document_controlled(source, 4096, 2, &control).unwrap();
-        assert_eq!(
-            parse("base: &base []\ntitle: [*base]"),
-            Some(r#"{"base":[],"title":[[]]}"#.to_owned())
-        );
-        assert!(parse("base: &base [1]\ntitle: [*base]").is_none());
-    }
-
-    #[cfg(feature = "yaml-editor")]
-    fn capture_yaml(input: &str) -> YamlValueCapture {
-        parse_yaml_controlled(
-            input,
-            YAML_PARSER_MAX_INPUT_BYTES,
-            16,
-            default_materialization_budget(input),
-            Capture {
-                keys: true,
-                ..Capture::default()
-            },
-            &OperationControl::new(),
-        )
-        .expect("a private parse control cannot be cancelled")
-    }
-
     #[test]
     fn controlled_yaml_parse_stops_before_consuming_events() {
         let control = OperationControl::new();
@@ -1872,7 +1604,7 @@ mod tests {
         );
         assert_eq!(builder.remaining_arena_bytes, 0);
         assert_eq!(
-            builder.finish_controlled(&control).unwrap(),
+            builder.finish_controlled(true, &control).unwrap(),
             Ok(json!("label"))
         );
     }
@@ -1902,131 +1634,6 @@ mod tests {
         assert_eq!(
             value,
             json!({"z": ["first", "second"], "b": ["first", "second"], "a": 3})
-        );
-    }
-
-    #[test]
-    fn inline_grid_nonfinite_projects_resolved_root_scalars_in_the_value_decode() {
-        let control = OperationControl::new();
-        let input = "z: &num .NAN, b: &text '.nan', row: *num, column: *text, a: {row: -.inf}";
-        let mut order = Vec::new();
-        let mut nonfinite = InlineGridNonfinite::default();
-        let value = parse_mermaid_inline_yaml_with_root_fields_controlled(
-            input,
-            Some(&mut order),
-            Some(&mut nonfinite),
-            &control,
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(
-            value,
-            parse_mermaid_inline_yaml_controlled(input, &control)
-                .unwrap()
-                .unwrap()
-        );
-        assert_eq!(order, ["z", "b", "row", "column", "a"]);
-        assert!(nonfinite.get(GridCoordinateField::Row).unwrap().is_nan());
-        assert_eq!(nonfinite.get(GridCoordinateField::Column), None);
-
-        let input = "row: !!str .nan, column: !!float '-.Inf'";
-        let value = parse_mermaid_inline_yaml_with_root_fields_controlled(
-            input,
-            None,
-            Some(&mut nonfinite),
-            &control,
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(value["column"], "-.Inf");
-        assert_eq!(nonfinite.get(GridCoordinateField::Row), None);
-        assert_eq!(
-            nonfinite.get(GridCoordinateField::Column),
-            Some(f64::NEG_INFINITY)
-        );
-    }
-
-    #[cfg(feature = "yaml-editor")]
-    #[test]
-    fn yaml_insert_order_distinguishes_absence_and_budget_exhaustion() {
-        let routes = [
-            ("legacy", "flowchart"),
-            ("journey", "journey"),
-            ("flowchart", "flowchart"),
-        ];
-        let control = OperationControl::new();
-        let parse = |input, max_bytes| {
-            parse_yaml_frontmatter_capture_controlled(
-                input,
-                16,
-                &[],
-                Some(YamlInsertOrderRequest {
-                    routes: &routes,
-                    insert_key: "config",
-                    max_bytes,
-                    max_depth: 16,
-                }),
-                &control,
-            )
-            .unwrap()
-        };
-        let source = concat!(
-            "metadata: &options {z: [one, two], a: 2}\n",
-            "flowchart: *options\n",
-            "journey: {width: 10}\n",
-            "legacy: {stale: 0}\n",
-        );
-        let expected = r#"{"flowchart":{"z":["one","two"],"a":2},"journey":{"width":10}}"#;
-        let (captured, order) = parse(source, expected.len());
-        let value = captured.value.unwrap();
-        assert_eq!(value["metadata"], value["flowchart"]);
-        assert_eq!(order, Some(YamlInsertOrder::Captured(expected.into())));
-        let (captured, order) = parse(source, expected.len() - 1);
-        assert_eq!(captured.value.unwrap(), value);
-        assert_eq!(order, Some(YamlInsertOrder::ExceededBudget));
-
-        assert_eq!(parse("", 0).1, Some(YamlInsertOrder::NoRoutes));
-        assert_eq!(
-            parse("title: title\n", 0).1,
-            Some(YamlInsertOrder::NoRoutes)
-        );
-        assert_eq!(parse("config: null\n", expected.len()).1, None);
-        assert_eq!(parse("{legacy: 1}\n", expected.len()).1, None);
-    }
-
-    #[cfg(feature = "yaml-editor")]
-    #[test]
-    fn yaml_capture_checks_cancellation_while_skipping_selector_entries() {
-        let mut builder = Capture::default().value_builder("", 16, 4096);
-        builder.arena.push(YamlNode::Sequence(Vec::new()));
-        builder
-            .arena
-            .push(YamlNode::Mapping(vec![("present".into(), NodeId(0))]));
-        builder.root = Some(NodeId(1));
-
-        let control = OperationControl::new();
-        control.cancel_after_checkpoints(1);
-        assert!(
-            builder
-                .capture_collection_text(&["absent"; 129], &mut 4096, &control)
-                .is_err()
-        );
-
-        let control = OperationControl::new();
-        control.cancel_after_checkpoints(3);
-        let routes = [("absent", "unused"); 129];
-        assert!(
-            builder
-                .frontmatter_insert_order(
-                    YamlInsertOrderRequest {
-                        routes: &routes,
-                        insert_key: "config",
-                        max_bytes: 4096,
-                        max_depth: 16,
-                    },
-                    &control,
-                )
-                .is_err()
         );
     }
 
@@ -2112,370 +1719,6 @@ second: *base
         assert_eq!(value["second"], value["base"]);
     }
 
-    fn capture_grid_yaml(input: &str) -> YamlValueCapture {
-        let captured = parse_yaml_frontmatter_capture_controlled(
-            input,
-            16,
-            &[],
-            #[cfg(feature = "yaml-editor")]
-            None,
-            &OperationControl::new(),
-        )
-        .unwrap();
-        #[cfg(feature = "yaml-editor")]
-        let (captured, _) = captured;
-        captured
-    }
-
-    #[test]
-    fn grid_yaml_coordinates_distinguish_nonfinite_numbers_from_strings() {
-        for (spelling, expected) in [
-            (".nan", Some(f64::NAN)),
-            (".NaN", Some(f64::NAN)),
-            (".NAN", Some(f64::NAN)),
-            (".inf", Some(f64::INFINITY)),
-            ("+.Inf", Some(f64::INFINITY)),
-            ("-.INF", Some(f64::NEG_INFINITY)),
-            ("'.nan'", None),
-            (r#"".inf""#, None),
-            ("!!str .nan", None),
-            ("! .nan", None),
-            ("+.nan", None),
-            (".n_an", None),
-            (".nAn", None),
-            ("null", None),
-            ("-3", None),
-        ] {
-            let input =
-                format!("config:\n  grid:\n    placements:\n      A:\n        row: {spelling}\n");
-            let captured = capture_grid_yaml(&input);
-            assert_eq!(captured.value, parse_yaml_value(&input, 16), "{spelling}");
-            let source = captured.grid_placements.unwrap();
-            let field = &source.entries[0].occurrences[0].fields[0];
-            assert_eq!(
-                field.nonfinite.map(f64::to_bits),
-                expected.map(f64::to_bits),
-                "{spelling}"
-            );
-        }
-    }
-
-    #[test]
-    fn grid_yaml_aliases_keep_nonfinite_coordinate_provenance() {
-        let captured = capture_grid_yaml(
-            r#"
-scalar: &nonfinite .NaN
-quoted: &text '.nan'
-defaults: &placement {column: -.Inf, row: *nonfinite}
-ordinary: {row: *nonfinite, column: *text}
-config:
-  grid:
-    placements:
-      A: *placement
-      B: [{row: *nonfinite, column: *text, note: *nonfinite}]
-      C: {<<: *placement, row: 3}
-"#,
-        );
-        let value = captured.value.unwrap();
-        assert_eq!(value["ordinary"], json!({"row": ".NaN", "column": ".nan"}));
-
-        let entries = captured.grid_placements.unwrap().entries;
-        let fields = &entries[0].occurrences[0].fields;
-        assert_eq!(fields[0].name, "column");
-        assert_eq!(fields[0].nonfinite, Some(f64::NEG_INFINITY));
-        assert_eq!(fields[1].name, "row");
-        assert!(fields[1].nonfinite.is_some_and(f64::is_nan));
-        assert!(fields.iter().all(|field| field.key_span.is_none()));
-
-        let slot = &entries[1].occurrences[0];
-        assert_eq!(slot.index, Some(0));
-        assert!(slot.fields[0].nonfinite.is_some_and(f64::is_nan));
-        assert!(
-            slot.fields[1..]
-                .iter()
-                .all(|field| field.nonfinite.is_none())
-        );
-
-        let fields = &entries[2].occurrences[0].fields;
-        assert_eq!(fields[0].name, "<<");
-        assert!(fields.iter().all(|field| field.nonfinite.is_none()));
-        let literal_merge_key = &value["config"]["grid"]["placements"]["C"];
-        assert_eq!(literal_merge_key["row"], 3);
-        assert!(literal_merge_key.get("column").is_none());
-    }
-
-    #[test]
-    fn grid_yaml_occurrences_use_the_materialized_alias_budget() {
-        let input = concat!(
-            "row: &row {row: 1}\n",
-            "config: {grid: {placements: {A: *row, B: [null, *row, *row]}}}\n",
-        );
-        let bytes = 25 * JSON_VALUE_CHARGE_BYTES
-            + 10 * JSON_OBJECT_ENTRY_CHARGE_BYTES
-            + size_of::<Vec<Value>>()
-            + 37;
-        let control = OperationControl::new();
-        let parse = |budget| {
-            parse_yaml_controlled(
-                input,
-                YAML_PARSER_MAX_INPUT_BYTES,
-                16,
-                budget,
-                Capture {
-                    grid_placements: true,
-                    ..Capture::default()
-                },
-                &control,
-            )
-            .unwrap()
-        };
-        let captured = parse(bytes - 1);
-        assert!(
-            matches!(captured.value, Err(message) if message.contains("safe materialization budget"))
-        );
-        assert!(captured.grid_placements.is_none());
-
-        let captured = parse(bytes);
-        assert!(captured.value.is_ok());
-        let entries = captured.grid_placements.unwrap().entries;
-        assert_eq!(entries[0].id, "A");
-        assert_eq!(entries[0].occurrences[0].index, None);
-        assert_eq!(entries[1].id, "B");
-        assert_eq!(entries[1].occurrences.len(), 2);
-        for (occurrence, index) in entries[1].occurrences.iter().zip(1..) {
-            assert_eq!(occurrence.index, Some(index));
-            assert_eq!(occurrence.fields[0].name, "row");
-            assert!(occurrence.fields[0].key_span.is_none());
-        }
-    }
-
-    #[test]
-    fn grid_yaml_tagged_nonfinite_floats_are_scoped_to_direct_coordinates() {
-        let captured = capture_grid_yaml(
-            "config: {grid: {placements: {A: {row: !!float '.nan', column: !!float +.Inf}}}}",
-        );
-        assert!(captured.value.is_ok());
-        let source = captured.grid_placements.unwrap();
-        let fields = &source.entries[0].occurrences[0].fields;
-        assert!(fields[0].nonfinite.is_some_and(f64::is_nan));
-        assert_eq!(fields[1].nonfinite, Some(f64::INFINITY));
-
-        for (input, expected) in [
-            (
-                "outside: !!float .nan\nconfig: {grid: {placements: {A: {row: 1}}}}",
-                None,
-            ),
-            (
-                "outside: &tagged !!float '-.Inf'\nconfig: {grid: {placements: {A: {row: *tagged}}}}",
-                Some(f64::NEG_INFINITY),
-            ),
-        ] {
-            let captured = capture_grid_yaml(input);
-            assert_eq!(captured.value, parse_yaml_value(input, 16));
-            assert_eq!(captured.value.unwrap().get("outside"), Some(&Value::Null));
-            let source = captured.grid_placements.unwrap();
-            assert_eq!(
-                source.entries[0].occurrences[0].fields[0].nonfinite,
-                expected
-            );
-        }
-        let input = "config: {grid: {placements: {A: {row: !!float +.nan}}}}";
-        let captured = capture_grid_yaml(input);
-        assert_eq!(captured.value, parse_yaml_value(input, 16));
-        assert!(
-            captured
-                .value
-                .unwrap_err()
-                .contains("invalid YAML float scalar")
-        );
-        assert!(captured.grid_placements.is_none());
-    }
-
-    #[cfg(feature = "yaml-editor")]
-    #[test]
-    fn comment_capture_limit_preserves_semantic_values_and_resource_limits() {
-        let mut input = String::from("key: # first comment\n");
-        input.push_str(&"# buffered comment\n".repeat(128));
-        input.push_str("next:\n  value: true\n");
-        assert_eq!(
-            parse_yaml_value(&input, 16).expect("comments do not change YAML values"),
-            json!({ "key": null, "next": { "value": true } })
-        );
-
-        for (depth, budget) in [(16, 64 * 1024), (1, 64 * 1024), (16, 8)] {
-            let control = OperationControl::new();
-            let expected =
-                parse_yaml_value_with_limits_controlled(&input, 4096, depth, budget, &control)
-                    .expect("active control");
-            let captured = parse_yaml_controlled(
-                &input,
-                4096,
-                depth,
-                budget,
-                Capture {
-                    keys: true,
-                    ..Capture::default()
-                },
-                &control,
-            )
-            .expect("active control");
-
-            assert_eq!(captured.value, expected, "depth={depth}, budget={budget}");
-            assert!(
-                captured.keys.is_empty(),
-                "partial evidence must be discarded"
-            );
-            assert!(
-                !captured.rewrite_safe,
-                "comments must not be lost by a rewrite"
-            );
-        }
-    }
-
-    #[cfg(feature = "yaml-editor")]
-    #[test]
-    fn comment_capture_limit_does_not_hide_later_yaml_syntax_errors() {
-        let mut input = String::from("key: # first comment\n");
-        input.push_str(&"# buffered comment\n".repeat(128));
-        input.push_str("next: [\n");
-        let expected = parse_yaml_value(&input, 16).expect_err("unclosed sequence");
-        let captured = capture_yaml(&input);
-
-        assert_eq!(captured.value, Err(expected));
-        assert!(captured.keys.is_empty());
-        assert!(!captured.rewrite_safe);
-    }
-
-    #[cfg(feature = "yaml-editor")]
-    #[test]
-    fn yaml_key_evidence_budget_drops_the_prefix_without_changing_values() {
-        let input = "title: demo\nsequence:\n  mirrorActors: false\n";
-        let expected = capture_yaml(input);
-        assert_eq!(expected.keys.len(), 3);
-        assert!(expected.rewrite_safe);
-
-        let control = OperationControl::new();
-        let mut insert_order = None;
-        let capture = Capture {
-            keys: true,
-            insert_order: Some(InsertOrderCapture {
-                request: YamlInsertOrderRequest {
-                    routes: &[("sequence", "sequence")],
-                    insert_key: "config",
-                    max_bytes: 256,
-                    max_depth: 16,
-                },
-                output: &mut insert_order,
-            }),
-            ..Capture::default()
-        };
-        let mut builder = capture.value_builder(input, 16, default_materialization_budget(input));
-        builder.remaining_key_evidence_bytes =
-            size_of::<YamlConfigKeyEvidence>() + YAML_KEY_PATH_SEGMENT_BYTES + "title".len();
-        assert!(
-            scan_yaml_events_controlled(input, &mut builder, &control)
-                .unwrap()
-                .is_ok()
-        );
-        assert_eq!(builder.remaining_key_evidence_bytes, 0);
-        let captured = project_yaml_capture(input, builder, capture, &control).unwrap();
-        assert_eq!(captured.value, expected.value);
-        assert!(captured.keys.is_empty());
-        assert!(!captured.rewrite_safe);
-        assert_eq!(
-            insert_order,
-            Some(YamlInsertOrder::Captured(
-                r#"{"sequence":{"mirrorActors":false}}"#.into()
-            ))
-        );
-    }
-
-    #[cfg(feature = "yaml-editor")]
-    #[test]
-    fn key_evidence_does_not_flatten_mapping_paths_through_sequences() {
-        let captured = capture_yaml(
-            r#"
-config:
-  - lazyLoadedDiagrams: true
-plain:
-  lazyLoadedDiagrams: false
-"#,
-        );
-        captured.value.expect("yaml parses");
-
-        assert!(
-            captured
-                .keys
-                .iter()
-                .any(|key| key.path.matches(&["plain", "lazyLoadedDiagrams"]))
-        );
-        assert!(!captured.keys.iter().any(|key| {
-            key.path.matches(&["config", "lazyLoadedDiagrams"])
-                || key.path.matches(&["lazyLoadedDiagrams"])
-        }));
-    }
-
-    #[cfg(feature = "yaml-editor")]
-    #[test]
-    fn complex_mapping_keys_do_not_publish_descendant_config_paths() {
-        let captured = capture_yaml(
-            r#"
-config:
-  ? { flowchart: { htmlLabels: false } }
-  : ignored
-plain:
-  htmlLabels: true
-"#,
-        );
-        captured.value.expect("yaml parses");
-
-        assert!(
-            captured
-                .keys
-                .iter()
-                .any(|key| key.path.matches(&["plain", "htmlLabels"]))
-        );
-        assert!(!captured.keys.iter().any(|key| {
-            key.path.matches(&["config", "flowchart"])
-                || key.path.matches(&["config", "flowchart", "htmlLabels"])
-        }));
-        assert!(!captured.rewrite_safe);
-    }
-
-    #[cfg(feature = "yaml-editor")]
-    #[test]
-    fn alias_keys_and_values_do_not_publish_anchor_provenance_at_the_use_site() {
-        let captured = capture_yaml(
-            r#"
-name: &key lazyLoadedDiagrams
-? *key
-: true
-defaults: &defaults
-  htmlLabels: false
-config: *defaults
-"#,
-        );
-        captured.value.expect("yaml aliases parse");
-
-        assert!(captured.keys.iter().any(|key| key.path.matches(&["name"])));
-        assert!(
-            captured
-                .keys
-                .iter()
-                .any(|key| key.path.matches(&["defaults", "htmlLabels"]))
-        );
-        assert!(
-            captured
-                .keys
-                .iter()
-                .any(|key| key.path.matches(&["config"]))
-        );
-        assert!(!captured.keys.iter().any(|key| {
-            key.path.matches(&["lazyLoadedDiagrams"]) || key.path.matches(&["config", "htmlLabels"])
-        }));
-        assert!(!captured.rewrite_safe);
-    }
-
     #[test]
     fn rejects_exponential_alias_materialization() {
         let mut yaml = String::from("a0: &a0 [x]\n");
@@ -2537,6 +1780,106 @@ config: *defaults
         assert!(
             error.contains("after resolving YAML aliases"),
             "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn small_and_promoted_mappings_detect_duplicates_across_the_linear_threshold() {
+        let mut small = String::new();
+        for index in 0..SMALL_MAPPING_LINEAR_LIMIT {
+            small.push_str(&format!("k{index}: {index}\n"));
+        }
+        let parsed = parse_yaml_value(&small, 16).expect("small linear map parses");
+        assert_eq!(
+            parsed.as_object().unwrap().len(),
+            SMALL_MAPPING_LINEAR_LIMIT
+        );
+
+        let dup_small = format!("{small}k0: 999\n");
+        assert_eq!(
+            parse_yaml_value(&dup_small, 16).unwrap_err(),
+            "duplicated mapping key"
+        );
+
+        let mut promoted = small.clone();
+        for index in SMALL_MAPPING_LINEAR_LIMIT..(SMALL_MAPPING_LINEAR_LIMIT + 8) {
+            promoted.push_str(&format!("k{index}: {index}\n"));
+        }
+        let parsed = parse_yaml_value(&promoted, 16).expect("promoted hashed map parses");
+        assert_eq!(
+            parsed.as_object().unwrap().len(),
+            SMALL_MAPPING_LINEAR_LIMIT + 8
+        );
+
+        let dup_promoted_early = format!("{promoted}k3: 999\n");
+        assert_eq!(
+            parse_yaml_value(&dup_promoted_early, 16).unwrap_err(),
+            "duplicated mapping key"
+        );
+
+        let dup_promoted_late = format!("{promoted}k20: 999\n");
+        assert_eq!(
+            parse_yaml_value(&dup_promoted_late, 16).unwrap_err(),
+            "duplicated mapping key"
+        );
+    }
+
+    #[test]
+    fn zero_clone_arena_materialization_moves_strings_when_no_post_pass_reads_arena() {
+        let control = OperationControl::new();
+        let input =
+            "title: Hello World\nconfig:\n  theme: forest\n  flowchart:\n    curve: basis\n";
+        let capture = Capture {
+            collection_text_keys: &["title", "displayMode"],
+            grid_placements: true,
+            ..Capture::default()
+        };
+        let mut builder = capture.value_builder(input, 16, default_materialization_budget(input));
+        assert!(
+            scan_yaml_events_controlled(input, &mut builder, &control)
+                .unwrap()
+                .is_ok()
+        );
+        assert!(
+            !builder
+                .needs_arena_after_materialize_controlled(&capture, &control)
+                .unwrap(),
+            "scalar title without grid.placements or anchors should take values zero-clone"
+        );
+        let root_id = builder.root.unwrap();
+        let title_node = builder
+            .mapping_member(root_id, "title", &control)
+            .unwrap()
+            .unwrap()
+            .1;
+        let title_ptr = match &builder.arena[title_node.0] {
+            YamlNode::Scalar {
+                value: Value::String(text),
+                ..
+            } => text.as_ptr(),
+            _ => panic!("expected scalar string title"),
+        };
+        let value = builder.finish_controlled(true, &control).unwrap().unwrap();
+        assert_eq!(value["title"].as_str().unwrap().as_ptr(), title_ptr);
+        assert_eq!(value["config"]["theme"], "forest");
+        assert_eq!(value["config"]["flowchart"]["curve"], "basis");
+
+        // Collection title still preserves arena for ordered collection text capture.
+        let collection_input = "title: [one, two]\nconfig: { theme: dark }\n";
+        let mut collection_builder = capture.value_builder(
+            collection_input,
+            16,
+            default_materialization_budget(collection_input),
+        );
+        assert!(
+            scan_yaml_events_controlled(collection_input, &mut collection_builder, &control)
+                .unwrap()
+                .is_ok()
+        );
+        assert!(
+            collection_builder
+                .needs_arena_after_materialize_controlled(&capture, &control)
+                .unwrap()
         );
     }
 }

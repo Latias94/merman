@@ -21,8 +21,10 @@ pub(in crate::svg) use merman_render_core::rough_svg::paths as roughjs;
 pub(in crate::svg) mod shapes;
 
 pub(in crate::svg) fn collects_node_paint(ctx: &FlowchartRenderCtx<'_>) -> bool {
-    matches!(ctx.diagram_type, "flowchart" | "flowchart-v2")
-        && ctx.layout.route_contract.is_canonical_axis()
+    matches!(
+        ctx.diagram_type,
+        "flowchart" | "flowchart-v2" | "agentflow" | "swimlane"
+    ) && ctx.layout.route_contract.is_canonical_axis()
         && (ctx.compatibility.look.is_neo() || ctx.compatibility.look.is_hand_drawn())
 }
 

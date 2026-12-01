@@ -240,6 +240,7 @@ struct FamilyRenderContext {
     family_id: DiagramFamilyId,
     session: RenderSession,
     native_metadata: Option<Box<PresentationMetadata>>,
+    fit_width: Option<f64>,
 }
 
 #[derive(Clone, Copy)]
@@ -247,6 +248,7 @@ pub(crate) struct FamilyExecutionView<'a> {
     layout_backend: GraphLayoutBackend,
     family_id: DiagramFamilyId,
     session: &'a RenderSession,
+    fit_width: Option<f64>,
 }
 
 impl<'a> FamilyExecutionView<'a> {
@@ -260,6 +262,10 @@ impl<'a> FamilyExecutionView<'a> {
 
     pub(crate) const fn session(self) -> &'a RenderSession {
         self.session
+    }
+
+    pub(crate) const fn fit_width(self) -> Option<f64> {
+        self.fit_width
     }
 
     pub(crate) fn native_theme(self) -> Option<&'a crate::theme::FamilyTheme> {
@@ -278,6 +284,7 @@ impl<'a> FamilyExecutionView<'a> {
             layout_backend,
             family_id,
             session,
+            fit_width: None,
         }
     }
 }
@@ -293,6 +300,7 @@ impl FamilyRenderContext {
             family_id,
             session,
             native_metadata: None,
+            fit_width: None,
         }
     }
 
@@ -313,6 +321,7 @@ impl FamilyRenderContext {
             layout_backend: self.layout_backend,
             family_id: self.family_id,
             session: &self.session,
+            fit_width: self.fit_width,
         }
     }
 }
@@ -2655,6 +2664,8 @@ fn prepare_for<'parsed>(
     let _stage =
         merman_model::benchmark_stages::enter(merman_model::benchmark_stages::Stage::LayoutPrepare);
     let mut context = FamilyRenderContext::resolve(session, expected_family, plan.backend());
+    context.fit_width =
+        (adaptation == crate::LayoutAdaptation::FitWidth).then_some(options.container_width);
     #[cfg(feature = "layout-shoal")]
     if plan.backend() == GraphLayoutBackend::Shoal
         && matches!(

@@ -222,6 +222,7 @@ fn polygon(points: &[(f64, f64)], (tx, ty): (f64, f64)) -> BezPath {
 
 pub fn write_native_node_depth(
     out: &mut impl SvgOutput,
+    filters: &mut elevation::DepthFilters,
     elevation: &Elevation,
     id: FlowchartDocumentId<'_>,
     silhouette: &BezPath,
@@ -229,6 +230,6 @@ pub fn write_native_node_depth(
     work_meter: &OperationWorkMeter,
 ) -> Result<()> {
     work_meter.charge(silhouette.elements().len())?;
-    let _ = elevation::write_depth(out, elevation, &id.to_string(), silhouette, center);
+    let _ = filters.write_depth(out, elevation, &id.to_string(), silhouette, center);
     Ok(())
 }

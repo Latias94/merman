@@ -422,7 +422,6 @@ pub(crate) fn check(
         previous.ensure_owner(config, &receipt_path)?;
     }
     let generated = super::generate(config, resources, control, stderr)?;
-    super::document::verify_input_snapshots(config, &generated, resources, control)?;
     let expected = ExpectedRustdocBundle::new(config, generated, resources)?;
     expected.check_disk(resources, control)?;
     super::document::verify_input_snapshots(config, expected.generated(), resources, control)?;

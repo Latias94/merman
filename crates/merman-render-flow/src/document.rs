@@ -12,7 +12,10 @@ use merman_render_core::{
     },
     svg_css::{CssSelectorDiagramId, PreparedLookDefs, SvgId},
     svg_output::{BoundedSvgOutput, SvgOutput},
-    theme_svg::NEO_SHADOW_OFFSET_PX,
+    theme_svg::{
+        NEO_SHADOW_OFFSET_PX,
+        viewport::{MeasuredTitle, ViewportSolver},
+    },
     xml::{escape_attr_display, escape_xml, escape_xml_into},
 };
 
@@ -54,6 +57,7 @@ pub struct FlowchartSvgDocument<'a> {
     diagram_title: Option<&'a str>,
     title_anchor_x: f64,
     title_top_margin: f64,
+    diagram_padding: f64,
 }
 
 pub fn prepare_flowchart_svg_document(
@@ -78,6 +82,7 @@ pub fn prepare_flowchart_svg_document(
         diagram_title: request.diagram_title,
         title_anchor_x: request.title_anchor_x,
         title_top_margin: request.title_top_margin,
+        diagram_padding: request.diagram_padding,
     }
 }
 
@@ -126,7 +131,7 @@ impl FlowchartSvgDocument<'_> {
         stylesheet: FlowchartStylesheetRequest<'_, FlowchartDocumentId<'_>>,
         emit_graph_children: impl FnOnce(&mut BoundedSvgOutput<'work>) -> Result<bool>,
     ) -> Result<WrittenFlowchartSvg<'work>> {
-        self.write_with_node_paint(work_meter, stylesheet, false, |out| {
+        self.write_with_node_paint(work_meter, stylesheet, false, None, |out| {
             emit_graph_children(out).map(|animated| (animated, None))
         })
     }
@@ -136,6 +141,7 @@ impl FlowchartSvgDocument<'_> {
         work_meter: &'work OperationWorkMeter,
         stylesheet: FlowchartStylesheetRequest<'_, FlowchartDocumentId<'_>>,
         defer_viewport: bool,
+        measured_title: Option<&MeasuredTitle>,
         emit_graph_children: impl FnOnce(&mut BoundedSvgOutput<'work>) -> Result<(bool, Option<Bounds>)>,
     ) -> Result<WrittenFlowchartSvg<'work>> {
         let mut out = BoundedSvgOutput::new(work_meter);
@@ -143,6 +149,7 @@ impl FlowchartSvgDocument<'_> {
         let diagram_type = stylesheet.diagram_type;
         let gradient_id = stylesheet.gradient_id;
         let look_defs = &stylesheet.theme.compatibility.look_defs;
+        let defer_viewport = defer_viewport || measured_title.is_some();
         let root_document =
             self.push_root_open(&mut out, diagram_id, diagram_type, defer_viewport)?;
         self.push_accessibility_metadata(&mut out);
@@ -163,7 +170,26 @@ impl FlowchartSvgDocument<'_> {
 
         push_flowchart_gradient(&mut out, gradient_id, look_defs);
         out.checkpoint()?;
-        if let Some(title) = self.diagram_title {
+        let mut bounds = include_paint(self.root_bounds, node_paint);
+        if let Some(title) = measured_title {
+            let mut viewport = ViewportSolver::new(work_meter);
+            viewport.include(
+                Bounds {
+                    min_x: bounds.min_x,
+                    min_y: bounds.min_y,
+                    max_x: bounds.min_x + bounds.width,
+                    max_y: bounds.min_y + bounds.height,
+                },
+                0.0,
+            )?;
+            let mut extents = title.extents();
+            extents.left += self.diagram_padding;
+            extents.right += self.diagram_padding;
+            extents.ascent += self.diagram_padding;
+            let at = viewport.place_title(extents, self.title_top_margin)?;
+            bounds = include_paint(bounds, viewport.into_bounds());
+            title.write_text(&mut out, title_css_class(diagram_type), at, "")?;
+        } else if let Some(title) = self.diagram_title {
             let title_x = self.title_anchor_x;
             let title_y = -self.title_top_margin;
             let _ = write!(
@@ -185,7 +211,6 @@ impl FlowchartSvgDocument<'_> {
             palette.insert(&mut out)?;
         }
         let root_document = if defer_viewport {
-            let bounds = include_paint(self.root_bounds, node_paint);
             self.root_viewport
                 .finish_document(&mut out, root_document, self.root_spec(bounds))?
         } else {

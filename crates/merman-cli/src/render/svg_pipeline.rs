@@ -55,6 +55,7 @@ fn read_svg_metadata(svg: &str) -> Option<[Option<String>; 2]> {
     let mut content = String::new();
     let mut depth = 0usize;
     let mut root_seen = false;
+    let mut finished_early = false;
 
     loop {
         let (namespace, event) = reader.read_resolved_event().ok()?;
@@ -76,6 +77,10 @@ fn read_svg_metadata(svg: &str) -> Option<[Option<String>; 2]> {
                             active = Some(slot);
                         } else {
                             metadata[slot] = Some(String::new());
+                            if metadata[0].is_some() && metadata[1].is_some() {
+                                finished_early = true;
+                                break;
+                            }
                         }
                     }
                 }
@@ -87,6 +92,10 @@ fn read_svg_metadata(svg: &str) -> Option<[Option<String>; 2]> {
                     && let Some(slot) = active.take()
                 {
                     metadata[slot] = Some(std::mem::take(&mut content));
+                    if metadata[0].is_some() && metadata[1].is_some() {
+                        finished_early = true;
+                        break;
+                    }
                 }
             }
             Event::Text(text) if active.is_some() => content.push_str(&text.xml10_content()),
@@ -115,7 +124,7 @@ fn read_svg_metadata(svg: &str) -> Option<[Option<String>; 2]> {
         }
     }
 
-    if !root_seen || depth != 0 {
+    if !root_seen || (!finished_early && depth != 0) {
         return None;
     }
     Some(metadata.map(|text| {

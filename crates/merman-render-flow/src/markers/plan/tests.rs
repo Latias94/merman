@@ -203,6 +203,7 @@ fn marker_paint_viewports_match_emitted_marker_geometry() {
         "flowchart-v2",
         (MarkerStyle::Classic, false),
         false,
+        None,
     );
     let svg = format!("<svg>{defs}</svg>");
     for (base, margin) in [
@@ -308,6 +309,7 @@ fn base_marker_defs_match_mermaid_11_16_1_bytes() {
         "flowchart-v2",
         (MarkerStyle::Classic, false),
         false,
+        None,
     );
 
     assert_eq!(
@@ -352,6 +354,7 @@ fn colored_marker_shapes_only_add_color_identity_and_paint_to_base_bytes() {
         "flowchart-v2",
         (MarkerStyle::Classic, false),
         false,
+        None,
     );
 
     for (base, margin, paints_surface, paints_fill) in cases {
@@ -648,6 +651,7 @@ fn agentflow_hierarchy_definitions_are_included_in_the_svg_budget() {
         "agentflow",
         (MarkerStyle::Classic, false),
         false,
+        None,
     );
     let exact_meter = meter_with_limits(emitted.len(), usize::MAX);
     let mut exact_plan = FlowchartMarkerEmissionPlan::new(

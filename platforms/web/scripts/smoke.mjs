@@ -645,6 +645,8 @@ assert.deepEqual(
   "compiled parser families must match the artifact recipe exactly",
 );
 const expectsEditorParsers = hasCapability("analysis") || hasCapability("editor");
+const expectsRenderParsers = hasCapability("svg");
+const expectsCombinedParsers = expectsEditorParsers && expectsRenderParsers;
 assert.equal(
   familyCapabilities.some(
     (capability) =>
@@ -654,13 +656,13 @@ assert.equal(
       !capability.has_detector &&
       capability.has_semantic_parser &&
       capability.has_editor_parser === expectsEditorParsers &&
-      capability.has_combined_parser === expectsEditorParsers &&
-      capability.has_render_parser &&
+      capability.has_combined_parser === expectsCombinedParsers &&
+      capability.has_render_parser === expectsRenderParsers &&
       !capability.has_header &&
       capability.config_namespace === "flowchart"
   ),
   true,
-  "Flowchart editor and combined parsers must match the artifact's editor or analysis support",
+  "Flowchart editor, combined, and render parsers must match the artifact's compiled support",
 );
 
 if (hasCapability("analysis")) {
@@ -1258,7 +1260,14 @@ if (hasCapability("svg")) {
 
 assert.deepEqual(api.supportedThemes(), [...api.SUPPORTED_THEMES]);
 
-assert.deepEqual(api.supportedDiagrams(), [...api.SUPPORTED_DIAGRAMS]);
+const expectedSupportedDiagrams = packageDescriptor.artifact_profile.cargo.features.includes(
+  "ascii-diagrams"
+)
+  ? api.SUPPORTED_DIAGRAMS.filter((diagram) =>
+      api.SUPPORTED_ASCII_DIAGRAMS.includes(diagram)
+    )
+  : [...api.SUPPORTED_DIAGRAMS];
+assert.deepEqual(api.supportedDiagrams(), expectedSupportedDiagrams);
 assert.equal(
   familyCapabilities.some((capability) => capability.diagram_type === "mindmap"),
   true

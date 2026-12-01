@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 
 mod canonical_edge;
 pub use canonical_edge::constrained_rough_edge_path;
-#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
 pub use canonical_edge::constrained_rough_edge_with_geometry;
 pub mod controlled;
 #[cfg(feature = "svg-edge-parity")]
@@ -154,12 +154,7 @@ pub fn ops_to_compact_svg_path_d(opset: &roughr::core::OpSet<f64>) -> String {
         };
         out.push(command);
         for (index, &coordinate) in op.data.iter().enumerate() {
-            let fixed = coordinate.abs() < i64::MAX as f64 / 1000.0;
-            let coordinate = if fixed {
-                (coordinate * 100.0).round() / 100.0
-            } else {
-                coordinate
-            };
+            let (coordinate, fixed) = compact_coordinate(coordinate);
             if index != 0 && !(coordinate.is_finite() && coordinate < 0.0) {
                 out.push(' ');
             }
@@ -171,6 +166,17 @@ pub fn ops_to_compact_svg_path_d(opset: &roughr::core::OpSet<f64>) -> String {
         }
     }
     out
+}
+
+#[cfg(feature = "svg-edge-parity")]
+fn compact_coordinate(value: f64) -> (f64, bool) {
+    let value = crate::number_format::stabilize_outline_coordinate(value);
+    let fixed = value.abs() < i64::MAX as f64 / 1000.0;
+    if fixed {
+        ((value * 100.0).round() / 100.0, true)
+    } else {
+        (crate::number_format::canonicalize_number(value), false)
+    }
 }
 
 #[cfg(test)]

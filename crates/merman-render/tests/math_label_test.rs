@@ -583,12 +583,7 @@ fn shoal_formula_uses_the_same_ink_as_the_node_surface_labels() {
             .compile_preset(preset, Some(Appearance::Dark))
             .unwrap();
         let roles = &theme.family("flowchart").roles;
-        assert!(
-            roles
-                .text_on_emphasis
-                .contrast(roles.surface_emphasis.first_color())
-                >= 4.5
-        );
+        assert!(roles.text_on_emphasis.contrast(roles.surface_emphasis) >= 4.5);
         let [r, g, b, _] = expected.unwrap_or_else(|| roles.text_on_emphasis.channels());
         let ink = format!("rgba({r},{g},{b},1)");
         let session = RenderEnvironment::deterministic()
