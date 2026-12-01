@@ -259,7 +259,8 @@ fn measurement_budget_failure_is_sticky_at_the_fallible_boundary() {
         identity: "test".to_owned(),
         limits,
         control: OperationControl::new(),
-        state: Mutex::new(MeasurementState::default()),
+        strict_glyph_coverage: false,
+        state: RwLock::new(MeasurementState::default()),
         fatal: OnceLock::new(),
     }));
     let style = TextStyle::default();
@@ -531,7 +532,7 @@ fn repeated_missing_glyph_probes_share_the_bounded_measurement_cache() {
     for _ in 0..3 {
         assert!(context.measure(request).unwrap().is_none());
     }
-    let state = context.0.state.lock().unwrap();
+    let state = context.0.state.read().unwrap();
     assert_eq!(state.measurements, 1);
     assert_eq!(state.cache.len(), 1);
     assert!(state.cache.values().all(Option::is_none));
@@ -541,13 +542,13 @@ fn repeated_missing_glyph_probes_share_the_bounded_measurement_cache() {
     context.check().unwrap();
 
     let fresh = context.for_operation(&OperationControl::new());
-    assert!(fresh.0.state.lock().unwrap().cache.is_empty());
+    assert!(fresh.0.state.read().unwrap().cache.is_empty());
     assert!(fresh.measure(request).unwrap().is_none());
-    assert_eq!(fresh.0.state.lock().unwrap().measurements, 1);
+    assert_eq!(fresh.0.state.read().unwrap().measurements, 1);
 
     control.cancel();
     assert!(context.measure(request).is_err());
-    assert_eq!(context.0.state.lock().unwrap().measurements, 1);
+    assert_eq!(context.0.state.read().unwrap().measurements, 1);
     assert!(matches!(
         context.check(),
         Err(NativeFontError::Operation(_))
@@ -605,7 +606,7 @@ fn missing_glyph_cache_respects_entry_and_byte_limits() {
                 ..
             })
         ));
-        let state = context.0.state.lock().unwrap();
+        let state = context.0.state.read().unwrap();
         assert_eq!(state.cache.len(), usize::from(warm_success));
         assert!(state.cache_bytes <= max_cache_bytes);
     }
@@ -642,7 +643,7 @@ fn missing_glyph_cache_keys_keep_probe_text_and_style_distinct() {
             assert!(context.measure(request).unwrap().is_none());
         }
     }
-    let state = context.0.state.lock().unwrap();
+    let state = context.0.state.read().unwrap();
     assert_eq!(state.measurements, 3);
     assert_eq!(state.cache.len(), 3);
 }
@@ -715,7 +716,7 @@ fn uncached_svg_final_rows_supply_width_and_height_from_one_probe_each() {
     };
     assert_eq!(metrics.line_count, 2);
     assert!(metrics.width > 0.0 && metrics.height > 20.0);
-    let state = context.0.state.lock().unwrap();
+    let state = context.0.state.read().unwrap();
     assert_eq!(state.measurements, 2);
     assert!(state.cache.is_empty());
     drop(state);
@@ -864,7 +865,7 @@ fn baseline_probes_are_lazy_and_respect_the_shared_cache_limit() {
         context
             .measure(request(TextMeasurementOperation::RawBBoxWidth))
             .unwrap();
-        assert_eq!(context.0.state.lock().unwrap().measurements, 1);
+        assert_eq!(context.0.state.read().unwrap().measurements, 1);
         let first = context
             .measure(request(TextMeasurementOperation::CreateTextBBoxYOffset))
             .unwrap();
@@ -874,7 +875,7 @@ fn baseline_probes_are_lazy_and_respect_the_shared_cache_limit() {
         assert!(matches!((first, second),
             (Some(HostTextMeasurement::Length(a)), Some(HostTextMeasurement::Length(b)))
             if a == b));
-        let state = context.0.state.lock().unwrap();
+        let state = context.0.state.read().unwrap();
         if max_cache_entries == 0 {
             assert_eq!(state.measurements, 3);
             assert_eq!(state.cache.len(), 0);

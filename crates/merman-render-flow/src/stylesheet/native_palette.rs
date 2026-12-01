@@ -154,7 +154,7 @@ pub fn lower_flowchart_palette_selectors<'a>(
     Ok(Cow::Owned(output))
 }
 
-fn parse_palette_prefix<'a>(css: &'a str, scope_end: usize) -> Option<(&'a str, &'a str, &'a str)> {
+fn parse_palette_prefix(css: &str, scope_end: usize) -> Option<(&str, &str, &str)> {
     let after_scope = css[scope_end..].strip_prefix(r#" [data-look=""#)?;
     let (look, after_look) = after_scope.split_once('"')?;
     let (slot, after_slot) = after_look

@@ -22,7 +22,9 @@ pub(crate) fn execute_render(
             let artifact = match &single.output {
                 #[cfg(feature = "ascii")]
                 PreparedSingleOutput::Text(text) => {
-                    let permit = text.admission.acquire_controlled(&single.control)?;
+                    let mut permit = text
+                        .admission
+                        .acquire_initial_controlled(single.source.len(), &single.control)?;
                     let output = text
                         .renderer
                         .render(merman::RenderRequest::new(
@@ -39,6 +41,7 @@ pub(crate) fn execute_render(
                     } else {
                         rendered.into_bytes()
                     };
+                    permit.shrink_to(text.admission.materialized_output_weight(bytes.len()));
                     ExecutedArtifact::text(bytes, permit)
                 }
                 #[cfg(feature = "svg")]
@@ -58,16 +61,25 @@ pub(crate) fn execute_render(
                 #[cfg(feature = "svg")]
                 PreparedSingleOutput::Graphical { destination, .. } => destination,
             };
+            let ExecutedArtifact {
+                payload,
+                #[cfg(feature = "layout-shoal")]
+                preview_frame,
+                _permit,
+                ..
+            } = artifact;
+            // Release the compute admission permit before performing output publication I/O.
+            drop(_permit);
             write_output(
                 destination,
-                artifact.payload.as_bytes(),
+                payload.as_bytes(),
                 &single.control,
                 &single.publications,
                 &context.stdout,
                 context.publication.as_mut(),
             )?;
             #[cfg(feature = "layout-shoal")]
-            if let Some((path, bytes)) = &artifact.preview_frame {
+            if let Some((path, bytes)) = &preview_frame {
                 context.publication.publish_preview_frame(
                     path,
                     bytes,
@@ -171,17 +183,25 @@ fn execute_graphical_with_pipeline(
         )
         .info("native fonts: shared layout, wrapping, bounds and computed lengths use the selected font context; missing glyphs fall back to deterministic measurement; SVG fonts are not embedded");
     }
-    let permit = prepared.admission.acquire_controlled(control)?;
+    let mut permit = prepared
+        .admission
+        .acquire_initial_controlled(source.len(), control)?;
     match &prepared.source {
         PreparedGraphicalSource::Mermaid(renderer) => {
+            let Some(parsed) = renderer
+                .renderer
+                .prepare_presentation(source, control.clone())?
+            else {
+                return Err(CliError::NoDiagram);
+            };
+            let layout_weight = prepared
+                .admission
+                .layout_phase_dynamic_weight(source.len(), parsed.model_complexity())?;
+            permit.resize_controlled(layout_weight, control)?;
             let mut svg = renderer.svg.clone();
             svg.pipeline = Some(pipeline.clone());
             let target = prepared.output.target(svg);
-            let output = renderer.renderer.render(merman::RenderRequest::new(
-                source,
-                target,
-                control.clone(),
-            ))?;
+            let output = parsed.render(target)?;
             #[cfg(feature = "native-fonts")]
             if prepared.font_context.is_some() {
                 crate::operation::checkpoint(control, merman::OperationPhase::Emit)?;
@@ -230,6 +250,7 @@ fn execute_graphical_with_pipeline(
                             _ => None,
                         };
                     let (svg, _) = svg.into_parts();
+                    permit.shrink_to(prepared.admission.materialized_output_weight(svg.len()));
                     #[cfg(feature = "markdown")]
                     let metadata = svg_metadata_for_document(&svg, writes_document);
                     Ok(ExecutedArtifact {
@@ -251,6 +272,9 @@ fn execute_graphical_with_pipeline(
                     PreparedGraphicalOutput::Png { options },
                     merman::RenderOutput::Document(Some(document)),
                 ) => {
+                    let svg_bytes = document.svg().len();
+                    // Layout state has been retired once the SVG document is materialized.
+                    permit.shrink_to(prepared.admission.post_svg_weight(svg_bytes, false)?);
                     #[cfg(feature = "markdown")]
                     let metadata = svg_metadata_for_document(document.svg(), writes_document);
                     let export = document.prepare_png_export(options, control.clone())?;
@@ -260,7 +284,12 @@ fn execute_graphical_with_pipeline(
                         report.embedded_images(),
                         8,
                     )?;
-                    prepared.admission.ensure_actual_weight(actual_weight)?;
+                    let encode_weight = prepared.admission.encode_phase_dynamic_weight(
+                        svg_bytes,
+                        false,
+                        actual_weight,
+                    )?;
+                    permit.resize_controlled(encode_weight, control)?;
                     report_raster_plan(prepared.quiet, report.raster(), stderr);
                     report_export_font_resolution(prepared.quiet, report.fonts(), stderr);
                     report_native_export_quality(
@@ -277,8 +306,10 @@ fn execute_graphical_with_pipeline(
                         chart,
                         stderr,
                     );
+                    let bytes = output.into_bytes();
+                    permit.shrink_to(prepared.admission.materialized_output_weight(bytes.len()));
                     Ok(ExecutedArtifact {
-                        payload: ArtifactPayload::Bytes(output.into_bytes()),
+                        payload: ArtifactPayload::Bytes(bytes),
                         #[cfg(feature = "layout-shoal")]
                         preview_frame: None,
                         _permit: Some(permit),
@@ -297,6 +328,9 @@ fn execute_graphical_with_pipeline(
                     PreparedGraphicalOutput::Jpeg { options },
                     merman::RenderOutput::Document(Some(document)),
                 ) => {
+                    let svg_bytes = document.svg().len();
+                    // Layout state has been retired once the SVG document is materialized.
+                    permit.shrink_to(prepared.admission.post_svg_weight(svg_bytes, false)?);
                     #[cfg(feature = "markdown")]
                     let metadata = svg_metadata_for_document(document.svg(), writes_document);
                     let export = document.prepare_jpeg_export(options, control.clone())?;
@@ -306,7 +340,12 @@ fn execute_graphical_with_pipeline(
                         report.embedded_images(),
                         10,
                     )?;
-                    prepared.admission.ensure_actual_weight(actual_weight)?;
+                    let encode_weight = prepared.admission.encode_phase_dynamic_weight(
+                        svg_bytes,
+                        false,
+                        actual_weight,
+                    )?;
+                    permit.resize_controlled(encode_weight, control)?;
                     report_raster_plan(prepared.quiet, report.raster(), stderr);
                     report_export_font_resolution(prepared.quiet, report.fonts(), stderr);
                     report_native_export_quality(
@@ -323,8 +362,10 @@ fn execute_graphical_with_pipeline(
                         chart,
                         stderr,
                     );
+                    let bytes = output.into_bytes();
+                    permit.shrink_to(prepared.admission.materialized_output_weight(bytes.len()));
                     Ok(ExecutedArtifact {
-                        payload: ArtifactPayload::Bytes(output.into_bytes()),
+                        payload: ArtifactPayload::Bytes(bytes),
                         #[cfg(feature = "layout-shoal")]
                         preview_frame: None,
                         _permit: Some(permit),
@@ -343,6 +384,9 @@ fn execute_graphical_with_pipeline(
                     PreparedGraphicalOutput::Pdf { options },
                     merman::RenderOutput::Document(Some(document)),
                 ) => {
+                    let svg_bytes = document.svg().len();
+                    // Layout state has been retired once the SVG document is materialized.
+                    permit.shrink_to(prepared.admission.post_svg_weight(svg_bytes, false)?);
                     #[cfg(feature = "markdown")]
                     let metadata = svg_metadata_for_document(document.svg(), writes_document);
                     let export = document.prepare_pdf_export(options, control.clone())?;
@@ -351,7 +395,12 @@ fn execute_graphical_with_pipeline(
                         report.filters(),
                         report.embedded_images(),
                     )?;
-                    prepared.admission.ensure_actual_weight(actual_weight)?;
+                    let encode_weight = prepared.admission.encode_phase_dynamic_weight(
+                        svg_bytes,
+                        false,
+                        actual_weight,
+                    )?;
+                    permit.resize_controlled(encode_weight, control)?;
                     report_pdf_filter_plan(prepared.quiet, report.filters(), stderr);
                     report_export_font_resolution(prepared.quiet, report.fonts(), stderr);
                     report_native_export_quality(
@@ -368,8 +417,10 @@ fn execute_graphical_with_pipeline(
                         chart,
                         stderr,
                     );
+                    let bytes = output.into_bytes();
+                    permit.shrink_to(prepared.admission.materialized_output_weight(bytes.len()));
                     Ok(ExecutedArtifact {
-                        payload: ArtifactPayload::Bytes(output.into_bytes()),
+                        payload: ArtifactPayload::Bytes(bytes),
                         #[cfg(feature = "layout-shoal")]
                         preview_frame: None,
                         _permit: Some(permit),
@@ -397,6 +448,12 @@ fn execute_graphical_with_pipeline(
             let svg = pipeline
                 .process_resvg_compatible(source, &session)
                 .map_err(merman::RenderError::from)?;
+            permit.resize_controlled(
+                prepared
+                    .admission
+                    .post_svg_weight(svg.as_str().len(), true)?,
+                control,
+            )?;
             execute_raw_svg(prepared, raw.fonts.as_ref(), svg, permit, control, stderr)
         }
     }
@@ -407,10 +464,11 @@ fn execute_raw_svg(
     prepared: &PreparedGraphicalRender,
     fonts: Option<&PreparedRawSvgFonts>,
     svg: merman::svg::ResvgCompatibleSvg,
-    permit: super::admission::BackendPermit,
+    mut permit: super::admission::BackendPermit,
     control: &merman::OperationControl,
     stderr: &SharedWriter,
 ) -> Result<ExecutedArtifact, CliError> {
+    let svg_bytes = svg.as_str().len();
     #[cfg(feature = "markdown")]
     let metadata = (None, None);
     match &prepared.output {
@@ -427,7 +485,11 @@ fn execute_raw_svg(
                 report.embedded_images(),
                 8,
             )?;
-            prepared.admission.ensure_actual_weight(actual_weight)?;
+            let encode_weight =
+                prepared
+                    .admission
+                    .encode_phase_dynamic_weight(svg_bytes, true, actual_weight)?;
+            permit.resize_controlled(encode_weight, control)?;
             report_raw_svg_font_context(prepared, report.fonts(), stderr);
             report_raster_plan(prepared.quiet, report.raster(), stderr);
             report_export_font_resolution(prepared.quiet, report.fonts(), stderr);
@@ -438,14 +500,14 @@ fn execute_raw_svg(
                 report.fallback_css_residual(),
                 stderr,
             );
+            let bytes = prepared_raster
+                .encode_png()
+                .map_err(merman::RenderError::from)?;
+            permit.shrink_to(prepared.admission.materialized_output_weight(bytes.len()));
             Ok(ExecutedArtifact {
                 #[cfg(feature = "layout-shoal")]
                 preview_frame: None,
-                payload: ArtifactPayload::Bytes(
-                    prepared_raster
-                        .encode_png()
-                        .map_err(merman::RenderError::from)?,
-                ),
+                payload: ArtifactPayload::Bytes(bytes),
                 _permit: Some(permit),
                 #[cfg(feature = "markdown")]
                 title: metadata.0,
@@ -463,7 +525,11 @@ fn execute_raw_svg(
                 report.embedded_images(),
                 10,
             )?;
-            prepared.admission.ensure_actual_weight(actual_weight)?;
+            let encode_weight =
+                prepared
+                    .admission
+                    .encode_phase_dynamic_weight(svg_bytes, true, actual_weight)?;
+            permit.resize_controlled(encode_weight, control)?;
             report_raw_svg_font_context(prepared, report.fonts(), stderr);
             report_raster_plan(prepared.quiet, report.raster(), stderr);
             report_export_font_resolution(prepared.quiet, report.fonts(), stderr);
@@ -474,14 +540,14 @@ fn execute_raw_svg(
                 report.fallback_css_residual(),
                 stderr,
             );
+            let bytes = prepared_raster
+                .encode_jpeg()
+                .map_err(merman::RenderError::from)?;
+            permit.shrink_to(prepared.admission.materialized_output_weight(bytes.len()));
             Ok(ExecutedArtifact {
                 #[cfg(feature = "layout-shoal")]
                 preview_frame: None,
-                payload: ArtifactPayload::Bytes(
-                    prepared_raster
-                        .encode_jpeg()
-                        .map_err(merman::RenderError::from)?,
-                ),
+                payload: ArtifactPayload::Bytes(bytes),
                 _permit: Some(permit),
                 #[cfg(feature = "markdown")]
                 title: metadata.0,
@@ -508,7 +574,11 @@ fn execute_raw_svg(
             let report = prepared_pdf.report();
             let actual_weight =
                 super::admission::actual_pdf_weight(report.filters(), report.embedded_images())?;
-            prepared.admission.ensure_actual_weight(actual_weight)?;
+            let encode_weight =
+                prepared
+                    .admission
+                    .encode_phase_dynamic_weight(svg_bytes, true, actual_weight)?;
+            permit.resize_controlled(encode_weight, control)?;
             report_raw_svg_font_context(prepared, report.fonts(), stderr);
             report_pdf_filter_plan(prepared.quiet, report.filters(), stderr);
             report_export_font_resolution(prepared.quiet, report.fonts(), stderr);
@@ -519,12 +589,12 @@ fn execute_raw_svg(
                 report.fallback_css_residual(),
                 stderr,
             );
+            let bytes = prepared_pdf.encode().map_err(merman::RenderError::from)?;
+            permit.shrink_to(prepared.admission.materialized_output_weight(bytes.len()));
             Ok(ExecutedArtifact {
                 #[cfg(feature = "layout-shoal")]
                 preview_frame: None,
-                payload: ArtifactPayload::Bytes(
-                    prepared_pdf.encode().map_err(merman::RenderError::from)?,
-                ),
+                payload: ArtifactPayload::Bytes(bytes),
                 _permit: Some(permit),
                 #[cfg(feature = "markdown")]
                 title: metadata.0,
@@ -693,20 +763,25 @@ impl ExecutedArtifact {
         staged_bytes: &std::sync::Mutex<CheckedBytes>,
         control: &merman::OperationControl,
     ) -> Result<ExecutedMetadata, CliError> {
+        let Self {
+            payload,
+            _permit,
+            title,
+            desc,
+            ..
+        } = self;
         // Until this charge succeeds, the bytes remain backend working memory
         // covered by the live permit rather than staged publication memory.
-        let payload = self.payload.as_bytes();
-        let bytes = u64::try_from(payload.len())
+        let bytes = u64::try_from(payload.as_bytes().len())
             .map_err(|_| CliError::InvalidOutput("staged output size overflow".to_string()))?;
         staged_bytes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .try_add(bytes)?;
-        slot.write_bytes_controlled(payload, control)?;
-        Ok(ExecutedMetadata {
-            title: self.title,
-            desc: self.desc,
-        })
+        // Release the compute admission permit before staging I/O begins.
+        drop(_permit);
+        slot.write_bytes_controlled(payload.as_bytes(), control)?;
+        Ok(ExecutedMetadata { title, desc })
     }
 }
 

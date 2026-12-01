@@ -49,9 +49,9 @@ struct ProcessSnapshot {
 }
 
 impl ProcessSnapshot {
-    fn system() -> Self {
+    fn system_with_args(args: Vec<OsString>) -> Self {
         Self {
-            args: env::args_os().collect(),
+            args,
             cwd: env::current_dir(),
             stdin_is_terminal: io::stdin().is_terminal(),
             #[cfg(any(feature = "svg", feature = "ascii"))]
@@ -105,10 +105,24 @@ impl ErrorOutputMode {
     }
 }
 
+const VERSION_LINE: &str = concat!("merman-cli ", env!("CARGO_PKG_VERSION"), "\n");
+
+fn is_root_version_fast_path(args: &[OsString]) -> bool {
+    args.len() == 2 && matches!(args[1].to_str(), Some("--version" | "-V"))
+}
+
 /// Runs the CLI with the process arguments, working directory, environment, and standard streams.
 pub fn run_system() -> ExitCode {
+    let args: Vec<OsString> = env::args_os().collect();
+    if is_root_version_fast_path(&args) {
+        use std::io::Write as _;
+        return match io::stdout().write_all(VERSION_LINE.as_bytes()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(source) => CliError::stream("stdout", source).exit_code(),
+        };
+    }
     CliApp {
-        process: ProcessSnapshot::system(),
+        process: ProcessSnapshot::system_with_args(args),
         execution: ExecutionContext::system(),
     }
     .execute()
@@ -120,6 +134,12 @@ impl CliApp {
             process,
             mut execution,
         } = self;
+        if is_root_version_fast_path(&process.args) {
+            return match execution.stdout.write_all(VERSION_LINE.as_bytes()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(source) => CliError::stream("stdout", source).exit_code(),
+            };
+        }
         let error_output = error_output_mode(&process.args);
         let cli = match parse_cli(
             &process.args,
@@ -163,6 +183,12 @@ impl CliApp {
             Ok(operation) => operation,
             Err(error) => return report_error(error, &execution.stderr, error_output),
         };
+        #[cfg(any(feature = "svg", feature = "ascii"))]
+        if let Some(operation) = host_operation.as_ref()
+            && (operation.has_deadline() || cfg!(unix))
+        {
+            execution.enable_interruptible_stdin();
+        }
         let Some(cwd) = facts.cwd.as_deref() else {
             return match crate::output::LocalPreflight::path_free(invocation) {
                 Ok(preflight) => run_preflight(
@@ -274,7 +300,7 @@ fn command_needs_working_directory(command: &RawCommand) -> bool {
     }
 }
 
-pub(crate) fn cli_command() -> clap::Command {
+fn cli_command_base() -> clap::Command {
     let command = Cli::command()
         .mut_subcommand("detect", |subcommand| {
             subcommand.after_help(
@@ -333,13 +359,19 @@ pub(crate) fn cli_command() -> clap::Command {
                 "Examples:\n  merman-cli mmdc -i diagram.mmd -o diagram.svg\n\nMore options: `merman-cli mmdc --help` shows advanced compatibility, renderer, resource, and security controls.",
             )
         });
+    command
+}
+
+#[cfg(test)]
+pub(crate) fn cli_command() -> clap::Command {
+    let command = cli_command_base();
     let help = root_help(&command);
     command.override_help(help)
 }
 
 #[cfg(feature = "shell-completions")]
 pub(crate) fn completion_script(shell: clap_complete::aot::Shell) -> Vec<u8> {
-    let mut command = cli_command();
+    let mut command = cli_command_base();
     if shell == clap_complete::aot::Shell::Bash {
         // The Bash generator uses different separators for the binary name and
         // command path. Give its internal root an already-normalized name so a
@@ -352,11 +384,33 @@ pub(crate) fn completion_script(shell: clap_complete::aot::Shell) -> Vec<u8> {
     output
 }
 
+fn is_root_help_error(
+    kind: ErrorKind,
+    root_mmdc_compatibility: bool,
+    parse_args: &[OsString],
+) -> bool {
+    if root_mmdc_compatibility {
+        return false;
+    }
+    match kind {
+        ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => parse_args.len() <= 1,
+        ErrorKind::DisplayHelp => {
+            parse_args
+                .get(1)
+                .and_then(|arg| arg.to_str())
+                .is_some_and(|first| {
+                    matches!(first, "-h" | "--help") || (first == "help" && parse_args.len() == 2)
+                })
+        }
+        _ => false,
+    }
+}
+
 fn parse_cli(
     args: &[OsString],
     #[cfg(feature = "svg")] stdin_is_terminal: bool,
 ) -> Result<Cli, clap::Error> {
-    let mut command = cli_command();
+    let mut command = cli_command_base();
     let normalized_args = root_mmdc_compatibility_args(&command, args);
     let root_mmdc_compatibility = normalized_args.is_some();
     let parse_args = normalized_args.as_deref().unwrap_or(args);
@@ -377,6 +431,13 @@ fn parse_cli(
             Ok(cli)
         }
         Err(error) => {
+            if is_root_help_error(error.kind(), root_mmdc_compatibility, parse_args) {
+                let help = root_help(&command);
+                let mut root_command = command.override_help(help);
+                return Err(root_command
+                    .try_get_matches_from_mut(parse_args)
+                    .expect_err("root help invocation must still terminate with clap help error"));
+            }
             if let Some(message) = superseded_resource_message(&error, parse_args) {
                 return Err(
                     clap::Error::raw(ErrorKind::UnknownArgument, message).with_cmd(&command)
@@ -661,7 +722,7 @@ fn nonempty_environment_value(value: Option<&OsStr>) -> bool {
 }
 
 fn write_command_help_to_stderr(name: &str, stderr: &SharedWriter) -> io::Result<()> {
-    let mut root = cli_command();
+    let mut root = cli_command_base();
     root.build();
     let mut subcommand = &mut root;
     for part in name.split_ascii_whitespace() {
@@ -930,15 +991,15 @@ mod tests {
         stdout: SharedWriter,
         stderr: SharedWriter,
     ) -> ExecutionContext {
-        ExecutionContext {
-            stdin: Box::new(stdin),
+        ExecutionContext::for_test(
+            Box::new(stdin),
             stdout,
             stderr,
             #[cfg(feature = "network-icons")]
-            network: Box::new(crate::network::SystemNetworkAcquirer),
+            Box::new(crate::network::SystemNetworkAcquirer::default()),
             #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
-            publication: Box::new(crate::output::SystemPublicationBackend),
-        }
+            Box::new(crate::output::SystemPublicationBackend),
+        )
     }
 
     #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
@@ -948,14 +1009,14 @@ mod tests {
         stderr: SharedWriter,
         publication: Box<dyn crate::output::PublicationBackend>,
     ) -> ExecutionContext {
-        ExecutionContext {
-            stdin: Box::new(stdin),
+        ExecutionContext::for_test(
+            Box::new(stdin),
             stdout,
             stderr,
             #[cfg(feature = "network-icons")]
-            network: Box::new(crate::network::SystemNetworkAcquirer),
+            Box::new(crate::network::SystemNetworkAcquirer::default()),
             publication,
-        }
+        )
     }
 
     fn bytes(buffer: &Arc<Mutex<Vec<u8>>>) -> String {

@@ -37,16 +37,35 @@ fn paper_cut_elevation_fits_the_default_png_filter_budget() {
             })
             .collect();
         assert_eq!(colors, [Some("#243E4A"), Some("#7EB4AA"), Some("#EB9C88")]);
-        assert_eq!(
-            layer
-                .iter()
-                .filter(|node| node
+        let filter_refs: Vec<_> = layer
+            .iter()
+            .filter_map(|group| {
+                group
+                    .children()
+                    .find(|node| node.has_tag_name("path"))
+                    .and_then(|node| node.attribute("filter"))
+            })
+            .collect();
+        assert_eq!(filter_refs.len(), 1);
+        let filter_id = filter_refs[0]
+            .strip_prefix("url(#")
+            .and_then(|value| value.strip_suffix(')'))
+            .expect("depth layer filter uses a local url(#...) reference");
+        assert!(svg.descendants().any(|node| {
+            node.has_tag_name("filter")
+                && node.attribute("id") == Some(filter_id)
+                && node
                     .descendants()
-                    .any(|child| child.has_tag_name("feGaussianBlur")))
-                .count(),
-            1
-        );
+                    .any(|child| child.has_tag_name("feGaussianBlur"))
+        }));
     }
+    assert!(
+        svg.descendants()
+            .filter(|node| node.has_tag_name("feGaussianBlur"))
+            .count()
+            <= 2,
+        "identical silhouette blur regions should reuse a shared filter definition"
+    );
 
     let png = document
         .export_png(&RasterOptions::default(), OperationControl::new())

@@ -337,6 +337,11 @@ impl PresentationArtifact {
         self.state.prepared.family_id()
     }
 
+    /// Returns the admitted semantic/presentation model complexity for this artifact.
+    pub fn model_complexity(&self) -> ModelComplexity {
+        self.state.prepared.model_complexity()
+    }
+
     pub(crate) fn parsed(&self) -> &PresentationDiagram {
         self.state.prepared.parsed()
     }
