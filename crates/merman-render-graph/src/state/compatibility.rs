@@ -864,6 +864,10 @@ impl StateCompatibilityPlan {
         self.native_edge_style
     }
 
+    pub(crate) const fn is_native(&self) -> bool {
+        self.native_edge_style.is_some()
+    }
+
     pub(crate) fn native_edge_curve(&self) -> Option<&'static str> {
         use merman_theme_contract::v2::EdgeStyle;
         self.native_edge_style.map(|style| match style {

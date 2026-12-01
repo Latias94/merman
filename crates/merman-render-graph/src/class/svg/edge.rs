@@ -702,7 +702,12 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             let shaft = kurbo::Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y);
             #[cfg(feature = "layout-shoal")]
             let stroke_outset = if ctx.look == "handDrawn" {
-                stroke_outset.max(CLASS_HAND_DRAWN_EDGE_STROKE_WIDTH / 2.0)
+                let hand_drawn_width = ctx
+                    .native_style
+                    .map_or(CLASS_HAND_DRAWN_EDGE_STROKE_WIDTH, |native| {
+                        native.connector_width
+                    });
+                stroke_outset.max(hand_drawn_width / 2.0)
             } else {
                 stroke_outset
             };
@@ -767,10 +772,22 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             cutout::write_reference(out, format_args!("{id}{suffix}{ordinal}"));
         }
         if ctx.look == "handDrawn" {
+            let (stroke, stroke_width) = if let Some(native) = ctx.native_style {
+                (
+                    ctx.relation_theme.relation_css_default(),
+                    native.connector_width,
+                )
+            } else {
+                (
+                    CLASS_HAND_DRAWN_EDGE_STROKE,
+                    CLASS_HAND_DRAWN_EDGE_STROKE_WIDTH,
+                )
+            };
             let _ = write!(
                 out,
                 r#" stroke="{}" stroke-width="{}" fill="none""#,
-                CLASS_HAND_DRAWN_EDGE_STROKE, CLASS_HAND_DRAWN_EDGE_STROKE_WIDTH,
+                escape_attr_display(stroke),
+                fmt(stroke_width),
             );
         }
         out.push_str(r#" id=""#);

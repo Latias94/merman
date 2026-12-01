@@ -80,11 +80,15 @@ fn write_packet_css(
     let title_fill = style.title_color.as_ref();
     let font_size_css = format!("{}px", packet_style.root_font_size_px);
     let native_typography = packet_style.native_typography.as_deref();
-    let block_id = if native_typography.is_some() {
-        id.as_ref()
-    } else {
-        diagram_id
-    };
+    let (text_color, line_color, error_bkg, error_text) =
+        native_typography.map_or(("#333", "#333333", "#552222", "#552222"), |native| {
+            (
+                native.text_color.as_str(),
+                native.line_color.as_str(),
+                native.error_bkg.as_str(),
+                native.error_text.as_str(),
+            )
+        });
     write_mermaid_base_css_prefix(
         out,
         &id,
@@ -92,10 +96,10 @@ fn write_packet_css(
             font_family: font,
             font_size_css: &font_size_css,
             normal_edge_stroke_width_css: "1px",
-            text_color: "#333",
-            line_color: "#333333",
-            error_bkg: "#552222",
-            error_text: "#552222",
+            text_color,
+            line_color,
+            error_bkg,
+            error_text,
         },
     )?;
     let _ = write!(
@@ -113,7 +117,7 @@ fn write_packet_css(
         id,
         title_fill,
         style.title_font_size,
-        block_id,
+        id,
         style.block_stroke_color,
         style.block_stroke_width,
         style.block_fill_color

@@ -22,6 +22,10 @@ pub(super) struct PacketNativeTypography {
     pub(super) title_font_family: Option<String>,
     pub(super) label_weight: u16,
     pub(super) title_weight: u16,
+    pub(super) text_color: String,
+    pub(super) line_color: String,
+    pub(super) error_bkg: String,
+    pub(super) error_text: String,
 }
 
 impl PacketStyle {
@@ -139,6 +143,10 @@ impl PacketStyle {
                 .then(|| font_family_css(typography.stack(typography.title_family))),
             label_weight: typography.label_weight,
             title_weight: typography.title_weight,
+            text_color: roles.text_primary.to_string(),
+            line_color: roles.stroke_connector.to_string(),
+            error_bkg: roles.status_danger.to_string(),
+            error_text: roles.text_callout.to_string(),
         }));
         plan
     }

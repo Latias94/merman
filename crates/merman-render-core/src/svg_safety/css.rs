@@ -419,6 +419,7 @@ enum CssViolation {
     Animation,
     BadToken,
     Cancelled,
+    CssVariable,
     Degrees,
     EmptyDeclaration,
     ExternalBinding,
@@ -439,6 +440,7 @@ impl fmt::Display for CssViolation {
             Self::Animation => f.write_str("CSS animation is not part of the resvg-safe contract"),
             Self::BadToken => f.write_str("malformed CSS token"),
             Self::Cancelled => f.write_str("CSS processing was cancelled"),
+            Self::CssVariable => f.write_str("CSS var() is not part of the resvg-safe contract"),
             Self::Degrees => {
                 f.write_str("CSS angle units are not accepted by the resvg-safe contract")
             }
@@ -910,6 +912,9 @@ fn process_component_values<const EMIT: bool>(
                     return Err(ParseError::custom(CssViolation::ExternalResourceFunction(
                         name.to_string(),
                     )));
+                }
+                if mode == CssProcessingMode::Validate && name.eq_ignore_ascii_case("var") {
+                    return Err(ParseError::custom(CssViolation::CssVariable));
                 }
                 let nested_depth = depth.descend()?;
                 if EMIT {
@@ -1608,6 +1613,23 @@ mod tests {
         assert!(validate_resvg_css_stylesheet(".a{transform:rotate(45deg)}").is_err());
         assert!(validate_resvg_css_stylesheet(".a{fill:url(javascript:x)}").is_err());
         assert!(validate_resvg_css_stylesheet(".a{content:\"45deg\"}").is_ok());
+    }
+
+    #[test]
+    fn css_validation_rejects_unresolved_css_variables() {
+        for css in [
+            ".a{fill:var(--ink)}",
+            ".a{color:VAR(--ink, #ffffff)}",
+            r".a{stroke:\76 ar(--edge)}",
+        ] {
+            let error = validate_resvg_css_stylesheet(css)
+                .expect_err("unresolved var() must fail resvg-safe CSS validation");
+            assert!(error.contains("CSS var()"), "{css}: {error}");
+        }
+        let decl_error = validate_resvg_css_declaration_list("fill:var(--ink)")
+            .expect_err("inline var() must fail resvg-safe CSS validation");
+        assert!(decl_error.contains("CSS var()"), "{decl_error}");
+        assert!(validate_resvg_css_stylesheet(r#".a{content:"var(--ink)"}"#).is_ok());
     }
 
     #[test]

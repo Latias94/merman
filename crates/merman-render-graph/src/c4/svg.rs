@@ -499,9 +499,32 @@ fn write_native_c4_relation_arrows(
 fn write_c4_relation_defs(
     out: &mut impl SvgOutput,
     diagram_id: SvgId<'_>,
-    fill: Option<&str>,
+    arrow_fill: Option<&str>,
+    native_marker_ink: Option<&str>,
 ) -> Result<()> {
-    write_c4_relation_arrows(out, diagram_id, ["arrowhead", "arrowend"], [fill; 2])?;
+    write_c4_relation_arrows(
+        out,
+        diagram_id,
+        ["arrowhead", "arrowend"],
+        [native_marker_ink.or(arrow_fill); 2],
+    )?;
+    if let Some(ink) = native_marker_ink {
+        let escaped_ink = escape_attr(ink);
+        let _ = write!(
+            out,
+            r##"<defs><marker id="{}" markerWidth="15" markerHeight="8" orient="auto" refX="16" refY="4"><path fill="{ink}" stroke="{ink}" stroke-width="1px" d="M 9,2 V 6 L16,4 Z" style="stroke-dasharray: 0, 0;"/><path fill="none" stroke="{ink}" stroke-width="1px" d="M 0,1 L 6,7 M 6,1 L 0,7" style="stroke-dasharray: 0, 0;"/></marker></defs>"##,
+            escape_attr_display(scoped_svg_id(diagram_id, "crosshead")),
+            ink = escaped_ink,
+        );
+        out.checkpoint()?;
+        let _ = write!(
+            out,
+            r#"<defs><marker id="{}" refX="18" refY="7" markerWidth="20" markerHeight="28" orient="auto"><path fill="{}" d="M 18,7 L9,13 L14,7 L9,1 Z"/></marker></defs>"#,
+            escape_attr_display(scoped_svg_id(diagram_id, "filled-head")),
+            escaped_ink,
+        );
+        return out.checkpoint();
+    }
     let _ = write!(
         out,
         r##"<defs><marker id="{}" markerWidth="15" markerHeight="8" orient="auto" refX="16" refY="4"><path fill="black" stroke="#000000" stroke-width="1px" d="M 9,2 V 6 L16,4 Z" style="stroke-dasharray: 0, 0;"/><path fill="none" stroke="#000000" stroke-width="1px" d="M 0,1 L 6,7 M 6,1 L 0,7" style="stroke-dasharray: 0, 0;"/></marker></defs>"##,
@@ -1820,6 +1843,7 @@ pub fn render_c4_diagram_svg_typed(
         &mut out,
         diagram_id,
         classic_shoal.then_some(relationship_line),
+        native.map(|_| relationship_line),
     )?;
 
     out.push_str("<g>");

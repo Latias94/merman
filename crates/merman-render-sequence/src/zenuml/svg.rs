@@ -1190,69 +1190,65 @@ fn render_fragment_icon(
     y: f64,
     theme: &ZenumlSourceStyle,
 ) -> Result<()> {
-    let (key, raw, view_box, attributes) = match kind {
+    let (key, raw, view_box, filled_icon) = match kind {
         ZenumlLayoutFragmentKind::Alternative => (
             "alt",
             include_str!("../../assets/zenuml/fragment-alt.svg"),
             "0 0 24 24",
-            r#" fill="none""#,
+            false,
         ),
         ZenumlLayoutFragmentKind::Optional => (
             "opt",
             include_str!("../../assets/zenuml/fragment-opt.svg"),
             "0 0 24 24",
-            r#" fill="none""#,
+            false,
         ),
         ZenumlLayoutFragmentKind::Parallel => (
             "par",
             include_str!("../../assets/zenuml/fragment-par.svg"),
             "0 0 24 24",
-            r#" fill="none""#,
+            false,
         ),
         ZenumlLayoutFragmentKind::Critical => (
             "critical",
             include_str!("../../assets/zenuml/fragment-critical.svg"),
             "0 0 24 24",
-            r#" fill="none""#,
+            false,
         ),
         ZenumlLayoutFragmentKind::Loop => (
             "loop",
             include_str!("../../assets/zenuml/fragment-loop.svg"),
             "0 0 1024 1024",
-            r##" fill="#000" stroke="none""##,
+            true,
         ),
         ZenumlLayoutFragmentKind::TryCatchFinally => (
             "tcf",
             include_str!("../../assets/zenuml/fragment-tcf.svg"),
             "0 0 76 76",
-            r##" fill="#000" stroke="none""##,
+            true,
         ),
         ZenumlLayoutFragmentKind::Section => (
             "section",
             include_str!("../../assets/zenuml/fragment-section.svg"),
             "0 0 15 15",
-            r##" fill="#000" stroke="none""##,
+            true,
         ),
         ZenumlLayoutFragmentKind::Reference => (
             "ref",
             include_str!("../../assets/zenuml/fragment-ref.svg"),
             "0 0 24 24",
-            r#" fill="none""#,
+            false,
         ),
     };
     let content = svg_asset_content(raw);
-    let attributes = if matches!(
-        kind,
-        ZenumlLayoutFragmentKind::Loop
-            | ZenumlLayoutFragmentKind::TryCatchFinally
-            | ZenumlLayoutFragmentKind::Section
-    ) {
-        format!(
-            r#" fill="{}" stroke="none""#,
-            escape_attr(theme.color("fragmentTextColor", "#000"))
-        )
+    let attributes = if filled_icon {
+        let fill = theme.native.as_deref().map_or_else(
+            || std::borrow::Cow::Borrowed(theme.color("fragmentTextColor", "#000")),
+            |style| std::borrow::Cow::Owned(style.emphasis_text.to_string()),
+        );
+        format!(r#" fill="{}" stroke="none""#, escape_attr(&fill))
     } else {
-        attributes.to_string()
+        r#" fill="none""#.to_string()
     };
     let _ = write!(
         out,

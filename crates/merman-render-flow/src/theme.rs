@@ -137,6 +137,10 @@ impl FlowchartCompatibilityBinding {
         }
     }
 
+    pub fn is_native(&self) -> bool {
+        self.connector_stroke_width.is_some()
+    }
+
     pub fn normal_edge_css_width(&self) -> Cow<'_, str> {
         self.connector_stroke_width
             .map_or(Cow::Borrowed(self.stroke_width.as_str()), |width| {
