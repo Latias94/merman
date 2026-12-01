@@ -366,6 +366,16 @@ pub(super) fn improve(
     work.charge(lanes.rects.len())?;
     let mut used_margins = filled(lanes.rects.len(), [0.0_f64; 2])?;
     let mut next_margins = filled(lanes.rects.len(), [0.0_f64; 2])?;
+    let required_exits = if ctx.options.strict_lane_routing {
+        work.visit(deferred.len())?;
+        deferred.contains(&true)
+    } else {
+        false
+    };
+    if required_exits {
+        work.charge(current_margins.len())?;
+        next_margins.copy_from_slice(current_margins);
+    }
     let (mut blocked_exits, mut long_exits) = (0, 0);
     let mut cands = Vec::new();
     for (id, w) in wires.iter().enumerate() {
@@ -434,7 +444,7 @@ pub(super) fn improve(
                     side_used[lane],
                     &mut pending_used[lane],
                     &mut next_margins[lane],
-                    can_retry,
+                    can_retry && !required_exits,
                 ),
                 work,
             )?
@@ -473,6 +483,7 @@ pub(super) fn improve(
                         current: current_margins,
                         side_used: &side_used,
                         can_retry: can_retry && interior.is_none(),
+                        required: required_exits && needs_exit,
                     },
                     work,
                 )?;

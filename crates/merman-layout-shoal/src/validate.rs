@@ -41,6 +41,9 @@ pub(crate) fn options(options: &Options) -> LayoutResult<()> {
     ]
     .into_iter()
     .all(length)
+        || options
+            .turned_vertical_rank_spacing
+            .is_some_and(|gap| !length(gap))
     {
         return Err(LayoutError::InvalidInput(
             "spacing must be finite and nonnegative",

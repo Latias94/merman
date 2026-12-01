@@ -805,6 +805,66 @@ mod tests {
     }
 
     #[test]
+    fn er_native_min_entity_height_floors_the_prepared_box_and_painted_table() {
+        let theme = studio();
+        let source = |floor: &str| {
+            format!(
+                "---\nconfig:\n  layout: shoal\n  look: classic\n  htmlLabels: false\n  er: {{diagramPadding: 6, entityPadding: 6{floor}}}\n---\n\
+                 erDiagram\nA\nB {{\n  int id\n}}\n"
+            )
+        };
+        let (default, _) = render(&source(""), Some(theme.clone()));
+        for floor in [20, 75, 300] {
+            let (layout, svg) = render(
+                &source(&format!(", minEntityHeight: {floor}")),
+                Some(theme.clone()),
+            );
+            let dom = crate::xml_dom::Document::parse(&svg).unwrap();
+            for (id, outline_class) in [
+                ("entity-A-0", "basic label-container"),
+                ("entity-B-1", "er-native-outline"),
+            ] {
+                let node = layout.nodes.iter().find(|node| node.id == id).unwrap();
+                let intrinsic = default.nodes.iter().find(|node| node.id == id).unwrap();
+                assert!((20.0..75.0).contains(&intrinsic.height));
+                assert_eq!(node.height, intrinsic.height.max(f64::from(floor)));
+
+                let card = dom
+                    .descendants()
+                    .find(|element| {
+                        element.has_tag_name("g")
+                            && element.attribute("data-et") == Some("node")
+                            && element.attribute("data-id") == Some(id)
+                    })
+                    .unwrap_or_else(|| panic!("missing painted ER entity {id}"));
+                let dimensions = |class| {
+                    let rect = card
+                        .descendants()
+                        .find(|element| {
+                            element.has_tag_name("rect")
+                                && element.attribute("class") == Some(class)
+                        })
+                        .unwrap_or_else(|| panic!("missing {class} rectangle for {id}"));
+                    ["width", "height"]
+                        .map(|attribute| rect.attribute(attribute).unwrap().parse::<f64>().unwrap())
+                };
+                let [width, height] = dimensions(outline_class);
+                assert!((width - node.width).abs() < 1e-3, "{id} at {floor}");
+                assert!((height - node.height).abs() < 1e-3, "{id} at {floor}");
+                if outline_class == "er-native-outline" {
+                    let [_, header_height] = dimensions("er-native-header");
+                    let [_, row_height] = dimensions("row-rect-odd");
+                    assert!((header_height + row_height - height).abs() < 1e-3);
+                }
+            }
+        }
+
+        let (_, classic) = render(&source(""), None);
+        let (_, classic_with_floor) = render(&source(", minEntityHeight: 300"), None);
+        assert_eq!(classic, classic_with_floor);
+    }
+
+    #[test]
     fn er_self_loop_separates_unequal_markers_on_the_usable_face() {
         let theme = studio();
         for direction in ["TB", "RL"] {

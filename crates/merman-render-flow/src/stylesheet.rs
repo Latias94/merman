@@ -36,6 +36,7 @@ pub use native_palette::lower_flowchart_palette_selectors;
 pub use palette::ContainerPalette;
 
 pub const TITLE_FONT_SIZE_PX: f64 = 18.0;
+pub(crate) const NATIVE_AGENTFLOW_BORDER_ATTR: &str = "data-merman-agentflow-border";
 
 /// Shared by the title element and its stylesheet; Agentflow owns its title class.
 pub fn title_css_class(diagram_type: &str) -> &'static str {
@@ -85,6 +86,14 @@ pub fn write_flowchart_stylesheet<'a, DefinitionId: fmt::Display>(
         let mut css_out = XmlTextOutput::new(out);
         let flowchart_palette_offset = write_flowchart_css(&mut css_out, &request, defer_palette)?;
         let palette_offset = if request.diagram_type == "agentflow" {
+            if let Some(native) = &request.theme.native {
+                palette::write_native_agentflow_node_borders(
+                    &mut css_out,
+                    CssSelectorDiagramId(request.diagram_id),
+                    native,
+                    request.theme.compatibility.look.is_neo(),
+                )?;
+            }
             palette::write_agentflow_css(
                 &mut css_out,
                 request.diagram_id,

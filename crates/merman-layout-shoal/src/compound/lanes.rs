@@ -42,6 +42,7 @@ pub(super) struct PendingLanes {
     shells_copy: Vec<Shell>,
     feedback: Vec<Option<usize>>,
     trial_wires: Vec<Wire>,
+    deferred: Vec<bool>,
     openings: Vec<compact::Gap>,
     pub(super) editor_choice: bool,
 }
@@ -97,6 +98,8 @@ impl std::fmt::Debug for PendingLanes {
 
 const ROTATED_TITLE_MARGIN: f64 = 12.0;
 const MAX_CONVERGE_ROUNDS: usize = 4;
+pub(crate) const NO_LANE_EXIT: LayoutError =
+    LayoutError::InvalidInput("no clear exit for a swimlane edge separated by a closed lane");
 
 #[derive(Clone, Copy)]
 struct Axes {
@@ -991,11 +994,11 @@ impl LaneRun<'_> {
             .lane_order_cache
             .filter(|_| {
                 matches!(self.ctx.options.width_policy, WidthPolicy::FitWidth { .. })
-                    && !has_deferred
+                    && (!has_deferred || self.ctx.options.strict_lane_routing)
             })
             .and_then(|c| c.try_borrow_mut().ok());
         let source = if has_deferred {
-            match (retained, converge_cache) {
+            match (retained, converge_cache.or(cache.as_deref_mut())) {
                 (Some(r), Some(c)) => OrderSource::RetainedOrCached(r, c),
                 (Some(r), None) => OrderSource::Retained(r),
                 (None, Some(c)) => OrderSource::Cached(c),
@@ -1085,11 +1088,45 @@ impl LaneRun<'_> {
     fn converge(
         &self,
         mut best: Attempt,
+        initial_deferred: &[bool],
         retained: Option<&RetainedOrder>,
         frames: &[Option<Rc<Frame>>],
         expanded: &mut Expanded,
         work: &mut Work<'_>,
     ) -> LayoutResult<Frame> {
+        if self.ctx.options.strict_lane_routing && initial_deferred.contains(&true) {
+            // The ranked solve uses the exact oriented rank constraints of required
+            // exits, but leaves their geometry to the apron. Rebuild the scene only
+            // when room must actually be added to a lane column.
+            let mut margins = self.initial_margins(work)?;
+            for _ in 1..MAX_CONVERGE_ROUNDS {
+                if best.all_deferred_kept {
+                    return Ok(best.frame);
+                }
+                work.visit(margins.len())?;
+                if margins == best.next_margins {
+                    break;
+                }
+                margins = best.next_margins;
+                let Some(retried) = self.run_once(
+                    frames,
+                    expanded,
+                    (initial_deferred, &margins, true),
+                    retained,
+                    None,
+                    work,
+                )?
+                else {
+                    return Err(NO_LANE_EXIT);
+                };
+                best = retried;
+            }
+            return if best.all_deferred_kept {
+                Ok(best.frame)
+            } else {
+                Err(NO_LANE_EXIT)
+            };
+        }
         let Some(retained) = retained else {
             return Ok(best.frame);
         };
@@ -1189,6 +1226,24 @@ impl LaneRun<'_> {
         }
         Ok(best.frame)
     }
+
+    fn initial_margins(&self, work: &mut Work<'_>) -> LayoutResult<Vec<[f64; 2]>> {
+        initial_margins(self.columns, self.ctx.options.strict_lane_routing, work)
+    }
+}
+
+fn initial_margins(
+    columns: &[Column],
+    strict: bool,
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<[f64; 2]>> {
+    if !strict {
+        return filled(columns.len(), [0.0; 2]);
+    }
+    work.charge(columns.len())?;
+    let mut margins = reserved(columns.len())?;
+    margins.extend(columns.iter().map(|c| c.padding));
+    Ok(margins)
 }
 
 /// Proven lower bound on the horizontal width of a pure leaf swimlane under tightened spacing
@@ -1647,6 +1702,7 @@ pub(super) fn finish_pending(
         shells_copy,
         feedback,
         trial_wires,
+        deferred,
         openings,
         editor_choice: _,
     } = pending;
@@ -1654,8 +1710,11 @@ pub(super) fn finish_pending(
         options: &options,
         ..*ctx
     };
-    let plain = filled(wires.len(), false)?;
-    let margins = filled(shells.len(), [0.0_f64; 2])?;
+    let margins = initial_margins(
+        &columns,
+        options.strict_lane_routing && deferred.contains(&true),
+        work,
+    )?;
     let closed = route::ClosedLanes::new(&root_ctx, &owners, work)?;
     let lane_geom = route::Lanes {
         axes,
@@ -1671,10 +1730,10 @@ pub(super) fn finish_pending(
         AttemptInputs {
             wires: trial_wires,
             openings: Openings::Saved(openings),
-            deferred: &plain,
+            deferred: &deferred,
             current_margins: &margins,
             closed: &closed,
-            can_retry: retained.is_some(),
+            can_retry: options.strict_lane_routing || retained.is_some(),
         },
         work,
     )?;
@@ -1690,7 +1749,7 @@ pub(super) fn finish_pending(
         rank_options: &rank_options,
         closed: &closed,
     };
-    run.converge(best, retained.as_ref(), frames, expanded, work)
+    run.converge(best, &deferred, retained.as_ref(), frames, expanded, work)
 }
 
 pub(super) fn root(
@@ -1761,11 +1820,21 @@ pub(super) fn root(
     rank_options.capture_node_ranks |= rank_options.compact_ranks
         || matches!(rank_options.width_policy, WidthPolicy::FitWidth { .. });
 
-    let (plain, margins) = (
-        filled(wires.len(), false)?,
-        filled(shells.len(), [0.0_f64; 2])?,
-    );
     let closed = route::ClosedLanes::new(ctx, &owners, work)?;
+    let deferred = if ctx.options.strict_lane_routing {
+        let mut deferred = reserved(wires.len())?;
+        for wire in &wires {
+            work.visit(1)?;
+            deferred.push(
+                route::items(wire, &graph)
+                    .is_some_and(|[a, b]| closed.between(owners[a], owners[b])),
+            );
+        }
+        deferred
+    } else {
+        filled(wires.len(), false)?
+    };
+    let margins = initial_margins(&columns, deferred.contains(&true), work)?;
     let step = {
         let run = LaneRun {
             ctx,
@@ -1779,7 +1848,7 @@ pub(super) fn root(
             rank_options: &rank_options,
             closed: &closed,
         };
-        run.run_flat(expanded, &plain, &margins, None, None, work)?
+        run.run_flat(expanded, &deferred, &margins, None, None, work)?
             .ok_or(LayoutError::InvalidInput("swimlane root did not resolve"))?
     };
     let retained = if graph.edges.len() <= 256 {
@@ -1847,6 +1916,7 @@ pub(super) fn root(
                     shells_copy: step.shells_copy,
                     feedback: step.feedback,
                     trial_wires: step.trial_wires,
+                    deferred,
                     openings,
                     editor_choice: false,
                 })?));
@@ -1871,10 +1941,10 @@ pub(super) fn root(
                 Some(gaps) => Openings::Saved(gaps),
                 None => Openings::Expanded(expanded),
             },
-            deferred: &plain,
+            deferred: &deferred,
             current_margins: &margins,
             closed: &closed,
-            can_retry: retained.is_some(),
+            can_retry: ctx.options.strict_lane_routing || retained.is_some(),
         },
         work,
     )?;
@@ -1890,6 +1960,6 @@ pub(super) fn root(
         rank_options: &rank_options,
         closed: &closed,
     };
-    run.converge(best, retained.as_ref(), frames, expanded, work)
+    run.converge(best, &deferred, retained.as_ref(), frames, expanded, work)
         .map(LaneRoot::Completed)
 }

@@ -1363,6 +1363,33 @@ fn three_lane_td_fit_width_420_never_exceeds_natural() {
 }
 
 #[test]
+fn apron_exit_slots_clear_earlier_label_ink_in_each_flow_direction() {
+    use super::scene::{LaneScene, Paint};
+    use crate::geom::Bounds;
+
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let graph = Graph::default();
+    let spacing = crate::Spacing::default();
+    for direction in DIRECTIONS {
+        let axes = Axes::new(direction);
+        let mut scene = LaneScene::for_test(&graph, &[], &spacing, 2, &[], &mut work).unwrap();
+        let plate = Bounds::between(axes.physical(20.0, 85.0), axes.physical(80.0, 105.0));
+        let _ = scene
+            .replace_wire(0, [(plate, Paint::Box)], &mut work)
+            .unwrap();
+
+        let tracks = scene
+            .free_shaft_tracks(axes, ([0.0, 100.0], [40.0, 140.0]), 1, [0, 1], &mut work)
+            .unwrap();
+        assert_eq!(
+            tracks,
+            [[0.0, 20.0_f64.next_down()], [80.0_f64.next_up(), 100.0]]
+        );
+    }
+}
+
+#[test]
 fn apron_gate_table_preserves_declarative_priority_and_classifications() {
     use super::apron::{APRON_GATES, GateKind, GatePass, GateSide};
 

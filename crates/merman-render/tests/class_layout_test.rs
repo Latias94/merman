@@ -404,7 +404,7 @@ classDiagram
 fn shoal_class_multiplicity_stays_with_its_own_arrow_on_a_busy_face() {
     use kurbo::{Line, ParamCurveNearest, Point, Rect};
     use merman_render::theme::{Appearance, NativeTheme};
-    use merman_render_graph::class::class_canonical_marker;
+    use merman_render_graph::class::class_native_canonical_marker;
     use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let source = r#"---
@@ -496,7 +496,7 @@ Gateway ..> PostgresRepo : healthcheck
                 edge.id
             );
         }
-        let composition = class_canonical_marker(2, true, look == "neo");
+        let composition = class_native_canonical_marker(2, true, look == "neo");
         let contact = &owns.points[0];
         let diamond = Rect::new(
             contact.x,

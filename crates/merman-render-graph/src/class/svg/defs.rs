@@ -50,15 +50,34 @@ pub(super) struct ClassMarkerPaintSpec {
     ref_x: f64,
     glyph: MarkerGlyph,
     stroke_width: u8,
+    compact_diamond: bool,
 }
 
 impl ClassMarkerPaintSpec {
+    pub(super) fn with_native_footprint(mut self) -> Self {
+        self.compact_diamond = !self.margin && matches!(self.ty, 0 | 2);
+        self
+    }
+
     pub(super) fn reference_point(self) -> (f64, f64) {
         (self.ref_x, 7.0)
     }
 
     pub(super) fn local_paint_bounds(self) -> SvgPathBounds {
         let mut bounds = self.glyph.bounds();
+        if self.compact_diamond {
+            // The diamond sides have runs of 8 and 9 and a rise of 6. Project their
+            // offset intersections along and across the shaft to bound the stroke miters.
+            let half_stroke = f64::from(self.stroke_width) * 0.5;
+            let left = 8.0_f64.hypot(6.0);
+            let right = 9.0_f64.hypot(6.0);
+            let cross_outset = half_stroke * (left + right) / 17.0;
+            bounds.min_x -= half_stroke * left / 6.0;
+            bounds.max_x += half_stroke * right / 6.0;
+            bounds.min_y -= cross_outset;
+            bounds.max_y += cross_outset;
+            return bounds;
+        }
         let stroke_outset = f64::from(self.stroke_width) * if self.ty == 4 { 0.5 } else { 4.0 };
         bounds.min_x -= stroke_outset;
         bounds.min_y -= stroke_outset;
@@ -83,9 +102,6 @@ impl ClassMarkerPaintSpec {
         let stroke = f64::from(self.stroke_width);
         let half_stroke = stroke * 0.5;
         let join = match self.ty {
-            // At y = 1 and y = 13 the two diamond edges rise by 6 over runs of 8 and 9.
-            // Intersecting their offset lines gives the transverse projection of the miter.
-            0 | 2 => half_stroke * (10.0 + 9.0_f64.hypot(6.0)) / 17.0,
             1 => {
                 let run = 17.0_f64;
                 half_stroke * (run.hypot(6.0) + 6.0) / run
@@ -235,30 +251,61 @@ pub(super) fn class_marker_paint_spec(
         ref_x: references[end],
         glyph: glyphs[end],
         stroke_width,
+        compact_diamond: false,
     })
 }
 
+#[cfg(any(feature = "layout-shoal", test))]
 pub fn class_canonical_marker(
     ty: i32,
     is_start: bool,
     neo: bool,
 ) -> merman_render_core::route_types::Marker {
+    canonical_marker(ty, is_start, neo, false)
+}
+
+pub fn class_native_canonical_marker(
+    ty: i32,
+    is_start: bool,
+    neo: bool,
+) -> merman_render_core::route_types::Marker {
+    canonical_marker(ty, is_start, neo, true)
+}
+
+fn canonical_marker(
+    ty: i32,
+    is_start: bool,
+    neo: bool,
+    native: bool,
+) -> merman_render_core::route_types::Marker {
     let Some(spec) = class_marker_paint_spec(ty, is_start, neo) else {
         return Default::default();
     };
+    let spec = if native {
+        spec.with_native_footprint()
+    } else {
+        spec
+    };
     let shape = spec.glyph.bounds();
-    let paint = spec.local_paint_bounds();
+    let mut paint = spec.local_paint_bounds();
+    if spec.compact_diamond {
+        let casing = f64::from(spec.stroke_width) * 0.5 + CLASS_RELATION_CASING_OUTSET;
+        paint.min_x = paint.min_x.min(shape.min_x - casing);
+        paint.max_x = paint.max_x.max(shape.max_x + casing);
+        paint.min_y = paint.min_y.min(shape.min_y - casing);
+        paint.max_y = paint.max_y.max(shape.max_y + casing);
+    }
     let (ref_x, ref_y) = spec.reference_point();
     let (trim, depth) = if is_start {
         (ref_x - shape.min_x, paint.max_x - ref_x)
     } else {
         (shape.max_x - ref_x, ref_x - paint.min_x)
     };
-    // Neo's margin variants keep their existing reservation for terminal labels and dense fans.
-    let width = if neo {
-        2.0 * (ref_y - paint.min_y).max(paint.max_y - ref_y)
-    } else {
+    // Classic and Neo's margin variants retain their existing terminal and fan reservations.
+    let width = if native && !neo && !spec.compact_diamond {
         spec.transverse_paint_width()
+    } else {
+        2.0 * (ref_y - paint.min_y).max(paint.max_y - ref_y)
     };
     merman_render_core::route_types::Marker { trim, depth, width }
 }
@@ -351,13 +398,39 @@ mod tests {
     use std::ops::Range;
 
     #[test]
-    fn canonical_class_diamonds_keep_paint_clearance_and_neo_fan_spacing() {
+    fn classic_class_diamonds_keep_legacy_route_footprints() {
         for ty in [0, 2] {
             for start in [false, true] {
-                assert_eq!(class_canonical_marker(ty, start, false).width, 15.0);
+                let classic = class_canonical_marker(ty, start, false);
+                assert_eq!(
+                    (classic.trim, classic.depth, classic.width),
+                    (17.0, 4.0, 20.0)
+                );
             }
         }
         assert_eq!(class_canonical_marker(0, true, true).width, 28.0);
+    }
+
+    #[test]
+    fn native_class_diamonds_reserve_their_stroke_and_round_casing() {
+        for ty in [0, 2] {
+            for start in [false, true] {
+                let native = class_native_canonical_marker(ty, start, false);
+                assert_eq!((native.trim, native.depth, native.width), (17.0, 1.5, 15.0));
+                let stroke = class_marker_paint_spec(ty, start, false)
+                    .unwrap()
+                    .with_native_footprint()
+                    .local_paint_bounds();
+                assert!(stroke.min_x > -0.5 && stroke.max_x < 19.5);
+                assert!(stroke.min_y > -0.5 && stroke.max_y < 14.5);
+
+                let native_neo = class_native_canonical_marker(ty, start, true);
+                let classic_neo = class_canonical_marker(ty, start, true);
+                assert_eq!(native_neo.trim, classic_neo.trim);
+                assert_eq!(native_neo.depth, classic_neo.depth);
+                assert_eq!(native_neo.width, classic_neo.width);
+            }
+        }
     }
 
     #[test]

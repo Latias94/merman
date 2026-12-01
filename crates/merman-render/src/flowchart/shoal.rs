@@ -143,6 +143,9 @@ pub(crate) fn layout(
         )
         .with_shoal_svg_node_wrapping();
         let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
+        if prepared_theme.native.is_some() {
+            edge_styles.bind_shoal_path_sources(&prepared_theme.compatibility, work)?;
+        }
         let (mut graph, bindings) = measure(
             view,
             &measurement,
@@ -152,6 +155,21 @@ pub(crate) fn layout(
             fit_width,
             work,
         )?;
+        let viewport_x_outset = if fit_width {
+            let canvas_padding = execution
+                .family
+                .session()
+                .native_theme()
+                .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
+            merman_render_flow::document::shoal_viewport_x_outset(
+                prepared_theme,
+                canvas_padding,
+                config_view.render_diagram_padding(),
+                bindings.shaft_outset,
+            )
+        } else {
+            0.0
+        };
         let solve = |graph: &MeasuredGraph, work: &mut OperationLayoutWorkControl| {
             placement::solve(
                 graph,
@@ -165,6 +183,7 @@ pub(crate) fn layout(
                     flow_relative_nodes: &bindings.flow_relative_nodes,
                     rank_constraints: &bindings.rank_constraints,
                     allow_turn: true,
+                    viewport_x_outset,
                     ..Default::default()
                 },
                 work,
@@ -191,6 +210,7 @@ struct FlowchartBindings {
     edge_keys: Vec<FlowchartEdgeKey>,
     rank_constraints: Vec<RankConstraint>,
     flow_relative_nodes: Vec<(usize, Axis)>,
+    shaft_outset: f64,
 }
 
 fn direction(value: &str) -> Result<Direction> {
@@ -279,6 +299,7 @@ fn measure(
         edge_keys: Vec::new(),
         rank_constraints: Vec::new(),
         flow_relative_nodes: Vec::new(),
+        shaft_outset: 0.0,
     };
     let mut parallel_faces = work.try_vec_with_capacity(view.nodes.len())?;
     for (ordinal, node) in view.nodes.iter().enumerate() {
@@ -436,12 +457,16 @@ fn measure(
         let label = measurement.edge_label(edge, key)?;
         let markers =
             edge_styles.themed_marker_metrics_for(key, edge, look_is_neo, marker_style)?;
-        if let Some(widths) = &mut native_marker_widths {
-            let shaft_width = 2.0 * edge_styles.stroke_outset_for(key)?.unwrap_or_default();
-            widths.push([
-                markers.0.width.max(shaft_width),
-                markers.1.width.max(shaft_width),
-            ]);
+        if native_marker_widths.is_some() || (fit_width && native.is_some()) {
+            let shaft_outset = edge_styles.stroke_outset_for(key)?.unwrap_or_default();
+            bindings.shaft_outset = bindings.shaft_outset.max(shaft_outset);
+            if let Some(widths) = &mut native_marker_widths {
+                let shaft_width = 2.0 * shaft_outset;
+                widths.push([
+                    markers.0.width.max(shaft_width),
+                    markers.1.width.max(shaft_width),
+                ]);
+            }
         }
         let (start_marker, end_marker) =
             edge_styles.reserve_marker_stroke(key, edge, look_is_neo, markers)?;

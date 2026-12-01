@@ -7,6 +7,8 @@ use crate::{
     DiagramFamilyId, Error, LayoutAdaptation, LayoutAdaptationObservation, LayoutExecution, Result,
 };
 use merman_layout_shoal::{Axis, LayoutScratch, RankConstraint};
+use merman_model::presentation::PresentationConfig;
+use merman_render_core::config::{config_f64, json_f64, json_value_is_truthy};
 use merman_render_core::graph_layout::shoal::{
     Constraints as BridgeConstraints, Placement, WidthPolicy, project_input, project_output,
 };
@@ -27,8 +29,10 @@ pub(crate) struct Constraints<'a> {
     pub(crate) capture_ranks: bool,
     pub(crate) allow_turn: bool,
     pub(crate) viewport_x_outset: f64,
-    /// Family default kept in tight width trials when the source leaves rank spacing unspecified.
-    pub(crate) default_rank_spacing: Option<f64>,
+    /// Family default when the candidate flows vertically and rank spacing is implicit.
+    pub(crate) default_vertical_rank_spacing: Option<f64>,
+    /// Family-owned compatibility resolution of authored node and rank spacing.
+    pub(crate) authored_spacing: Option<[Option<f64>; 2]>,
     pub(crate) adaptive_centered_titles: bool,
     pub(crate) flush_top_left_titles: bool,
     /// Locks the solve to a previously settled flow direction without re-trying cross-axis turns.
@@ -68,8 +72,7 @@ fn solve_with_optional_lock(
         });
     }
     let mut options = placement.options_for(graph);
-    options.group_policy.adaptive_centered_titles = scope_hints.adaptive_centered_titles;
-    options.preserve_rank_spacing_in_fit_width = scope_hints.preserve_rank_spacing_in_fit_width;
+    scope_hints.configure(&mut options);
     // Project with Auto edge ports first so `turn_graph_to_direction` does not double-rotate
     // caller-supplied `edge_ports` that are already expressed in `direction`.
     let mut placement_without_ports = placement;
@@ -145,6 +148,8 @@ pub(crate) fn solve<'id>(
         split_incoming_ports: constraints.split_incoming_ports,
         width_turn_groups: constraints.width_turn_groups,
         adaptive_centered_titles: constraints.adaptive_centered_titles,
+        strict_lane_routing: execution.is_some_and(|e| e.native_family_theme().is_some())
+            && !constraints.lane_order.is_empty(),
         ..Default::default()
     };
     let Some(execution) = execution else {
@@ -218,9 +223,12 @@ pub(crate) fn solve<'id>(
         Vec::new()
     };
     let reuse_components = !fit_width && anchors.is_some();
-    let spacing = spacing_for(graph, execution, constraints.default_rank_spacing);
+    let spacing = spacing_for(graph, execution, &constraints);
     let scope_hints = shoal_bridge::ScopeHints {
+        preserve_node_spacing_in_fit_width: spacing.is_some_and(|s| s.preserve_node_spacing),
         preserve_rank_spacing_in_fit_width: spacing.is_some_and(|s| s.preserve_rank_spacing),
+        preserve_group_padding_in_fit_width: spacing.is_some_and(|s| s.preserve_group_padding),
+        turned_vertical_rank_spacing: spacing.and_then(|s| s.turned_vertical_rank_spacing),
         ..scope_hints
     };
     let placement = Placement {
@@ -286,32 +294,31 @@ pub(crate) fn solve<'id>(
 #[derive(Clone, Copy)]
 struct LayoutSpacing {
     gaps: (f64, f64, f64),
+    preserve_node_spacing: bool,
     preserve_rank_spacing: bool,
+    preserve_group_padding: bool,
+    turned_vertical_rank_spacing: Option<f64>,
 }
 
 fn spacing_for(
     graph: &MeasuredGraph,
     execution: &LayoutExecution<'_>,
-    default_rank_spacing: Option<f64>,
+    constraints: &Constraints<'_>,
 ) -> Option<LayoutSpacing> {
     let config = execution.presentation_config?;
-    let (sections, node_gap, rank_gap, component_is_node_gap): (&[&str], _, _, _) =
-        match execution.family_id() {
-            DiagramFamilyId::FLOWCHART | DiagramFamilyId::AGENTFLOW => {
-                (&["flowchart"], "nodeSpacing", "rankSpacing", true)
-            }
-            DiagramFamilyId::CLASS | DiagramFamilyId::STATE | DiagramFamilyId::REQUIREMENT => (
-                &["", "state", "flowchart"],
-                "nodeSpacing",
-                "rankSpacing",
-                false,
-            ),
-            DiagramFamilyId::ER => (&["er"], "nodeSpacing", "rankSpacing", false),
-            DiagramFamilyId::USECASE => (&["", "usecase"], "nodeSpacing", "rankSpacing", false),
-            _ => return None,
-        };
+    let family = execution.family_id();
+    let sections: &[&str] = match family {
+        DiagramFamilyId::FLOWCHART | DiagramFamilyId::AGENTFLOW => &["flowchart"],
+        DiagramFamilyId::CLASS | DiagramFamilyId::STATE | DiagramFamilyId::REQUIREMENT => {
+            &["", "state", "flowchart"]
+        }
+        DiagramFamilyId::ER => &["er"],
+        DiagramFamilyId::USECASE => &["", "usecase"],
+        _ => return None,
+    };
     let spacing = merman_layout_shoal::Spacing::default();
-    let scale = execution.native_family_theme().map_or(1.0, |theme| {
+    let native = execution.native_family_theme();
+    let scale = native.map_or(1.0, |theme| {
         use merman_theme_contract::v2::Density;
         match theme.form.density {
             Density::Compact => 0.85,
@@ -319,23 +326,41 @@ fn spacing_for(
             Density::Airy => 1.2,
         }
     });
-    let owns = |key| {
-        sections.iter().any(|section| match *section {
-            "" => config.explicit_config_owns_path(key),
-            section => config.explicit_config_owns_path(&format!("{section}.{key}")),
+    let keys = ["nodeSpacing", "rankSpacing"];
+    let [node, rank] = if native.is_none() && execution.adaptation == LayoutAdaptation::None {
+        // Keep the measured compatibility values for the exact Classic path.
+        std::array::from_fn(|i| {
+            sections
+                .iter()
+                .any(|section| owns_gap(config, section, keys[i]))
+                .then_some([graph.node_spacing, graph.rank_spacing][i])
         })
-    };
-    let node = if owns(node_gap) {
-        graph.node_spacing
     } else {
-        spacing.node * scale
+        constraints
+            .authored_spacing
+            .unwrap_or_else(|| keys.map(|key| authored_gap(config, family, key)))
     };
-    let owns_rank = owns(rank_gap);
-    let rank = if owns_rank {
-        graph.rank_spacing
+    let vertical_default = constraints
+        .default_vertical_rank_spacing
+        .filter(|_| rank.is_none())
+        .map(|gap| gap * scale);
+    let vertical = matches!(
+        constraints.locked_direction.unwrap_or(graph.direction),
+        Direction::Down | Direction::Up
+    );
+    let (vertical_rank, turned_vertical_rank_spacing) = if vertical {
+        (vertical_default, None)
     } else {
-        default_rank_spacing.unwrap_or(spacing.rank) * scale
+        (None, vertical_default)
     };
+    let preserve_node_spacing = node.is_some();
+    let preserve_rank_spacing = rank.is_some() || vertical_rank.is_some();
+    let node = node.unwrap_or(spacing.node * scale);
+    let rank = rank.or(vertical_rank).unwrap_or(spacing.rank * scale);
+    let component_is_node_gap = matches!(
+        family,
+        DiagramFamilyId::FLOWCHART | DiagramFamilyId::AGENTFLOW
+    );
     Some(LayoutSpacing {
         gaps: (
             node,
@@ -346,8 +371,80 @@ fn spacing_for(
                 node.max(rank)
             },
         ),
-        preserve_rank_spacing: !owns_rank && default_rank_spacing.is_some(),
+        preserve_node_spacing,
+        preserve_rank_spacing,
+        preserve_group_padding: owns_group_padding(config, family),
+        turned_vertical_rank_spacing,
     })
+}
+
+fn owns_gap(config: &PresentationConfig, section: &str, key: &str) -> bool {
+    if section.is_empty() {
+        config.explicit_config_owns_path(key)
+    } else {
+        config.explicit_config_owns_path(&format!("{section}.{key}"))
+    }
+}
+
+fn authored_gap(config: &PresentationConfig, family: DiagramFamilyId, key: &str) -> Option<f64> {
+    let raw = |section: &str| {
+        if section.is_empty() {
+            config.get(key)
+        } else {
+            config.get(section)?.get(key)
+        }
+    };
+    let compat_gap = |section| {
+        let value = raw(section)?;
+        (value.as_f64() != Some(0.0)).then_some((section, json_f64(value)?))
+    };
+    let (section, value) = match family {
+        DiagramFamilyId::FLOWCHART => compat_gap("flowchart"),
+        DiagramFamilyId::ER => compat_gap("er"),
+        DiagramFamilyId::AGENTFLOW => ["", "agentflow"]
+            .into_iter()
+            .find_map(|section| {
+                let value = raw(section)?;
+                json_value_is_truthy(value).then_some((section, value))
+            })
+            .and_then(|(section, value)| Some((section, json_f64(value)?))),
+        DiagramFamilyId::CLASS | DiagramFamilyId::STATE => {
+            ["", "state"].into_iter().find_map(|section| {
+                let value = json_f64(raw(section)?)?;
+                (value != 0.0).then_some((section, value))
+            })
+        }
+        DiagramFamilyId::USECASE => ["", "usecase"].into_iter().find_map(|section| {
+            let value = raw(section)?.as_f64()?;
+            (value.is_finite() && value >= 0.0).then_some((section, value))
+        }),
+        _ => None,
+    }?;
+    owns_gap(config, section, key).then_some(value)
+}
+
+fn owns_group_padding(config: &PresentationConfig, family: DiagramFamilyId) -> bool {
+    let owns = |path: &[&str]| {
+        config_f64(config, path).is_some() && config.explicit_config_owns_path(&path.join("."))
+    };
+    let title_margin = |side| owns(&["flowchart", "subGraphTitleMargin", side]);
+    match family {
+        DiagramFamilyId::CLASS => {
+            owns(&["class", "padding"]) || title_margin("top") || title_margin("bottom")
+        }
+        DiagramFamilyId::STATE => owns(&["state", "padding"]),
+        DiagramFamilyId::FLOWCHART | DiagramFamilyId::AGENTFLOW => {
+            title_margin("top") || title_margin("bottom")
+        }
+        DiagramFamilyId::USECASE => {
+            config.explicit_config_owns_path("flowchart.subGraphTitleMargin.top")
+                && config
+                    .get_path(&["flowchart", "subGraphTitleMargin", "top"])
+                    .and_then(serde_json::Value::as_f64)
+                    .is_some_and(|margin| margin.is_finite() && margin >= 0.0)
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

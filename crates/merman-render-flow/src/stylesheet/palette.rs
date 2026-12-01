@@ -15,6 +15,9 @@ use serde_json::Value;
 use crate::cluster_shell::{
     ROUGH_CLUSTER_CLASS, ROUGH_CONTAINER_HACHURE_CLASS, ROUGH_CONTAINER_OUTLINE_CLASS,
 };
+use crate::theme::FlowchartNativeStyle;
+
+use super::NATIVE_AGENTFLOW_BORDER_ATTR;
 
 const KINDS: [&str; 7] = [
     "tool",
@@ -131,6 +134,28 @@ impl<'a> ContainerPalette<'a> {
 
 fn container_slot(ordinal: usize, palette_len: usize) -> usize {
     (KINDS.len() + ordinal % palette_len.saturating_sub(KINDS.len()).max(1)) % palette_len
+}
+
+pub(super) fn write_native_agentflow_node_borders(
+    out: &mut impl SvgOutput,
+    diagram_id: impl fmt::Display,
+    native: &FlowchartNativeStyle,
+    neo: bool,
+) -> Result<()> {
+    // Match the base shape rules' specificity so later themeCSS can override the border.
+    // Neo's extra qualifier only applies to nodes carrying their own data-look attribute.
+    for stroke in native.agentflow_node_strokes() {
+        for look in std::iter::once("").chain(neo.then_some(r#"[data-look="neo"]"#)) {
+            let node =
+                format!(r##"#{diagram_id} {look}[{NATIVE_AGENTFLOW_BORDER_ATTR}="{stroke}"]"##);
+            let _ = write!(
+                out,
+                "{node}>rect,{node}>path,{node}>polygon{{stroke:{stroke};}}"
+            );
+            out.checkpoint()?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn write_agentflow_css(

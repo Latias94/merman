@@ -35,8 +35,6 @@ use merman_render_graph::state::{STATE_VIEWPORT_PADDING, note_group_container};
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 
-// The parser populates ordinary group occurrences with Mermaid's 8px padding.
-const MERMAID_COMPOSITE_PADDING: f64 = 8.0;
 const NATIVE_COMPOSITE_PADDING: f64 = 16.0;
 
 struct StateGroup<'a> {
@@ -167,7 +165,7 @@ fn measure<'a>(
             let composite = !matches!(node.shape.as_str(), "divider" | "noteGroup");
             let node_padding = if native && composite {
                 node.padding
-                    .filter(|&padding| padding != MERMAID_COMPOSITE_PADDING)
+                    .filter(|_| !node.padding_is_parser_default)
                     .unwrap_or(composite_padding)
             } else {
                 node.padding.unwrap_or(settings.state_padding)

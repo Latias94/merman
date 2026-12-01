@@ -161,6 +161,7 @@ impl<'a, C: ConfigLookup + ?Sized> ErConfigView<'a, C> {
             min_entity_width: self
                 .er_f64("minEntityWidth")
                 .unwrap_or(DEFAULT_MIN_ENTITY_WIDTH),
+            min_entity_height: None,
             wrapping_width_px: self
                 .flowchart_f64("wrappingWidth")
                 .unwrap_or(DEFAULT_WRAPPING_WIDTH)
@@ -328,6 +329,7 @@ pub struct ErEntityMeasurementSettings {
     pub diagram_padding: f64,
     pub entity_padding: f64,
     pub min_entity_width: f64,
+    pub min_entity_height: Option<f64>,
     pub wrapping_width_px: i64,
 }
 

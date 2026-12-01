@@ -26,7 +26,7 @@ pub(in crate::svg) fn applies(ctx: &FlowchartRenderCtx<'_>) -> bool {
 #[derive(Clone, Copy)]
 enum Obstacle {
     Shaft(FlowchartEdgeKey, PathSeg, f64),
-    Label(FlowchartEdgeKey),
+    Label(FlowchartEdgeKey, Point),
     Solid,
 }
 
@@ -35,11 +35,19 @@ struct Ink {
     kind: Obstacle,
 }
 
+#[derive(Clone, Copy)]
+enum Check {
+    Shaft,
+    ShaftAndLabel,
+    All,
+}
+
 fn overlaps_ink(
     scene: &Bvh<Ink>,
     rect: Rect,
     owner: FlowchartEdgeKey,
-    foreign_shaft_only: bool,
+    check: Check,
+    positions: Option<&FxHashMap<FlowchartEdgeKey, LayoutPoint>>,
     work: &OperationWorkMeter,
 ) -> Result<bool> {
     let hit = scene.visit(|entry| -> Result<_> {
@@ -67,8 +75,16 @@ fn overlaps_ink(
                         OperationPhase::Layout,
                     )?
             }
-            Obstacle::Label(key) => !foreign_shaft_only && key != owner,
-            Obstacle::Solid => !foreign_shaft_only,
+            Obstacle::Label(key, center) => {
+                !matches!(check, Check::Shaft)
+                    && key != owner
+                    && positions.is_none_or(|positions| {
+                        positions
+                            .get(&key)
+                            .is_some_and(|p| (p.x, p.y) == (center.x, center.y))
+                    })
+            }
+            Obstacle::Solid => matches!(check, Check::All),
         };
         Ok(if overlaps { Break(()) } else { Continue(true) })
     })?;
@@ -114,7 +130,7 @@ fn clear_seat(
     (key, original): (FlowchartEdgeKey, Rect),
     runs: &[Line],
     room: Rect,
-    scene: &Bvh<Ink>,
+    (scene, positions): (&Bvh<Ink>, Option<&FxHashMap<FlowchartEdgeKey, LayoutPoint>>),
     moved: &[Rect],
     seats: &mut Vec<Point>,
     work: &OperationWorkMeter,
@@ -134,7 +150,9 @@ fn clear_seat(
     for &at in seats.iter() {
         work.charge(1)?;
         let candidate = original + (at - anchor);
-        if !room.contains_rect(candidate) || overlaps_ink(scene, candidate, key, false, work)? {
+        if !room.contains_rect(candidate)
+            || overlaps_ink(scene, candidate, key, Check::All, positions, work)?
+        {
             continue;
         }
         work.charge(moved.len())?;
@@ -190,7 +208,7 @@ pub(in crate::svg) fn reseat(
             labels.push((key, rect));
             inks.push(Ink {
                 bounds: rect,
-                kind: Obstacle::Label(key),
+                kind: Obstacle::Label(key, center),
             });
         }
         if edge.edge.visibility == FlowEdgeVisibility::Invisible {
@@ -289,11 +307,18 @@ pub(in crate::svg) fn reseat(
     })?;
     let mut moved: Vec<Rect> = Vec::new();
     let mut seats = Vec::new();
+    let native = ctx.native.is_some();
+    let trigger = if native {
+        Check::ShaftAndLabel
+    } else {
+        Check::Shaft
+    };
     for (key, original) in labels {
         let Some(runs) = shafts.get(&key) else {
             continue;
         };
-        if !overlaps_ink(&scene, original, key, true, work)? {
+        let positions_at_check = native.then_some(&*positions);
+        if !overlaps_ink(&scene, original, key, trigger, positions_at_check, work)? {
             continue;
         }
         work.charge(lanes.len())?;
@@ -308,7 +333,7 @@ pub(in crate::svg) fn reseat(
             (key, original),
             runs,
             room,
-            &scene,
+            (&scene, positions_at_check),
             &moved,
             &mut seats,
             work,
@@ -325,6 +350,36 @@ mod tests {
     use super::*;
     use kurbo::CubicBez;
     use merman_render_core::resources::RenderResourcePolicy;
+
+    #[test]
+    fn reseats_overlapping_backplates_even_when_no_foreign_shaft_hits() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let owner = FlowchartEdgeKey::new(0);
+        let sibling = Rect::from_center_size((104.0, 30.0), (20.0, 14.0));
+        let scene = Bvh::build(
+            vec![Ink {
+                bounds: sibling,
+                kind: Obstacle::Label(FlowchartEdgeKey::new(1), sibling.center()),
+            }],
+            |ink| spatial_bounds(ink.bounds),
+        )
+        .unwrap();
+        let original = Rect::from_center_size((78.0, 24.0), (40.0, 20.0));
+        assert!(!overlaps_ink(&scene, original, owner, Check::Shaft, None, &work).unwrap());
+        assert!(overlaps_ink(&scene, original, owner, Check::ShaftAndLabel, None, &work).unwrap());
+        let (_, seat) = clear_seat(
+            (owner, original),
+            &[Line::new((0.0, 24.0), (160.0, 24.0))],
+            Rect::new(0.0, 0.0, 160.0, 60.0),
+            (&scene, None),
+            &[],
+            &mut Vec::new(),
+            &work,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!seat.overlaps(sibling));
+    }
 
     #[test]
     fn reseats_only_the_label_whose_plate_hides_the_foreign_cubic() {
@@ -347,12 +402,12 @@ mod tests {
         let original = Rect::from_center_size((80.0, 24.0), (40.0, 20.0));
         let run = Line::new((0.0, 24.0), (160.0, 24.0));
         let room = Rect::new(0.0, 0.0, 160.0, 60.0);
-        assert!(overlaps_ink(&scene, original, key, true, &work).unwrap());
+        assert!(overlaps_ink(&scene, original, key, Check::Shaft, None, &work).unwrap());
         let (at, seat) = clear_seat(
             (key, original),
             &[run],
             room,
-            &scene,
+            (&scene, None),
             &[],
             &mut Vec::new(),
             &work,
@@ -361,6 +416,6 @@ mod tests {
         .unwrap();
         assert_eq!(at.y, original.center().y);
         assert!(room.contains_rect(seat));
-        assert!(!overlaps_ink(&scene, seat, key, false, &work).unwrap());
+        assert!(!overlaps_ink(&scene, seat, key, Check::All, None, &work).unwrap());
     }
 }

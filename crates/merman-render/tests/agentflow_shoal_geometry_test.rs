@@ -8,6 +8,53 @@ use merman_render::model::{FlowchartLayout, LayoutEdge};
 use merman_render::theme::{Appearance, NativeTheme};
 use merman_render::{LayoutOptions, family};
 use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+use roxmltree::{Document, Node};
+
+fn node_shape<'a, 'input>(doc: &'a Document<'input>, id: &str, tag: &str) -> Node<'a, 'input> {
+    doc.descendants()
+        .find(|node| {
+            node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some(id)
+        })
+        .unwrap()
+        .children()
+        .find(|node| node.has_tag_name(tag))
+        .unwrap()
+}
+
+fn stylesheet<'a>(doc: &'a Document<'_>) -> &'a str {
+    doc.descendants()
+        .find(|node| node.has_tag_name("style"))
+        .and_then(|node| node.text())
+        .unwrap()
+}
+
+fn assert_palette_border(shape: Node<'_, '_>, color: &str) -> usize {
+    let wrapper = shape.parent_element().unwrap();
+    assert_eq!(
+        wrapper.attribute("data-merman-agentflow-border"),
+        Some(color)
+    );
+    assert!(
+        !shape
+            .attribute("style")
+            .unwrap_or_default()
+            .contains("stroke:")
+    );
+    let doc = shape.document();
+    let svg_id = doc.root_element().attribute("id").unwrap();
+    let look = if wrapper.attribute("data-look") == Some("neo") {
+        r#"[data-look="neo"]"#
+    } else {
+        ""
+    };
+    let tag = shape.tag_name().name();
+    let selector = format!(r##"#{svg_id} {look}[data-merman-agentflow-border="{color}"]>{tag}"##);
+    let css = stylesheet(doc);
+    let rule = css.find(&selector).unwrap();
+    let declarations = css[rule..].split_once('}').unwrap().0;
+    assert!(declarations.ends_with(&format!("{{stroke:{color};")));
+    rule
+}
 
 #[test]
 fn studio_agentflow_uses_semantic_borders_and_balanced_input_padding() {
@@ -58,30 +105,16 @@ fn studio_agentflow_uses_semantic_borders_and_balanced_input_padding() {
             .height
     };
     let (layout, svg) = render(source, true);
-    let doc = roxmltree::Document::parse(&svg).unwrap();
-    let shape_style = |doc: &roxmltree::Document<'_>, id, tag| {
-        doc.descendants()
-            .find(|node| {
-                node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some(id)
-            })
-            .unwrap()
-            .children()
-            .find(|node| node.has_tag_name(tag))
-            .unwrap()
-            .attribute("style")
-            .unwrap_or_default()
-            .to_owned()
-    };
+    let doc = Document::parse(&svg).unwrap();
     for (id, tag, fill, stroke) in [
         ("W1", "polygon", "#BFDBFE", "#2563EB"),
         ("P1", "polygon", "#DDD6FE", "#7C3AED"),
         ("V1", "rect", "#99F6E4", "#0F766E"),
     ] {
-        let style = shape_style(&doc, id, tag);
-        assert!(
-            style.contains(&format!("fill:{fill};stroke:{stroke}")),
-            "{id}: {style}"
-        );
+        let shape = node_shape(&doc, id, tag);
+        let style = shape.attribute("style").unwrap();
+        assert!(style.contains(&format!("fill:{fill}")), "{id}: {style}");
+        assert_palette_border(shape, stroke);
         assert!(
             Color::parse(fill)
                 .unwrap()
@@ -109,19 +142,45 @@ fn studio_agentflow_uses_semantic_borders_and_balanced_input_padding() {
         "{authored}\nclassDef toolInk stroke:#123abc,stroke-width:3px\nclass W1 toolInk\nstyle W2 stroke:#a12345\n"
     );
     let (layout, svg) = render(&authored, true);
-    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let doc = Document::parse(&svg).unwrap();
     assert!((input_height(&layout) - explicit - 5.0).abs() < 1e-6);
     for (id, expected) in [("W1", "stroke:#123abc"), ("W2", "stroke:#a12345")] {
-        let style = shape_style(&doc, id, "polygon");
+        let shape = node_shape(&doc, id, "polygon");
+        let style = shape.attribute("style").unwrap();
         assert!(style.contains(expected), "{id}: {style}");
-        assert!(!style.contains("stroke:#2563EB"), "{id}: {style}");
+        assert_eq!(
+            shape
+                .parent_element()
+                .unwrap()
+                .attribute("data-merman-agentflow-border"),
+            None,
+            "{id}"
+        );
     }
 
-    let css = ".node.af-kind-tool polygon { stroke: #345678; }";
-    let (_, svg) = render_with_css(source, true, Some(css));
-    let doc = roxmltree::Document::parse(&svg).unwrap();
-    assert!(svg.contains("#345678"));
-    assert!(!shape_style(&doc, "W1", "polygon").contains("stroke:"));
+    for look in ["classic", "neo"] {
+        let source = source.replace(
+            "  layout: shoal",
+            &format!("  layout: shoal\n  look: {look}"),
+        );
+        for (selector, color) in [
+            (r#".node.af-kind-tool[data-id="W1"] polygon"#, "#345678"),
+            (".edgePaths path", "#786543"),
+        ] {
+            let css = format!("{selector} {{ stroke: {color}; }}");
+            let (_, svg) = render_with_css(&source, true, Some(&css));
+            let doc = Document::parse(&svg).unwrap();
+            let override_rule = stylesheet(&doc).find(selector).unwrap();
+            for (id, tag, stroke) in [
+                ("W1", "polygon", "#2563EB"),
+                ("W2", "polygon", "#2563EB"),
+                ("P1", "polygon", "#7C3AED"),
+                ("V1", "rect", "#0F766E"),
+            ] {
+                assert!(assert_palette_border(node_shape(&doc, id, tag), stroke) < override_rule);
+            }
+        }
+    }
 }
 
 #[test]

@@ -1219,6 +1219,7 @@ fn build_state_graph(
             presentation: ctx.collect_presentation.then(|| StateNodePresentation {
                 dom_id: state_dom_id(&item_id, *ctx.graph_item_count, None),
                 padding: Some(8.0),
+                padding_is_parser_default: true,
                 rx: Some(10.0),
                 ry: Some(10.0),
                 color_index: entry.color_index,
@@ -1276,6 +1277,7 @@ fn build_state_graph(
                 presentation: ctx.collect_presentation.then(|| StateNodePresentation {
                     dom_id: state_dom_id(&item_id, *ctx.graph_item_count, Some(PARENT)),
                     padding: Some(16.0),
+                    padding_is_parser_default: true,
                     rx: None,
                     ry: None,
                     color_index: None,
@@ -1308,6 +1310,7 @@ fn build_state_graph(
                 presentation: ctx.collect_presentation.then(|| StateNodePresentation {
                     dom_id: state_dom_id(&item_id, *ctx.graph_item_count, Some(NOTE)),
                     padding: flowchart_padding,
+                    padding_is_parser_default: false,
                     rx: None,
                     ry: None,
                     color_index: None,

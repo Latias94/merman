@@ -205,6 +205,12 @@ pub(in crate::svg) fn render_node_with_paint(
     let node_classes = resolved.node_classes;
     let bpmn_classes = crate::bpmn::BpmnShape::resolve(shape).map(|shape| shape.classes());
     let color_slot = super::super::agentflow::container_color_slot(ctx, node_id);
+    let prepared = ctx.prepared_nodes.node(node_id).ok_or_else(|| {
+        merman_render_core::Error::InvalidModel {
+            message: format!("Flowchart node `{node_id}` has no prepared terminal style"),
+        }
+    })?;
+    let selection = &prepared.selection;
 
     let empty_classes: &[String] = &[];
     let node_classes_for_wrapper = match shape {
@@ -233,19 +239,14 @@ pub(in crate::svg) fn render_node_with_paint(
             tooltip,
             look: look.as_str(),
             color_slot,
+            native_agentflow_border: selection.agentflow_border(),
             canonical_stadium: canonical_shape == Some(FlowchartShape::Stadium),
         },
     );
     ctx.checkpoint_emit()?;
 
     let style_start = timing.start();
-    let prepared = ctx.prepared_nodes.node(node_id).ok_or_else(|| {
-        merman_render_core::Error::InvalidModel {
-            message: format!("Flowchart node `{node_id}` has no prepared terminal style"),
-        }
-    })?;
     let compiled_styles = &prepared.source;
-    let selection = &prepared.selection;
     let native_fill_style = selection.inline_style();
     let style = native_fill_style.unwrap_or(&compiled_styles.node_style);
     if let Some(s) = style_start {

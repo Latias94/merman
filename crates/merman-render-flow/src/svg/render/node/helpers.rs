@@ -158,6 +158,7 @@ pub(super) struct NodeWrapperAttrs<'a> {
     pub(super) tooltip: &'a str,
     pub(super) look: &'a str,
     pub(super) color_slot: Option<usize>,
+    pub(super) native_agentflow_border: Option<&'a str>,
     pub(super) canonical_stadium: bool,
 }
 
@@ -175,6 +176,7 @@ pub(super) fn open_node_wrapper(out: &mut impl crate::svg::SvgOutput, attrs: Nod
         tooltip,
         look,
         color_slot,
+        native_agentflow_border,
         canonical_stadium,
     } = attrs;
     if wrapped_in_a {
@@ -230,6 +232,10 @@ pub(super) fn open_node_wrapper(out: &mut impl crate::svg::SvgOutput, attrs: Nod
     }
     if let Some(slot) = color_slot {
         let _ = write!(out, r#" data-color-id="color-{slot}""#);
+    }
+    if let Some(border) = native_agentflow_border {
+        let attr = crate::stylesheet::NATIVE_AGENTFLOW_BORDER_ATTR;
+        let _ = write!(out, r#" {attr}="{}""#, escape_attr_display(border));
     }
     if canonical_stadium {
         out.push_str(r#" data-merman-shape="stadium""#);

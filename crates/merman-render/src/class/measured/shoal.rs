@@ -13,7 +13,7 @@ use indexmap::IndexSet;
 use kurbo::Insets;
 use merman_model::presentation::PresentationConfig;
 use merman_render_graph::class::{
-    ClassLayoutSettings,
+    ClassLayoutSettings, class_native_canonical_marker,
     measured::{
         MeasuredLabels, MeasurementTarget, RelationTerminals, measure_into, positive_label_size,
     },
@@ -118,6 +118,7 @@ pub(in crate::class) fn measure_for_shoal<'a>(
         edges: IndexSet::default(),
         settings,
         neo: render.uses_neo_look(),
+        native: edge_style.is_some(),
     };
     let labels = measure_into(
         model,
@@ -179,6 +180,7 @@ struct ShoalInput<'a, 'op> {
     edges: IndexSet<NamedEdge<'a>, FxBuildHasher>,
     settings: &'op ClassLayoutSettings,
     neo: bool,
+    native: bool,
 }
 
 impl<'a> ShoalInput<'a, '_> {
@@ -307,9 +309,14 @@ impl<'a> MeasurementTarget<'a> for ShoalInput<'a, '_> {
                 .as_ref()
                 .map_or_else(Default::default, |terminals| {
                     let shape = &terminals.relation.relation;
+                    let marker = if self.native {
+                        class_native_canonical_marker
+                    } else {
+                        crate::svg::class_canonical_marker
+                    };
                     (
-                        crate::svg::class_canonical_marker(shape.type1, true, self.neo),
-                        crate::svg::class_canonical_marker(shape.type2, false, self.neo),
+                        marker(shape.type1, true, self.neo),
+                        marker(shape.type2, false, self.neo),
                     )
                 });
         let edge = MeasuredEdge {
@@ -421,6 +428,47 @@ mod tests {
     use merman_core::{MermaidEngine, ParseOptions};
     use merman_model::presentation::RenderSemanticModel;
     use std::sync::Arc;
+
+    #[test]
+    fn shoal_class_measures_aggregation_and_composition_by_presentation() {
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(
+                "---\nconfig: {look: classic}\n---\nclassDiagram\nA o-- B\nC --* D\n",
+                ParseOptions::strict(),
+            )
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let RenderSemanticModel::Class(model) = parsed.model() else {
+            panic!("expected Class semantics");
+        };
+        let config = &parsed.metadata().effective_config;
+        let model = ClassDiagramModel::new(model.clone().into_model(), config.as_config());
+        let typography = ClassTextThemePlan::resolve(None, config);
+        let render = ClassRenderConfig::resolve(config, &typography);
+        let measurer = DeterministicTextMeasurer::default();
+        let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::default()));
+        for (edge_style, expected) in [
+            (None, (17.0, 4.0, 20.0)),
+            (Some(EdgeStyle::Curved), (17.0, 1.5, 15.0)),
+        ] {
+            let (measured, _) = OperationLayoutWorkControl::scope(Arc::clone(&meter), |work| {
+                measure_for_shoal(&model, config, &measurer, None, &render, edge_style, work)
+            })
+            .unwrap();
+            let [aggregation, composition] = measured.graph.edges.as_slice() else {
+                panic!("expected both diamond relations");
+            };
+            for (marker, expected) in [
+                (aggregation.start_marker, expected),
+                (aggregation.end_marker, (0.0, 0.0, 0.0)),
+                (composition.start_marker, (0.0, 0.0, 0.0)),
+                (composition.end_marker, expected),
+            ] {
+                assert_eq!((marker.trim, marker.depth, marker.width), expected);
+            }
+        }
+    }
 
     #[test]
     fn forward_namespace_and_named_multiedge_replacement_keep_their_slots() {

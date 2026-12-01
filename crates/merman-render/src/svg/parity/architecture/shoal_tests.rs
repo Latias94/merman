@@ -79,8 +79,9 @@ fn architecture_shoal_replays_saved_order_by_service_id() {
     let saved = serde_json::to_value(first.as_ref()).unwrap();
     let saved = std::sync::Arc::new(serde_json::from_value(saved).unwrap());
     let replay = render(after, Some(saved));
-    assert!(cold.nodes["a"].rank > cold.nodes["b"].rank);
-    assert!(replay.nodes["a"].rank < replay.nodes["b"].rank);
+    let rank = |frame: &crate::ShoalLayoutFrame, id| frame.nodes.get(id).unwrap().rank;
+    assert!(rank(&cold, "a") > rank(&cold, "b"));
+    assert!(rank(&replay, "a") < rank(&replay, "b"));
 }
 
 #[test]

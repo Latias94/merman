@@ -1,6 +1,11 @@
 //! Nest offset legs that cross the same parent and child faces.
 
+mod index;
+#[cfg(test)]
+mod tests;
+
 use super::*;
+use index::LegIndex;
 
 struct Transition {
     wire: usize,
@@ -84,6 +89,10 @@ impl Transition {
     fn span(&self) -> [f64; 2] {
         [self.from.min(self.to), self.from.max(self.to)]
     }
+
+    fn face(&self) -> (usize, usize) {
+        (self.member, self.side as usize)
+    }
 }
 
 pub(super) fn coordinate(
@@ -99,8 +108,15 @@ pub(super) fn coordinate(
         return Ok(());
     }
     if title_jogs.len() < 2 {
-        work.visit(wires.len())?;
-        if !wires.iter().any(Wire::uses_caption_band) {
+        let mut has_caption = false;
+        for wire in wires {
+            work.visit(1)?;
+            if wire.uses_caption_band() {
+                has_caption = true;
+                break;
+            }
+        }
+        if !has_caption {
             return Ok(());
         }
     }
@@ -118,62 +134,110 @@ pub(super) fn coordinate(
     order.extend(0..transitions.len());
     work.sort(&mut order, |&a, &b| {
         let (a, b) = (&transitions[a], &transitions[b]);
-        (a.member, a.side as usize)
-            .cmp(&(b.member, b.side as usize))
-            .then(a.from.total_cmp(&b.from))
+        a.face()
+            .cmp(&b.face())
+            .then_with(|| a.span()[0].total_cmp(&b.span()[0]))
             .then(a.wire.cmp(&b.wire))
     })?;
-    work.visit(order.len())?;
-    for face in order.chunk_by(|&a, &b| {
-        let (a, b) = (&transitions[a], &transitions[b]);
-        a.member == b.member && a.side == b.side
-    }) {
-        work.visit(face.len())?;
-        if face.windows(2).any(|p| {
-            let (a, b) = (&transitions[p[0]], &transitions[p[1]]);
-            a.to >= b.to || a.from >= b.from
-        }) {
+    let mut routes = ParentLegs {
+        legs,
+        transitions: &transitions,
+        index: None,
+    };
+    let mut start = 0;
+    while start < order.len() {
+        work.visit(1)?;
+        let first = &transitions[order[start]];
+        let mut high = first.span()[1];
+        let mut end = start + 1;
+        while let Some(&i) = order.get(end) {
+            work.visit(1)?;
+            let t = &transitions[i];
+            let [low, next_high] = t.span();
+            if first.face() != t.face() || high <= low {
+                break;
+            }
+            high = high.max(next_high);
+            end += 1;
+        }
+        let bundle = &order[start..end];
+        start = end;
+        if bundle.len() < 2 || !can_coordinate(bundle, &transitions, wires, work)? {
             continue;
         }
-        work.visit(face.len())?;
-        for bundle in face.chunk_by(|&a, &b| transitions[a].span()[1] > transitions[b].span()[0]) {
-            work.visit(bundle.len())?;
-            if bundle.len() < 2 {
-                continue;
+
+        // The leading leg always bends away from its peers. Once it is on the inner rail,
+        // the next leg can sweep without entering either of the leading leg's rails.
+        let moves_left = first.from > first.to;
+        let at = |i: usize| &transitions[bundle[if moves_left { i } else { bundle.len() - 1 - i }]];
+        let pitch = options.spacing.edge.min(options.spacing.min_port_pitch);
+        let mut separated = true;
+        for i in 1..bundle.len() {
+            work.visit(1)?;
+            if at(i - 1).bend[1] + pitch >= at(i).bend[0] {
+                separated = false;
+                break;
             }
-            let needs_coordination = if transitions[bundle[0]].inter_border {
-                bundle
-                    .iter()
-                    .any(|&i| wires[transitions[i].wire].uses_caption_band())
-            } else {
-                bundle.iter().all(|&i| transitions[i].title_jog)
-            };
-            if !needs_coordination {
-                continue;
-            }
-            // The leading leg always bends away from its peers. Once it is on the inner rail,
-            // the next leg can sweep without entering either of the leading leg's rails.
-            let moves_left = transitions[bundle[0]].from > transitions[bundle[0]].to;
-            let at =
-                |i: usize| &transitions[bundle[if moves_left { i } else { bundle.len() - 1 - i }]];
-            let pitch = options.spacing.edge.min(options.spacing.min_port_pitch);
-            work.visit(bundle.len())?;
-            if (1..bundle.len()).all(|i| at(i - 1).bend[1] + pitch < at(i).bend[0]) {
-                continue;
-            }
-            work.charge(bundle.len())?;
-            let mut group = reserved(bundle.len())?;
-            group.extend((0..bundle.len()).map(at));
-            nest(&group, wires, legs, walls, title_margin, options, work)?;
         }
+        if separated {
+            continue;
+        }
+        work.charge(bundle.len())?;
+        let mut group = reserved(bundle.len())?;
+        group.extend((0..bundle.len()).map(at));
+        nest(
+            &group,
+            wires,
+            &mut routes,
+            walls,
+            title_margin,
+            options,
+            work,
+        )?;
     }
     Ok(())
+}
+
+fn can_coordinate(
+    bundle: &[usize],
+    transitions: &[Transition],
+    wires: &[Wire],
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    let mut prev = &transitions[bundle[0]];
+    let inter_border = prev.inter_border;
+    let mut needs_coordination = if inter_border {
+        wires[prev.wire].uses_caption_band()
+    } else {
+        prev.title_jog
+    };
+    for &i in &bundle[1..] {
+        work.visit(1)?;
+        let t = &transitions[i];
+        // When both sets of ports increase, the lower endpoints of their spans do too.
+        if prev.from >= t.from || prev.to >= t.to {
+            return Ok(false);
+        }
+        if inter_border {
+            needs_coordination |= wires[t.wire].uses_caption_band();
+        } else {
+            needs_coordination &= t.title_jog;
+        }
+        prev = t;
+    }
+    Ok(needs_coordination)
+}
+
+struct ParentLegs<'a> {
+    legs: &'a mut [EdgeGeometry],
+    transitions: &'a [Transition],
+    index: Option<LegIndex>,
 }
 
 fn nest(
     group: &[&Transition],
     wires: &[Wire],
-    legs: &mut [EdgeGeometry],
+    routes: &mut ParentLegs<'_>,
     walls: &mut RouteWalls,
     title_margin: f64,
     options: &Options,
@@ -209,12 +273,11 @@ fn nest(
         let tail = runways[1 - t.border].max(options.spacing.edge * 0.5);
         limits.push(finite(depth_at(t.inner) - tail)?);
     }
-    work.visit(limits.len())?;
-    let room = limits
-        .into_iter()
-        .enumerate()
-        .map(|(i, limit)| (limit - start) / (i + 1) as f64)
-        .fold(f64::INFINITY, f64::min);
+    let mut room = f64::INFINITY;
+    for (i, limit) in limits.into_iter().enumerate() {
+        work.visit(1)?;
+        room = room.min((limit - start) / (i + 1) as f64);
+    }
     if room <= 1e-6 {
         return Ok(());
     }
@@ -256,55 +319,46 @@ fn nest(
         members.push(t.wire);
     }
     work.sort(&mut members, usize::cmp)?;
-    if !foreign_legs_clear(legs, &members, &paths, work)? {
+    let index = match &mut routes.index {
+        Some(index) => index,
+        slot @ None => slot.insert(LegIndex::new(routes.legs, routes.transitions, work)?),
+    };
+    if !foreign_legs_clear(index, &members, &paths, work)? {
         return Ok(());
     }
     for (t, path) in group.iter().zip(paths) {
         work.charge(path.len())?;
         let mut knots = reserved(path.len())?;
         knots.extend(jog_knots(path, side.axis(), t.border == 1));
-        legs[t.wire].points = knots;
+        index.replace(t.wire, &knots, work)?;
+        routes.legs[t.wire].points = knots;
     }
     Ok(())
 }
 
 fn foreign_legs_clear(
-    legs: &[EdgeGeometry],
+    index: &LegIndex,
     members: &[usize],
     paths: &[[Point; 6]],
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
-    let mut bounds = reserved(paths.len())?;
     let mut envelope = Bounds::between(paths[0][0], paths[0][5]);
-    for p in paths {
+    for p in &paths[1..] {
         work.visit(1)?;
         envelope = envelope.union(Bounds::between(p[0], p[5]));
-        bounds.push([
+    }
+    let membership_work = members.len().ilog2() as usize + 1;
+    for p in paths {
+        for area in [
             Bounds::between(p[0], p[1]),
             Bounds::between(p[1], p[4]),
             Bounds::between(p[4], p[5]),
-        ]);
-    }
-    for (i, leg) in legs.iter().enumerate() {
-        work.visit(members.len().ilog2() as usize + 1)?;
-        if members.binary_search(&i).is_ok() {
-            continue;
-        }
-        for (j, seg) in leg.points.windows(2).enumerate() {
-            work.visit(1)?;
-            let (a, b) = (point(seg[0]), point(seg[1]));
-            let mut hull = Bounds::between(a, b);
-            if let Some(&next) = leg.points.get(j + 2) {
-                let c = point(next);
-                if (a.x == b.x && b.y == c.y) || (a.y == b.y && b.x == c.x) {
-                    hull.include(c);
-                }
-            }
-            if hull.overlaps(envelope) {
-                work.visit(bounds.len())?;
-                if bounds.iter().flatten().any(|b| hull.overlaps(*b)) {
-                    return Ok(false);
-                }
+        ] {
+            if index.any_overlap(area, work, |wire, hull, work| {
+                work.visit(membership_work)?;
+                Ok(hull.overlaps(envelope) && members.binary_search(&wire).is_err())
+            })? {
+                return Ok(false);
             }
         }
     }

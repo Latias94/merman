@@ -2,10 +2,12 @@ use super::StateDiagramLayout;
 use crate::environment::RenderEnvironment;
 use crate::family::{self, FamilyRenderArtifact};
 use crate::theme::NativeTheme;
-use crate::{LayoutAdaptation, LayoutOptions};
+use crate::{LayoutAdaptation, LayoutOptions, ShoalLayoutFrame};
 use merman_core::{MermaidEngine, ParseOptions};
-use merman_model::presentation::PresentationDiagram;
+use merman_model::presentation::{PresentationDiagram, RenderSemanticModel};
+use merman_model::{OperationControl, resources::InputResourcePolicy};
 use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+use std::sync::Arc;
 
 fn parse(config: &str, body: &str) -> PresentationDiagram {
     let source = format!(
@@ -104,7 +106,7 @@ fn native_concurrent_regions_pack_across_the_flow_at_natural_width() {
 fn native_concurrent_regions_capture_and_replay_preview_frames() {
     let parsed = parse(
         "  state: {minNodeWidth: 120}\n",
-        "state Panel {\n  A --> B\n  --\n  C --> D\n}\n",
+        "state Panel {\n  B --> A\n  --\n  D --> C\n}\n",
     );
     let options = LayoutOptions::headless_svg_defaults().with_shoal_layout_frame(None);
     let render = |options: &LayoutOptions| {
@@ -117,11 +119,19 @@ fn native_concurrent_regions_capture_and_replay_preview_frames() {
     assert_eq!(frame.family, "state");
     assert_eq!(frame.nodes.len(), 4);
     assert_eq!(frame.groups.len(), 3);
-    assert_eq!(frame.nodes["A"].parent, frame.nodes["B"].parent);
-    assert_ne!(frame.nodes["A"].parent, frame.nodes["C"].parent);
-    let replay = render(&options.with_shoal_layout_frame(Some(frame)));
-    assert_eq!(replay.svg(), first.svg());
-    assert_eq!(replay.shoal_layout_frame(), first.shoal_layout_frame());
+    let parent = |id| frame.nodes.get(id).unwrap().parent;
+    assert_eq!(parent("A"), parent("B"));
+    assert_ne!(parent("A"), parent("C"));
+    let json = serde_json::to_string(frame.as_ref()).unwrap();
+    let positions = ["A", "B", "C", "D"].map(|id| json.find(&format!("\"{id}\":")).unwrap());
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+    let persisted = Arc::new(serde_json::from_str::<ShoalLayoutFrame>(&json).unwrap());
+    assert_eq!(persisted, frame);
+    for previous in [frame, persisted] {
+        let replay = render(&options.clone().with_shoal_layout_frame(Some(previous)));
+        assert_eq!(replay.svg(), first.svg());
+        assert_eq!(replay.shoal_layout_frame(), first.shoal_layout_frame());
+    }
 }
 
 #[test]
@@ -129,6 +139,7 @@ fn native_composite_insets_respect_config_and_style() {
     for (native, config, style, inset) in [
         (false, "", "", 8.0),
         (true, "", "", 16.0),
+        (true, "  state: {padding: 8}\n", "", 8.0),
         (true, "  state: {padding: 24}\n", "", 24.0),
         (
             true,
@@ -173,6 +184,38 @@ fn native_composite_insets_respect_config_and_style() {
         .unwrap();
     assert_eq!(wrapper.padding, 16.0);
     assert_eq!(wrapper.title_label.height, 0.0);
+}
+
+#[test]
+fn native_composite_honors_eight_pixel_padding_from_a_direct_model() {
+    let parsed = parse("  state: {padding: 24}\n", "state Panel {\n  A\n}\n");
+    let options = LayoutOptions::headless_svg_defaults();
+    let parsed_layout = geometry(&prepare(&parsed, &options, true));
+    assert_eq!(parsed_layout.clusters[0].padding, 24.0);
+
+    let (metadata, mut model, context) = parsed.into_parts();
+    let RenderSemanticModel::State(state) = &mut model else {
+        panic!("expected State model");
+    };
+    let panel = state
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == "Panel")
+        .unwrap();
+    let authored_node = serde_json::to_value(&*panel).unwrap();
+    assert_eq!(authored_node["padding"].as_f64(), Some(8.0));
+    *panel = serde_json::from_value(authored_node).unwrap();
+    let direct = PresentationDiagram::try_from_frozen(
+        metadata,
+        model,
+        context,
+        &InputResourcePolicy::default(),
+        &OperationControl::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let layout = geometry(&prepare(&direct, &options, true));
+    assert_eq!(layout.clusters[0].padding, 8.0);
 }
 
 #[test]

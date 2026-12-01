@@ -13,17 +13,26 @@ pub(crate) mod layered;
 
 use super::ir::{Direction, MeasuredGraph, Point, Size, SolvedGraph};
 use super::shoal_bridge::{NodeHint, OrderHint};
-#[cfg(any(feature = "diagram-architecture", feature = "diagram-c4"))]
-use crate::layout_frame::GraphPlacement;
-use crate::layout_frame::{FrameDirection, ShoalFrameNode};
-use crate::layout_work::OperationLayoutWorkControl;
-use crate::{Error, LayoutExecution, Result, ShoalLayoutFrame};
-#[cfg(any(feature = "diagram-architecture", feature = "diagram-c4"))]
-use crate::{LayoutAdaptation, LayoutAdaptationObservation};
-use std::collections::{BTreeMap, HashMap};
 #[cfg(any(
     feature = "diagram-architecture",
     feature = "diagram-c4",
+    feature = "diagram-state"
+))]
+use crate::layout_frame::GraphPlacement;
+use crate::layout_frame::{FrameDirection, ShoalFrameNode, ShoalFrameNodes};
+use crate::layout_work::OperationLayoutWorkControl;
+use crate::{Error, LayoutExecution, Result, ShoalLayoutFrame};
+#[cfg(any(
+    feature = "diagram-architecture",
+    feature = "diagram-c4",
+    feature = "diagram-state"
+))]
+use crate::{LayoutAdaptation, LayoutAdaptationObservation};
+use rustc_hash::FxHashMap;
+#[cfg(any(
+    feature = "diagram-architecture",
+    feature = "diagram-c4",
+    feature = "diagram-state",
     all(test, feature = "diagram-flowchart")
 ))]
 use std::sync::Arc;
@@ -36,7 +45,11 @@ fn previous_frame<'a>(execution: &'a LayoutExecution<'_>) -> Option<&'a ShoalLay
         .filter(|frame| frame.family == family && !frame.nodes.is_empty())
 }
 
-#[cfg(any(feature = "diagram-architecture", feature = "diagram-c4"))]
+#[cfg(any(
+    feature = "diagram-architecture",
+    feature = "diagram-c4",
+    feature = "diagram-state"
+))]
 pub(crate) fn previous_order_hints<'id>(
     graph: &MeasuredGraph,
     nodes: impl ExactSizeIterator<Item = &'id str> + Clone,
@@ -55,7 +68,11 @@ pub(crate) fn previous_order_hints<'id>(
     hints(graph, nodes, groups, previous, None, work)
 }
 
-#[cfg(any(feature = "diagram-architecture", feature = "diagram-c4"))]
+#[cfg(any(
+    feature = "diagram-architecture",
+    feature = "diagram-c4",
+    feature = "diagram-state"
+))]
 pub(crate) fn placement_for_solved<'id>(
     graph: &MeasuredGraph,
     solved: &SolvedGraph,
@@ -96,7 +113,7 @@ fn hints<'id>(
     let comparisons = previous.nodes.len().ilog2() as usize + 1;
     work.charge_adapter(work.checked_mul(nodes.len(), comparisons)?)?;
     work.charge_adapter(previous.groups.len())?;
-    let mut previous_groups: HashMap<_, _> = work.try_hash_map(previous.groups.len())?;
+    let mut previous_groups: FxHashMap<_, _> = work.try_hash_map(previous.groups.len())?;
     for (index, id) in previous.groups.iter().enumerate() {
         work.charge_adapter(id.len())?;
         previous_groups.insert(id.as_str(), index);
@@ -170,10 +187,9 @@ fn frame<'id>(
     work.charge_adapter(work.checked_mul(node_ids.len(), comparisons)?)?;
     let mut groups = work.try_vec_with_capacity(group_ids.len())?;
     for id in group_ids {
-        work.charge_adapter(id.len())?;
-        groups.push(id.to_owned());
+        groups.push(copy_frame_id(id, work)?);
     }
-    let mut nodes = BTreeMap::new();
+    let mut nodes = work.try_vec_with_capacity(node_ids.len())?;
     let positions = anchors
         .map(|anchors| anchors.positions(&solved.nodes, work))
         .transpose()?;
@@ -182,7 +198,7 @@ fn frame<'id>(
         .zip(solved.node_ranks.iter().zip(&solved.nodes))
         .enumerate()
     {
-        work.charge_adapter(id.len())?;
+        let id = copy_frame_id(id, work)?;
         let direction = measured.parent.map_or(solved.direction, |index| {
             solved.groups[index as usize].direction
         });
@@ -191,8 +207,8 @@ fn frame<'id>(
             Direction::Down | Direction::Up => center.x,
             Direction::Right | Direction::Left => center.y,
         };
-        nodes.insert(
-            id.to_owned(),
+        nodes.push((
+            id,
             ShoalFrameNode {
                 parent: measured.parent,
                 rank,
@@ -200,14 +216,22 @@ fn frame<'id>(
                 direction: direction.into(),
                 position: positions.as_ref().map(|positions| positions[index]),
             },
-        );
+        ));
     }
+    let nodes = ShoalFrameNodes::from_entries(nodes).ok_or_else(|| Error::InvalidModel {
+        message: "duplicate Shoal preview node ID".into(),
+    })?;
     Ok(ShoalLayoutFrame {
-        family: family.to_owned(),
+        family: copy_frame_id(family, work)?,
         groups,
         nodes,
         scratch: None,
     })
+}
+
+fn copy_frame_id(id: &str, work: &mut OperationLayoutWorkControl) -> Result<String> {
+    work.charge_adapter(id.len())?;
+    work.try_string(id)
 }
 
 impl From<FrameDirection> for Direction {

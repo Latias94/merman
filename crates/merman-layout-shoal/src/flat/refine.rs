@@ -700,26 +700,30 @@ fn align_labels(s: &mut Geometry<'_>, work: &mut Work<'_>) -> LayoutResult<()> {
         (s.at(e, side), s.data.free[vertex(g, e, side)][side])
     };
     for (i, chain) in g.chains.iter().enumerate() {
+        work.visit(1)?;
         if g.direct[i] || chain.len() < 3 {
             continue;
         }
         let inner = &chain[1..chain.len() - 1];
         let placed = |v: u32| !s.data.bare[g.rank[v as usize] as usize];
-        let Some(&first) = inner.iter().find(|&&v| placed(v)) else {
+        let mut first = None;
+        let mut shared = Interval::ALL;
+        for &v in inner {
+            work.visit(1)?;
+            if placed(v) {
+                let id = v as usize;
+                first.get_or_insert(id);
+                shared = shared.intersect(s.movable(id));
+            }
+        }
+        let Some(first) = first else {
             continue;
         };
-        work.visit(chain.len())?;
         let a = endpoint(s, g.pred.at(inner[0])[0] as usize, BOTTOM);
         let b = endpoint(s, g.succ.at(*inner.last().unwrap())[0] as usize, TOP);
-        let shared = inner
-            .iter()
-            .copied()
-            .filter(|&v| placed(v))
-            .fold(Interval::ALL, |room, v| {
-                room.intersect(s.movable(v as usize))
-            });
-        let common = choose(s.data.x[first as usize], a, b, shared);
+        let common = choose(s.data.x[first], a, b, shared);
         for &v in inner {
+            work.visit(1)?;
             if !placed(v) {
                 continue;
             }

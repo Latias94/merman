@@ -23,10 +23,11 @@ use merman_layout_shoal::RankConstraint;
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::graph_layout::shoal::project_endpoint;
 use merman_render_core::route_types::Marker;
+use merman_render_core::theme_svg::edge_label_background::backplate_footprint;
 use merman_render_flow::node_geometry::contour as flow_contour;
 use merman_render_flow::projection::{FlowchartEdgeKey, ProjectedFlowchartEdge};
 use merman_render_flow::swimlane::CanonicalFlowSwimlaneInput;
-use merman_theme_contract::v2::MarkerStyle;
+use merman_theme_contract::v2::{EdgeLabelBackground, MarkerStyle};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
 
@@ -51,6 +52,11 @@ type PaintInputs<'a> = (
     Option<&'a FlowchartSvgLabelSidecarBuilder>,
     &'a crate::svg::FlowchartEdgeStylePlan,
 );
+
+struct PaintMetrics {
+    markers: MarkerStyle,
+    label_background: EdgeLabelBackground,
+}
 
 fn direction(value: SwimlaneDirection) -> Direction {
     match value {
@@ -100,11 +106,16 @@ fn solve_with_work(
     paint: PaintInputs<'_>,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<SwimlaneShoal> {
-    let marker_style = execution
-        .native_family_theme()
-        .map_or(MarkerStyle::Classic, |theme| theme.form.marker_style);
+    let mut metrics = PaintMetrics {
+        markers: MarkerStyle::Classic,
+        label_background: EdgeLabelBackground::Transparent,
+    };
+    if let Some(theme) = execution.native_family_theme() {
+        metrics.markers = theme.form.marker_style;
+        metrics.label_background = theme.form.edge_label_bg;
+    }
     let (graph, columns, bindings) =
-        measure(&input, effective_config, routing, paint, marker_style, work)?;
+        measure(&input, effective_config, routing, paint, metrics, work)?;
     let CanonicalFlowSwimlaneInput {
         working,
         render_model: view,
@@ -177,7 +188,7 @@ fn measure(
     effective_config: &PresentationConfig,
     routing: RoutingStyle,
     (labels, edge_styles): PaintInputs<'_>,
-    marker_style: MarkerStyle,
+    metrics: PaintMetrics,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(MeasuredGraph, columns::Columns, Bindings)> {
     let working = &*input.working;
@@ -405,7 +416,7 @@ fn measure(
         work.charge_adapter(1)?;
         let label = binding.label_node_id.as_ref().map(|id| &working.nodes[id]);
         let paint =
-            edge_styles.themed_marker_metrics_for(*key, edge.semantic, neo, marker_style)?;
+            edge_styles.themed_marker_metrics_for(*key, edge.semantic, neo, metrics.markers)?;
         markers.push(paint);
         let (start_marker, end_marker) =
             edge_styles.reserve_marker_stroke(*key, edge.semantic, neo, paint)?;
@@ -415,9 +426,18 @@ fn measure(
             target: endpoint(edge.to)?,
             min_rank_span: index(edge.semantic.length.max(1), work)?,
             weight: 1.0,
-            label: label.map(|label| Size {
-                width: label.label_width,
-                height: label.label_height,
+            label: label.map(|label| {
+                let bounds = backplate_footprint(
+                    kurbo::Rect::from_origin_size(
+                        (0.0, 0.0),
+                        (label.label_width, label.label_height),
+                    ),
+                    metrics.label_background,
+                );
+                Size {
+                    width: bounds.width(),
+                    height: bounds.height(),
+                }
             }),
             start_label: None,
             end_label: None,

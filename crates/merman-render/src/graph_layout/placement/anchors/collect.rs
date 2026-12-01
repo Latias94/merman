@@ -14,7 +14,7 @@ impl Components {
     ) -> Result<Self> {
         let count = ids.len();
         work.charge_adapter(work.checked_mul(count, 5)?)?;
-        let mut identities = Vec::with_capacity(count);
+        let mut identities = work.try_vec_with_capacity(count)?;
         for id in ids {
             work.charge_adapter(id.len())?;
             // Fixed FNV-1a over UTF-8 bytes, independent of process and Rust hash seeds.
@@ -22,10 +22,11 @@ impl Components {
                 (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
             }));
         }
-        let mut owners: Vec<_> = (0..count).collect();
-        let mut sizes = vec![1usize; count];
-        let mut incident = vec![0u64; count];
-        let mut components = identities.clone();
+        let mut owners = work.try_vec_with_capacity(count)?;
+        owners.extend(0..count);
+        let mut sizes = work.try_filled(count, 1usize)?;
+        let mut incident = work.try_filled(count, 0u64)?;
+        let mut components = work.try_copy_slice(&identities)?;
         let endpoint = |endpoint| match endpoint {
             Endpoint::Node(node) if (node.0 as usize) < count => Ok(node.0 as usize),
             _ => Err(Error::InvalidModel {

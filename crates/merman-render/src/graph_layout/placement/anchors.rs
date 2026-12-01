@@ -2,7 +2,7 @@ use crate::Result;
 use crate::graph_layout::ir::{Point, Rect};
 use crate::layout_frame::{FrameSignature, ShoalFramePosition, ShoalLayoutFrame};
 use crate::layout_work::OperationLayoutWorkControl;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 #[cfg(any(
     test,
@@ -36,10 +36,11 @@ impl Components {
         previous: &ShoalLayoutFrame,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<Vec<bool>> {
-        let mut by_old = HashMap::with_capacity(ids.len().min(previous.nodes.len()));
-        let mut by_new = vec![None; ids.len()];
-        let mut merged = vec![false; ids.len()];
-        let mut pairs = Vec::with_capacity(ids.len());
+        let count = ids.len();
+        let mut by_old: FxHashMap<_, _> = work.try_hash_map(count.min(previous.nodes.len()))?;
+        let mut by_new = work.try_filled(count, None)?;
+        let mut merged = work.try_filled(count, false)?;
+        let mut pairs = work.try_vec_with_capacity(count)?;
         let lookup = previous.nodes.len().ilog2() as usize + 1;
         for (owner, id) in self.owners.iter().copied().zip(ids) {
             work.charge_adapter(lookup)?;
@@ -58,15 +59,17 @@ impl Components {
             pairs.push(token);
         }
         work.charge_adapter(pairs.len())?;
-        Ok(self
-            .owners
-            .iter()
-            .copied()
-            .zip(pairs)
-            .map(|(owner, token)| {
-                !merged[owner] && token.is_some_and(|token| by_old[&token] == Some(owner))
-            })
-            .collect())
+        let mut matching = work.try_vec_with_capacity(count)?;
+        matching.extend(
+            self.owners
+                .iter()
+                .copied()
+                .zip(pairs)
+                .map(|(owner, token)| {
+                    !merged[owner] && token.is_some_and(|token| by_old[&token] == Some(owner))
+                }),
+        );
+        Ok(matching)
     }
 
     pub(super) fn positions(
@@ -79,28 +82,26 @@ impl Components {
             x: f64::INFINITY,
             y: f64::INFINITY,
         };
-        let mut origins = vec![infinity; rects.len()];
+        let mut origins = work.try_filled(rects.len(), infinity)?;
         for (rect, &owner) in rects.iter().zip(&self.owners) {
             let origin = &mut origins[owner];
             origin.x = origin.x.min(rect.x);
             origin.y = origin.y.min(rect.y);
         }
-        Ok(rects
-            .iter()
-            .enumerate()
-            .map(|(node, rect)| {
-                let owner = self.owners[node];
-                let center = rect.center();
-                ShoalFramePosition {
-                    x: center.x - origins[owner].x,
-                    y: center.y - origins[owner].y,
-                    width: rect.width,
-                    height: rect.height,
-                    component: FrameSignature::from_bits(self.ids[owner]),
-                    incident_signature: FrameSignature::from_bits(self.incident[node]),
-                }
-            })
-            .collect())
+        let mut positions = work.try_vec_with_capacity(rects.len())?;
+        positions.extend(rects.iter().enumerate().map(|(node, rect)| {
+            let owner = self.owners[node];
+            let center = rect.center();
+            ShoalFramePosition {
+                x: center.x - origins[owner].x,
+                y: center.y - origins[owner].y,
+                width: rect.width,
+                height: rect.height,
+                component: FrameSignature::from_bits(self.ids[owner]),
+                incident_signature: FrameSignature::from_bits(self.incident[node]),
+            }
+        }));
+        Ok(positions)
     }
 }
 
@@ -110,7 +111,7 @@ mod tests {
     use crate::graph_layout::ir::{
         Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredNode, RoutingStyle, Size,
     };
-    use crate::layout_frame::{FrameDirection, ShoalFrameNode};
+    use crate::layout_frame::{FrameDirection, ShoalFrameNode, ShoalFrameNodes};
 
     const IDS: [&str; 4] = ["A", "B", "C", "D"];
 
@@ -208,22 +209,24 @@ mod tests {
         let previous = ShoalLayoutFrame {
             family: "flowchart".into(),
             groups: Vec::new(),
-            nodes: IDS
-                .into_iter()
-                .zip(positions)
-                .map(|(id, position)| {
-                    (
-                        id.to_owned(),
-                        ShoalFrameNode {
-                            parent: None,
-                            rank: 0,
-                            cross_key: position.x,
-                            direction: FrameDirection::Down,
-                            position: Some(position),
-                        },
-                    )
-                })
-                .collect(),
+            nodes: ShoalFrameNodes::from_entries(
+                IDS.into_iter()
+                    .zip(positions)
+                    .map(|(id, position)| {
+                        (
+                            id.to_owned(),
+                            ShoalFrameNode {
+                                parent: None,
+                                rank: 0,
+                                cross_key: position.x,
+                                direction: FrameDirection::Down,
+                                position: Some(position),
+                            },
+                        )
+                    })
+                    .collect(),
+            )
+            .unwrap(),
             scratch: None,
         };
         for (edges, expected) in [
@@ -244,7 +247,10 @@ mod tests {
         for (index, id) in IDS.into_iter().enumerate() {
             assert_eq!(
                 changed.signature(index)
-                    == previous.nodes[id]
+                    == previous
+                        .nodes
+                        .get(id)
+                        .unwrap()
                         .position
                         .unwrap()
                         .incident_signature

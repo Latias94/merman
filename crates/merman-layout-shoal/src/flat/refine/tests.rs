@@ -571,6 +571,49 @@ fn labels_share_a_legal_chain_column_and_rigid_blocks_respect_snap_limits() {
 }
 
 #[test]
+fn label_alignment_charges_and_can_interrupt_a_long_bare_chain() {
+    #[derive(Default)]
+    struct Meter {
+        attempted: usize,
+    }
+    impl WorkControl for Meter {
+        fn check(&mut self) -> Result<(), WorkError> {
+            Ok(())
+        }
+
+        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            self.attempted += units;
+            Err(WorkError::Interrupted)
+        }
+    }
+
+    let chain: Vec<u32> = std::iter::once(0)
+        .chain(2..4096)
+        .chain(std::iter::once(1))
+        .collect();
+    let rows: Vec<_> = chain.chunks(1).collect();
+    let case = Case::new(2, &rows, &[&chain]);
+    let mut scratch = GeometryScratch::default();
+    let mut geom = case.geom(
+        &vec![0.0; chain.len()],
+        &mut scratch,
+        &mut Work::new(&mut NoopWorkControl),
+    );
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    align_labels(&mut geom, &mut work).unwrap();
+    work.finish().unwrap();
+    assert!(work.completed() >= chain.len() - 2);
+
+    let mut meter = Meter::default();
+    assert_eq!(
+        align_labels(&mut geom, &mut Work::new(&mut meter)),
+        Err(WorkError::Interrupted.into())
+    );
+    assert!((1..chain.len() - 2).contains(&meter.attempted));
+}
+
+#[test]
 fn equal_tier_proxies_snap_flush_across_labels_without_moving_held_ports() {
     let mut case = Case::new(
         4,

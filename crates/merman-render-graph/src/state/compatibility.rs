@@ -1200,6 +1200,7 @@ mod tests {
             dir: None,
             explicit_dir: None,
             padding: Some(8.0),
+            padding_is_parser_default: false,
             rx: Some(10.0),
             ry: Some(10.0),
             shape: "rect".to_string(),

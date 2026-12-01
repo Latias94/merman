@@ -9,6 +9,7 @@ mod solve;
 
 pub(crate) use crossings::crossings;
 pub(super) use hierarchy::authored_directions;
+pub(super) use lanes::NO_LANE_EXIT;
 pub(crate) use lanes::longitudinal_width_floor as swimlane_longitudinal_width_floor;
 #[cfg(test)]
 mod tests;

@@ -760,6 +760,98 @@ impl<'a> LaneScene<'a> {
         )
     }
 
+    /// Maximal intervals for a shaft swept across a lane. Project obstacles onto the
+    /// cross axis once, then test exact gate and marker geometry at the proposed slots.
+    pub(super) fn free_shaft_tracks(
+        &self,
+        axes: Axes,
+        profile: ([f64; 2], [f64; 2]),
+        id: usize,
+        terminals: [usize; 2],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<[f64; 2]>> {
+        let (range, sweep) = profile;
+        let world = axes.start.axis();
+        let gap = self.spacing.edge;
+        let query = inflate(
+            Bounds::between(
+                axes.physical(range[0], sweep[0]),
+                axes.physical(range[1], sweep[1]),
+            ),
+            gap,
+        );
+        let mut blocked = Vec::new();
+        let mut project = |item: &Occupied| -> LayoutResult<()> {
+            let paint = match item.owner {
+                Owner::Body(slot) if terminals.contains(&slot) => return Ok(()),
+                Owner::Body(_) => inflate(item.bounds, gap),
+                Owner::Wire(other) if other == id => return Ok(()),
+                _ => match item.paint {
+                    Paint::Shaft(shaft) if shaft.axis != world => return Ok(()),
+                    Paint::Shaft(_) => inflate(item.bounds, gap * 0.5),
+                    _ => item.bounds,
+                },
+            };
+            let (across, along) = match world {
+                Axis::Vertical => (paint.x, paint.y),
+                Axis::Horizontal => (paint.y, paint.x),
+            };
+            if across[0] <= range[1]
+                && range[0] <= across[1]
+                && along[0] <= sweep[1]
+                && sweep[0] <= along[1]
+            {
+                push(&mut blocked, across)?;
+            }
+            Ok(())
+        };
+        let _ = self.base.visit(|entry| -> LayoutResult<_> {
+            work.visit(1)?;
+            Ok(ControlFlow::Continue(match entry {
+                BvhEntry::Node(bounds) => query.overlaps(bounds),
+                BvhEntry::Item(item) => {
+                    if query.overlaps(item.bounds)
+                        && !matches!(item.owner, Owner::Wire(wire) if self.is_wire_live(wire))
+                    {
+                        project(item)?;
+                    }
+                    true
+                }
+            }))
+        })?;
+        let mut error = None;
+        self.visit_live(
+            query,
+            0,
+            |item| match project(item) {
+                Ok(()) => ControlFlow::Continue(()),
+                Err(err) => {
+                    error = Some(err);
+                    ControlFlow::Break(())
+                }
+            },
+            work,
+        )?;
+        if let Some(error) = error {
+            return Err(error);
+        }
+        work.charge_sort(blocked.len())?;
+        blocked.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+        let mut free = reserved(blocked.len() + 1)?;
+        let mut cursor = range[0];
+        for [lo, hi] in blocked {
+            work.visit(1)?;
+            if lo > cursor {
+                free.push([cursor, lo.next_down()]);
+            }
+            cursor = cursor.max(hi.next_up());
+        }
+        if cursor <= range[1] {
+            free.push([cursor, range[1]]);
+        }
+        Ok(free)
+    }
+
     /// Checks a wire footprint `(ink, paint)` against the unified scene (static bodies/headers +
     /// non-replaced base wires + all active live wires), returning crossing count if clear.
     fn route_clearance(

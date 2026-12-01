@@ -96,6 +96,10 @@ impl FlowchartNativeStyle {
         agentflow_data_slot(agentflow_node_kind(classes)).map(|slot| self.data.ink(slot))
     }
 
+    pub(crate) fn agentflow_node_strokes(&self) -> impl Iterator<Item = Color> + '_ {
+        (0..AGENTFLOW_PALETTE_KINDS.len()).map(|slot| self.data.ink(slot))
+    }
+
     pub fn has_depth(&self) -> bool {
         !matches!(self.elevation, Elevation::Flat)
     }
@@ -107,15 +111,13 @@ fn agentflow_node_kind(classes: &[String]) -> Option<&str> {
         .find_map(|class| class.strip_prefix("af-kind-"))
 }
 
+const AGENTFLOW_PALETTE_KINDS: [&str; 5] = ["tool", "task", "input", "action", "connector"];
+
 fn agentflow_data_slot(kind: Option<&str>) -> Option<usize> {
-    match kind {
-        Some("tool") => Some(0),
-        Some("task") => Some(1),
-        Some("input") => Some(2),
-        Some("action") => Some(3),
-        Some("connector") => Some(4),
-        _ => None,
-    }
+    let kind = kind?;
+    AGENTFLOW_PALETTE_KINDS
+        .iter()
+        .position(|&name| name == kind)
 }
 
 pub fn default_curve(

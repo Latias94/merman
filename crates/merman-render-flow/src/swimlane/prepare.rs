@@ -492,7 +492,11 @@ pub fn prepare_working_layout(
         direction,
         settings: &settings,
         minimum: if canonical {
-            LabelMinimum::canonical(native && settings.node_wrap_mode != WrapMode::HtmlLike)
+            LabelMinimum::canonical(
+                native
+                    && settings.node_wrap_mode != WrapMode::HtmlLike
+                    && !effective_config.explicit_config_owns_path("flowchart.minNodeWidth"),
+            )
         } else {
             LabelMinimum::Mermaid
         },

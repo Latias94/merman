@@ -418,6 +418,18 @@ impl OperationLayoutWorkControl {
         Ok(values)
     }
 
+    /// Copies text into a fallibly reserved string.
+    #[doc(hidden)]
+    #[cfg(feature = "layout-shoal")]
+    pub fn try_string(&self, text: &str) -> Result<String> {
+        self.checkpoint()?;
+        let mut copy = String::new();
+        copy.try_reserve_exact(text.len())
+            .map_err(|_| self.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+        copy.push_str(text);
+        Ok(copy)
+    }
+
     /// Initializes a fixed set of already admitted adapter rows.
     #[doc(hidden)]
     #[cfg(feature = "layout-shoal")]

@@ -2111,7 +2111,8 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
         };
 
         // Mermaid erBox.ts uses the configured label mode and paths for the table rows.
-        let row_extra_height = height_delta.max(0.0) / (measure.rows.len() as f64 + 1.0);
+        let row_extra_height =
+            (h - measure.intrinsic_height).max(0.0) / (measure.rows.len() as f64 + 1.0);
         let name_row_h = (measure.label_height + measure.text_padding).max(1.0) + row_extra_height;
         let box_x0 = ox;
         let box_y0 = oy;

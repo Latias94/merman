@@ -395,11 +395,20 @@ fn studio_requirement_rank_gap_respects_explicit_spacing() {
     let studio = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, None)
         .unwrap();
-    let gap = |config: &str, native: bool, adaptation| {
+    let gap = |config: &str,
+               native: bool,
+               adaptation,
+               source_direction,
+               width,
+               root_rank: Option<f64>| {
         let source = format!(
-            "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n{config}---\nrequirementDiagram\n  requirement A {{\n    id: 1\n  }}\n  requirement B {{\n    id: 2\n  }}\n  A - verifies -> B\n"
+            "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n{config}---\nrequirementDiagram\n  direction {source_direction}\n  requirement A {{\n    id: 1\n  }}\n  requirement B {{\n    id: 2\n  }}\n  A - verifies -> B\n"
         );
+        let site_config = root_rank.map_or_else(|| json!({}), |rank| json!({"rankSpacing": rank}));
         let parsed = MermaidEngine::new()
+            .with_site_config(
+                merman_core::presentation::SourcePresentationConfig::from_value(site_config),
+            )
             .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
             .unwrap()
             .unwrap();
@@ -410,22 +419,58 @@ fn studio_requirement_rank_gap_respects_explicit_spacing() {
             environment.begin_session()
         }
         .unwrap();
-        let options = LayoutOptions::default().with_adaptation(adaptation);
+        let options = LayoutOptions::default()
+            .with_adaptation(adaptation)
+            .with_container_size(width, 600.0);
         let artifact = family::prepare_layout(parsed.presentation(), &options, session).unwrap();
         let layout: RequirementDiagramLayout = serde_json::from_value(
             artifact.layout_geometry_json().unwrap()["layout"]["RequirementDiagram"].clone(),
         )
         .unwrap();
         let points = &layout.edges[0].points;
-        points.last().unwrap().y - points.first().unwrap().y
+        let (first, last) = (points.first().unwrap(), points.last().unwrap());
+        (last.x - first.x, last.y - first.y)
     };
     for adaptation in [LayoutAdaptation::None, LayoutAdaptation::FitWidth] {
-        let gap = |config, native| gap(config, native, adaptation);
+        let gap = |config, native| gap(config, native, adaptation, "TB", 420.0, None).1;
         let default = gap("", true);
         assert!((default - gap("  state: {rankSpacing: 72}\n", true)).abs() < 1e-6);
         assert!((gap("  state: {rankSpacing: 64}\n", true) - 64.0).abs() < 1e-6);
         assert!(default > gap("  state: {rankSpacing: 48}\n", true) + 12.0);
         assert!((gap("", false) - gap("  state: {rankSpacing: 48}\n", false)).abs() < 1e-6);
+    }
+    let (across, along) = gap("", true, LayoutAdaptation::FitWidth, "LR", 420.0, None);
+    assert!(across > 0.0 && along.abs() < 1e-6);
+    assert_eq!(
+        (across, along),
+        gap("", true, LayoutAdaptation::None, "LR", 420.0, None)
+    );
+    for direction in ["LR", "RL"] {
+        for (config, root_rank, expected) in [
+            ("", None, 72.0),
+            ("  flowchart: {rankSpacing: 64}\n", None, 72.0),
+            ("  state: {rankSpacing: 0}\n", None, 72.0),
+            (
+                "  state: {rankSpacing: 0}\n  flowchart: {rankSpacing: 64}\n",
+                None,
+                64.0,
+            ),
+            ("  state: {rankSpacing: 64}\n", None, 64.0),
+            ("  state: {rankSpacing: 64}\n", Some(80.0), 80.0),
+        ] {
+            let (across, along) = gap(
+                config,
+                true,
+                LayoutAdaptation::FitWidth,
+                direction,
+                220.0,
+                root_rank,
+            );
+            assert!(
+                across.abs() < 1e-6 && (along - expected).abs() < 1e-6,
+                "{direction} with {config:?} and root rank {root_rank:?}: expected a vertical {expected}px gap, got ({across}, {along})"
+            );
+        }
     }
 }
 
