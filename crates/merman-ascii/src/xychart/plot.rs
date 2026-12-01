@@ -18,6 +18,7 @@ use merman_model::families::xy_chart::{
     XyChartAxisModel, XyChartDiagramModel, XyChartPlotModel, XyChartPlotType,
 };
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 const BAND_GAP: usize = 1;
 const BAND_GAP_LABEL: &str = " ";
@@ -390,12 +391,54 @@ impl ValueRange {
         self.max - self.min
     }
 
+    pub(super) fn half_span(self) -> f64 {
+        0.5 * self.max - 0.5 * self.min
+    }
+
+    pub(super) fn step_for(self, intervals: usize) -> f64 {
+        if intervals == 0 {
+            return 0.0;
+        }
+        let span = self.span();
+        if span.is_finite() {
+            span / intervals as f64
+        } else {
+            (self.half_span() / intervals as f64) * 2.0
+        }
+    }
+
+    pub(super) fn interpolate(self, index: usize, intervals: usize) -> f64 {
+        if intervals == 0 {
+            return self.min;
+        }
+        let t = index as f64 / intervals as f64;
+        let span = self.span();
+        if span.is_finite() {
+            self.min + span * t
+        } else {
+            self.min * (1.0 - t) + self.max * t
+        }
+    }
+
+    pub(super) fn crosses_zero(self) -> bool {
+        (self.min < 0.0 && self.max > 0.0) || (self.max < 0.0 && self.min > 0.0)
+    }
+
     fn normalized(self, value: f64) -> f64 {
-        if self.span() == 0.0 {
+        if !self.min.is_finite() || !self.max.is_finite() || !value.is_finite() {
+            return 0.0;
+        }
+        let half_span = self.half_span();
+        if half_span == 0.0 || !half_span.is_finite() {
             return 0.5;
         }
 
-        ((value - self.min) / self.span()).clamp(0.0, 1.0)
+        let ratio = (0.5 * value - 0.5 * self.min) / half_span;
+        if ratio.is_nan() {
+            0.0
+        } else {
+            ratio.clamp(0.0, 1.0)
+        }
     }
 
     pub(super) fn contains(self, value: f64) -> bool {
@@ -415,6 +458,7 @@ impl AxisPlan {
     fn resolve_sample_position(
         &self,
         band_labels: &[String],
+        band_index: Option<&HashMap<&str, usize>>,
         x: &str,
         fallback_index: usize,
         slot_count: usize,
@@ -459,11 +503,9 @@ impl AxisPlan {
                 {
                     return Ok((fallback_index.min(slot_count - 1), None, false));
                 }
-                for (index, category) in categories.iter().enumerate() {
-                    resources.charge_layout_work(1)?;
-                    if category == x {
-                        return Ok((index.min(slot_count - 1), None, false));
-                    }
+                resources.charge_layout_work(1)?;
+                if let Some(&index) = band_index.and_then(|lookup| lookup.get(x)) {
+                    return Ok((index.min(slot_count - 1), None, false));
                 }
                 Ok((
                     fallback_index.min(slot_count - 1),
@@ -732,6 +774,27 @@ impl<'a> TerminalChartPlan<'a> {
         };
         let category_labels =
             axis_labels(&x_axis, authored_band_categories, slot_count, resources)?;
+        let band_index = match x_axis {
+            AxisPlan::Band {
+                authored_category_count,
+            } if slot_count > 1 && authored_category_count > 0 => {
+                let categories = category_labels
+                    .get(..authored_category_count)
+                    .ok_or_else(|| resources.grid_overflow())?;
+                let mut lookup = HashMap::new();
+                lookup
+                    .try_reserve(categories.len())
+                    .map_err(|_| AsciiError::AllocationFailed {
+                        phase: AsciiResourceLimitPhase::LayoutWork.as_str(),
+                    })?;
+                for (index, category) in categories.iter().enumerate() {
+                    resources.charge_layout_work(1)?;
+                    lookup.entry(category.as_str()).or_insert(index);
+                }
+                Some(lookup)
+            }
+            AxisPlan::Band { .. } | AxisPlan::Linear { .. } => None,
+        };
 
         let mut series = Vec::new();
         series
@@ -764,6 +827,7 @@ impl<'a> TerminalChartPlan<'a> {
                 kind_index,
                 &x_axis,
                 &category_labels,
+                band_index.as_ref(),
                 slot_count,
                 resources,
             )?);
@@ -1059,9 +1123,9 @@ impl<'a> TerminalChartPlan<'a> {
             return Ok(false);
         }
         let step = if horizontal {
-            domain.resolved.span()
+            domain.resolved.step_for(1)
         } else {
-            domain.resolved.span() / plot_area.vertical_height as f64
+            domain.resolved.step_for(plot_area.vertical_height)
         };
         let displayed_min = format_tick_number(domain.resolved.min, step);
         let displayed_max = format_tick_number(domain.resolved.max, step);
@@ -1197,8 +1261,9 @@ impl<'a> TerminalChartPlan<'a> {
         let Some(previous_value) = previous.value.filter(|value| value.is_finite()) else {
             return Ok(false);
         };
-        if bar_height(value, self.y_range, plot_area.vertical_height) == 0
-            || bar_height(previous_value, self.y_range, plot_area.vertical_height) == 0
+        if vertical_bar_levels(value, self.y_range, plot_area.vertical_height).is_none()
+            || vertical_bar_levels(previous_value, self.y_range, plot_area.vertical_height)
+                .is_none()
         {
             return Ok(false);
         }
@@ -1303,8 +1368,8 @@ fn build_axis_plan(
             };
             Ok(AxisPlan::Linear {
                 range: ValueRange {
-                    min: min.unwrap_or(fallback_min),
-                    max: max.unwrap_or(fallback_max),
+                    min: min.filter(|v| v.is_finite()).unwrap_or(fallback_min),
+                    max: max.filter(|v| v.is_finite()).unwrap_or(fallback_max),
                 },
             })
         }
@@ -1366,10 +1431,13 @@ fn axis_labels(
                 labels.push(format_data_number(range.min));
             } else if count > 1 {
                 let intervals = checked_grid_sub(resources, count, 1)?;
-                let step = range.span() / intervals as f64;
+                let step = range.step_for(intervals);
                 for index in 0..count {
                     resources.charge_layout_work(1)?;
-                    labels.push(format_tick_number(range.min + step * index as f64, step));
+                    labels.push(format_tick_number(
+                        range.interpolate(index, intervals),
+                        step,
+                    ));
                 }
             }
             Ok(labels)
@@ -1488,12 +1556,14 @@ fn build_horizontal_axis_labels<'a>(
     Ok(labels)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_series_plan<'a>(
     plot: &'a XyChartPlotModel,
     series_index: usize,
     kind_index: usize,
     x_axis: &AxisPlan,
     category_labels: &[String],
+    band_index: Option<&HashMap<&str, usize>>,
     slot_count: usize,
     resources: &mut ResourceContext,
 ) -> Result<SeriesPlan<'a>> {
@@ -1510,6 +1580,7 @@ fn build_series_plan<'a>(
             let x = fallback_x_label(x_axis, category_labels, index, plot.values.len());
             let (slot, normalized_x, x_clipped) = x_axis.resolve_sample_position(
                 category_labels,
+                band_index,
                 &x,
                 index,
                 slot_count,
@@ -1528,8 +1599,14 @@ fn build_series_plan<'a>(
     } else {
         for (index, (x, value)) in plot.data.iter().enumerate() {
             charge_authored_bytes(resources, x)?;
-            let (slot, normalized_x, x_clipped) =
-                x_axis.resolve_sample_position(category_labels, x, index, slot_count, resources)?;
+            let (slot, normalized_x, x_clipped) = x_axis.resolve_sample_position(
+                category_labels,
+                band_index,
+                x,
+                index,
+                slot_count,
+                resources,
+            )?;
             data.push(SeriesDatum {
                 x: Cow::Borrowed(x.as_str()),
                 value: *value,
@@ -1630,7 +1707,7 @@ fn fallback_x_label(
             let value = if count <= 1 {
                 range.min
             } else {
-                range.min + range.span() * index as f64 / (count - 1) as f64
+                range.interpolate(index, count - 1)
             };
             format_data_number(value)
         }
@@ -1656,7 +1733,9 @@ fn build_value_range(
     }
 
     let (axis_min, axis_max) = match axis {
-        XyChartAxisModel::Linear { min, max, .. } => (*min, *max),
+        XyChartAxisModel::Linear { min, max, .. } => {
+            (min.filter(|v| v.is_finite()), max.filter(|v| v.is_finite()))
+        }
         XyChartAxisModel::Band { .. } => (None, None),
     };
     let fallback_min = if data_min.is_finite() { data_min } else { 0.0 };
@@ -1998,8 +2077,10 @@ pub(super) fn plan_horizontal_plot_admission(
             } else {
                 row_start
             };
-            let width = horizontal_bar_width(value, plan.y_range, plot_area);
-            include_horizontal_row_width(&mut widths, row, width, resources)?;
+            let span = horizontal_bar_span(value, plan.y_range, plot_area);
+            if !span.is_empty() {
+                include_horizontal_row_width(&mut widths, row, span.end, resources)?;
+            }
         }
     }
 
@@ -2085,10 +2166,11 @@ pub(super) fn plan_vertical_plot_admission(
             let Some(value) = datum.value.filter(|value| value.is_finite()) else {
                 continue;
             };
-            let height = bar_height(value, plan.y_range, plot_area.vertical_height);
-            if height == 0 {
+            let Some((low_level, high_level, label_level)) =
+                vertical_bar_levels(value, plan.y_range, plot_area.vertical_height)
+            else {
                 continue;
-            }
+            };
             if track_plain_label_overwrites && retained_mask.is_none() {
                 retained_mask = Some(RetainedCellMask::try_new(
                     plot_extent,
@@ -2117,14 +2199,14 @@ pub(super) fn plan_vertical_plot_admission(
             } else {
                 None
             };
-            for level in 1..=height {
+            for level in low_level..=high_level {
                 checkpoints.tick(OperationPhase::Layout)?;
                 resources.charge_layout_work(1)?;
                 let row = checked_grid_sub(resources, plot_area.vertical_height, level)?;
                 if let Some(mask) = retained_mask.as_mut() {
                     mask.fill(row, band_start, band_width, resources, checkpoints)?;
                 } else {
-                    let retained_width = if level == height {
+                    let retained_width = if level == label_level {
                         label_retained_width.unwrap_or(full_retained_width)
                     } else {
                         full_retained_width
@@ -2180,11 +2262,12 @@ pub(super) fn plan_vertical_plot_admission(
             let Some(value) = datum.value.filter(|value| value.is_finite()) else {
                 continue;
             };
-            let height = bar_height(value, plan.y_range, plot_area.vertical_height);
-            if height == 0 {
+            let Some((_, _, label_level)) =
+                vertical_bar_levels(value, plan.y_range, plot_area.vertical_height)
+            else {
                 continue;
-            }
-            let row = checked_grid_sub(resources, plot_area.vertical_height, height)?;
+            };
+            let row = checked_grid_sub(resources, plot_area.vertical_height, label_level)?;
             let (band_start, band_width) = vertical_bar_span(
                 plan,
                 bar_series,
@@ -2709,12 +2792,13 @@ pub(super) fn apply_vertical_bar_data_labels(
         let Some(value) = datum.value.filter(|value| value.is_finite()) else {
             continue;
         };
-        let height = bar_height(value, plan.y_range, plot_area.vertical_height);
-        if height == 0 {
+        let Some((_, _, label_level)) =
+            vertical_bar_levels(value, plan.y_range, plot_area.vertical_height)
+        else {
             continue;
-        }
+        };
 
-        let row_idx = checked_grid_sub(resources, plot_area.vertical_height, height)?;
+        let row_idx = checked_grid_sub(resources, plot_area.vertical_height, label_level)?;
         let (band_start, band_width) =
             vertical_bar_span(plan, bar_series, datum, plot.width, plot_area, resources)?;
         if let Some(row) = plot.rows.get_mut(row_idx) {
@@ -2750,14 +2834,15 @@ fn draw_vertical_bar_plot(
         let Some(value) = datum.value.filter(|value| value.is_finite()) else {
             continue;
         };
-        let height = bar_height(value, plan.y_range, plot_area.vertical_height);
-        if height == 0 {
+        let Some((low_level, high_level, _)) =
+            vertical_bar_levels(value, plan.y_range, plot_area.vertical_height)
+        else {
             continue;
-        }
+        };
 
         let (band_start, band_width) =
             vertical_bar_span(plan, series, datum, plot_width, plot_area, resources)?;
-        for level in 1..=height {
+        for level in low_level..=high_level {
             checkpoints.tick(OperationPhase::Layout)?;
             resources.charge_layout_work(band_width)?;
             let row_idx = checked_grid_sub(resources, plot_area.vertical_height, level)?;
@@ -2873,21 +2958,27 @@ fn draw_horizontal_bar_value(
     checkpoints: &mut XyChartCheckpointCursor<'_>,
 ) -> Result<()> {
     let role = AsciiColorRole::ChartSeries(series_index);
-    let width = bar_height(value, y_range, plot_area.horizontal_width);
-    resources.charge_layout_work(width)?;
-    for col in 0..width {
+    let span = horizontal_bar_span(value, y_range, plot_area);
+    resources.charge_layout_work(span.len())?;
+    for col in span {
         checkpoints.tick(OperationPhase::Layout)?;
         row.try_set_role(col, chars.bar, role)?;
     }
     Ok(())
 }
 
-pub(super) fn horizontal_bar_width(
+pub(super) fn horizontal_bar_span(
     value: f64,
     y_range: ValueRange,
     plot_area: XyChartPlotArea,
-) -> usize {
-    bar_height(value, y_range, plot_area.horizontal_width)
+) -> std::ops::Range<usize> {
+    if y_range.crosses_zero() {
+        let zero = bar_height(0.0, y_range, plot_area.horizontal_width);
+        let target = bar_height(value, y_range, plot_area.horizontal_width);
+        zero.min(target)..zero.max(target)
+    } else {
+        0..bar_height(value, y_range, plot_area.horizontal_width)
+    }
 }
 
 fn set_cell(
@@ -3052,6 +3143,30 @@ fn bar_height(value: f64, range: ValueRange, height: usize) -> usize {
     (range.normalized(value) * height as f64).round() as usize
 }
 
+/// Returns `(low_level, high_level, label_level)` as 1-based inclusive vertical bar levels.
+/// When the y-axis crosses zero, bars originate from the explicit zero baseline (extending upward
+/// for positive values and downward for negative values).
+fn vertical_bar_levels(
+    value: f64,
+    range: ValueRange,
+    height: usize,
+) -> Option<(usize, usize, usize)> {
+    if range.crosses_zero() {
+        let zero = bar_height(0.0, range, height);
+        let target = bar_height(value, range, height);
+        if target > zero {
+            Some((zero + 1, target, target))
+        } else if target < zero {
+            Some((target + 1, zero, target + 1))
+        } else {
+            None
+        }
+    } else {
+        let level = bar_height(value, range, height);
+        (level > 0).then_some((1, level, level))
+    }
+}
+
 fn line_level(value: f64, range: ValueRange, height: usize) -> usize {
     bar_height(value, range, height).clamp(1, height)
 }
@@ -3064,10 +3179,21 @@ pub(super) fn format_data_number(value: f64) -> String {
 }
 
 pub(super) fn format_tick_number(value: f64, step: f64) -> String {
-    if !value.is_finite() || !step.is_finite() {
+    if !value.is_finite() {
         return format_data_number(value);
     }
-    let magnitude = step.abs();
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    let abs_value = value.abs();
+    let magnitude = if step.is_finite() {
+        step.abs()
+    } else {
+        abs_value
+    };
+    if abs_value >= 1e12 || abs_value < 1e-6 {
+        return format_scientific_tick(value, magnitude);
+    }
     if magnitude != 0.0 && magnitude < 1e-12 {
         return format_data_number(value);
     }
@@ -3086,6 +3212,31 @@ pub(super) fn format_tick_number(value: f64, step: f64) -> String {
         out.pop();
     }
     if out == "-0" { "0".to_string() } else { out }
+}
+
+fn format_scientific_tick(value: f64, step_magnitude: f64) -> String {
+    let precision = if step_magnitude > 0.0 && step_magnitude.is_finite() {
+        let value_exp = value.abs().log10().floor();
+        let step_exp = step_magnitude.log10().floor();
+        ((value_exp - step_exp).max(0.0) as usize + 2).min(12)
+    } else {
+        3
+    };
+    let raw = format!("{value:.precision$e}");
+    let Some((mantissa, exponent)) = raw.split_once('e') else {
+        return raw;
+    };
+    let mut mantissa = mantissa.to_string();
+    while mantissa.contains('.') && mantissa.ends_with('0') {
+        mantissa.pop();
+    }
+    if mantissa.ends_with('.') {
+        mantissa.pop();
+    }
+    if mantissa == "-0" {
+        return "0".to_string();
+    }
+    format!("{mantissa}e{exponent}")
 }
 
 #[cfg(test)]
@@ -3571,5 +3722,95 @@ mod tests {
             display_width_with_profile(&row.text(), TerminalWidthProfile::Cjk),
             10
         );
+    }
+
+    #[test]
+    fn value_range_normalizes_extreme_f64_spans_without_infinity_or_nan() {
+        let range = ValueRange {
+            min: -1e308,
+            max: 1e308,
+        };
+        assert_eq!(range.normalized(-1e308), 0.0);
+        assert!((range.normalized(0.0) - 0.5).abs() < 1e-12);
+        assert_eq!(range.normalized(1e308), 1.0);
+        assert!(range.step_for(4).is_finite());
+        assert_eq!(range.interpolate(1, 2), 0.0);
+    }
+
+    #[test]
+    fn build_axis_plan_ignores_non_finite_authored_bounds() {
+        let mut resources = ResourceContext::new(default_resources());
+        let axis = XyChartAxisModel::Linear {
+            title: String::new(),
+            min: Some(f64::NAN),
+            max: Some(f64::INFINITY),
+        };
+        let plan = build_axis_plan(&axis, 3, &[], &mut resources)
+            .expect("non-finite bounds should fall back cleanly");
+        match plan {
+            AxisPlan::Linear { range } => {
+                assert!(range.min.is_finite() && range.max.is_finite());
+                assert_eq!(range.min, 1.0);
+                assert_eq!(range.max, 3.0);
+            }
+            AxisPlan::Band { .. } => panic!("expected linear axis plan"),
+        }
+    }
+
+    #[test]
+    fn format_tick_number_switches_to_scientific_notation_at_extreme_magnitudes() {
+        let big = format_tick_number(1.5e12, 1e11);
+        assert!(big.contains('e'), "expected scientific notation: {big}");
+        assert_eq!(big, "1.5e12");
+
+        let tiny = format_tick_number(2.5e-7, 1e-7);
+        assert!(tiny.contains('e'), "expected scientific notation: {tiny}");
+        assert_eq!(tiny, "2.5e-7");
+
+        assert_eq!(format_tick_number(0.0, 1e-7), "0");
+    }
+
+    #[test]
+    fn mixed_sign_bars_originate_from_explicit_zero_baseline() {
+        let range = ValueRange {
+            min: -100.0,
+            max: 100.0,
+        };
+        assert_eq!(vertical_bar_levels(0.0, range, 10), None);
+        assert_eq!(vertical_bar_levels(60.0, range, 10), Some((6, 8, 8)));
+        assert_eq!(vertical_bar_levels(-60.0, range, 10), Some((3, 5, 3)));
+
+        let options = AsciiRenderOptions::ascii().with_xychart_horizontal_plot_width(10);
+        let area = XyChartPlotArea::from_options(&options);
+        assert_eq!(horizontal_bar_span(0.0, range, area), 5..5);
+        assert_eq!(horizontal_bar_span(60.0, range, area), 5..8);
+        assert_eq!(horizontal_bar_span(-60.0, range, area), 2..5);
+    }
+
+    #[test]
+    fn band_category_hashmap_resolves_out_of_order_and_duplicate_categories() {
+        let mut resources = ResourceContext::new(default_resources());
+        let labels = vec!["A".to_string(), "B".to_string(), "A".to_string()];
+        let mut lookup = HashMap::new();
+        for (idx, cat) in labels.iter().enumerate() {
+            lookup.entry(cat.as_str()).or_insert(idx);
+        }
+        let axis = AxisPlan::Band {
+            authored_category_count: labels.len(),
+        };
+        let (slot_b, _, clipped_b) = axis
+            .resolve_sample_position(&labels, Some(&lookup), "B", 0, 3, &mut resources)
+            .unwrap();
+        assert_eq!((slot_b, clipped_b), (1, false));
+        // Duplicate category "A" resolves to first occurrence (index 0).
+        let (slot_a, _, clipped_a) = axis
+            .resolve_sample_position(&labels, Some(&lookup), "A", 1, 3, &mut resources)
+            .unwrap();
+        assert_eq!((slot_a, clipped_a), (0, false));
+        // Unknown category falls back to index and marks clipped.
+        let (slot_u, _, clipped_u) = axis
+            .resolve_sample_position(&labels, Some(&lookup), "Z", 2, 3, &mut resources)
+            .unwrap();
+        assert_eq!((slot_u, clipped_u), (2, true));
     }
 }

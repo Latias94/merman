@@ -347,7 +347,7 @@ fn paint_graph_render_controlled(
     let PreparedGraphRender {
         charset,
         layout_policy,
-        graph_layout,
+        mut graph_layout,
         route_scene,
         width,
         height,
@@ -387,10 +387,26 @@ fn paint_graph_render_controlled(
             execution.checkpoint(merman_model::OperationPhase::Emit)?;
             draw_group_frame_with_execution(&mut surface, group, &charset, execution)?;
         }
-        for layout in &graph_layout.nodes {
-            execution.checkpoint(merman_model::OperationPhase::Emit)?;
-            draw_node_with_execution(&mut surface, layout, &charset, &layout_policy, execution)?;
+    }
+    // Paint nodes directly in post-transform coordinates so asymmetric shapes (Trapezoid, Lean,
+    // Document, ManualInput, Asymmetric, Stacked, Tagged, Cylinder) preserve their authored
+    // visual semantics under RL/BT mirroring.
+    for layout in &mut graph_layout.nodes {
+        execution.checkpoint(merman_model::OperationPhase::Emit)?;
+        let original_x = layout.x;
+        let original_y = layout.y;
+        let original_shape = layout.shape;
+        layout.x = output_transform.text_x(original_x, layout.width, width);
+        layout.y = output_transform.box_y(original_y, layout.height, height);
+        if !output_transform.is_identity() {
+            layout.shape = invert_lean_shape(original_shape);
         }
+        let draw_result =
+            draw_node_with_execution(&mut canvas, layout, &charset, &layout_policy, execution);
+        layout.x = original_x;
+        layout.y = original_y;
+        layout.shape = original_shape;
+        draw_result?;
     }
 
     execution.checkpoint(merman_model::OperationPhase::Emit)?;
@@ -453,6 +469,14 @@ impl OutputTransform {
             Self::HorizontalMirror => routing::RouteLabelTransform::HorizontalMirror { width },
             Self::VerticalMirror => routing::RouteLabelTransform::VerticalMirror { height },
         }
+    }
+}
+
+fn invert_lean_shape(shape: GraphNodeShape) -> GraphNodeShape {
+    match shape {
+        GraphNodeShape::LeanRight => GraphNodeShape::LeanLeft,
+        GraphNodeShape::LeanLeft => GraphNodeShape::LeanRight,
+        other => other,
     }
 }
 

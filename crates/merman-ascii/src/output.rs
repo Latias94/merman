@@ -1165,6 +1165,8 @@ fn build_semantic_document(
     feature = "diagram-git-graph"
 ))]
 pub(crate) use retained::render_primary as render_reading_primary;
+#[cfg(any(feature = "diagram-agentflow", feature = "diagram-requirement"))]
+pub(crate) use retained::render_primary_encoded_topology as render_reading_primary_encoded_topology;
 
 /// Admits authored model and source-config depth before streaming their borrowed fields.
 pub(crate) fn preflight_semantic_model(
