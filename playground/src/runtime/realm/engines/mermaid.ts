@@ -1,8 +1,6 @@
-import type { Mermaid, MermaidConfig } from "mermaid";
+import type { Mermaid } from "mermaid";
 
-import {
-  buildMermaidOperationInput,
-} from "../../../lib/mermaid-config.ts";
+import { initializeReferenceMermaid } from "../../../lib/mermaid-config.ts";
 import {
   MERMAID_JS_VERSION,
 } from "../../mermaid-requirements.ts";
@@ -50,28 +48,18 @@ export async function renderWithMermaid(
       input.externalRequirements
     )
   );
-  const { configuredSource } = await runStage("initialize", onStage, async () => {
-    const configured = buildMermaidOperationInput(
-      input.source, input.theme, input.configJson, { diagramFont: input.diagramFont },
-    );
-    mermaid.initialize({
-      ...configured.initializationConfig,
-      startOnLoad: false,
-      securityLevel: configured.initializationConfig.securityLevel ?? "loose",
-    } as MermaidConfig);
-    return configured;
-  });
-  assertRealmSourceBudget(configuredSource);
+  const initializedTheme = await runStage("initialize", onStage, () =>
+    initializeReferenceMermaid(mermaid, input.configJson, input.theme, { diagramFont: input.diagramFont })
+  );
+  assertRealmSourceBudget(input.source);
   const renderStartedAt = performance.now();
   onStage("render");
-  // initialize() retains old source directives until render resets them.
-  const initializedTheme = mermaid.mermaidAPI.getSiteConfig().theme ?? null;
   let materializedTheme: string | null;
   let result;
   try {
     // The realm queue owns serialization. This API resolves config synchronously
     // before its first await and clears that scope before its promise settles.
-    const rendered = mermaid.mermaidAPI.render(nextRenderId(), configuredSource);
+    const rendered = mermaid.mermaidAPI.render(nextRenderId(), input.source);
     const theme = mermaid.mermaidAPI.getConfig().theme ?? null;
     // The "null" sentinel disables theme rules but retains the initialized palette.
     materializedTheme = theme === "null" ? initializedTheme : theme;

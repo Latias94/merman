@@ -38,25 +38,28 @@ function capture(value = workspace, state = completed(value)) {
   });
 }
 
-test("diagram handoff preserves configured source, runtime clock and the authored Theme v2 bytes", () => {
+test("diagram handoff preserves source bytes, site settings, runtime clock and the authored Theme v2 bytes", () => {
   const snapshot = capture();
   for (const target of targets) {
     const bundle = generateProjectHandoff(snapshot, { scope: "diagram", target });
     const options = JSON.parse(bundle.files["options.json"]);
     assert.equal(bundle.files["source.mmd"], workspace.code);
     assert.equal(bundle.files["playground-config.json"], workspace.mermaidConfig);
-    assert.equal(bundle.files["diagram.mmd"], snapshot.operation!.configuredSource);
-    assert.match(bundle.files["diagram.mmd"], /---\n%%\{init: \{"theme":"forest"/);
+    assert.equal(bundle.files["diagram.mmd"], workspace.code);
     assert.deepEqual(JSON.parse(bundle.files["site-config.json"]), options.site_config);
-    assert.equal(options.site_config.flowchart, undefined);
-    assert.notEqual(options.site_config.fontFamily, "Authored font");
+    assert.deepEqual(options.site_config.flowchart, { htmlLabels: false });
+    assert.equal(options.site_config.fontFamily, "Authored font");
+    assert.equal(options.site_config.theme, undefined);
     assert.deepEqual(options.layout, { container_width: 923, container_height: 611, screen_available_width: 1440 });
     assert.equal(options.fixed_unix_millis, 1_794_633_825_678);
     assert.equal(options.fixed_local_offset_minutes, 345);
     assert.equal(bundle.files["theme.json"], raw);
     assert.ok(bundle.files["options.json"].includes(`"document":${raw}`));
     assert.deepEqual(options.theme, { document: JSON.parse(raw), appearance: "dark" });
-    assert.equal(JSON.parse(bundle.files["handoff.json"]).publication_id, 7);
+    const handoff = JSON.parse(bundle.files["handoff.json"]);
+    assert.equal(handoff.publication_id, 7);
+    assert.equal(handoff.configuration.authored_config_location, "site_config");
+    assert.equal(handoff.configuration.injected_config_span, null);
   }
   const rust = generateProjectHandoff(snapshot, { scope: "diagram", target: "rust" });
   assert.match(rust.code, /ThemeCompiler::new\(\)\.compile_json\(include_str!\("\.\.\/theme\.json"\)\.as_bytes\(\), Some\(Appearance::Dark\)\)/);
@@ -69,6 +72,18 @@ test("diagram handoff preserves configured source, runtime clock and the authore
   const web = generateProjectHandoff(snapshot, { scope: "diagram", target: "web" });
   assert.match(web.code, /renderSvgResultWithTextMeasurer\(source, measurement.measure, optionsJson\)/);
   assert.ok(web.code.indexOf("assertNavigableSvgForDom(result.svg)") < web.code.indexOf("shadow.replaceChildren(root)"));
+});
+
+test("diagram handoff records an admitted string sentinel in site settings", () => {
+  const source = "---\r\ntitle: 雪😀\r\n---\r\nflowchart LR\r\nA --> B";
+  const config = '{ "theme":"null", "layout":"dagre" }';
+  const snapshot = capture({ ...workspace, diagramTheme: "default", code: source, mermaidConfig: config,
+    themeDocumentJson: null, themeAppearance: "default" });
+  const { files } = generateProjectHandoff(snapshot, { scope: "diagram", target: "web" });
+  assert.deepEqual(Buffer.from(files["diagram.mmd"], "utf8"), Buffer.from(source, "utf8"));
+  assert.equal(files["playground-config.json"], config);
+  assert.equal(JSON.parse(files["options.json"]).site_config.theme, "null");
+  assert.equal(JSON.parse(files["site-config.json"]).theme, "null");
 });
 
 test("theme-only handoff uses an independent source and validates the document without a diagram render", () => {
