@@ -445,11 +445,19 @@ pub fn render_kanban_diagram_svg(
     if let Some(theme) = native
         && !matches!(theme.elevation, Elevation::Flat)
     {
+        let mut depth_filters = elevation::DepthFilters::default();
         for (index, item) in layout.items.iter().enumerate() {
-            let silhouette = task_body(item).to_rounded_rect(item.rx).to_path(0.1);
+            let body = task_body(item);
+            let local = kurbo::Rect::from_origin_size((0.0, 0.0), body.size());
+            let silhouette = local.to_rounded_rect(item.rx).to_path(0.1);
             let scope = format!("{}-task-{index}", diagram_id.semantic_str());
-            let _ =
-                elevation::write_depth(&mut out, &theme.elevation, &scope, &silhouette, (0.0, 0.0));
+            let _ = depth_filters.write_depth(
+                &mut out,
+                &theme.elevation,
+                &scope,
+                &silhouette,
+                (body.x0, body.y0),
+            );
             out.checkpoint()?;
         }
     }

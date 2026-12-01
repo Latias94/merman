@@ -1401,9 +1401,10 @@ pub fn render_usecase_diagram_svg_model(
     let hopped_paths = line_hops::elk_line_hop_paths(cfg, &hop_edges, options.work_meter)?;
     out.push_str("</g>");
     if let Some(elevation) = elevation {
+        let mut depth_filters = elevation::DepthFilters::default();
         for (index, silhouette, center) in depth {
             let id = format!("{diagram_id}-usecase-{index}");
-            let _ = elevation::write_depth(&mut out, elevation, &id, &silhouette, center);
+            let _ = depth_filters.write_depth(&mut out, elevation, &id, &silhouette, center);
             out.checkpoint()?;
         }
     }

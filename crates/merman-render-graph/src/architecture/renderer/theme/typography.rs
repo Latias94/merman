@@ -1,6 +1,6 @@
 use merman_model::presentation::PresentationConfig;
 
-use super::super::{ArchitectureCssBinding, ArchitectureNativeStyle, native_theme::authored};
+use super::super::{ArchitectureCssBinding, ArchitectureNativeStyle};
 use merman_render_core::config::configured_theme_font_size_css_or_root_number_px;
 use merman_render_core::mermaid_style::{css_font_size_value_override, parse_style_declaration};
 use merman_theme_contract::v2::FamilyTheme;
@@ -27,9 +27,8 @@ impl ArchitectureTypographyThemePlan {
 
         let configured_size = configured_theme_font_size_css_or_root_number_px(config);
         let native_size = native.and_then(|(theme, _)| {
-            let explicit_size = authored(config, &["themeVariables.fontSize"])
-                .is_some_and(|size| css_font_size_value_override(size).is_some())
-                || configured_size.is_some_and(|(_, path)| config.explicit_config_owns_path(path));
+            let explicit_size =
+                configured_size.is_some_and(|(_, path)| config.explicit_config_owns_path(path));
             (!explicit_size).then_some(theme.typography.base_size_px)
         });
         let (font_size_px, font_size_css) = if let Some(size) = native_size {

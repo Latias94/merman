@@ -469,9 +469,19 @@ pub(crate) fn write_stdout(bytes: &[u8], stdout: &SharedWriter) -> Result<(), Cl
 }
 
 pub(crate) fn write_stdout_line(line: &str, stdout: &SharedWriter) -> Result<(), CliError> {
-    write_stdout_bytes(stdout, line.as_bytes())?;
-    write_stdout_bytes(stdout, b"\n")?;
-    Ok(())
+    use std::io::Write as _;
+
+    stdout
+        .with_writer(|writer| {
+            let mut buffered = std::io::BufWriter::with_capacity(
+                (line.len().saturating_add(1)).min(64 * 1024),
+                writer,
+            );
+            buffered.write_all(line.as_bytes())?;
+            buffered.write_all(b"\n")?;
+            buffered.flush()
+        })
+        .map_err(stdout_error)
 }
 
 fn write_stdout_bytes(stdout: &SharedWriter, bytes: &[u8]) -> Result<(), CliError> {

@@ -52,12 +52,23 @@ pub(crate) fn render_charts(
 
     #[cfg(feature = "parallel-markdown")]
     if charts.len() > 1 && context.jobs > 1 {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(context.jobs)
-            .build()
-            .map_err(|error| {
-                CliError::InvalidInput(format!("failed to configure Markdown render jobs: {error}"))
-            })?;
+        let mut builder = rayon::ThreadPoolBuilder::new().num_threads(context.jobs);
+        #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+        {
+            let stack_bytes = merman::svg::export::RECURSIVE_SVG_BACKEND_STACK_BYTES;
+            if stack_bytes > 0 {
+                builder = builder.stack_size(stack_bytes).start_handler(|_| {
+                    merman::svg::export::mark_current_thread_has_large_export_stack();
+                });
+            }
+        }
+        #[cfg(not(any(feature = "png", feature = "jpeg", feature = "pdf")))]
+        {
+            builder = builder.stack_size(8 * 1024 * 1024);
+        }
+        let pool = builder.build().map_err(|error| {
+            CliError::InvalidInput(format!("failed to configure Markdown render jobs: {error}"))
+        })?;
         let rendered = pool.install(|| {
             charts
                 .par_iter()
@@ -115,4 +126,118 @@ fn render_chart(
 
 fn chart_number(index: usize) -> u64 {
     u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1)
+}
+
+#[cfg(all(
+    test,
+    feature = "parallel-markdown",
+    feature = "diagram-flowchart",
+    any(feature = "layout-dagre", feature = "layout-elk")
+))]
+mod tests {
+    use super::*;
+    use crate::render::admission::BackendAdmission;
+    use crate::render::prepare::{PreparedGraphicalOutput, PreparedGraphicalSource};
+    use crate::resources::{ByteLedgerKind, ResolvedResourcePolicy};
+    use crate::transaction::{
+        ArtifactNamespace, GenerationDialect, GenerationOwner, LockedRecoveredRoot, RelativeTarget,
+        TargetGeneration, TransactionEntryPlan, TransactionPlan, TransactionRole,
+    };
+
+    #[test]
+    fn trusted_native_markdown_batch_achieves_parallel_concurrency() {
+        let policy = ResolvedResourcePolicy::for_profile(
+            merman::model::resources::ResourceProfile::TrustedNative,
+        );
+        let control = OperationControl::new();
+        let svg = merman::SvgRequest {
+            environment: merman::SvgEnvironment::deterministic()
+                .with_resource_policy(policy.render_policy()),
+            ..Default::default()
+        };
+        let configured = crate::config::ConfiguredRenderer {
+            renderer: merman::Renderer::new().with_resource_policy(*policy.input_policy()),
+            svg,
+        };
+        let renderer = PreparedGraphicalRender {
+            source: PreparedGraphicalSource::Mermaid(Box::new(configured)),
+            pipeline: merman::svg::SvgPipeline::parity(),
+            output: PreparedGraphicalOutput::Svg,
+            admission: BackendAdmission::for_svg(&policy).expect("default SVG admission"),
+            quiet: true,
+            #[cfg(feature = "layout-shoal")]
+            preview_frame_out: None,
+            #[cfg(feature = "native-fonts")]
+            font_context: None,
+            #[cfg(feature = "native-fonts")]
+            font_diagnostics: false,
+        };
+
+        let mut markdown = String::new();
+        let chart_count = 16usize;
+        for index in 0..chart_count {
+            markdown.push_str("```mermaid\nflowchart TD\n");
+            for edge in 0..12 {
+                markdown.push_str(&format!(
+                    "N{index}_{edge}[Node {edge}] --> N{index}_{next}[Next {next}]\n",
+                    next = edge + 1
+                ));
+            }
+            markdown.push_str("```\n\n");
+        }
+        let charts = crate::markdown::scan_native_limited(&markdown, None).expect("scan charts");
+        assert_eq!(charts.len(), chart_count);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root_path = dir.path();
+        let root = LockedRecoveredRoot::acquire(root_path).expect("lock root");
+        let targets: Vec<_> = (0..chart_count)
+            .map(|i| {
+                RelativeTarget::from_absolute(root_path, root_path.join(format!("chart-{i}.svg")))
+                    .expect("relative target")
+            })
+            .collect();
+        let mut entries: Vec<_> = targets
+            .iter()
+            .cloned()
+            .map(|target| {
+                TransactionEntryPlan::write(TransactionRole::Artifact, target)
+                    .expect_generation(TargetGeneration::Missing)
+            })
+            .collect();
+        let manifest = RelativeTarget::from_absolute(root_path, root_path.join("manifest.json"))
+            .expect("manifest target");
+        entries.push(
+            TransactionEntryPlan::write(TransactionRole::Manifest, manifest.clone())
+                .expect_generation(TargetGeneration::Missing),
+        );
+        let owner = GenerationOwner::new(
+            GenerationDialect::NativeBatchV1,
+            manifest,
+            ArtifactNamespace::from_absolute(root_path, root_path, "chart", "svg")
+                .expect("artifact namespace"),
+        )
+        .expect("generation owner");
+        let plan = TransactionPlan::for_generation(owner, entries).expect("transaction plan");
+        let mut staging = root.begin(plan).expect("begin transaction");
+        let slots: Vec<_> = targets
+            .iter()
+            .map(|target| staging.stage_slot(target).expect("stage slot"))
+            .collect();
+        let urls: Vec<_> = (0..chart_count).map(|i| format!("chart-{i}.svg")).collect();
+
+        let staged_bytes = Mutex::new(policy.checked_bytes(ByteLedgerKind::StagedOutput));
+        let stderr = SharedWriter::new(std::io::sink());
+        let context =
+            MarkdownRenderContext::new(&renderer, &control, &staged_bytes, &stderr, false, 4);
+        let images = render_charts(&context, &charts, slots, urls).expect("render charts");
+        assert_eq!(images.len(), chart_count);
+        assert!(
+            renderer.admission.peak_concurrent_permits() > 1,
+            "expected multi-chart trusted-native rendering to exceed concurrency 1, got {}",
+            renderer.admission.peak_concurrent_permits()
+        );
+
+        let _ = staging.abort().expect("abort test transaction");
+    }
 }

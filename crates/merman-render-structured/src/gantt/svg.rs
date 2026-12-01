@@ -564,7 +564,13 @@ pub fn render_gantt_svg(
                     r#" fill="{}""#,
                     escape_attr(
                         native
-                            .task_ink(task, &class, row, style.canvas_background())
+                            .task_ink(
+                                task,
+                                &class,
+                                row,
+                                style.canvas_background(),
+                                style.export_backdrop(),
+                            )
                             .as_ref()
                     )
                 );

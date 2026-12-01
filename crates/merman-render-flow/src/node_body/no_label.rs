@@ -74,10 +74,16 @@ pub fn try_write_no_label(
             let d = body
                 .timed_rough(|geometry| geometry.rough_circle_path(2.0))
                 .unwrap_or_else(|| "M0,0".to_string());
+            let fill = if compatibility.is_native() {
+                compatibility.line_color.as_str()
+            } else {
+                "black"
+            };
             let _ = write!(
                 out,
-                r##"<g class="anchor" style=""><path d="{}" stroke="none" stroke-width="0" fill="black"/></g>"##,
+                r##"<g class="anchor" style=""><path d="{}" stroke="none" stroke-width="0" fill="{}"/></g>"##,
                 escape_attr(&d),
+                escape_attr(fill),
             );
             true
         }

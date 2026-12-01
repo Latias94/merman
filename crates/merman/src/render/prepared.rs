@@ -68,7 +68,7 @@ impl PreparedSource {
     pub fn source_bytes(&self) -> usize {
         self.state.source_bytes
     }
-    pub(crate) fn model_complexity(&self) -> ModelComplexity {
+    pub fn model_complexity(&self) -> ModelComplexity {
         self.state.complexity
     }
     pub(crate) fn parsed(&self) -> &PresentationDiagram {

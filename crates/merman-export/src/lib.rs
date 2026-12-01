@@ -95,7 +95,10 @@ use merman_render::svg::ResvgCompatibleSvg;
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 use operation::export_checkpoint;
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-pub use operation::{ExportError, ExportResourceLimitCause, ExportResourceLimitDetails, Result};
+pub use operation::{
+    ExportError, ExportResourceLimitCause, ExportResourceLimitDetails,
+    RECURSIVE_SVG_BACKEND_STACK_BYTES, Result, mark_current_thread_has_large_export_stack,
+};
 #[cfg(all(feature = "native-fonts", feature = "pdf"))]
 pub use pdf::prepare_pdf_with_font_loader_controlled;
 #[cfg(feature = "pdf")]

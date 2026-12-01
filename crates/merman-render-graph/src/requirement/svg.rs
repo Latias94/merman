@@ -52,8 +52,6 @@ use std::{borrow::Cow, collections::HashSet};
 
 mod css;
 
-const REQUIREMENT_ROUGH_GEOMETRY_COLOR: &str = "#000000";
-
 /// An owned canonical edge, retained across the root and edge-label passes.
 pub struct RequirementCanonicalEdge {
     pub points: Vec<LayoutPoint>,
@@ -1440,8 +1438,8 @@ pub fn render_requirement_diagram_svg_model(
 
         // RoughJS path geometry does not depend on RGB values. Keep paint-only values such as
         // `transparent` from selecting a different geometry fallback than an opaque color.
-        let geometry_stroke_color = roughjs_parse_hex_color_to_srgba(stroke_color)
-            .map_or(REQUIREMENT_ROUGH_GEOMETRY_COLOR, |_| stroke_color);
+        let geometry_stroke = roughjs_parse_hex_color_to_srgba(stroke_color)
+            .unwrap_or_else(|| roughr::Srgba::new(0.0, 0.0, 0.0, 1.0));
 
         let x = -n.width / 2.0;
         let y = -n.height / 2.0;
@@ -1474,7 +1472,7 @@ pub fn render_requirement_diagram_svg_model(
             if visual.source_owns_fill {
                 return None;
             }
-            let fill = native.emphasis.as_deref()?;
+            let fill = native.emphasis.as_str();
             let height = rendered_node.divider_y_offset?.clamp(0.0, n.height);
             (height > 0.0).then_some((fill, height))
         });
@@ -1605,12 +1603,12 @@ pub fn render_requirement_diagram_svg_model(
                 .filter(|_| source_text_color.is_none())
                 .and_then(|native| {
                     if line.keep_centered && heading.is_some() {
-                        return native.emphasis_ink.as_deref();
+                        return Some(native.emphasis_ink.as_str());
                     }
                     if line.source_index == 4 {
                         let req = source_requirement?;
                         if !req.risk.trim().is_empty() {
-                            return native.risk_ink(&req.risk);
+                            return Some(native.risk_ink(&req.risk));
                         }
                     }
                     None
@@ -1803,20 +1801,19 @@ pub fn render_requirement_diagram_svg_model(
                 })?;
             } else {
                 let legacy_divider = || {
-                    if let Some(stroke) = roughjs_parse_hex_color_to_srgba(geometry_stroke_color)
-                        && let Ok(mut opts) = roughr::core::OptionsBuilder::default()
-                            .randomness(hand_drawn_seed.clone())
-                            .roughness(0.0)
-                            .fill_style(roughr::core::FillStyle::Solid)
-                            .stroke(stroke)
-                            .stroke_width(stroke_width as f32)
-                            .stroke_line_dash(vec![0.0, 0.0])
-                            .stroke_line_dash_offset(0.0)
-                            .fill_line_dash(vec![0.0, 0.0])
-                            .fill_line_dash_offset(0.0)
-                            .disable_multi_stroke(false)
-                            .disable_multi_stroke_fill(false)
-                            .build()
+                    if let Ok(mut opts) = roughr::core::OptionsBuilder::default()
+                        .randomness(hand_drawn_seed.clone())
+                        .roughness(0.0)
+                        .fill_style(roughr::core::FillStyle::Solid)
+                        .stroke(geometry_stroke)
+                        .stroke_width(stroke_width as f32)
+                        .stroke_line_dash(vec![0.0, 0.0])
+                        .stroke_line_dash_offset(0.0)
+                        .fill_line_dash(vec![0.0, 0.0])
+                        .fill_line_dash_offset(0.0)
+                        .disable_multi_stroke(false)
+                        .disable_multi_stroke_fill(false)
+                        .build()
                     {
                         roughjs_ops_to_svg_path_d(&roughr::renderer::line::<f64>(
                             x,

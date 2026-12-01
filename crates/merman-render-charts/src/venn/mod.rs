@@ -35,6 +35,7 @@ pub fn prepare_venn_diagram(
     config: &PresentationConfig,
     theme: Option<&FamilyTheme>,
     canvas: Option<Color>,
+    export_backdrop: Option<Color>,
     work_meter: &OperationWorkMeter,
 ) -> Result<(VennDiagramLayout, VennStyle)> {
     let layout = layout_venn_diagram_typed_with_work_meter(
@@ -44,7 +45,15 @@ pub fn prepare_venn_diagram(
         native_theme::native_font_size(theme, config),
         work_meter,
     )?;
-    let style = VennStyle::resolve(theme, config, &layout, model, canvas, work_meter)?;
+    let style = VennStyle::resolve(
+        theme,
+        config,
+        &layout,
+        model,
+        canvas,
+        export_backdrop,
+        work_meter,
+    )?;
     Ok((layout, style))
 }
 
