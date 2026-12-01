@@ -188,8 +188,6 @@ fn write_lane_rect(
     source: Option<&super::super::ErEntitySourceStyle>,
     context: ErSubgraphRenderContext<'_>,
 ) -> Result<()> {
-    use merman_markup::theme_color::{ColorChannel, ThemeColor};
-
     let stroke = source
         .and_then(|source| source.rect_value("stroke"))
         .unwrap_or(&context.theme.css_binding().cluster_border);
@@ -209,7 +207,7 @@ fn write_lane_rect(
             .filter(|fill| !fill.eq_ignore_ascii_case("none"))
             .map_or(0.0, |fill| {
                 let alpha =
-                    ThemeColor::parse(fill).map_or(1.0, |color| color.channel(ColorChannel::Alpha));
+                    merman_model::css_color::parse(fill).map_or(1.0, |color| color.rgba.alpha);
                 0.15 * alpha * opacity_value(fill_opacity)
             });
         let stroke_width = source

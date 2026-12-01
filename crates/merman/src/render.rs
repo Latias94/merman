@@ -1795,7 +1795,7 @@ fn mermaid_theme_matte(
     environment: &SvgEnvironment,
 ) -> Option<crate::theme::Color> {
     use crate::MermaidThemeId;
-    use merman_markup::theme_color::{ThemeColor, is_dark};
+    use crate::theme::Color;
 
     let config = &metadata.effective_config;
     if environment.background.is_some() {
@@ -1803,15 +1803,21 @@ fn mermaid_theme_matte(
     }
     let theme = MermaidThemeId::parse(config.get_str("theme")?).ok()?;
     let paint = config.get_str("themeVariables.background")?.trim();
+    let [r, g, b, a] = merman_model::css_color::parse_rgba8(paint)?;
+    if a == 0 {
+        return None;
+    }
+    let color = Color::rgba(r, g, b, a);
+    let dark_background =
+        Color::rgb(255, 255, 255).contrast(color) > Color::rgb(0, 0, 0).contrast(color);
     if !theme.is_dark()
         && !(theme == MermaidThemeId::Base
             && config.get_bool("themeVariables.darkMode") == Some(true)
-            && is_dark(paint).unwrap_or(false))
+            && dark_background)
     {
         return None;
     }
-    let [r, g, b, a] = ThemeColor::parse(paint).ok()?.rgba_channels().to_rgba8();
-    (a != 0).then_some(crate::theme::Color::rgba(r, g, b, a))
+    Some(color)
 }
 
 #[cfg(feature = "svg")]
@@ -2070,6 +2076,40 @@ mod tests {
             Some(crate::theme::Color::rgba(0x11, 0x22, 0x33, 0x88))
         );
         assert_eq!(background(" #1230 "), None);
+
+        let base_dark_background = |paint| {
+            let config = crate::MermaidConfig::from_value(serde_json::json!({
+                "theme": "base",
+                "themeVariables": { "darkMode": true, "background": paint }
+            }));
+            let effective_config = PresentationConfig::from_config_controlled(
+                config.clone(),
+                &Default::default(),
+                &super::OperationControl::new(),
+            )
+            .unwrap()
+            .unwrap();
+            super::mermaid_theme_matte(
+                &PresentationMetadata {
+                    config,
+                    effective_config,
+                    diagram_type: "info".to_string(),
+                    title: None,
+                },
+                &super::SvgEnvironment::default(),
+            )
+        };
+        assert_eq!(
+            base_dark_background("#1F2020"),
+            Some(crate::theme::Color::rgb(0x1F, 0x20, 0x20))
+        );
+        assert_eq!(
+            base_dark_background("#0008"),
+            Some(crate::theme::Color::rgba(0x00, 0x00, 0x00, 0x88))
+        );
+        // Light gray (#B0B0B0, WCAG luminance ~0.43) must not be treated as dark (Khroma's
+        // luminance < 0.5 check misclassified mid-to-light grays up to #BBBBBB as dark).
+        assert_eq!(base_dark_background("#B0B0B0"), None);
     }
 
     #[cfg(feature = "diagram-flowchart")]

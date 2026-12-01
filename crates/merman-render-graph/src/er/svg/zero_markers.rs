@@ -3,7 +3,6 @@ use super::super::{
     markers::{CardinalityPaint, MarkerAxes, er_zero_marker_circle, marker_axes},
 };
 use kurbo::{BezPath, Circle, Rect, Shape};
-use merman_markup::theme_color::{ColorChannel, ThemeColor};
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
     LayoutEdge, Result,
@@ -52,7 +51,7 @@ pub(super) fn background<'a>(
     } else {
         "white"
     };
-    if ThemeColor::parse(background).is_ok_and(|color| color.channel(ColorChannel::Alpha) == 1.0) {
+    if merman_model::css_color::parse(background).is_some_and(|color| color.rgba.alpha == 1.0) {
         Cow::Borrowed(background)
     } else {
         Cow::Borrowed("none")

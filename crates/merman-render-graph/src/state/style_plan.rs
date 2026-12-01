@@ -819,7 +819,7 @@ fn apply_source_shape_property(
         "fill" | "stroke" => {
             if declaration.is_single_component_value()
                 && (value.eq_ignore_ascii_case("none")
-                    || merman_markup::theme_color::ThemeColor::parse(value).is_ok())
+                    || merman_model::css_color::parse(value).is_some())
             {
                 if declaration.property() == "fill" {
                     *fill = Some(value.to_string());
@@ -932,7 +932,7 @@ fn apply_source_text_property(
         "color" | "fill"
             if (declaration.property() == "color" || native_class_fill)
                 && declaration.is_single_component_value()
-                && (merman_markup::theme_color::ThemeColor::parse(value).is_ok()
+                && (merman_model::css_color::parse(value).is_some()
                     || value.eq_ignore_ascii_case("currentcolor")
                     || (native_class_fill && value.eq_ignore_ascii_case("none"))) =>
         {

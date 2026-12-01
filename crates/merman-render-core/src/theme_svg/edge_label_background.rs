@@ -5,7 +5,7 @@ use std::{
 
 use merman_theme_contract::v2::{Color, EdgeLabelBackground, FamilyTheme, Paint};
 
-use super::canvas::write_color;
+use super::{best_ink, canvas::write_color, parse_css_to_color};
 use crate::number_format::canonical_number;
 
 /// Resolves a literal SVG paint to the color visible behind a label.
@@ -14,12 +14,7 @@ pub fn literal_fill(paint: &str) -> Option<Color> {
     if paint.eq_ignore_ascii_case("none") {
         return Some(Color::TRANSPARENT);
     }
-    let [r, g, b, a] = merman_model::css_color::parse(paint)?.rgba.to_rgba8();
-    Some(if a == 0 {
-        Color::TRANSPARENT
-    } else {
-        Color::rgba(r, g, b, a)
-    })
+    parse_css_to_color(paint)
 }
 
 pub fn literal_opacity(value: &str) -> Option<f64> {
@@ -35,19 +30,24 @@ pub fn literal_opacity(value: &str) -> Option<f64> {
 /// against an opaque `backdrop` (for example, a dark or light styled container fill).
 pub fn adaptive_text_ink(backdrop: Color, default_ink: Color) -> Option<&'static str> {
     const MINIMUM_CONTRAST: f64 = 4.5;
+    const WHITE: Color = Color::rgb(255, 255, 255);
+    const SLATE: Color = Color::rgb(15, 23, 42);
+    const BLACK: Color = Color::rgb(0, 0, 0);
     if backdrop.channels()[3] != u8::MAX
         || default_ink.composite(backdrop, 1.0).contrast(backdrop) >= MINIMUM_CONTRAST
     {
         return None;
     }
-    let light = Color::rgb(255, 255, 255).contrast(backdrop);
-    let dark = Color::rgb(15, 23, 42).contrast(backdrop);
-    Some(if light >= dark && light >= MINIMUM_CONTRAST {
-        "#FFFFFF"
-    } else if dark >= MINIMUM_CONTRAST {
-        "#0F172A"
+    let candidates = if WHITE.contrast(backdrop) >= SLATE.contrast(backdrop) {
+        [WHITE, SLATE, BLACK]
     } else {
-        "#000000"
+        [SLATE, WHITE, BLACK]
+    };
+    let chosen = best_ink(backdrop, None, &candidates, MINIMUM_CONTRAST);
+    Some(match chosen {
+        WHITE => "#FFFFFF",
+        SLATE => "#0F172A",
+        _ => "#000000",
     })
 }
 

@@ -403,14 +403,12 @@ impl ConfiguredMathBackend {
                         MathPreparationUnavailable::NotMath,
                     ));
                 }
-                let Ok(color) =
-                    merman_markup::theme_color::ThemeColor::parse(request.foreground.trim())
-                else {
+                let Some(color) = merman_model::css_color::parse(request.foreground.trim()) else {
                     return Ok(MathPreparationOutcome::Unavailable(
                         MathPreparationUnavailable::UnsupportedPaint,
                     ));
                 };
-                let color = color.rgba_channels();
+                let color = color.rgba;
                 let color = ratex_types::Color::new(
                     (color.red / 255.0) as f32,
                     (color.green / 255.0) as f32,

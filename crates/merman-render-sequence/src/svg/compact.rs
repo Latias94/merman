@@ -1,6 +1,5 @@
 use std::{borrow::Cow, ops::Range, sync::Arc};
 
-use merman_markup::theme_color::ThemeColor;
 use merman_model::{
     OperationPhase,
     families::sequence::{
@@ -472,9 +471,9 @@ fn resolved_fill(raw: &str, meter: &OperationWorkMeter) -> Result<Option<SceneCo
     if raw.eq_ignore_ascii_case("none") {
         return Ok(None);
     }
-    let color = ThemeColor::parse(raw)
-        .map_err(|_| unsupported(meter, "unresolved-paint"))?
-        .rgba_channels();
+    let color = merman_model::css_color::parse(raw)
+        .ok_or_else(|| unsupported(meter, "unresolved-paint"))?
+        .rgba;
     meter.checkpoint(OperationPhase::Emit)?;
     Ok(Some(color))
 }
