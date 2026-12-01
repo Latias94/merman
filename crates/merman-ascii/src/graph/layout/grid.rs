@@ -677,6 +677,7 @@ fn apply_vertical_edge_spacing(
         0
     };
     let label_metrics = measure_spacing_label(edge, policy, resources)?;
+    let endpoint_rows = endpoint_label_extent(edge, policy, resources, |label| label.line_count)?;
     let label_gap = if let Some(metrics) = label_metrics {
         // Reserve an inline label block, endpoint markers, and a visible cell on either side.
         resources.checked_grid_add(metrics.line_count, marker_cells + 2)?
@@ -686,7 +687,7 @@ fn apply_vertical_edge_spacing(
     set_axis_size(
         row_heights,
         separator,
-        length_gap.max(label_gap).max(stroke_gap),
+        length_gap.max(resources.checked_grid_add(label_gap.max(stroke_gap), endpoint_rows)?),
     );
     if from.x == to.x
         && let Some(metrics) = label_metrics
@@ -721,30 +722,47 @@ fn apply_horizontal_edge_spacing(
         policy.rank_gap_x,
         resources.checked_grid_mul(edge.length.saturating_sub(1), 2)?,
     )?;
+    let padding = HorizontalLabelPadding::new(edge.start_marker, edge.end_marker, policy);
     let label_gap = measure_spacing_label(edge, policy, resources)?
-        .map(|metrics| {
-            resources.checked_grid_add(
-                metrics.max_width,
-                HorizontalLabelPadding::new(edge.start_marker, edge.end_marker).gap_cells(),
-            )
-        })
+        .map(|metrics| resources.checked_grid_add(metrics.max_width, padding.gap_cells()))
         .transpose()?
         .unwrap_or_default();
     let stroke_gap = if edge.stroke.is_visible() {
-        [edge.start_marker, edge.end_marker]
-            .into_iter()
-            .filter(|marker| *marker != GraphEdgeMarker::Open)
-            .count()
-            + 1
+        padding.marker_cells() + 1
     } else {
         0
     };
     set_axis_size(
         column_widths,
         separator,
-        length_gap.max(label_gap).max(stroke_gap),
+        length_gap.max(resources.checked_grid_add(
+            label_gap.max(stroke_gap),
+            endpoint_label_extent(edge, policy, resources, |label| label.max_width)?,
+        )?),
     );
     Ok(())
+}
+
+fn endpoint_label_extent(
+    edge: &AsciiGraphEdge,
+    policy: &GraphLayoutPolicy,
+    resources: &ResourceContext,
+    extent: impl Fn(NormalizedLabelMetrics) -> usize,
+) -> Result<usize> {
+    let mut total = 0;
+    if edge.stroke.is_visible() {
+        for label in [&edge.start_label, &edge.end_label].into_iter().flatten() {
+            if let Some(metrics) = try_measure_edge_label(
+                label,
+                policy.terminal_width_profile,
+                resources,
+                edge.label_break_policy,
+            )? {
+                total = resources.checked_grid_add(total, extent(metrics))?;
+            }
+        }
+    }
+    Ok(total)
 }
 
 fn measure_spacing_label(

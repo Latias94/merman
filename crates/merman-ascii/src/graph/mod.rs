@@ -82,6 +82,8 @@ pub(crate) use model::GraphGroupKind;
     feature = "diagram-agentflow"
 ))]
 pub(crate) use model::GraphGroupStyle;
+#[allow(unused_imports, reason = "Available to relation projections")]
+pub(crate) use model::GraphMarkerGlyphs;
 #[cfg(any(
     feature = "diagram-state",
     feature = "diagram-usecase",

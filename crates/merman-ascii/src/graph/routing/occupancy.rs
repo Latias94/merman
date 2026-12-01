@@ -7,8 +7,8 @@ use super::conflict::{BlockerWitnesses, ReservationKind};
 use super::label::RoutedLabelPlacement;
 use super::path::StepDirection;
 use super::plan::{
-    LabelAnchor, MAX_MARKER_CANDIDATES, MarkerCandidate, MarkerEndpoint, NodeAttachments,
-    PlannedCellId, PlannedRouteCellKind, RoutePlan,
+    LabelAnchor, MAX_MARKER_CANDIDATES, MarkerCandidate, MarkerEndpoint, MarkerFootprint,
+    NodeAttachments, PlannedCellId, PlannedRouteCellKind, RoutePlan,
 };
 use super::{PreparedRoute, RouteOwner, layout_allocation_failed};
 use crate::error::{AsciiError, Result};
@@ -1126,7 +1126,8 @@ impl<'layout> SceneOccupancy<'layout> {
                     resources,
                 )? {
                     MarkerCandidateDisposition::Available => {
-                        marker_berths[index].get_or_insert(candidate.coord);
+                        marker_berths[index]
+                            .get_or_insert(plan.marker_footprint(endpoint, candidate.coord));
                         available = resources.checked_work_add(available, 1)?;
                         predecessor = Some(candidate);
                     }
@@ -1145,7 +1146,9 @@ impl<'layout> SceneOccupancy<'layout> {
             )?;
         }
 
-        if marker_berths[0].is_some() && marker_berths[0] == marker_berths[1] {
+        if let [Some(start), Some(end)] = marker_berths
+            && start.intersects(end)
+        {
             self.record_capacity_restriction(resources)?;
             return Ok(None);
         }
@@ -1311,7 +1314,7 @@ impl<'layout> SceneOccupancy<'layout> {
                         })
                 })
             });
-            if !shares_terminal {
+            if !shares_terminal || existing.plan.terminal_marker(marker.endpoint).is_some() {
                 self.record_marker_blockers(existing_routes, coord, *marker, resources)?;
                 return Ok(false);
             }
@@ -1413,7 +1416,7 @@ impl<'layout> SceneOccupancy<'layout> {
         existing_routes: &[PreparedRoute],
         plan: &RoutePlan,
         owner: &RouteOwner,
-        marker_berths: [Option<CanvasCoord>; 2],
+        marker_berths: [Option<MarkerFootprint>; 2],
         resources: &mut ResourceContext,
     ) -> Result<Option<RouteLabelPlacements>> {
         resources.charge_layout_work(plan.labels.len())?;
@@ -1425,6 +1428,12 @@ impl<'layout> SceneOccupancy<'layout> {
             return Ok(Some(placements));
         }
         let reading_guards = self.label_reading_guards(plan, resources)?;
+        let mut reservations = Vec::<OccupiedRect>::new();
+        if plan.labels.len() > 1 {
+            reservations
+                .try_reserve_exact(plan.labels.len())
+                .map_err(|_| layout_allocation_failed())?;
+        }
 
         self.checkpoint_layout()?;
         let mut route_bounds = None;
@@ -1511,17 +1520,24 @@ impl<'layout> SceneOccupancy<'layout> {
                     continue;
                 };
                 if self.label_region_is_clear(owner, footprint, resources)?
-                    && !marker_berths
-                        .into_iter()
-                        .zip([MarkerEndpoint::Start, MarkerEndpoint::End])
-                        .any(|(coord, endpoint)| {
-                            coord.is_some_and(|coord| {
-                                reservation.conflicts_with_marker(
-                                    coord,
-                                    plan.marker_point_direction(endpoint),
-                                )
+                    && !marker_berths.into_iter().zip(MarkerEndpoint::ALL).any(
+                        |(berth, endpoint)| {
+                            berth.is_some_and(|berth| {
+                                berth.coordinates().any(|coord| {
+                                    reservation.conflicts_with_marker(
+                                        coord,
+                                        plan.marker_point_direction(endpoint),
+                                    )
+                                })
                             })
-                        })
+                        },
+                    )
+                    && !reservations.iter().any(|previous| {
+                        previous.intersects(reservation)
+                            || (previous.y < footprint.bottom
+                                && footprint.y < previous.bottom
+                                && (previous.right == footprint.x || previous.x == footprint.right))
+                    })
                     && self.plan_label_candidate_is_clear(
                         existing_routes,
                         plan,
@@ -1536,14 +1552,17 @@ impl<'layout> SceneOccupancy<'layout> {
                     let width = footprint.right.max(body_width);
                     let height = footprint.bottom.max(body_height);
                     let area = resources.checked_work_mul(width, height)?;
-                    if selected.as_ref().is_none_or(|(best, _)| area < *best) {
-                        selected = Some((area, candidate));
+                    if selected.as_ref().is_none_or(|(best, _, _)| area < *best) {
+                        selected = Some((area, candidate, reservation));
                     }
                 }
             }
-            let Some((_, placement)) = selected else {
+            let Some((_, placement, reservation)) = selected else {
                 return Ok(None);
             };
+            if plan.labels.len() > 1 {
+                reservations.push(reservation);
+            }
             placements.push((placement, anchor));
         }
         Ok(Some(placements))
@@ -1825,6 +1844,17 @@ impl<'layout> SceneOccupancy<'layout> {
         if !self.marker_reading_clearance_is_clear(
             routes, owner, plan, endpoint, candidate, resources,
         )? {
+            return Ok(MarkerCandidateDisposition::Blocked);
+        }
+        if let Some(marker) = plan.terminal_marker(endpoint)
+            && !self.terminal_marker_footprint_is_clear(
+                routes,
+                committed_route_index,
+                candidate.coord,
+                marker.footprint,
+                resources,
+            )?
+        {
             return Ok(MarkerCandidateDisposition::Blocked);
         }
         let endpoint_id = owner.endpoint_id(endpoint);
@@ -2446,6 +2476,8 @@ impl<'layout> SceneOccupancy<'layout> {
             }
             Entry::Vacant(vacant) => {
                 vacant.insert(marker);
+                self.occupied_extent.x = self.occupied_extent.x.max(coord.x);
+                self.occupied_extent.y = self.occupied_extent.y.max(coord.y);
                 self.bit_grid.set(coord, CELL_FLAG_MARKER);
                 Ok(())
             }

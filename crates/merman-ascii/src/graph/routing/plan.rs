@@ -15,6 +15,8 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 mod attachment;
 pub(super) use attachment::{EndpointGeometry, NodeAttachment, NodeAttachments};
+mod marker;
+pub(super) use marker::MarkerFootprint;
 pub(super) mod orthogonal;
 
 #[derive(Debug, Clone, Copy)]
@@ -39,6 +41,7 @@ pub(super) struct RoutePlan {
     pub(super) attachments: Option<NodeAttachments>,
     start_marker: GraphEdgeMarker,
     end_marker: GraphEdgeMarker,
+    terminal_markers: [Option<marker::TerminalMarker>; 2],
     suppressed_cells: HashSet<PlannedCellId>,
 }
 
@@ -67,6 +70,17 @@ pub(super) struct MarkerAnchors {
 pub(super) enum MarkerEndpoint {
     Start,
     End,
+}
+
+impl MarkerEndpoint {
+    pub(super) const ALL: [Self; 2] = [Self::Start, Self::End];
+
+    pub(super) const fn index(self) -> usize {
+        match self {
+            Self::Start => 0,
+            Self::End => 1,
+        }
+    }
 }
 
 pub(super) const MAX_MARKER_CANDIDATES: usize = 8;
@@ -150,6 +164,7 @@ impl RoutePlan {
             attachments: None,
             start_marker: GraphEdgeMarker::Open,
             end_marker: GraphEdgeMarker::Open,
+            terminal_markers: [None; 2],
             suppressed_cells: HashSet::default(),
         }
     }
@@ -673,6 +688,15 @@ impl RoutePlan {
         }
 
         let primary_candidate = self.terminal_candidate(endpoint, diagram_type)?;
+        if self.terminal_marker(endpoint).is_some() {
+            resources.charge_layout_work(1)?;
+            let mut candidates = Vec::new();
+            candidates
+                .try_reserve_exact(1)
+                .map_err(|_| super::layout_allocation_failed())?;
+            candidates.push(primary_candidate);
+            return Ok(Some(candidates));
+        }
         let primary = self.cells[primary_candidate.cell.0];
 
         let mut coordinate_index = HashMap::<CanvasCoord, Option<PlannedCellId>>::default();
@@ -843,6 +867,64 @@ impl RoutePlan {
         )
     }
 
+    pub(super) fn append_endpoint_labels(
+        &mut self,
+        descriptors: [Option<RoutedLabelDescriptor>; 2],
+        diagram_type: &'static str,
+        resources: &ResourceContext,
+    ) -> Result<()> {
+        if descriptors == [None; 2] {
+            return Ok(());
+        }
+        self.labels
+            .retain(|label| label.anchor.endpoint().is_none());
+        for (endpoint, descriptor) in MarkerEndpoint::ALL.into_iter().zip(descriptors) {
+            let Some(descriptor) = descriptor else {
+                continue;
+            };
+            let berth = self.terminal_candidate(endpoint, diagram_type)?;
+            let direction = berth.point_direction;
+            let mut coord = berth.coord;
+            // On a vertical stem the label can sit beside the first row after the marker.
+            if matches!(direction, StepDirection::Up | StepDirection::Down)
+                && self.requests_marker(endpoint)
+                && let Some(next) = marker_relocation_step(coord, direction, resources)?
+            {
+                resources.charge_layout_work(self.cells.len())?;
+                if self.active_cells().any(|(_, cell)| {
+                    cell.coord == next && cell.kind == PlannedRouteCellKind::RouteCell
+                }) {
+                    coord = next;
+                }
+            }
+            let x = if direction == StepDirection::Right {
+                coord.x.saturating_sub(descriptor.width() - 1)
+            } else {
+                coord.x
+            };
+            let y = if direction == StepDirection::Down {
+                coord.y.saturating_sub(descriptor.line_count() - 1)
+            } else {
+                coord.y
+            };
+            let mut label = PlannedRouteLabel::new(
+                descriptor,
+                RoutedLabelPlacement::new(x, y, descriptor.width()),
+            );
+            label.paint = label.paint.with_color(self.style.label);
+            label.anchor = LabelAnchor::Endpoint {
+                endpoint,
+                coord,
+                direction,
+            };
+            self.labels
+                .try_reserve(1)
+                .map_err(|_| crate::graph::routing::layout_allocation_failed())?;
+            self.labels.push(label);
+        }
+        Ok(())
+    }
+
     fn marker_coord(
         &self,
         anchor: MarkerAnchor,
@@ -927,6 +1009,11 @@ impl RoutePlan {
         for (_, cell) in self.active_cells() {
             width = width.max(resources.checked_grid_add(cell.coord.x, 1)?);
             height = height.max(resources.checked_grid_add(cell.coord.y, 1)?);
+        }
+        for marker in self.terminal_markers.iter().flatten() {
+            let footprint = marker.footprint;
+            width = width.max(resources.checked_grid_add(footprint.left.x, footprint.width)?);
+            height = height.max(resources.checked_grid_add(footprint.left.y, 1)?);
         }
         Ok((width, height))
     }
@@ -1023,8 +1110,7 @@ fn point_char(direction: StepDirection, charset: &GraphCharset) -> char {
 
 fn marker_char(marker: GraphEdgeMarker, point: char, charset: &GraphCharset) -> char {
     match marker {
-        GraphEdgeMarker::Open => point,
-        GraphEdgeMarker::Point => point,
+        GraphEdgeMarker::Open | GraphEdgeMarker::Point | GraphEdgeMarker::Terminal { .. } => point,
         GraphEdgeMarker::Circle => charset.circle_marker,
         GraphEdgeMarker::Cross => charset.cross_marker,
     }
@@ -1157,7 +1243,21 @@ pub(super) enum LabelAnchor {
         start: CanvasCoord,
         end: CanvasCoord,
     },
+    Endpoint {
+        endpoint: MarkerEndpoint,
+        coord: CanvasCoord,
+        direction: StepDirection,
+    },
     PlacementHint(CanvasCoord),
+}
+
+impl LabelAnchor {
+    pub(super) const fn endpoint(self) -> Option<MarkerEndpoint> {
+        match self {
+            Self::Endpoint { endpoint, .. } => Some(endpoint),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

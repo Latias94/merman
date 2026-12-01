@@ -4,6 +4,7 @@ use crate::graph::layout::CanvasCoord;
 use crate::graph::routing::PreparedRoute;
 use crate::graph::routing::label::RoutedLabelPlacement;
 use crate::graph::routing::layout_allocation_failed;
+use crate::graph::routing::path::StepDirection;
 use crate::graph::routing::plan::{LabelAnchor, RoutePlan};
 use crate::resource::ResourceContext;
 use rustc_hash::FxHashSet as HashSet;
@@ -267,6 +268,20 @@ impl LabelAnchorAxis {
                     max_y: start.y.max(end.y),
                 })
             }
+            LabelAnchor::Endpoint {
+                coord,
+                direction: StepDirection::Left | StepDirection::Right,
+                ..
+            } => Self::Horizontal(HorizontalLabelHost {
+                min_x: coord.x,
+                max_x: coord.x,
+                y: coord.y,
+            }),
+            LabelAnchor::Endpoint { coord, .. } => Self::Vertical(VerticalLabelHost {
+                x: coord.x,
+                min_y: coord.y,
+                max_y: coord.y,
+            }),
             LabelAnchor::Segment { start, .. } | LabelAnchor::PlacementHint(start) => {
                 Self::Point(start)
             }

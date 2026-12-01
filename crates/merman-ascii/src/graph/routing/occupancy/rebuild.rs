@@ -1,7 +1,4 @@
-use super::{
-    MarkerOccupant, OccupiedRect, SceneOccupancy, TerminalClaim, label_reservation,
-    try_reserve_hash_map,
-};
+use super::{OccupiedRect, SceneOccupancy, TerminalClaim, label_reservation, try_reserve_hash_map};
 use crate::error::{AsciiError, Result};
 use crate::graph::routing::PreparedRoute;
 use crate::graph::routing::plan::MarkerEndpoint;
@@ -49,23 +46,14 @@ impl<'layout> SceneOccupancy<'layout> {
             resources.charge_layout_work(route.plan.cells.len())?;
             try_reserve_hash_map(&mut rebuilt.route_cells, route.plan.cells.len())?;
             rebuilt.commit_route_geometry(route_index, route, resources)?;
-            for endpoint in [MarkerEndpoint::Start, MarkerEndpoint::End] {
-                if let Some(cell) = route
-                    .plan
-                    .materialized_marker_cell(endpoint, diagram_type)?
-                {
-                    rebuilt.occupy_marker(
-                        cell.coord,
-                        MarkerOccupant {
-                            route_index,
-                            endpoint,
-                            point_direction: route.plan.marker_point_direction(endpoint),
-                            shared_group: route.owner.shared_marker_group(endpoint, cell.coord),
-                        },
-                        resources,
-                        diagram_type,
-                    )?;
-                }
+            for endpoint in MarkerEndpoint::ALL {
+                rebuilt.occupy_route_marker(
+                    route_index,
+                    route,
+                    endpoint,
+                    resources,
+                    diagram_type,
+                )?;
             }
             for label in &route.plan.labels {
                 rebuilt.checkpoint_layout()?;

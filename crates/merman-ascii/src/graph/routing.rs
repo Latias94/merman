@@ -10,7 +10,6 @@ use super::model::{
 use super::surface::GraphSurface;
 use super::topology::{GraphEndpointIndex, GraphGroupTopology};
 use crate::canvas::Canvas as RawCanvas;
-#[cfg(test)]
 use crate::canvas::CanvasColor;
 use crate::color::AsciiRgb;
 use crate::error::{AsciiError, Result};
@@ -295,6 +294,7 @@ struct RouteOwner {
     stroke: GraphEdgeStroke,
     boundary_group_indices: Vec<usize>,
     allocated_branch: Option<allocation::AllocatedBranch>,
+    endpoint_labels: [Option<label::RoutedLabelDescriptor>; 2],
 }
 
 impl RouteOwner {
@@ -358,6 +358,7 @@ impl RouteOwner {
             stroke: GraphEdgeStroke::Normal,
             boundary_group_indices: Vec::new(),
             allocated_branch: None,
+            endpoint_labels: [None; 2],
         }
     }
 
@@ -774,6 +775,7 @@ fn route_scene_kernel<'a>(
                 stroke: edge.stroke,
                 boundary_group_indices,
                 allocated_branch: None,
+                endpoint_labels: label_plans.endpoint_descriptors(edge_index),
             };
             let mut selected = None::<(RouteCandidateScore, usize, RoutePlan)>;
             for (candidate_index, plan) in candidates.into_iter().enumerate() {
@@ -865,7 +867,8 @@ fn route_scene_kernel<'a>(
             if quality {
                 allowance.account_scene_work(start_work, initial_allowance, resources);
             }
-            let mut defer_loop_labels = edge.from == edge.to && !container_endpoint;
+            let mut defer_loop_labels =
+                edge.from == edge.to && !container_endpoint && owner.endpoint_labels == [None; 2];
             let mut needs_terminal_search = selected.is_none()
                 || (quality || input.independent_incidents[edge_index])
                     && !honors_allocation
@@ -1542,13 +1545,33 @@ fn admit_route_candidate(
     {
         return Ok(None);
     }
-    let plan = plan
+    let mut plan = plan
         .with_marker_requests(
             request.edge.start_marker,
             request.edge.end_marker,
             request.graph.diagram_type(),
         )?
         .with_style(request.edge.style);
+    if obstacles.owner.allocated_branch.is_some()
+        && (obstacles.owner.endpoint_labels != [None; 2]
+            || matches!(request.edge.start_marker, GraphEdgeMarker::Terminal { .. })
+            || matches!(request.edge.end_marker, GraphEdgeMarker::Terminal { .. }))
+    {
+        return Ok(None);
+    }
+    if !plan.prepare_terminal_markers(
+        request.charset,
+        request.graph.direction,
+        request.graph.diagram_type(),
+        resources,
+    )? {
+        return Ok(None);
+    }
+    plan.append_endpoint_labels(
+        obstacles.owner.endpoint_labels,
+        request.graph.diagram_type(),
+        resources,
+    )?;
     obstacles.scene.admit_route(
         obstacles.routes,
         plan,
@@ -1625,6 +1648,12 @@ fn canonicalize_edges(
         .map_err(|_| layout_allocation_failed())?;
     for index in &order {
         resources.charge_layout_work(1)?;
+        for label in [&edges[*index].start_label, &edges[*index].end_label]
+            .into_iter()
+            .flatten()
+        {
+            resources.charge_layout_work(label.len())?;
+        }
         for port in [&edges[*index].source_port, &edges[*index].target_port]
             .into_iter()
             .flatten()
@@ -1652,8 +1681,10 @@ fn compare_edges(left: &AsciiGraphEdge, right: &AsciiGraphEdge) -> Ordering {
         .then_with(|| explicit_edge_id(left).cmp(&explicit_edge_id(right)))
         .then_with(|| left.label.cmp(&right.label))
         .then_with(|| edge_stroke_order(left.stroke).cmp(&edge_stroke_order(right.stroke)))
-        .then_with(|| marker_order(left.start_marker).cmp(&marker_order(right.start_marker)))
-        .then_with(|| marker_order(left.end_marker).cmp(&marker_order(right.end_marker)))
+        .then_with(|| left.start_label.cmp(&right.start_label))
+        .then_with(|| left.end_label.cmp(&right.end_label))
+        .then_with(|| left.start_marker.cmp(&right.start_marker))
+        .then_with(|| left.end_marker.cmp(&right.end_marker))
         .then_with(|| left.length.cmp(&right.length))
         .then_with(|| left.source_port.cmp(&right.source_port))
         .then_with(|| left.target_port.cmp(&right.target_port))
@@ -1674,15 +1705,6 @@ const fn edge_stroke_order(stroke: GraphEdgeStroke) -> u8 {
         GraphEdgeStroke::Dotted => 1,
         GraphEdgeStroke::Thick => 2,
         GraphEdgeStroke::Invisible => 3,
-    }
-}
-
-const fn marker_order(marker: GraphEdgeMarker) -> u8 {
-    match marker {
-        GraphEdgeMarker::Open => 0,
-        GraphEdgeMarker::Point => 1,
-        GraphEdgeMarker::Circle => 2,
-        GraphEdgeMarker::Cross => 3,
     }
 }
 
@@ -1806,9 +1828,15 @@ fn paint_route_plan_markers_with_cursor(
     plan: &RoutePlan,
     cursor: &mut RoutePaintCursor<'_>,
 ) -> Result<()> {
+    let terminal_markers = MarkerEndpoint::ALL.map(|endpoint| plan.terminal_marker(endpoint));
     for (_, cell) in plan.active_cells() {
         cursor.checkpoint()?;
-        if cell.kind == PlannedRouteCellKind::EdgeArrow {
+        if cell.kind == PlannedRouteCellKind::EdgeArrow
+            && !terminal_markers
+                .iter()
+                .flatten()
+                .any(|marker| marker.footprint.contains(cell.coord))
+        {
             set_edge_cell_with_paint(
                 drawing.canvas,
                 cell.coord.x,
@@ -1816,6 +1844,26 @@ fn paint_route_plan_markers_with_cursor(
                 cell.ch,
                 cell.paint.color,
             )?;
+        }
+    }
+    for endpoint in MarkerEndpoint::ALL {
+        if let Some(marker) = terminal_markers[endpoint.index()]
+            && let Some(cell) = plan.materialized_marker_cell(endpoint, plan.diagram_type)?
+        {
+            cursor.checkpoint()?;
+            let left = marker.footprint.left;
+            match cell.paint.color {
+                CanvasColor::Role(role) => {
+                    drawing
+                        .canvas
+                        .write_text_role(left.x, left.y, marker.text, role.to_role())?
+                }
+                CanvasColor::Direct(color) => {
+                    drawing
+                        .canvas
+                        .write_text_color(left.x, left.y, marker.text, color)?
+                }
+            }
         }
     }
     Ok(())
