@@ -1509,15 +1509,19 @@ fn compiled_capabilities_match_the_full_test_artifact() {
         mapping["detected_type"] == "stateDiagram" && mapping["family"] == "state"
     }));
     assert!(mappings.iter().any(|mapping| {
-        mapping["detected_type"] == "swimlane" && mapping["family"] == "flowchart"
+        mapping["detected_type"] == "swimlane" && mapping["family"] == "swimlane"
     }));
     for capability in merman::diagram_family_capabilities()
         .iter()
         .filter(|capability| capability.has_detector)
     {
-        let family = capability
-            .render_model_kind
-            .unwrap_or(capability.family_id.as_str());
+        let family = merman::ascii::ascii_capability_for_diagram_type(capability.diagram_type)
+            .map(|ascii| ascii.diagram_type)
+            .unwrap_or_else(|| {
+                capability
+                    .render_model_kind
+                    .unwrap_or(capability.family_id.as_str())
+            });
         if !family_ids.contains(&family) {
             continue;
         }

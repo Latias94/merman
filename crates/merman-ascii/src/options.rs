@@ -1,6 +1,33 @@
 use crate::color::{AsciiColorMode, AsciiColorTheme};
 use crate::error::{AsciiError, Result};
 use crate::output::AsciiOutputEncoding;
+use std::fmt;
+use std::str::FromStr;
+
+/// Returned when parsing an ASCII option enum from a string fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AsciiOptionParseError {
+    expected: &'static str,
+}
+
+impl AsciiOptionParseError {
+    pub(crate) const fn new(expected: &'static str) -> Self {
+        Self { expected }
+    }
+
+    #[must_use]
+    pub const fn expected(self) -> &'static str {
+        self.expected
+    }
+}
+
+impl fmt::Display for AsciiOptionParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.expected)
+    }
+}
+
+impl std::error::Error for AsciiOptionParseError {}
 
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -10,12 +37,38 @@ pub enum AsciiCharset {
     Ascii,
 }
 
+impl FromStr for AsciiCharset {
+    type Err = AsciiOptionParseError;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "ascii" => Ok(Self::Ascii),
+            "unicode" => Ok(Self::Unicode),
+            _ => Err(AsciiOptionParseError::new("expected `ascii` or `unicode`")),
+        }
+    }
+}
+
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AsciiDirection {
     #[default]
     LeftRight,
     TopDown,
+}
+
+impl FromStr for AsciiDirection {
+    type Err = AsciiOptionParseError;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "lr" | "leftright" | "left-right" | "left_right" => Ok(Self::LeftRight),
+            "td" | "tb" | "topdown" | "top-down" | "top_down" => Ok(Self::TopDown),
+            _ => Err(AsciiOptionParseError::new(
+                "expected `lr`, `leftRight`, `left-right`, `td`, `topDown`, or `top-down`",
+            )),
+        }
+    }
 }
 
 /// Terminal display-width convention used by every text measurement and placement operation.
@@ -29,6 +82,18 @@ pub enum TerminalWidthProfile {
     #[default]
     Unicode,
     Cjk,
+}
+
+impl FromStr for TerminalWidthProfile {
+    type Err = AsciiOptionParseError;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "unicode" => Ok(Self::Unicode),
+            "cjk" => Ok(Self::Cjk),
+            _ => Err(AsciiOptionParseError::new("expected `unicode` or `cjk`")),
+        }
+    }
 }
 
 /// Family layout selection. Auto tries Compact once when Canonical exceeds an explicit viewport.
@@ -53,6 +118,21 @@ impl AsciiLayoutProfile {
     }
 }
 
+impl FromStr for AsciiLayoutProfile {
+    type Err = AsciiOptionParseError;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "canonical" => Ok(Self::Canonical),
+            "compact" => Ok(Self::Compact),
+            "auto" => Ok(Self::Auto),
+            _ => Err(AsciiOptionParseError::new(
+                "expected `canonical`, `compact`, or `auto`",
+            )),
+        }
+    }
+}
+
 /// Presentation policy for admitted Agentflow, Flowchart, Requirement, Swimlane, and State graphs.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -73,6 +153,20 @@ impl AsciiGraphPresentation {
     }
 }
 
+impl FromStr for AsciiGraphPresentation {
+    type Err = AsciiOptionParseError;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "strict" => Ok(Self::Strict),
+            "adaptive" => Ok(Self::Adaptive),
+            _ => Err(AsciiOptionParseError::new(
+                "expected `strict` or `adaptive`",
+            )),
+        }
+    }
+}
+
 /// Controls whether a flat Flowchart may reserve extra geometry for routing.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -82,6 +176,18 @@ pub enum AsciiGraphRoutingSpace {
     Expand,
     /// Route at the requested spacing, with intrinsic content, shape, and stroke minima.
     Fixed,
+}
+
+impl FromStr for AsciiGraphRoutingSpace {
+    type Err = AsciiOptionParseError;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "expand" => Ok(Self::Expand),
+            "fixed" => Ok(Self::Fixed),
+            _ => Err(AsciiOptionParseError::new("expected `expand` or `fixed`")),
+        }
+    }
 }
 
 impl AsciiGraphRoutingSpace {
@@ -282,6 +388,7 @@ const OVERRIDE_GRAPH_PADDING_Y: u8 = 1 << 1;
 const OVERRIDE_FLOWCHART_WRAP_WIDTH: u8 = 1 << 2;
 const OVERRIDE_SEQUENCE_PARTICIPANT_SPACING: u8 = 1 << 3;
 const OVERRIDE_NODE_PADDING: u8 = 1 << 4;
+const OVERRIDE_COLOR_THEME: u8 = 1 << 5;
 const COMPACT_FLOWCHART_WRAP_WIDTH: usize = 24;
 const COMPACT_FLOWCHART_RANK_GAP_X: usize = 3;
 const COMPACT_SEQUENCE_PARTICIPANT_SPACING: usize = 3;
@@ -397,7 +504,16 @@ impl AsciiRenderOptions {
 
     pub fn with_color_theme(mut self, color_theme: AsciiColorTheme) -> Self {
         self.color_theme = color_theme;
+        self.layout_overrides |= OVERRIDE_COLOR_THEME;
         self
+    }
+
+    /// Returns true when the caller explicitly configured a terminal color palette via
+    /// [`Self::with_color_theme`] or mutated `color_theme` away from the default light palette.
+    #[must_use]
+    pub fn has_explicit_color_theme(&self) -> bool {
+        (self.layout_overrides & OVERRIDE_COLOR_THEME) != 0
+            || self.color_theme != AsciiColorTheme::default_light()
     }
 
     pub fn with_sequence_mirror_actors(mut self, mirror_actors: bool) -> Self {
@@ -540,6 +656,8 @@ impl AsciiRenderOptions {
     fn resolved_flowchart_wrap_width(self) -> usize {
         if self.layout_profile == AsciiLayoutProfile::Compact
             && self.layout_overrides & OVERRIDE_FLOWCHART_WRAP_WIDTH == 0
+            && self.flowchart_node_label_wrap_width
+                == Self::default().flowchart_node_label_wrap_width
         {
             COMPACT_FLOWCHART_WRAP_WIDTH
         } else {
@@ -550,6 +668,7 @@ impl AsciiRenderOptions {
     fn resolved_sequence_participant_spacing(self) -> usize {
         if self.layout_profile == AsciiLayoutProfile::Compact
             && self.layout_overrides & OVERRIDE_SEQUENCE_PARTICIPANT_SPACING == 0
+            && self.sequence_participant_spacing == Self::default().sequence_participant_spacing
         {
             COMPACT_SEQUENCE_PARTICIPANT_SPACING
         } else {
@@ -907,5 +1026,65 @@ mod tests {
             TerminalWidthProfile::Cjk
         );
         assert_eq!(policies.output.encoding, AsciiOutputEncoding::Plain);
+    }
+
+    #[test]
+    fn direct_field_overrides_for_wrap_width_and_sequence_spacing_survive_compact_profile() {
+        let mut options =
+            AsciiRenderOptions::unicode().with_layout_profile(AsciiLayoutProfile::Compact);
+        options.flowchart_node_label_wrap_width = 30;
+        options.sequence_participant_spacing = 7;
+
+        let policies = options.resolve_policies();
+        assert_eq!(policies.layout.flowchart.node_label_wrap_width, 30);
+        assert_eq!(policies.layout.sequence.participant_spacing, 7);
+
+        let default_compact =
+            AsciiRenderOptions::unicode().with_layout_profile(AsciiLayoutProfile::Compact);
+        assert_eq!(
+            default_compact.flowchart_layout().node_label_wrap_width,
+            COMPACT_FLOWCHART_WRAP_WIDTH
+        );
+        assert_eq!(
+            default_compact.sequence_layout().participant_spacing,
+            COMPACT_SEQUENCE_PARTICIPANT_SPACING
+        );
+    }
+
+    #[test]
+    fn from_str_preserves_wire_aliases_for_all_ascii_enums() {
+        assert_eq!("ascii".parse::<AsciiCharset>(), Ok(AsciiCharset::Ascii));
+        assert_eq!("unicode".parse::<AsciiCharset>(), Ok(AsciiCharset::Unicode));
+        assert_eq!(
+            "cjk".parse::<TerminalWidthProfile>(),
+            Ok(TerminalWidthProfile::Cjk)
+        );
+        assert_eq!(
+            "left-right".parse::<AsciiDirection>(),
+            Ok(AsciiDirection::LeftRight)
+        );
+        assert_eq!("tb".parse::<AsciiDirection>(), Ok(AsciiDirection::TopDown));
+        assert_eq!("none".parse::<AsciiColorMode>(), Ok(AsciiColorMode::Plain));
+        assert_eq!(
+            "true_color".parse::<AsciiColorMode>(),
+            Ok(AsciiColorMode::TrueColor)
+        );
+        assert_eq!(
+            "compact".parse::<AsciiLayoutProfile>(),
+            Ok(AsciiLayoutProfile::Compact)
+        );
+        assert_eq!(
+            "adaptive".parse::<AsciiGraphPresentation>(),
+            Ok(AsciiGraphPresentation::Adaptive)
+        );
+        assert_eq!(
+            "fixed".parse::<AsciiGraphRoutingSpace>(),
+            Ok(AsciiGraphRoutingSpace::Fixed)
+        );
+        assert_eq!(
+            "fallback".parse::<crate::OverflowPolicy>(),
+            Ok(crate::OverflowPolicy::Fallback)
+        );
+        assert!("bogus".parse::<AsciiColorMode>().is_err());
     }
 }

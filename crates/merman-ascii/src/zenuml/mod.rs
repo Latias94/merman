@@ -4,8 +4,8 @@ mod plan;
 
 use crate::operation::AsciiExecution;
 use crate::{
-    AsciiColorMode, AsciiDiagram, AsciiError, AsciiProjection, AsciiRenderOptions,
-    AsciiSourceContext, AsciiViewportPolicy, Result,
+    AsciiDiagram, AsciiError, AsciiProjection, AsciiRenderOptions, AsciiSourceContext,
+    AsciiViewportPolicy, Result,
 };
 use merman_model::OperationPhase;
 use merman_model::families::zenuml::ZenumlDiagramModel;
@@ -26,12 +26,7 @@ pub(crate) fn render(
             .with_viewport(AsciiViewportPolicy::unrestricted());
         let resources = scene_execution.resource_context(&scene_resources, OperationPhase::Layout);
         let scene = layout::prepare(model, &plan, options, &resources)?;
-        Some(paint::render(
-            &scene,
-            &options.with_color_mode(AsciiColorMode::Plain),
-            &resources,
-            scene_execution,
-        )?)
+        Some(paint::render(&scene, options, &resources, scene_execution)?)
     } else {
         None
     };
@@ -40,7 +35,7 @@ pub(crate) fn render(
     } else {
         AsciiProjection::StructuredText
     };
-    crate::output::render_reading_primary_preflighted(
+    crate::output::render_reading_primary_encoded_topology_preflighted(
         &AsciiDiagram::Zenuml(model),
         source,
         options,

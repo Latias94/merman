@@ -740,30 +740,51 @@ impl AsciiRequest {
         self
     }
 
-    fn apply_native_palette(
+    fn apply_palette_with_outcome(
         &mut self,
         config: &merman_model::MermaidConfig,
         effective_config: &merman_model::MermaidConfig,
         diagram_type: &str,
-    ) -> Result<(), RenderError> {
-        if self.options.color_mode != merman_ascii::AsciiColorMode::Plain
-            && let Some(selection) = &self.native_theme
-            && let Some(theme) = selection.resolve(config, diagram_type)?
+    ) -> Result<Option<crate::theme::ThemeOutcome>, RenderError> {
+        use merman_ascii::AsciiColorTheme;
+
+        if self.options.color_mode == merman_ascii::AsciiColorMode::Plain
+            || self.options.has_explicit_color_theme()
         {
-            use merman_ascii::AsciiColorTheme;
-            let family = merman_model::family::diagram_type_presentation_family_id(
-                diagram_type,
-                effective_config.get_str("layout"),
-            );
-            self.options.color_theme = match family {
-                Some(family) => AsciiColorTheme::from_family_v2(
-                    theme.family(family.as_str()),
-                    theme.appearance(),
-                ),
-                None => AsciiColorTheme::from_resolved_v2(&theme),
-            };
+            return Ok(None);
         }
-        Ok(())
+
+        if let Some(selection) = &self.native_theme {
+            if let Some(theme) = selection.resolve(config, diagram_type)? {
+                let family = merman_model::family::diagram_type_presentation_family_id(
+                    diagram_type,
+                    effective_config.get_str("layout"),
+                );
+                let background = selection.background();
+                self.options.color_theme = match family {
+                    Some(family) => AsciiColorTheme::from_family_v2_with_background(
+                        theme.family(family.as_str()),
+                        theme.appearance(),
+                        background,
+                    ),
+                    None => AsciiColorTheme::from_resolved_v2_with_background(&theme, background),
+                };
+                return Ok(Some(selection.outcome(Some(&theme))));
+            }
+            if let Some(mermaid_palette) = AsciiColorTheme::from_mermaid_config(effective_config)
+                .or_else(|| AsciiColorTheme::from_mermaid_config(config))
+            {
+                self.options.color_theme = mermaid_palette;
+            }
+            return Ok(Some(selection.outcome(None)));
+        }
+
+        if let Some(mermaid_palette) = AsciiColorTheme::from_mermaid_config(effective_config)
+            .or_else(|| AsciiColorTheme::from_mermaid_config(config))
+        {
+            self.options.color_theme = mermaid_palette;
+        }
+        Ok(None)
     }
 }
 
@@ -1097,6 +1118,29 @@ impl Renderer {
         }
     }
 
+    /// Renders an ASCII request and returns both the rendered output and any resolved native
+    /// theme outcome.
+    ///
+    /// Returns `None` for the theme outcome when color output is `Plain`, when the caller set an
+    /// explicit terminal color palette, or when no native theme selection was configured.
+    #[cfg(feature = "ascii")]
+    pub fn render_ascii_with_theme_outcome(
+        &self,
+        request: RenderRequest<'_>,
+    ) -> Result<(AsciiOutput, Option<crate::theme::ThemeOutcome>), RenderError> {
+        if !matches!(&request.target, RenderTarget::Ascii(_)) {
+            return Err(RenderError::UnsupportedTarget(
+                "render_ascii_with_theme_outcome requires an ASCII request",
+            ));
+        }
+        let (artifact, target) = self.parse_semantic_request(request)?;
+        let artifact = artifact.ok_or(RenderError::NoDiagram)?;
+        let RenderTarget::Ascii(request) = target else {
+            unreachable!("ASCII request retains its target");
+        };
+        render_ascii_target_with_outcome(artifact, request)
+    }
+
     /// Renders an SVG request into its bytes without constructing unrequested output metadata.
     ///
     /// Parse, resource, pipeline, native-font and cancellation behavior matches [`Self::render`].
@@ -1321,40 +1365,67 @@ impl SemanticArtifact {
 }
 
 #[cfg(feature = "ascii")]
-fn render_ascii_target(
-    semantic: SemanticArtifact,
+fn execute_ascii_render(
     mut request: AsciiRequest,
-) -> Result<Option<AsciiOutput>, RenderError> {
-    let (parsed, operation) = semantic.into_parts();
-    crate::operation_runner::checkpoint(&operation.control, OperationPhase::Admission)?;
-    let metadata = &parsed.metadata;
-    request.apply_native_palette(
-        &metadata.config,
-        &metadata.semantic_config,
-        &metadata.diagram_type,
-    )?;
+    config: &merman_model::MermaidConfig,
+    effective_config: &merman_model::MermaidConfig,
+    diagram_type: &str,
+    control: &OperationControl,
+    render_fn: impl FnOnce(
+        &merman_ascii::AsciiRenderer,
+        AsciiViewportPolicy,
+        AsciiResourcePolicy,
+    ) -> Result<AsciiOutput, AsciiError>,
+) -> Result<(AsciiOutput, Option<crate::theme::ThemeOutcome>), RenderError> {
+    crate::operation_runner::checkpoint(control, OperationPhase::Admission)?;
+    let theme_outcome =
+        request.apply_palette_with_outcome(config, effective_config, diagram_type)?;
     let renderer = merman_ascii::AsciiRenderer::new(request.options).map_err(map_ascii_error)?;
-    crate::operation_runner::checkpoint(&operation.control, OperationPhase::Admission)?;
-    let result = renderer.render_parsed_report(
-        &parsed,
-        request.viewport,
-        &operation.control,
-        &operation.context,
-        request.resources,
-    );
+    crate::operation_runner::checkpoint(control, OperationPhase::Admission)?;
+    let result = render_fn(&renderer, request.viewport, request.resources);
     match result {
-        Ok(output) => Ok(Some(output)),
+        Ok(output) => Ok((output, theme_outcome)),
         Err(error @ AsciiError::ResourceLimitExceeded(_)) => {
-            match operation
-                .control
-                .terminal_checkpoint_at(OperationPhase::Emit)
-            {
+            match control.terminal_checkpoint_at(OperationPhase::Emit) {
                 Err(terminal) => Err(crate::operation_runner::operation_terminal_error(terminal)),
                 Ok(()) => Err(map_ascii_error(error)),
             }
         }
         Err(error) => Err(map_ascii_error(error)),
     }
+}
+
+#[cfg(feature = "ascii")]
+fn render_ascii_target_with_outcome(
+    semantic: SemanticArtifact,
+    request: AsciiRequest,
+) -> Result<(AsciiOutput, Option<crate::theme::ThemeOutcome>), RenderError> {
+    let (parsed, operation) = semantic.into_parts();
+    let metadata = &parsed.metadata;
+    execute_ascii_render(
+        request,
+        &metadata.config,
+        &metadata.semantic_config,
+        &metadata.diagram_type,
+        &operation.control,
+        |renderer, viewport, resources| {
+            renderer.render_parsed_report(
+                &parsed,
+                viewport,
+                &operation.control,
+                &operation.context,
+                resources,
+            )
+        },
+    )
+}
+
+#[cfg(feature = "ascii")]
+fn render_ascii_target(
+    semantic: SemanticArtifact,
+    request: AsciiRequest,
+) -> Result<Option<AsciiOutput>, RenderError> {
+    render_ascii_target_with_outcome(semantic, request).map(|(output, _)| Some(output))
 }
 
 #[cfg(feature = "presentation")]
@@ -1948,20 +2019,11 @@ fn ascii_diagram_from_full(model: &RenderSemanticModel) -> merman_ascii::AsciiDi
 #[cfg(all(feature = "ascii", feature = "presentation"))]
 fn render_presentation_ascii_target(
     semantic: PresentationArtifact,
-    mut request: AsciiRequest,
+    request: AsciiRequest,
 ) -> Result<Option<AsciiOutput>, RenderError> {
     let (parsed, operation) = semantic.into_parts();
-    crate::operation_runner::checkpoint(&operation.control, OperationPhase::Admission)?;
     let parsed = parsed.parsed();
     let metadata = parsed.metadata();
-    request.apply_native_palette(
-        &metadata.config,
-        metadata.effective_config.as_config(),
-        &metadata.diagram_type,
-    )?;
-    let renderer = merman_ascii::AsciiRenderer::new(request.options);
-    crate::operation_runner::checkpoint(&operation.control, OperationPhase::Admission)?;
-    let renderer = renderer.map_err(map_ascii_error)?;
     let view = ascii_diagram_from_full(parsed.model());
     let source = merman_ascii::AsciiSourceContext {
         diagram_type: &metadata.diagram_type,
@@ -1969,27 +2031,24 @@ fn render_presentation_ascii_target(
         semantic_config: metadata.effective_config.as_config(),
         title: metadata.title.as_deref(),
     };
-    let result = renderer.render_model_report(
-        &view,
-        source,
-        request.viewport,
+    execute_ascii_render(
+        request,
+        &metadata.config,
+        metadata.effective_config.as_config(),
+        &metadata.diagram_type,
         &operation.control,
-        &operation.context,
-        request.resources,
-    );
-    match result {
-        Ok(output) => Ok(Some(output)),
-        Err(error @ AsciiError::ResourceLimitExceeded(_)) => {
-            match operation
-                .control
-                .terminal_checkpoint_at(OperationPhase::Emit)
-            {
-                Err(terminal) => Err(crate::operation_runner::operation_terminal_error(terminal)),
-                Ok(()) => Err(map_ascii_error(error)),
-            }
-        }
-        Err(error) => Err(map_ascii_error(error)),
-    }
+        |renderer, viewport, resources| {
+            renderer.render_model_report(
+                &view,
+                source,
+                viewport,
+                &operation.control,
+                &operation.context,
+                resources,
+            )
+        },
+    )
+    .map(|(output, _)| Some(output))
 }
 
 #[cfg(feature = "png")]

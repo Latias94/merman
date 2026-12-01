@@ -177,7 +177,6 @@ pub struct ThemeSelection {
 enum ThemeInput {
     Preset(BuiltinPreset, Option<Appearance>),
     Compiled {
-        #[cfg(feature = "svg")]
         preset: Option<BuiltinPreset>,
         theme: Arc<ResolvedThemeV2>,
     },
@@ -201,7 +200,6 @@ impl ThemeSelection {
         let theme = ThemeCompiler::new().compile_preset(preset, appearance)?;
         Ok(Self {
             input: ThemeInput::Compiled {
-                #[cfg(feature = "svg")]
                 preset: Some(preset),
                 theme,
             },
@@ -214,7 +212,6 @@ impl ThemeSelection {
     pub fn compiled(theme: Arc<ResolvedThemeV2>) -> Self {
         Self {
             input: ThemeInput::Compiled {
-                #[cfg(feature = "svg")]
                 preset: None,
                 theme,
             },
@@ -233,6 +230,11 @@ impl ThemeSelection {
     pub const fn with_background(mut self, background: Color) -> Self {
         self.background = Some(background);
         self
+    }
+
+    #[cfg(feature = "ascii")]
+    pub(crate) const fn background(&self) -> Option<Color> {
+        self.background
     }
 
     pub(crate) fn resolve(
@@ -260,7 +262,6 @@ impl ThemeSelection {
             && merman_core::source_declares_theme(source_config, diagram_type)
     }
 
-    #[cfg(feature = "svg")]
     pub(crate) fn outcome(&self, resolved: Option<&ResolvedThemeV2>) -> ThemeOutcome {
         match resolved {
             Some(resolved) => ThemeOutcome {

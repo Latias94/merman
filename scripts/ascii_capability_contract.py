@@ -129,7 +129,7 @@ ASCII_DETECTED_TYPE_MAPPINGS = (
     ("sankey", "sankey"),
     ("sequence", "sequence"),
     ("stateDiagram", "state"),
-    ("swimlane", "flowchart"),
+    ("swimlane", "swimlane"),
     ("timeline", "timeline"),
     ("treeView", "treeView"),
     ("treemap", "treemap"),

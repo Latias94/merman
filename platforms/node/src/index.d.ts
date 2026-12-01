@@ -7,10 +7,37 @@ export type MermanResourceProfile =
   | "unbounded-for-trusted-input";
 
 export type MermanAsciiGraphPresentation = "strict" | "adaptive";
+export type MermanAsciiWidthProfile = "unicode" | "cjk";
+export type MermanAsciiDirection = "LR" | "TD" | "TB" | "left-right" | "top-down";
+export type MermanAsciiColorMode =
+  | "plain"
+  | "none"
+  | "ansi16"
+  | "ansi-16"
+  | "ansi_16"
+  | "ansi256"
+  | "ansi-256"
+  | "ansi_256"
+  | "truecolor"
+  | "true-color"
+  | "true_color"
+  | "html";
+
+export interface MermanAsciiThemeOptions {
+  foreground?: string;
+  fg?: string;
+  background?: string;
+  bg?: string;
+  line?: string;
+  accent?: string;
+  muted?: string;
+  surface?: string;
+  border?: string;
+}
 
 /** Options for the canonical `ascii` operation, also accepted through optionsJson. */
 export interface MermanAsciiRenderOptions {
-  /** Defaults to strict. Adaptive is Plain-only for Flowchart, Swimlane, and State. */
+  /** Defaults to strict. Adaptive is Plain-only for Agentflow, Flowchart, Requirement, Swimlane, and State. */
   graph_presentation?: MermanAsciiGraphPresentation;
   graphPresentation?: MermanAsciiGraphPresentation;
   /** Fixed routing space requires a flat Flowchart and strict presentation. */
@@ -23,13 +50,65 @@ export interface MermanAsciiRenderOptions {
   max_width?: number;
   maxWidth?: number;
   overflow?: "allow" | "fallback" | "error";
-  color_mode?:
-    | "plain" | "none"
-    | "ansi16" | "ansi-16" | "ansi_16"
-    | "ansi256" | "ansi-256" | "ansi_256"
-    | "truecolor" | "true-color" | "true_color" | "html";
-  colorMode?: MermanAsciiRenderOptions["color_mode"];
+  trim_trailing_spaces?: boolean;
+  trimTrailingSpaces?: boolean;
+  width_profile?: MermanAsciiWidthProfile;
+  widthProfile?: MermanAsciiWidthProfile;
+  default_direction?: MermanAsciiDirection;
+  defaultDirection?: MermanAsciiDirection;
+  color_mode?: MermanAsciiColorMode;
+  colorMode?: MermanAsciiColorMode;
+  theme?: MermanAsciiThemeOptions;
+  sequence_mirror_actors?: boolean;
+  sequenceMirrorActors?: boolean;
+  /** Fallback node padding for both axes; defaults to 1. Zero is allowed. */
+  box_border_padding?: number;
+  boxBorderPadding?: number;
+  /** Horizontal graph node padding; overrides box_border_padding. */
+  node_padding_x?: number;
+  nodePaddingX?: number;
+  /** Vertical graph node padding; overrides box_border_padding. */
+  node_padding_y?: number;
+  nodePaddingY?: number;
+  /** Preferred graph column gap; required geometry can increase it. */
+  graph_padding_x?: number;
+  graphPaddingX?: number;
+  /** Preferred graph row gap; required geometry can increase it. */
+  graph_padding_y?: number;
+  graphPaddingY?: number;
+  flowchart_node_label_wrap_width?: number;
+  flowchartNodeLabelWrapWidth?: number;
+  sequence_participant_spacing?: number;
+  sequenceParticipantSpacing?: number;
+  sequence_message_spacing?: number;
+  sequenceMessageSpacing?: number;
+  sequence_self_message_width?: number;
+  sequenceSelfMessageWidth?: number;
+  xychart_vertical_plot_height?: number;
+  xychartVerticalPlotHeight?: number;
+  xychart_category_band_width?: number;
+  xychartCategoryBandWidth?: number;
+  xychart_horizontal_plot_width?: number;
+  xychartHorizontalPlotWidth?: number;
+  relation_summary_diagnostics?: boolean;
+  relationSummaryDiagnostics?: boolean;
   [key: string]: unknown;
+}
+
+export interface MermanAsciiCapability {
+  readonly diagram_type: string;
+  readonly display_name: string;
+  readonly semantic_coverage: "full" | "partial" | "none" | string;
+  readonly primary_projection: "diagrammatic" | "structured_text" | "none" | string;
+  readonly structured_text_fallback: boolean;
+  readonly layout_profiles: readonly string[];
+  readonly graph_presentations: readonly string[];
+  readonly width_profiles: readonly string[];
+  readonly encodings: readonly string[];
+  readonly fallback_encodings: readonly string[];
+  readonly support_level: string;
+  readonly limits: readonly string[];
+  readonly [key: string]: unknown;
 }
 
 export interface MermanBindingOptions {

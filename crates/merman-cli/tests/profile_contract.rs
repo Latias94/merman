@@ -316,7 +316,7 @@ fn expected_commands(capabilities: &[&str]) -> Vec<String> {
     if capabilities.contains("svg") {
         commands.extend(["layout", "mmdc", "render", "theme"].map(str::to_string));
     } else if capabilities.contains("ascii") {
-        commands.insert("render".to_string());
+        commands.extend(["render", "theme"].map(str::to_string));
     }
     if capabilities.contains("markdown") {
         commands.insert("batch".to_string());

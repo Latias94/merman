@@ -389,7 +389,13 @@ fn ascii_capability_document() -> AsciiCapabilityDocument {
         .iter()
         .filter(|capability| capability.has_detector)
         .filter_map(|capability| {
-            let family = capability.typed_render_family()?.diagram_type;
+            let family = merman::ascii::ascii_capability_for_diagram_type(capability.diagram_type)
+                .map(|ascii| ascii.diagram_type)
+                .or_else(|| {
+                    capability
+                        .typed_render_family()
+                        .map(|render| render.diagram_type)
+                })?;
             known_families
                 .contains(family)
                 .then_some(AsciiDetectedTypeMappingView {
@@ -488,7 +494,7 @@ const COMPILED_COMMAND_IDS: &[&str] = &[
     "render",
     #[cfg(feature = "rustdoc")]
     "rustdoc",
-    #[cfg(feature = "svg")]
+    #[cfg(any(feature = "svg", feature = "ascii"))]
     "theme",
 ];
 
@@ -593,7 +599,8 @@ mod tests {
         for (detected_type, expected_family) in [
             ("gitGraph", "gitgraph"),
             ("quadrantChart", "quadrantchart"),
-            ("swimlane", "flowchart"),
+            ("railroadEbnf", "railroad"),
+            ("swimlane", "swimlane"),
         ] {
             let mapping = document
                 .detected_type_mappings

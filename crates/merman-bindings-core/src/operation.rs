@@ -819,7 +819,11 @@ impl BindingOperationOutput {
     }
 
     #[cfg(feature = "ascii")]
-    pub(crate) fn ascii(output: merman::ascii::AsciiOutput, include_metadata: bool) -> Self {
+    pub(crate) fn ascii(
+        output: merman::ascii::AsciiOutput,
+        theme_outcome: Option<Value>,
+        include_metadata: bool,
+    ) -> Self {
         if !include_metadata {
             return Self::plain(output.into_bytes());
         }
@@ -828,6 +832,7 @@ impl BindingOperationOutput {
             data: BindingOperationData::Bytes(output.into_bytes()),
             details: BindingOperationDetails {
                 output_plan: Some(plan),
+                theme_outcome,
                 ..Default::default()
             },
         }
@@ -1382,8 +1387,10 @@ impl BindingEngine {
                 .map(BindingOperationOutput::plain),
             #[cfg(feature = "ascii")]
             OperationKey::Ascii => self
-                .render_ascii_output(source, control.clone())
-                .map(|output| BindingOperationOutput::ascii(output, include_metadata)),
+                .render_ascii_output(source, control.clone(), include_metadata)
+                .map(|(output, theme_outcome)| {
+                    BindingOperationOutput::ascii(output, theme_outcome, include_metadata)
+                }),
             #[cfg(not(feature = "ascii"))]
             OperationKey::Ascii => self
                 .render_ascii_data(source, control.clone())

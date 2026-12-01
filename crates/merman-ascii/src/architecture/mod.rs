@@ -12,8 +12,7 @@ use crate::operation::AsciiExecution;
 use crate::options::{AsciiRenderOptions, GraphLayoutPolicy};
 use crate::resource::{AsciiResourceLimitId, ResourceContext};
 use crate::{
-    AsciiColorMode, AsciiDiagram, AsciiError, AsciiProjection, AsciiSourceContext,
-    AsciiViewportPolicy, Result,
+    AsciiDiagram, AsciiError, AsciiProjection, AsciiSourceContext, AsciiViewportPolicy, Result,
 };
 use merman_model::OperationPhase;
 use merman_model::families::architecture::{ArchitectureDiagramModel, ArchitectureNodeKind};
@@ -50,7 +49,7 @@ pub(crate) fn render(
     } else {
         AsciiProjection::StructuredText
     };
-    crate::output::render_reading_primary(
+    crate::output::render_reading_primary_encoded_topology(
         &AsciiDiagram::Architecture(model),
         source,
         options,
@@ -224,11 +223,7 @@ fn render_topology(
             resources,
         )?;
     }
-    graph.render(
-        &options.with_color_mode(AsciiColorMode::Plain),
-        resources,
-        execution,
-    )
+    graph.render(options, resources, execution)
 }
 
 fn overview_title(model: &ArchitectureDiagramModel, index: usize) -> &str {

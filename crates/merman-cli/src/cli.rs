@@ -78,7 +78,7 @@ pub(crate) enum RawCommand {
     #[cfg(feature = "svg")]
     /// Parse and layout Mermaid source, then print layout JSON.
     Layout(Box<LayoutArgs>),
-    #[cfg(feature = "svg")]
+    #[cfg(any(feature = "svg", feature = "ascii"))]
     /// List, export, or check native theme documents.
     Theme(ThemeArgs),
     /// Print the compiled capabilities from the canonical capability descriptor.

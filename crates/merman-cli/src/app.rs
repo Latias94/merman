@@ -70,6 +70,10 @@ impl ProcessSnapshot {
                 colorterm: env::var("COLORTERM").ok(),
                 #[cfg(feature = "ascii")]
                 term: env::var("TERM").ok(),
+                #[cfg(feature = "ascii")]
+                windows_vt: stdout_supports_windows_vt(),
+                #[cfg(feature = "ascii")]
+                wt_session: nonempty_environment_value(env::var_os("WT_SESSION").as_deref()),
             },
         }
     }
@@ -89,6 +93,28 @@ impl ProcessSnapshot {
             color: self.color,
         })
     }
+}
+
+#[cfg(all(feature = "ascii", windows))]
+fn stdout_supports_windows_vt() -> bool {
+    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+    const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+    unsafe extern "system" {
+        fn GetStdHandle(nStdHandle: u32) -> *mut std::ffi::c_void;
+        fn GetConsoleMode(hConsoleHandle: *mut std::ffi::c_void, lpMode: *mut u32) -> i32;
+    }
+    let handle = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    if handle.is_null() || handle as isize == -1 {
+        return false;
+    }
+    let mut mode = 0u32;
+    let ok = unsafe { GetConsoleMode(handle, &mut mode) != 0 };
+    ok && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0
+}
+
+#[cfg(all(feature = "ascii", not(windows)))]
+const fn stdout_supports_windows_vt() -> bool {
+    false
 }
 
 pub(crate) struct CliApp {
@@ -229,7 +255,7 @@ fn error_output_mode(_args: &[OsString]) -> ErrorOutputMode {
 fn command_needs_working_directory(command: &RawCommand) -> bool {
     match command {
         RawCommand::Capabilities(_) => false,
-        #[cfg(feature = "svg")]
+        #[cfg(any(feature = "svg", feature = "ascii"))]
         RawCommand::Theme(args) => match &args.command {
             crate::cli::ThemeCommand::List { .. } => false,
             crate::cli::ThemeCommand::Export(args) => args

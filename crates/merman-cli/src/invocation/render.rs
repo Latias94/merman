@@ -776,6 +776,10 @@ pub(super) fn resolve_auto_text_color(
         TextColorMode::Ansi256
     } else if !term.is_empty() && term != "dumb" {
         TextColorMode::Ansi16
+    } else if term.is_empty() && facts.color.windows_vt && facts.color.wt_session {
+        TextColorMode::Truecolor
+    } else if term.is_empty() && facts.color.windows_vt {
+        TextColorMode::Ansi256
     } else {
         TextColorMode::Plain
     }

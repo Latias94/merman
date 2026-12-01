@@ -83,6 +83,21 @@ impl OverflowPolicy {
     }
 }
 
+impl std::str::FromStr for OverflowPolicy {
+    type Err = crate::options::AsciiOptionParseError;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "allow" => Ok(Self::Allow),
+            "fallback" => Ok(Self::Fallback),
+            "error" => Ok(Self::Error),
+            _ => Err(crate::options::AsciiOptionParseError::new(
+                "expected `allow`, `fallback`, or `error`",
+            )),
+        }
+    }
+}
+
 /// `OverflowPolicy` 的 ASCII 命名别名，便于调用方表达目标边界。
 pub type AsciiOverflowPolicy = OverflowPolicy;
 
@@ -1123,13 +1138,16 @@ fn try_write_typed_semantic_document(
     feature = "diagram-git-graph"
 ))]
 pub(crate) use retained::render_primary as render_reading_primary;
-#[cfg(any(feature = "diagram-agentflow", feature = "diagram-requirement"))]
-pub(crate) use retained::render_primary_encoded_topology as render_reading_primary_encoded_topology;
 #[cfg(any(
-    feature = "diagram-gantt",
-    feature = "diagram-git-graph",
-    feature = "diagram-zenuml"
+    feature = "diagram-agentflow",
+    feature = "diagram-architecture",
+    feature = "diagram-c4",
+    feature = "diagram-requirement"
 ))]
+pub(crate) use retained::render_primary_encoded_topology as render_reading_primary_encoded_topology;
+#[cfg(feature = "diagram-zenuml")]
+pub(crate) use retained::render_primary_encoded_topology_preflighted as render_reading_primary_encoded_topology_preflighted;
+#[cfg(any(feature = "diagram-gantt", feature = "diagram-git-graph"))]
 pub(crate) use retained::render_primary_preflighted as render_reading_primary_preflighted;
 
 /// Admits authored model and source-config depth before streaming their borrowed fields.

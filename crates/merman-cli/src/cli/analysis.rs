@@ -1,31 +1,31 @@
 #[cfg(feature = "svg")]
 use super::LayoutRenderCliArgs;
-#[cfg(any(feature = "svg", feature = "rustdoc"))]
+#[cfg(any(feature = "svg", feature = "ascii", feature = "rustdoc"))]
 use super::OperationCliArgs;
 #[cfg(feature = "analysis")]
 use super::RuntimeCliArgs;
-#[cfg(any(feature = "svg", feature = "analysis"))]
+#[cfg(any(feature = "svg", feature = "ascii", feature = "analysis"))]
 use super::parsers::*;
 use super::{DetectResourceCliArgs, ParseCliArgs, ResourceCliArgs};
-#[cfg(feature = "svg")]
+#[cfg(any(feature = "svg", feature = "ascii"))]
 use clap::Subcommand;
 #[cfg(feature = "analysis")]
 use clap::ValueEnum;
 use clap::{Args as ClapArgs, ValueHint};
-#[cfg(feature = "svg")]
+#[cfg(any(feature = "svg", feature = "ascii"))]
 use merman::theme::{Appearance, BuiltinPreset};
 #[cfg(feature = "analysis")]
 use merman_analysis::{AnalysisRuleProfile, DiagnosticSeverity};
 use std::path::PathBuf;
 
-#[cfg(feature = "svg")]
+#[cfg(any(feature = "svg", feature = "ascii"))]
 #[derive(Debug, ClapArgs)]
 pub(crate) struct ThemeArgs {
     #[command(subcommand)]
     pub(crate) command: ThemeCommand,
 }
 
-#[cfg(feature = "svg")]
+#[cfg(any(feature = "svg", feature = "ascii"))]
 #[derive(Debug, Subcommand)]
 pub(crate) enum ThemeCommand {
     /// List native presets and their default-appearance swatches.
@@ -40,7 +40,7 @@ pub(crate) enum ThemeCommand {
     Check(ThemeCheckArgs),
 }
 
-#[cfg(feature = "svg")]
+#[cfg(any(feature = "svg", feature = "ascii"))]
 #[derive(Debug, ClapArgs)]
 pub(crate) struct ThemeExportArgs {
     /// Built-in Merman preset to export.
@@ -56,7 +56,7 @@ pub(crate) struct ThemeExportArgs {
     pub(crate) output: Option<PathBuf>,
 }
 
-#[cfg(feature = "svg")]
+#[cfg(any(feature = "svg", feature = "ascii"))]
 #[derive(Debug, ClapArgs)]
 pub(crate) struct ThemeCheckArgs {
     /// Theme document JSON file. Omit it when piping stdin, or use `-` to read stdin explicitly.

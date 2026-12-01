@@ -302,7 +302,7 @@ test("browser facade keeps each measured or headless SVG with its single executi
     });
   }
 
-  await context.test("ASCII preserves the operation clock without SVG-only binding fields", () => {
+  await context.test("ASCII skips theme compilation for Plain and forwards theme/options for colored HTML", () => {
     calls.length = 0;
     const source = "gantt\nTask: task, 2026-11-14, 1d";
     const input = configuredMermanOperationInput(source, "auto", '{"gantt":{"topPadding":40}}', {
@@ -310,8 +310,8 @@ test("browser facade keeps each measured or headless SVG with its single executi
       themeDocumentJson: '{"schema_version":2,"extends":"studio"}',
       svgPipeline: "resvg-safe",
     });
-    const result = browserSession.facade.renderAscii(input);
-    assert.equal(result.status, "success");
+    const plainResult = browserSession.facade.renderAscii(input);
+    assert.equal(plainResult.status, "success");
     assert.equal(calls.length, 1);
     assert.equal(calls[0].source, source);
     assert.deepEqual(JSON.parse(calls[0].optionsJson!), {
@@ -319,7 +319,28 @@ test("browser facade keeps each measured or headless SVG with its single executi
       site_config: { gantt: { topPadding: 40 } },
       fixed_unix_millis: 1_794_633_825_678,
       fixed_local_offset_minutes: 345,
+    });
+
+    const htmlResult = browserSession.facade.renderAscii(input, {
+      charset: "ascii",
+      color_mode: "html",
+      layout_profile: "compact",
+      max_width: 80,
+    });
+    assert.equal(htmlResult.status, "success");
+    assert.equal(calls.length, 2);
+    assert.deepEqual(JSON.parse(calls[1].optionsJson!), {
+      version: BINDING_OPTIONS_SCHEMA_VERSION,
+      site_config: { gantt: { topPadding: 40 } },
+      fixed_unix_millis: 1_794_633_825_678,
+      fixed_local_offset_minutes: 345,
       theme: { schema_version: 2, extends: "studio" },
+      ascii: {
+        charset: "ascii",
+        color_mode: "html",
+        layout_profile: "compact",
+        max_width: 80,
+      },
     });
   });
 

@@ -14,6 +14,8 @@ use render::*;
 use crate::cli::CompletionArgs;
 #[cfg(feature = "fixes")]
 use crate::cli::FixArgs;
+#[cfg(feature = "svg")]
+use crate::cli::LayoutArgs;
 #[cfg(any(feature = "svg", feature = "ascii"))]
 use crate::cli::NativeThemeCliArgs;
 #[cfg(feature = "markdown")]
@@ -28,12 +30,12 @@ use crate::cli::RenderInputKind;
 use crate::cli::RuntimePolicyKind;
 #[cfg(any(feature = "svg", feature = "ascii"))]
 use crate::cli::SourceCliArgs;
+#[cfg(any(feature = "svg", feature = "ascii"))]
+use crate::cli::ThemeCommand;
 use crate::cli::{
     CapabilitiesArgs, Cli, DetectArgs, ParseArgs, ParseCliArgs, RawCommand, ResourceCliArgs,
     RuntimeCliArgs,
 };
-#[cfg(feature = "svg")]
-use crate::cli::{LayoutArgs, ThemeCommand};
 #[cfg(feature = "analysis")]
 use crate::cli::{LintArgs, LintRulesArgs};
 #[cfg(feature = "rustdoc")]
@@ -67,6 +69,10 @@ pub(crate) struct ColorEnvironment {
     pub(crate) colorterm: Option<String>,
     #[cfg(feature = "ascii")]
     pub(crate) term: Option<String>,
+    #[cfg(feature = "ascii")]
+    pub(crate) windows_vt: bool,
+    #[cfg(feature = "ascii")]
+    pub(crate) wt_session: bool,
 }
 
 #[derive(Debug)]
@@ -76,18 +82,18 @@ pub(crate) enum ResolvedInvocation {
     Parse(Box<ResolvedParse>),
     #[cfg(feature = "svg")]
     Layout(Box<ResolvedLayout>),
-    #[cfg(feature = "svg")]
+    #[cfg(any(feature = "svg", feature = "ascii"))]
     ThemeList {
         json: bool,
         color: bool,
     },
-    #[cfg(feature = "svg")]
+    #[cfg(any(feature = "svg", feature = "ascii"))]
     ThemeExport {
         preset: merman::theme::BuiltinPreset,
         minimal: bool,
         output: ResolvedDestination,
     },
-    #[cfg(feature = "svg")]
+    #[cfg(any(feature = "svg", feature = "ascii"))]
     ThemeCheck(Box<ResolvedThemeCheck>),
     #[cfg(feature = "analysis")]
     Lint(Box<ResolvedLint>),
@@ -200,7 +206,7 @@ pub(crate) struct ResolvedLayout {
     pub(crate) resources: ResolvedResourcePolicy,
 }
 
-#[cfg(feature = "svg")]
+#[cfg(any(feature = "svg", feature = "ascii"))]
 #[derive(Debug)]
 pub(crate) struct ResolvedThemeCheck {
     pub(crate) input: ResolvedInput,
@@ -546,7 +552,7 @@ pub(crate) fn resolve(cli: Cli, facts: &InvocationFacts) -> Result<ResolvedInvoc
         #[cfg(feature = "svg")]
         RawCommand::Layout(args) => normalize_layout(*args, facts)
             .map(|resolved| ResolvedInvocation::Layout(Box::new(resolved))),
-        #[cfg(feature = "svg")]
+        #[cfg(any(feature = "svg", feature = "ascii"))]
         RawCommand::Theme(args) => match args.command {
             ThemeCommand::List { json } => Ok(ResolvedInvocation::ThemeList {
                 json,

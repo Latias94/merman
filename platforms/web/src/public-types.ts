@@ -333,7 +333,7 @@ export interface AsciiRenderOptions {
   /** Auto requires max_width; State supports Canonical only. */
   layout_profile?: AsciiLayoutProfileOption;
   layoutProfile?: AsciiLayoutProfileOption;
-  /** Defaults to strict. Adaptive recovery is Plain-only for Flowchart, Swimlane, and State. */
+  /** Defaults to strict. Adaptive recovery is Plain-only for Agentflow, Flowchart, Requirement, Swimlane, and State. */
   graph_presentation?: AsciiGraphPresentationOption;
   graphPresentation?: AsciiGraphPresentationOption;
   /** Fixed routing space requires a flat Flowchart and strict presentation. */
