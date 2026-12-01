@@ -49,8 +49,10 @@ export interface MermanBindingOptions {
   };
   /** A supplied selection replaces the constructor theme. Use `null` or `"none"` to clear it. */
   theme?: DiagramThemeSelection | null;
-  /** Overrides the SVG canvas base with a hex color or `"transparent"`. */
+  /** Overrides the SVG canvas base with a solid CSS color or `"transparent"`. */
   background?: string;
+  /** Opaque solid CSS color composited behind translucent canvas/fills during PNG, JPEG, or PDF export. */
+  export_matte?: string;
   ascii?: MermanAsciiRenderOptions;
   [key: string]: unknown;
 }
