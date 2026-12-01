@@ -1482,3 +1482,90 @@ fn tight_architecture_group_with_four_labeled_internal_edges_does_not_panic() {
     assert_eq!(solved.edges.len(), 4);
     assert!(solved.edges.iter().all(|e| e.label_center.is_some()));
 }
+
+#[test]
+fn fit_width_monotonically_folds_scopes_widened_by_compact_fan_captions() {
+    // Group 0 overflows `max_width` immediately in the uncompacted pass (4 nodes wide).
+    // Group 1 is only 2 nodes wide so it fits without `caption_gaps`, then overflows once
+    // `compact = true` adds the fan caption gap for the wide horizontal labels.
+    // The follow-up pass must fold Group 1 while keeping Group 0 folded.
+    let base_graph = |label: Option<Size>| {
+        let labeled_fan = |to| {
+            let mut e = edge(4, to, Side::Right, Side::Left);
+            e.label = label;
+            e
+        };
+        Graph {
+            direction: Direction::Right,
+            nodes: vec![
+                node(0, Some(0)),
+                node(1, Some(0)),
+                node(2, Some(0)),
+                node(3, Some(0)),
+                node(4, Some(1)),
+                node(5, Some(1)),
+                node(6, Some(1)),
+                node(7, Some(1)),
+            ],
+            groups: vec![group(0, None), group(1, None)],
+            edges: vec![
+                edge(0, 1, Side::Right, Side::Left),
+                edge(1, 2, Side::Right, Side::Left),
+                edge(2, 3, Side::Right, Side::Left),
+                edge(0, 4, Side::Bottom, Side::Top),
+                labeled_fan(5),
+                labeled_fan(6),
+                labeled_fan(7),
+            ],
+            ..Default::default()
+        }
+    };
+    let max_width = 320.0;
+    let options = Options {
+        routing: RoutingStyle::Orthogonal,
+        width_policy: crate::WidthPolicy::FitWidth {
+            max_width,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        },
+        ..Default::default()
+    };
+    let unlabeled =
+        layout_with_control(&base_graph(None), &[], &options, &mut NoopWorkControl).unwrap();
+    assert!(
+        unlabeled.bounds.width <= max_width,
+        "{:?}",
+        unlabeled.bounds
+    );
+    // Without wide fan labels, Group 1 stays horizontal while Group 0 folds.
+    assert!(unlabeled.nodes[4].x < unlabeled.nodes[5].x);
+    assert!(unlabeled.nodes[0].center().y != unlabeled.nodes[3].center().y);
+
+    let labeled = layout_with_control(
+        &base_graph(Some(Size {
+            width: 180.0,
+            height: 20.0,
+        })),
+        &[],
+        &options,
+        &mut NoopWorkControl,
+    )
+    .unwrap();
+    assert!(
+        labeled.bounds.width <= max_width,
+        "expected caption-widened group to fold within {max_width}, got {:?}",
+        labeled.bounds
+    );
+    // Group 0 stayed folded monotonically.
+    assert!(
+        labeled.nodes[0].center().y != labeled.nodes[3].center().y,
+        "Group 0 should stay folded monotonically"
+    );
+    // Group 1 folded because its compact fan caption gap pushed it past max_width.
+    assert_eq!(
+        labeled.nodes[4].center().x,
+        labeled.nodes[5].center().x,
+        "Group 1 should fold vertically once compact fan captions widen it"
+    );
+}

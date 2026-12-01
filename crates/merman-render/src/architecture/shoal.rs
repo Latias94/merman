@@ -693,9 +693,9 @@ pub(crate) fn layout_architecture_shoal(
     };
     let mut options = input.options_for(&graph);
     // Shoal's grid multiplies `margin = 2 * (marker + edge)` across every nested group
-    // face and header runway; keep at least 3px clear stroke separation instead of the
-    // 14px layered-flowchart default so nested Architecture groups stay compact.
-    options.spacing.edge = (2.0 * edge_stroke_outset + 3.0).max(5.0);
+    // face and header runway. Keep `edge >= 8.5px` (half-margin >= 4.25px > 4px A05 node
+    // clearance and above `MIN_MARKER_LEAD = 6px`) while scaling with thick strokes.
+    options.spacing.edge = (2.0 * edge_stroke_outset).max(8.5);
     options.spacing.end_label_across = label_clearance;
     let mut measured = project_input(&graph, &input, &mut work)?;
     for edge in &mut measured.edges {
@@ -1022,7 +1022,7 @@ mod compact_spacing_tests {
         );
         let (layout, vb) = render_view_box(source);
         // Baseline before Shoal-specific default tightening was 1396.1x1216.0 (classic).
-        assert!(vb.w < 1200.0 && vb.h < 1080.0, "classic G09: {vb:?}");
+        assert!(vb.w < 1260.0 && vb.h < 1150.0, "classic G09: {vb:?}");
         let services: Vec<_> = layout.nodes.iter().filter(|n| !n.is_cluster).collect();
         for (i, a) in services.iter().enumerate() {
             for b in &services[i + 1..] {
@@ -1061,7 +1061,7 @@ mod compact_spacing_tests {
             .parse()
             .unwrap();
         assert!(
-            native_vb.w < 1120.0 && native_vb.h < 1040.0,
+            native_vb.w < 1200.0 && native_vb.h < 1100.0,
             "blueprint G09: {native_vb:?}"
         );
 

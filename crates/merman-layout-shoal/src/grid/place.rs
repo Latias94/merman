@@ -1339,6 +1339,8 @@ pub(super) fn fit(
         None
     };
     let mut best = None;
+    let mut prev_rows_fits: Option<Vec<Option<ScopeFit>>> = None;
+    let mut rows_basis: Option<Tracks> = None;
     for (fold, compact) in [(Fold::Groups, false), (Fold::Rows, true)] {
         let available = env.fit_scopes(&original.xs, content_limit, fold, work)?;
         if available.is_none() && fold == Fold::Groups {
@@ -1351,9 +1353,19 @@ pub(super) fn fit(
             work,
         ) {
             Ok(cand) if cand.xs.span < best_width => cand,
-            Ok(_) | Err(LayoutError::InvalidInput(_)) => continue,
+            Ok(cand) => {
+                if compact {
+                    prev_rows_fits = available;
+                    rows_basis = Some(cand.xs);
+                }
+                continue;
+            }
+            Err(LayoutError::InvalidInput(_)) => continue,
             Err(error) => return Err(error),
         };
+        if compact {
+            prev_rows_fits = available;
+        }
         if let Ok(drawing) = try_draw(&mut candidate, work)? {
             if drawing.geometry.bounds.width <= max_width {
                 return Ok(drawing);
@@ -1362,6 +1374,56 @@ pub(super) fn fit(
                 best_width = drawing.geometry.bounds.width;
                 content_limit = max_width - (best_width - candidate.xs.span).max(0.0);
                 best = Some(drawing);
+            }
+        }
+        if compact {
+            rows_basis = Some(candidate.xs);
+        }
+    }
+    // `original` omits `caption_gaps` under FitWidth, so a scope whose horizontal edge
+    // captions push it past `available[id]` only shows up in the compacted `rows_basis`.
+    // Merge monotonically so already-folded scopes stay folded while newly overflowing
+    // caption-bearing scopes fold as well.
+    if let Some(basis) = rows_basis
+        && let Some(mut available) = env.fit_scopes(&basis, content_limit, Fold::Rows, work)?
+    {
+        let mut added = false;
+        if let Some(prev) = &prev_rows_fits {
+            for (slot, &old) in available.iter_mut().zip(prev) {
+                work.visit(1)?;
+                match (*slot, old) {
+                    (None, Some(old_fit)) => *slot = Some(old_fit),
+                    (Some(new_fit), Some(old_fit)) => {
+                        let tighter = old_fit.width.min(new_fit.width);
+                        if tighter < old_fit.width {
+                            added = true;
+                        }
+                        *slot = Some(ScopeFit {
+                            width: tighter,
+                            fold: Fold::Rows,
+                        });
+                    }
+                    (Some(_), None) => added = true,
+                    (None, None) => {}
+                }
+            }
+        } else {
+            added = available.iter().any(Option::is_some);
+        }
+        if added {
+            match env.measure(&junctions, &available, true, work) {
+                Ok(mut candidate) if candidate.xs.span < best_width => {
+                    if let Ok(drawing) = try_draw(&mut candidate, work)? {
+                        if drawing.geometry.bounds.width <= max_width {
+                            return Ok(drawing);
+                        }
+                        if drawing.geometry.bounds.width < best_width {
+                            best = Some(drawing);
+                        }
+                    }
+                }
+                Ok(_) | Err(LayoutError::InvalidInput(_)) => {}
+                Err(error) => return Err(error),
             }
         }
     }
