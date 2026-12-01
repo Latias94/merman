@@ -83,7 +83,6 @@ pub(crate) fn build(
             ),
         ));
     }
-    super::document::verify_input_snapshots(config, expected.generated(), resources, control)?;
 
     let mut backup_bytes = resources.checked_bytes(ByteLedgerKind::StagedOutput);
     let approved_fragments = approve_fragments(
@@ -148,7 +147,6 @@ pub(crate) fn build(
         staging
             .stage_slot(&approved_receipt.target)?
             .write_bytes_controlled(expected.receipt_bytes(), control)?;
-        super::document::verify_input_snapshots(config, expected.generated(), resources, control)?;
         Ok::<(), CliError>(())
     })();
     if let Err(error) = stage_result {
