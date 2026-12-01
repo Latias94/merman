@@ -3,10 +3,9 @@ mod support;
 use assert_cmd::prelude::*;
 use std::fs;
 use std::process::Command;
-use support::{
-    exit_code, pdf_media_box, repo_root, run_with_stdin, run_with_stdin_in_dir,
-    serve_icon_json_once,
-};
+#[cfg(feature = "network-icons")]
+use support::serve_icon_json_once;
+use support::{exit_code, pdf_media_box, repo_root, run_with_stdin, run_with_stdin_in_dir};
 
 #[test]
 fn mmdc_gantt_uses_precise_host_instants_with_fixed_offsets() {
@@ -807,6 +806,7 @@ fn dynamic_icon_pack_url_file_renders_tree_view_icon() {
     );
 }
 
+#[cfg(feature = "network-icons")]
 #[test]
 fn dynamic_icon_pack_http_url_renders_flowchart_icon() {
     let url = serve_icon_json_once(

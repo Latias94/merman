@@ -553,6 +553,7 @@ fn closed_stdout_is_successful_for_every_payload_writer() {
     }
 }
 
+#[cfg(feature = "network-icons")]
 #[test]
 fn remote_icon_loading_requires_explicit_network_authorization() {
     let icon_arg = "remote#https://example.invalid/icons.json";

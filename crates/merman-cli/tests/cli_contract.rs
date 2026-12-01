@@ -627,6 +627,7 @@ fn native_render_rejects_options_for_a_different_output_kind() {
     );
 }
 
+#[cfg(feature = "network-icons")]
 #[test]
 fn native_text_render_rejects_svg_and_network_only_options() {
     let args = [
@@ -963,7 +964,9 @@ fn native_render_rejects_each_irrelevant_output_option_before_input_acquisition(
             "ascii",
             &["--icon-pack-source", "test#missing.json"],
         ),
+        #[cfg(feature = "network-icons")]
         ("network icons on text", "ascii", &["--allow-network"]),
+        #[cfg(feature = "network-icons")]
         (
             "private network icons on text",
             "ascii",
@@ -1127,7 +1130,9 @@ fn raw_svg_rejects_each_mermaid_only_option_before_input_acquisition() {
             "named icon source",
             &["--icon-pack-source", "test#missing.json"],
         ),
+        #[cfg(feature = "network-icons")]
         ("network icons", &["--allow-network"]),
+        #[cfg(feature = "network-icons")]
         (
             "private network icons",
             &["--allow-network", "--allow-private-network"],
@@ -1390,7 +1395,6 @@ fn compiled_capabilities_match_the_full_test_artifact() {
         "layout-dagre",
         "layout-elk",
         "markdown",
-        "network-icons",
         "parallel-markdown",
         "pdf",
         "png",
@@ -1407,6 +1411,7 @@ fn compiled_capabilities_match_the_full_test_artifact() {
 
     for (id, enabled) in [
         ("math", cfg!(feature = "math")),
+        ("network-icons", cfg!(feature = "network-icons")),
         ("system-clock", cfg!(feature = "system-clock")),
         ("system-random", cfg!(feature = "system-random")),
         ("system-timezone", cfg!(feature = "system-timezone")),

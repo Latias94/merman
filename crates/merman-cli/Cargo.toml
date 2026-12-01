@@ -437,7 +437,6 @@ required-features = [
     "layout-dagre",
     "icons",
     "markdown",
-    "network-icons",
     "parallel-markdown",
 ]
 
@@ -456,7 +455,6 @@ required-features = [
     "layout-elk",
     "icons",
     "markdown",
-    "network-icons",
     "parallel-markdown",
     "shell-completions",
 ]
@@ -475,7 +473,6 @@ required-features = [
     "layout-elk",
     "icons",
     "markdown",
-    "network-icons",
     "parallel-markdown",
     "shell-completions",
 ]
@@ -489,7 +486,6 @@ required-features = [
     "png",
     "icons",
     "markdown",
-    "network-icons",
     "parallel-markdown",
 ]
 
@@ -502,7 +498,6 @@ required-features = [
     "layout-dagre",
     "icons",
     "markdown",
-    "network-icons",
     "parallel-markdown",
 ]
 

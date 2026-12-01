@@ -637,12 +637,16 @@ fn normalize_parse(args: ParseArgs, facts: &InvocationFacts) -> Result<ResolvedP
 #[cfg(feature = "svg")]
 fn normalize_layout(args: LayoutArgs, facts: &InvocationFacts) -> Result<ResolvedLayout, CliError> {
     let runtime_policy = resolve_render_runtime_policy(&args.parse.source, false)?;
+    let mut parse = resolve_parse_options(args.parse.source, args.parse.theme, runtime_policy);
+    if parse.theme.is_some() {
+        parse.theme_precedence = Some(merman::theme::ThemePrecedence::Source);
+    }
     Ok(ResolvedLayout {
         input: resolve_native_input(args.input, facts.stdin_is_terminal, "layout")?,
         pretty: args.pretty,
         snapshot: args.snapshot,
         operation_timeout: args.operation.timeout_ms.map(Duration::from_millis),
-        parse: resolve_parse_options(args.parse.source, args.parse.theme, runtime_policy),
+        parse,
         render: resolve_render_options(
             args.render.into_render_args(),
             #[cfg(feature = "native-fonts")]
@@ -3188,6 +3192,80 @@ mod tests {
         };
 
         assert_eq!(resolved.operation_timeout, Some(Duration::from_millis(39)));
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn layout_cli_theme_overrides_config_file_while_allowing_source_theme_override() {
+        let directory = tempfile::tempdir().unwrap();
+        let config_path = directory.path().join("config.json");
+        std::fs::write(&config_path, r#"{"theme":"forest"}"#).unwrap();
+
+        let layout_cli = Cli::try_parse_from([
+            OsStr::new("merman-cli"),
+            OsStr::new("layout"),
+            OsStr::new("-"),
+            OsStr::new("--theme"),
+            OsStr::new("base"),
+            OsStr::new("--config-file"),
+            config_path.as_os_str(),
+        ])
+        .expect("parse layout options");
+        let ResolvedInvocation::Layout(layout) =
+            resolve(layout_cli, &facts(false)).expect("resolve layout options")
+        else {
+            panic!("expected layout invocation");
+        };
+        assert_eq!(layout.parse.theme.as_deref(), Some("base"));
+        assert_eq!(
+            layout.parse.theme_precedence,
+            Some(merman::theme::ThemePrecedence::Source)
+        );
+
+        let parse_cli = Cli::try_parse_from([
+            OsStr::new("merman-cli"),
+            OsStr::new("parse"),
+            OsStr::new("-"),
+            OsStr::new("--theme"),
+            OsStr::new("base"),
+            OsStr::new("--config-file"),
+            config_path.as_os_str(),
+        ])
+        .expect("parse parse options");
+        let ResolvedInvocation::Parse(parsed) =
+            resolve(parse_cli, &facts(false)).expect("resolve parse options")
+        else {
+            panic!("expected parse invocation");
+        };
+
+        let control = merman::OperationControl::new();
+        let layout_site_config =
+            crate::config::site_config_for_resolved(&layout.parse, &layout.resources, &control)
+                .expect("resolve layout site config");
+        let parse_site_config = crate::config::site_config_for(&parsed.parse, &parsed.resources)
+            .expect("resolve parse site config");
+
+        assert_eq!(layout_site_config.get_str("theme"), Some("base"));
+        assert_eq!(layout_site_config.as_value(), parse_site_config.as_value());
+
+        let engine = merman::MermaidEngine::new().with_site_config(
+            merman::SourcePresentationConfig::from_config(layout_site_config),
+        );
+        let default_metadata = engine
+            .parse_metadata_sync("flowchart TD\nA-->B\n")
+            .expect("parse diagram without source theme");
+        assert_eq!(
+            default_metadata.effective_config.get_str("theme"),
+            Some("base")
+        );
+
+        let source_override_metadata = engine
+            .parse_metadata_sync("%%{init: {\"theme\": \"dark\"}}%%\nflowchart TD\nA-->B\n")
+            .expect("parse diagram with source theme");
+        assert_eq!(
+            source_override_metadata.effective_config.get_str("theme"),
+            Some("dark")
+        );
     }
 
     #[cfg(feature = "markdown")]

@@ -85,9 +85,16 @@ def expected_command(selection: tuple[object, ...]) -> list[str]:
     command.extend(["--test", "profile_contract"])
     if case_id == "release":
         command.append("--lib")
-        for target in CLI_MANIFEST["test"]:
-            if "network-icons" in target.get("required-features", ()):
-                command.extend(["--test", target["name"]])
+        for target_name in (
+            "cli_native_contract",
+            "distribution_assets",
+            "mmdc_contract",
+            "cli_contract",
+            "process_contract",
+            "resource_limits",
+            "output_integrity",
+        ):
+            command.extend(["--test", target_name])
     return command
 
 
@@ -145,11 +152,18 @@ class CliProcessMatrixTests(unittest.TestCase):
 
     def test_network_gated_targets_can_run_with_the_release_features(self) -> None:
         release_features = set(CLI_RELEASE_FEATURES)
+        targets_by_name = {target["name"]: target for target in CLI_MANIFEST["test"]}
         for target in CLI_MANIFEST["test"]:
             required = set(target.get("required-features", ()))
             if "network-icons" in required:
                 with self.subTest(target=target["name"]):
+                    self.assertIn(target["name"], matrix.RELEASE_TEST_TARGETS)
                     self.assertLessEqual(required, release_features)
+        for target_name in matrix.RELEASE_TEST_TARGETS:
+            with self.subTest(release_target=target_name):
+                self.assertIn(target_name, targets_by_name)
+                required = set(targets_by_name[target_name].get("required-features", ()))
+                self.assertLessEqual(required, release_features)
 
     def test_unlocked_commands_project_every_selection_exactly(self) -> None:
         self.assertListEqual(

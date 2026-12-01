@@ -2,11 +2,15 @@ mod support;
 
 use assert_cmd::cargo::cargo_bin;
 use std::fs;
+#[cfg(feature = "network-icons")]
 use std::io::Write;
+#[cfg(feature = "network-icons")]
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+#[cfg(feature = "network-icons")]
 use std::sync::Arc;
+#[cfg(feature = "network-icons")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -766,6 +770,7 @@ fn fix_write_with_stdin_is_rejected_before_waiting_for_eof() {
     );
 }
 
+#[cfg(feature = "network-icons")]
 #[test]
 fn alias_preflight_precedes_markdown_directory_and_network_side_effects() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -808,6 +813,7 @@ fn alias_preflight_precedes_markdown_directory_and_network_side_effects() {
     );
 }
 
+#[cfg(feature = "network-icons")]
 fn start_http_sentinel() -> (
     String,
     Arc<AtomicBool>,

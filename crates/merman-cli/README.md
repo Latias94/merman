@@ -2,7 +2,7 @@
 
 [![Crates.io](https://img.shields.io/crates/v/merman-cli.svg)](https://crates.io/crates/merman-cli) [![Documentation](https://docs.rs/merman-cli/badge.svg)](https://docs.rs/merman-cli) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
 
-Render, inspect, and lint Mermaid without Node.js, Puppeteer, Chromium, or another JavaScript runtime. The source-default binary includes SVG, PNG, JPEG, vector PDF, ASCII/Unicode, analysis, Markdown batch rendering, Cytoscape layout, icons, completions, and native runtime adapters. Official release archives additionally select math explicitly. Source defaults omit math; select the `math` feature to include it. The source default includes the Rustdoc fragment command and ELK, with its EPL-2.0 notices and source provenance; explicit lean builds can omit it.
+Render, inspect, and lint Mermaid without Node.js, Puppeteer, Chromium, or another JavaScript runtime. The source-default binary includes SVG, PNG, JPEG, vector PDF, ASCII/Unicode, analysis, Markdown batch rendering, Cytoscape layout, local icons, completions, and native runtime adapters. Official release archives additionally select `math` and `network-icons` explicitly. Source defaults omit `math` and `network-icons`; pass `--features math` and/or `--features network-icons` to include them. The source default includes the Rustdoc fragment command and ELK, with its EPL-2.0 notices and source provenance; explicit lean builds can omit it.
 
 This guide covers `merman-cli 0.11.0`. Check your installed binary with `merman-cli --version` and `merman-cli capabilities --json`. The [changelog](../../CHANGELOG.md) covers upgrade actions and the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) lists available versions and installation channels.
 
@@ -413,7 +413,7 @@ graphical canvas for any theme. For example,
 An explicit theme ID takes precedence over the selection in `--config-file`. The default
 `--theme-precedence host` also prefers the CLI selection over a source-authored Mermaid theme.
 Use `--theme-precedence source` to let a diagram that declares a Mermaid theme use that theme.
-For `parse`, an explicit `--theme` also overrides the file's theme, while source-authored
+For `parse` and `layout`, an explicit `--theme` also overrides the file's theme, while source-authored
 themes keep their normal precedence. `mmdc` follows the upstream `--configFile` precedence.
 Graphical rendering writes theme notices to stderr. Use `--quiet` to suppress them.
 

@@ -12,6 +12,7 @@ use merman_doc::{
     BlockKind, Embedding, Location as MarkdownFenceLocation, SvgVariants, visit_blocks,
     write_diagram_html,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -257,10 +258,12 @@ impl GenerationState<'_> {
             let mut output = String::new();
             self.append_render_html(
                 &mut output,
-                fragment.logical_source(),
                 fragment,
                 location,
-                fragment.text(),
+                DiagramSource::Snapshot {
+                    logical_path: fragment.logical_source(),
+                    acquired: fragment.acquired(),
+                },
                 &Embedding::default(),
             )?;
             output.into_bytes()
@@ -331,20 +334,24 @@ impl GenerationState<'_> {
             match replacement.kind {
                 BlockKind::Mermaid(source) => self.append_render_html(
                     &mut output,
-                    fragment.logical_source(),
                     fragment,
                     location,
-                    &source,
+                    DiagramSource::Fence {
+                        logical_path: fragment.logical_source(),
+                        text: &source,
+                    },
                     &replacement.embedding,
                 )?,
                 BlockKind::Include(path) => {
                     let included = self.load_include(fragment, &path, location)?;
                     self.append_render_html(
                         &mut output,
-                        &included.logical_path,
                         fragment,
                         location,
-                        &included.text,
+                        DiagramSource::Snapshot {
+                            logical_path: &included.logical_path,
+                            acquired: &included.acquired,
+                        },
                         &replacement.embedding,
                     )?;
                 }
@@ -376,7 +383,7 @@ impl GenerationState<'_> {
         if let Some(acquired) = self.acquired_inputs.get(&logical_path) {
             return Ok(LoadedInclude {
                 logical_path,
-                text: Arc::clone(&acquired.text),
+                acquired: Arc::clone(acquired),
             });
         }
         let alias = config::portable_path_alias(&logical_path);
@@ -507,24 +514,37 @@ impl GenerationState<'_> {
             .insert(logical_path.clone(), Arc::clone(&acquired));
         Ok(LoadedInclude {
             logical_path,
-            text: Arc::clone(&acquired.text),
+            acquired,
         })
     }
 
     fn append_render_html(
         &mut self,
         output: &mut String,
-        logical_path: &str,
         fragment: &Fragment,
         location: MarkdownFenceLocation,
-        source: &str,
+        source: DiagramSource<'_>,
         embedding: &Embedding,
     ) -> Result<(), CliError> {
         let diagnostic_path = fragment.source();
-        let source_hash = super::sha256_hex(source.as_bytes());
+        let (logical_path, source, source_hash) = match source {
+            DiagramSource::Snapshot {
+                logical_path,
+                acquired,
+            } => (
+                logical_path,
+                acquired.text.as_ref(),
+                Cow::Borrowed(acquired.sha256.as_str()),
+            ),
+            DiagramSource::Fence { logical_path, text } => (
+                logical_path,
+                text,
+                Cow::Owned(super::sha256_hex(text.as_bytes())),
+            ),
+        };
         let occurrence = self
             .same_source_occurrences
-            .entry((logical_path.to_string(), source_hash.clone()))
+            .entry((logical_path.to_string(), source_hash.as_ref().to_owned()))
             .or_insert(0);
         let current_occurrence = *occurrence;
         *occurrence = occurrence.saturating_add(1);
@@ -687,7 +707,18 @@ fn rustdoc_render_error(
 
 struct LoadedInclude {
     logical_path: String,
-    text: Arc<str>,
+    acquired: Arc<config::AcquiredText>,
+}
+
+enum DiagramSource<'a> {
+    Snapshot {
+        logical_path: &'a str,
+        acquired: &'a config::AcquiredText,
+    },
+    Fence {
+        logical_path: &'a str,
+        text: &'a str,
+    },
 }
 
 fn validate_include_path(path: &str) -> Result<PathBuf, String> {
@@ -945,20 +976,20 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         fs::write(
             root.path().join("wrapper.md"),
-            "include_mmd!(\"shared.mmd\")\n",
+            "include_mmd!(\"shared.mmd\")\n\ninclude_mmd!(\"shared.mmd\")\n",
         )
         .unwrap();
-        fs::write(
-            root.path().join("shared.mmd"),
-            "flowchart LR\nOld-->Graph\n",
-        )
-        .unwrap();
+        let source = "flowchart LR\r\nOld-->Graph\r\n";
+        fs::write(root.path().join("shared.mmd"), source).unwrap();
         fs::write(
             root.path().join("merman-rustdoc.toml"),
             concat!(
                 "schema = 1\n",
                 "[[fragments]]\nid = \"wrapper\"\nsource = \"wrapper.md\"\n",
+                "source_display = \"details\"\n",
                 "[[fragments]]\nid = \"shared\"\nsource = \"shared.mmd\"\n",
+                "[[fragments]]\nid = \"shared-again\"\nsource = \"shared.mmd\"\n",
+                "source_display = \"details\"\n",
             ),
         )
         .unwrap();
@@ -967,12 +998,34 @@ mod tests {
 
         let bundle = generate_test(&config, &resources(), &stderr()).unwrap();
 
-        assert_eq!(bundle.diagrams(), 2);
+        assert_eq!(bundle.diagrams(), 4);
         assert_eq!(bundle.inputs().len(), 2);
-        for fragment in bundle.fragments() {
+        assert_eq!(bundle.fragments().len(), 3);
+        let source_hash = super::super::sha256_hex(source.as_bytes());
+        for (fragment, (occurrences, show_source)) in
+            bundle
+                .fragments()
+                .iter()
+                .zip([(0..2, true), (2..3, false), (3..4, true)])
+        {
             let output = std::str::from_utf8(fragment.bytes()).unwrap();
             assert!(output.contains("Old"), "{output}");
             assert!(!output.contains("not-a-diagram"), "{output}");
+            assert_eq!(
+                output.contains("class=\"merman-rustdoc-source\""),
+                show_source
+            );
+            if show_source {
+                assert!(output.contains("flowchart LR&#13;&#10;Old--&gt;Graph&#13;&#10;"));
+            }
+            let mut rest = output;
+            for occurrence in occurrences {
+                let base_id = stable_base_id("shared.mmd", &source_hash, occurrence);
+                rest = rest
+                    .split_once(&format!("<div id=\"{base_id}-wrapper\""))
+                    .unwrap_or_else(|| panic!("missing {base_id}-wrapper in {output}"))
+                    .1;
+            }
         }
         let error = verify_input_snapshots_test(&config, &bundle, &resources()).unwrap_err();
         assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
@@ -1033,26 +1086,46 @@ mod tests {
     }
 
     #[test]
-    fn includes_join_declared_sources_in_the_aggregate_input_budget() {
+    fn same_bytes_at_distinct_paths_keep_separate_ids_and_input_charges() {
         let root = tempfile::tempdir().unwrap();
-        fs::write(
-            root.path().join("source.md"),
-            "include_mmd!(\"included.mmd\")\n",
-        )
-        .unwrap();
-        fs::write(root.path().join("included.mmd"), "flowchart LR\nA-->B\n").unwrap();
+        let markdown = "include_mmd!(\"included.mermaid\")\n";
+        let diagram = "flowchart LR\nA-->B\n";
+        fs::write(root.path().join("source.md"), markdown).unwrap();
+        fs::write(root.path().join("declared.mmd"), diagram).unwrap();
+        fs::write(root.path().join("included.mermaid"), diagram).unwrap();
         fs::write(
             root.path().join("merman-rustdoc.toml"),
-            "schema = 1\n[[fragments]]\nid = \"api\"\nsource = \"source.md\"\n",
+            concat!(
+                "schema = 1\n",
+                "[[fragments]]\nid = \"declared\"\nsource = \"declared.mmd\"\n",
+                "[[fragments]]\nid = \"api\"\nsource = \"source.md\"\n",
+            ),
         )
         .unwrap();
-        let source_bytes = fs::metadata(root.path().join("source.md")).unwrap().len();
+        let exact_input_bytes = (markdown.len() + 2 * diagram.len()) as u64;
         let mut limited = resources();
         limited
-            .apply_override("max_rustdoc_input_bytes", source_bytes)
+            .apply_override("max_rustdoc_input_bytes", exact_input_bytes)
             .unwrap();
         let config = load_config(&root.path().join("merman-rustdoc.toml"), &limited).unwrap();
+        let bundle = generate_test(&config, &limited, &stderr()).unwrap();
+        assert_eq!(bundle.diagrams(), 2);
+        assert_eq!(bundle.fragments().len(), 2);
+        assert_eq!(bundle.inputs().len(), 3);
+        let source_hash = super::super::sha256_hex(diagram.as_bytes());
+        for (fragment, logical_path) in bundle
+            .fragments()
+            .iter()
+            .zip(["declared.mmd", "included.mermaid"])
+        {
+            let base_id = stable_base_id(logical_path, &source_hash, 0);
+            let output = std::str::from_utf8(fragment.bytes()).unwrap();
+            assert!(output.contains(&format!("<div id=\"{base_id}-wrapper\"")));
+        }
 
+        limited
+            .apply_override("max_rustdoc_input_bytes", exact_input_bytes - 1)
+            .unwrap();
         let error = generate_test(&config, &limited, &stderr()).unwrap_err();
 
         assert!(error.to_string().contains("max_rustdoc_input_bytes"));
