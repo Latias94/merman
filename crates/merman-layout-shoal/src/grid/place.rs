@@ -1134,7 +1134,9 @@ impl GridEnv<'_> {
         } else {
             Vec::new()
         };
-        let fit_limit = if let WidthPolicy::FitWidth { max_width, .. } = self.options.width_policy {
+        let fit_limit = if (!fits.is_empty() || compact)
+            && let WidthPolicy::FitWidth { max_width, .. } = self.options.width_policy
+        {
             let mut max_node = 0.0_f64;
             for node in &self.graph.nodes {
                 work.visit(1)?;

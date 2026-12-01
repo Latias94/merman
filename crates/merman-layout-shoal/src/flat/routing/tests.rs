@@ -2179,6 +2179,49 @@ fn plain_high_fanout_stars_spread_shoulders_and_separate_parallel_tracks() {
                     direction, hub_size.width, hub_size.height
                 ),
             );
+            let mut shelf_coords: Vec<f64> = out
+                .edges
+                .iter()
+                .filter_map(|e| {
+                    e.points.windows(2).find_map(|w| match direction {
+                        Direction::Down
+                            if (w[0].y - w[1].y).abs() < 1e-6
+                                && (w[0].x - w[1].x).abs() >= 12.0 =>
+                        {
+                            Some(w[0].y)
+                        }
+                        Direction::Right
+                            if (w[0].x - w[1].x).abs() < 1e-6
+                                && (w[0].y - w[1].y).abs() >= 12.0 =>
+                        {
+                            Some(w[0].x)
+                        }
+                        _ => None,
+                    })
+                })
+                .collect();
+            assert_eq!(
+                shelf_coords.len(),
+                32,
+                "all 32 branches of overcapacity plain star ({direction:?} {}x{}) should have explicit separated shelves instead of squashed outer cubics",
+                hub_size.width,
+                hub_size.height
+            );
+            shelf_coords.sort_by(f64::total_cmp);
+            shelf_coords.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+            assert_eq!(
+                shelf_coords.len(),
+                16,
+                "symmetric 32-way plain star should produce 16 shelf levels"
+            );
+            for pair in shelf_coords.windows(2) {
+                assert!(
+                    pair[1] - pair[0] >= options.spacing.edge - 1e-6,
+                    "adjacent plain star shelf gap {:.3} < spacing.edge {}",
+                    pair[1] - pair[0],
+                    options.spacing.edge
+                );
+            }
         }
     }
 }
@@ -2226,20 +2269,20 @@ fn bidirectional_32_way_stars_separate_horizontal_tracks_and_preserve_bus_routin
                     .map(|w| w[0].y)
             })
             .collect();
-        // Branches in the painter's rounded-crossbar span (`across in (48, 960]`) get explicit
-        // separated horizontal shelves; outer spans (`across > 960`) stay single-cubic sweeps so
-        // large curved fans preserve ~1 cubic per edge.
+        // Stars within MAX_SWEEP_PEERS (<= 32 branches) promote all 32 coalesced branches to
+        // explicit separated horizontal shelves (16 symmetric levels), preventing outer cubics
+        // from squashing together while preserving single-cubic behavior for giant > 32 fans.
         assert_eq!(
             shelf_ys.len(),
-            16,
-            "all 16 steep-range bidirectional branches should have explicit horizontal shelves"
+            32,
+            "all 32 bidirectional branches should have explicit horizontal shelves"
         );
         shelf_ys.sort_by(f64::total_cmp);
         shelf_ys.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
         assert_eq!(
             shelf_ys.len(),
-            8,
-            "symmetric steep-range branches should produce 8 left/right shelf levels"
+            16,
+            "symmetric 32-way bidirectional star should produce 16 left/right shelf levels"
         );
         for pair in shelf_ys.windows(2) {
             assert!(
@@ -2315,4 +2358,62 @@ fn bidirectional_32_way_stars_separate_horizontal_tracks_and_preserve_bus_routin
         ),
         Err(LayoutError::Work(WorkError::Interrupted))
     ));
+}
+
+#[test]
+fn coalesce_crowded_face_keeps_distinct_marker_metrics_on_separate_contacts() {
+    let circle = MarkerMetrics {
+        length: 13.3,
+        width: 11.0,
+    };
+    let arrow = MarkerMetrics {
+        length: 8.0,
+        width: 8.0,
+    };
+    for hub_size in [
+        Size {
+            width: 60.0,
+            height: 38.0,
+        },
+        Size {
+            width: 160.0,
+            height: 45.0,
+        },
+    ] {
+        let mut graph = build_star_graph(Direction::Down, 32, hub_size, true, false);
+        graph.edges[0].start_marker = circle;
+        graph.edges[0].end_marker = circle;
+        for edge in &mut graph.edges[1..] {
+            edge.start_marker = arrow;
+            edge.end_marker = arrow;
+        }
+        let mut options = Options {
+            routing: RoutingStyle::Curved,
+            ..Options::default()
+        };
+        options.spacing.node = 50.0;
+        options.spacing.rank = 50.0;
+        let out = crate::layout(&graph, &options).unwrap();
+        let circle_contact = out.edges[0].points[0];
+        let arrow_contact = out.edges[1].points[0];
+        assert!(
+            (circle_contact.x - arrow_contact.x).abs() >= circle.width - 1e-6,
+            "distinct marker shapes ({circle:?} vs {arrow:?}) on {}x{} hub must not coalesce onto the same contact: circle={circle_contact:?}, arrow={arrow_contact:?}",
+            hub_size.width,
+            hub_size.height
+        );
+        for (idx, edge) in out.edges[1..].iter().enumerate() {
+            assert!(
+                (edge.points[0].x - arrow_contact.x).abs() < 1e-6,
+                "matching arrow edge {} should share the arrow trunk contact",
+                idx + 1
+            );
+        }
+        assert_no_close_parallel_non_bus_tracks(
+            &graph,
+            &out,
+            6.0,
+            &format!("mixed-marker 32-way {}x{}", hub_size.width, hub_size.height),
+        );
+    }
 }

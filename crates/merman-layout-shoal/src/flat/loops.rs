@@ -139,18 +139,18 @@ impl CoincidentMetrics {
         }
     }
 
-    fn outer_front(
+    fn slot_outer_front(
         self,
+        nth: usize,
         count: usize,
-        max_runway: f64,
-        max_depth: f64,
+        runway: f64,
+        depth: f64,
         spacing: &Spacing,
     ) -> LayoutResult<f64> {
-        let last = count.saturating_sub(1);
-        let max_radius = self.radius(last)?;
-        let lead = finite(max_runway + self.lead_gap(max_runway, max_radius, spacing))?;
-        let min_outer = finite(lead + self.min_outer_from_lead(last, count)?)?;
-        Ok(min_outer.max(max_depth))
+        let radius = self.radius(nth)?;
+        let lead = finite(runway + self.lead_gap(runway, radius, spacing))?;
+        let min_outer = finite(lead + self.min_outer_from_lead(nth, count)?)?;
+        Ok(min_outer.max(depth))
     }
 }
 
@@ -503,16 +503,15 @@ pub(super) fn reserve_margins(
                 Axis::Horizontal => node_size.height,
                 Axis::Vertical => node_size.width,
             };
-            let mut max_runway = 0.0_f64;
             let mut max_label_along = 0.0_f64;
-            let mut max_depth = 0.0_f64;
+            let mut max_radius = 0.0_f64;
+            let mut outer_front = 0.0_f64;
             label_dims.clear();
-            for &(_, _, _, _, k) in group {
+            for (nth, &(_, _, _, _, k)) in group.iter().enumerate() {
                 work.visit(1)?;
                 let l = &c.loops[k];
                 let spec = &graph.edges[l.edge as usize];
                 let runway = spec.start_marker.length.max(spec.end_marker.length);
-                max_runway = max_runway.max(runway);
                 let mut label_along = 0.0;
                 if let Some(label) = spec.label {
                     let label = canonical_size(graph.direction, label);
@@ -525,17 +524,18 @@ pub(super) fn reserve_margins(
                     push(&mut label_dims, (along, across))?;
                 }
                 let depth = (l.reach - label_along - s.loop_gap).max(0.0);
-                max_depth = max_depth.max(depth);
-            }
-            let metrics = CoincidentMetrics::new(count, max_depth, &s);
-            let max_radius = metrics.radius(count - 1).map_err(|_| {
-                LayoutError::InvalidInput("self-loop clearance exceeds finite coordinates")
-            })?;
-            let outer_front = metrics
-                .outer_front(count, max_runway, max_depth, &s)
-                .map_err(|_| {
+                let metrics = CoincidentMetrics::new(count, depth, &s);
+                let radius = metrics.radius(nth).map_err(|_| {
                     LayoutError::InvalidInput("self-loop clearance exceeds finite coordinates")
                 })?;
+                max_radius = max_radius.max(radius);
+                let front = metrics
+                    .slot_outer_front(nth, count, runway, depth, &s)
+                    .map_err(|_| {
+                        LayoutError::InvalidInput("self-loop clearance exceeds finite coordinates")
+                    })?;
+                outer_front = outer_front.max(front);
+            }
             let total_reach = outer_front
                 + if max_label_along > 0.0 {
                     s.loop_gap + max_label_along
@@ -1273,6 +1273,72 @@ mod tests {
                 l1.y >= upper.y + upper.height - 1e-6,
                 "label 1 pushed above upper-rank node: l1={l1:?}, upper={upper:?}"
             );
+        }
+    }
+
+    #[test]
+    fn coincident_loops_with_mixed_zero_and_nonzero_markers_reserve_drawn_outer_reach() {
+        let mut options = Options::default();
+        options.spacing.edge = 0.0;
+        options.spacing.loop_gap = 0.0;
+
+        let mut graph = Graph {
+            direction: Direction::Down,
+            nodes: vec![
+                NodeSpec::new(size(48.0, 24.0), 0),
+                NodeSpec::new(size(48.0, 24.0), 1),
+                NodeSpec::new(size(48.0, 24.0), 2),
+            ],
+            edges: vec![edge(0, 1), edge(0, 2)],
+            ..Graph::default()
+        };
+        for marker_len in [1.0, 0.0] {
+            let mut l = edge(1, 1);
+            l.source_port = PortSideHint::FixedOffset {
+                side: Side::Right,
+                offset: 0.0,
+            };
+            l.target_port = l.source_port;
+            l.end_marker = MarkerMetrics {
+                length: marker_len,
+                width: 0.0,
+            };
+            graph.edges.push(l);
+        }
+
+        let comps = super::super::validate::components(
+            &graph,
+            &options,
+            &mut Work::new(&mut NoopWorkControl),
+        )
+        .unwrap();
+        let node1_local = comps[0].ids.iter().position(|&id| id == 1).unwrap();
+        let reserved_right = comps[0].margin_right[node1_local];
+
+        let out = crate::layout(&graph, &options).unwrap();
+        let owner = out.nodes[1];
+        let right_face = owner.x + owner.width;
+        let drawn_reach = [2usize, 3usize]
+            .into_iter()
+            .flat_map(|i| out.edges[i].points.iter().map(|p| p.x - right_face))
+            .fold(0.0_f64, f64::max);
+        assert!(
+            reserved_right >= drawn_reach - 1e-6,
+            "coincident self-loop right margin under-reserved: reserved={reserved_right} < drawn={drawn_reach}"
+        );
+        for i in [2usize, 3usize] {
+            for seg in out.edges[i].points.windows(2) {
+                let seg_b = Bounds::between(point(seg[0]), point(seg[1]));
+                for (nid, &node) in out.nodes.iter().enumerate() {
+                    if nid == 1 {
+                        continue;
+                    }
+                    assert!(
+                        !Bounds::of(node).overlaps_strictly(seg_b),
+                        "loop {i} segment {seg:?} collided with sibling node {nid} ({node:?})"
+                    );
+                }
+            }
         }
     }
 }

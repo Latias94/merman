@@ -1532,3 +1532,208 @@ fn lane_scene_incremental_replace_and_rollback_handles_chunked_live_bvh() {
     assert!(!probe(&scene, base_y, &mut work));
     assert!(probe(&scene, moved_y, &mut work));
 }
+
+#[test]
+fn lane_scene_replace_wire_is_atomic_on_error_and_scales_logarithmically() {
+    use super::scene::{LaneScene, Owner, Paint};
+    use crate::geom::Bounds;
+    use crate::{WorkControl, WorkError};
+
+    struct Meter {
+        used: usize,
+        limit: Option<usize>,
+    }
+    impl WorkControl for Meter {
+        fn check(&mut self) -> Result<(), WorkError> {
+            Ok(())
+        }
+        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            let next = self.used.saturating_add(units);
+            if self.limit.is_some_and(|limit| next > limit) {
+                return Err(WorkError::Interrupted);
+            }
+            self.used = next;
+            Ok(())
+        }
+    }
+
+    let graph = Graph::default();
+    let spacing = crate::Spacing::default();
+    let nodes = [Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 40.0,
+        height: 20.0,
+    }];
+    let wire_count = 300usize;
+    let mut setup_control = crate::NoopWorkControl;
+    let mut setup_work = Work::new(&mut setup_control);
+    let mut scene =
+        LaneScene::for_test(&graph, &nodes, &spacing, wire_count, &[], &mut setup_work).unwrap();
+
+    // Part 1: Interrupted `replace_wire` leaves `live` length and wire generation untouched,
+    // both when `size_hint().0 == 0` (`from_fn`) and when `size_hint().0 > 0`.
+    let before_len = scene.live_len();
+    let mut unhinted_idx = 0usize;
+    let unhinted_fps = std::iter::from_fn(|| {
+        if unhinted_idx >= 10 {
+            return None;
+        }
+        let i = unhinted_idx;
+        unhinted_idx += 1;
+        let a = Point {
+            x: 100.0,
+            y: i as f64 * 20.0,
+        };
+        let b = Point {
+            x: 200.0,
+            y: i as f64 * 20.0,
+        };
+        Some((Bounds::between(a, b), Paint::segment(a, b, [None, None])))
+    });
+    let mut tight = Meter {
+        used: 0,
+        limit: Some(3),
+    };
+    let mut tight_work = Work::new(&mut tight);
+    assert!(matches!(
+        scene.replace_wire(0, unhinted_fps, &mut tight_work),
+        Err(LayoutError::Work(WorkError::Interrupted))
+    ));
+    assert_eq!(
+        scene.live_len(),
+        before_len,
+        "interrupted unhinted replace_wire must not leave partial footprints in scene.live"
+    );
+    assert!(!scene.is_wire_live(0));
+
+    let hinted_fps = (0..10).map(|i| {
+        let a = Point {
+            x: 100.0,
+            y: i as f64 * 20.0,
+        };
+        let b = Point {
+            x: 200.0,
+            y: i as f64 * 20.0,
+        };
+        (Bounds::between(a, b), Paint::segment(a, b, [None, None]))
+    });
+    let mut tight2 = Meter {
+        used: 0,
+        limit: Some(3),
+    };
+    let mut tight_work2 = Work::new(&mut tight2);
+    assert!(matches!(
+        scene.replace_wire(0, hinted_fps, &mut tight_work2),
+        Err(LayoutError::Work(WorkError::Interrupted))
+    ));
+    assert_eq!(
+        scene.live_len(),
+        before_len,
+        "interrupted hinted replace_wire must not leave partial footprints in scene.live"
+    );
+    assert!(!scene.is_wire_live(0));
+
+    // Part 2: Committing 256 disjoint wires (16 footprints each = 4,096 footprints = 64 chunks)
+    // collapses into a single binary-counter BVH tree (`live_tree_count <= log2(chunks) + 1`),
+    // keeping disjoint clearance queries O(log R) instead of O(R) linear chunk scans.
+    let mut snapshots = Vec::new();
+    for wire_id in 0..256usize {
+        let fps = (0..16).map(|k| {
+            let y = 100.0 + (wire_id * 16 + k) as f64 * 20.0;
+            let a = Point { x: 100.0, y };
+            let b = Point { x: 200.0, y };
+            (Bounds::between(a, b), Paint::segment(a, b, [None, None]))
+        });
+        let snap = scene.replace_wire(wire_id, fps, &mut setup_work).unwrap();
+        snapshots.push(snap);
+        assert!(
+            scene.live_tree_count() <= 8,
+            "binary-counter forest exceeded O(log R) trees at wire {wire_id}: {}",
+            scene.live_tree_count()
+        );
+    }
+    assert_eq!(
+        scene.live_tree_count(),
+        1,
+        "64 chunks = 2^6 should form 1 tree"
+    );
+
+    // Probe far away from all 4,096 committed footprints: visits only O(1) root node!
+    let mut probe_meter = Meter {
+        used: 0,
+        limit: None,
+    };
+    {
+        let mut probe_work = Work::new(&mut probe_meter);
+        let far_a = Point {
+            x: 10_000.0,
+            y: 0.0,
+        };
+        let far_b = Point {
+            x: 10_100.0,
+            y: 0.0,
+        };
+        let clear = scene
+            .route_clearance(
+                (
+                    Bounds::between(far_a, far_b),
+                    Paint::segment(far_a, far_b, [None, None]),
+                ),
+                &[],
+                |o| o == Owner::Wire(299),
+                true,
+                &mut probe_work,
+            )
+            .unwrap();
+        assert_eq!(clear, Some(0));
+        probe_work.finish().unwrap();
+    }
+    assert!(
+        probe_meter.used <= 16,
+        "disjoint probe against 4,096 footprints should visit O(log R) nodes, used {} units",
+        probe_meter.used
+    );
+
+    // Probe directly on a committed wire (wire 128, footprint 7) still detects the collision.
+    let hit_y = 100.0 + (128 * 16 + 7) as f64 * 20.0;
+    let hit_a = Point { x: 120.0, y: hit_y };
+    let hit_b = Point { x: 180.0, y: hit_y };
+    let blocked = scene
+        .route_clearance(
+            (
+                Bounds::between(hit_a, hit_b),
+                Paint::segment(hit_a, hit_b, [None, None]),
+            ),
+            &[],
+            |o| o == Owner::Wire(299),
+            true,
+            &mut setup_work,
+        )
+        .unwrap();
+    assert_eq!(blocked, None);
+
+    // Rollback across a power-of-two merge boundary (64 -> 63 chunks) restores exact prior trees.
+    let last_snap = snapshots.pop().unwrap();
+    scene.rollback(last_snap);
+    assert_eq!(
+        scene.live_tree_count(),
+        6,
+        "63 chunks = 0b111111 should restore 6 trees"
+    );
+    assert!(!scene.is_wire_live(255));
+    assert!(scene.is_wire_live(254));
+    let still_blocked = scene
+        .route_clearance(
+            (
+                Bounds::between(hit_a, hit_b),
+                Paint::segment(hit_a, hit_b, [None, None]),
+            ),
+            &[],
+            |o| o == Owner::Wire(299),
+            true,
+            &mut setup_work,
+        )
+        .unwrap();
+    assert_eq!(still_blocked, None);
+}

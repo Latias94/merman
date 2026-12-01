@@ -105,10 +105,11 @@ pub(super) enum Owner {
 }
 
 /// Deterministic append-only spatial index of `(Owner, Bounds)` using a binary-counter forest of
-/// `Bvh` trees with a flat small-count tail fast path.
+/// `Bvh` trees with a flat small-count tail fast path and a `u64` occupied-level bitmask.
 #[derive(Default)]
 struct ObstacleIndex {
     levels: Vec<Option<Bvh<(Owner, Bounds)>>>,
+    occupied: u64,
     tail: Vec<(Owner, Bounds)>,
     len: usize,
 }
@@ -132,20 +133,24 @@ impl ObstacleIndex {
                 .ok_or(WorkError::ArithmeticOverflow)?;
             return Ok(());
         }
-        let mut level = 0;
-        let mut count = OBSTACLE_BATCH;
-        while self.levels.get(level).is_some_and(Option::is_some) {
-            work.visit(1)?;
-            count = count.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?;
-            level += 1;
+        let level = self.occupied.trailing_ones() as usize;
+        if level >= u64::BITS as usize {
+            return Err(WorkError::ArithmeticOverflow.into());
         }
+        let next_occupied = self
+            .occupied
+            .checked_add(1)
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        let count = OBSTACLE_BATCH
+            .checked_shl(level as u32)
+            .ok_or(WorkError::ArithmeticOverflow)?;
         work.charge(count)?;
         let mut items = reserved(count)?;
         items.extend_from_slice(&self.tail);
         items.push(item);
-        for tree in self.levels[..level].iter().flatten() {
+        for slot in &self.levels[..level] {
             work.visit(1)?;
-            items.extend_from_slice(tree.items());
+            items.extend_from_slice(slot.as_ref().expect("occupied carry level").items());
         }
         let tree = Bvh::build_with_work(items, |&(_, bounds)| bounds, work)?;
         // Keep the existing index intact if charging or growing `levels` fails.
@@ -156,6 +161,7 @@ impl ObstacleIndex {
             push(&mut self.levels, Some(tree))?;
         }
         self.levels[..level].fill_with(|| None);
+        self.occupied = next_occupied;
         self.tail.clear();
         self.len = self
             .len
@@ -173,7 +179,11 @@ impl ObstacleIndex {
             work.visit(1)?;
             on_item(owner, bounds, work)?;
         }
-        for tree in self.levels.iter().flatten() {
+        let mut mask = self.occupied;
+        while mask != 0 {
+            let level = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let tree = self.levels[level].as_ref().expect("occupied level");
             for &(owner, bounds) in tree.items() {
                 work.visit(1)?;
                 on_item(owner, bounds, work)?;
@@ -194,7 +204,11 @@ impl ObstacleIndex {
                 return Ok(ControlFlow::Break(()));
             }
         }
-        for tree in self.levels.iter().rev().flatten() {
+        let mut mask = self.occupied;
+        while mask != 0 {
+            let level = (u64::BITS - 1 - mask.leading_zeros()) as usize;
+            mask &= !(1u64 << level);
+            let tree = self.levels[level].as_ref().expect("occupied level");
             let flow = tree.visit(|entry| -> LayoutResult<ControlFlow<(), bool>> {
                 work.visit(1)?;
                 Ok(match entry {
@@ -579,28 +593,35 @@ impl RouteWalls {
     }
 }
 
-/// Spatial lookup over a fixed wall slice: linear scan for small inputs, BVH for large ones.
-enum WallLookup<'a> {
-    Slice(&'a [Bounds]),
-    Tree { raw: &'a [Bounds], bvh: Bvh<Bounds> },
+/// Spatial lookup over a fixed wall slice: scans linearly for cheap direct/L-turn checks and
+/// builds a BVH lazily only when multi-query search is needed for `walls.len() > WALL_BVH_THRESHOLD`.
+struct WallLookup<'a> {
+    raw: &'a [Bounds],
+    bvh: Option<Bvh<Bounds>>,
+    linear_probes: usize,
 }
 
 impl<'a> WallLookup<'a> {
-    fn new(walls: &'a [Bounds], work: &mut Work<'_>) -> LayoutResult<Self> {
-        if walls.len() <= WALL_BVH_THRESHOLD {
-            return Ok(Self::Slice(walls));
+    fn new(raw: &'a [Bounds]) -> Self {
+        Self {
+            raw,
+            bvh: None,
+            linear_probes: 0,
         }
-        work.charge(walls.len())?;
-        let mut copy = reserved(walls.len())?;
-        copy.extend_from_slice(walls);
-        let bvh = Bvh::from_bounds(copy, work)?;
-        Ok(Self::Tree { raw: walls, bvh })
+    }
+
+    fn ensure_bvh(&mut self, work: &mut Work<'_>) -> LayoutResult<()> {
+        if self.bvh.is_none() && self.raw.len() > WALL_BVH_THRESHOLD {
+            work.charge(self.raw.len())?;
+            let mut copy = reserved(self.raw.len())?;
+            copy.extend_from_slice(self.raw);
+            self.bvh = Some(Bvh::from_bounds(copy, work)?);
+        }
+        Ok(())
     }
 
     fn raw(&self) -> &'a [Bounds] {
-        match self {
-            Self::Slice(raw) | Self::Tree { raw, .. } => raw,
-        }
+        self.raw
     }
 
     fn clear_leg(&self, a: Point, b: Point, work: &mut Work<'_>) -> LayoutResult<bool> {
@@ -610,27 +631,24 @@ impl<'a> WallLookup<'a> {
         if a == b {
             return Ok(true);
         }
-        match self {
-            Self::Slice(walls) => {
-                for &wall in *walls {
-                    work.visit(1)?;
-                    if blocks_ortho(wall, a, b) {
-                        return Ok(false);
-                    }
+        if let Some(bvh) = &self.bvh {
+            let flow = bvh.visit(|entry| -> LayoutResult<ControlFlow<(), bool>> {
+                work.visit(1)?;
+                Ok(match entry {
+                    BvhEntry::Node(bounds) => ControlFlow::Continue(blocks_ortho(bounds, a, b)),
+                    BvhEntry::Item(&wall) if blocks_ortho(wall, a, b) => ControlFlow::Break(()),
+                    BvhEntry::Item(_) => ControlFlow::Continue(true),
+                })
+            })?;
+            Ok(flow.is_continue())
+        } else {
+            for &wall in self.raw {
+                work.visit(1)?;
+                if blocks_ortho(wall, a, b) {
+                    return Ok(false);
                 }
-                Ok(true)
             }
-            Self::Tree { bvh, .. } => {
-                let flow = bvh.visit(|entry| -> LayoutResult<ControlFlow<(), bool>> {
-                    work.visit(1)?;
-                    Ok(match entry {
-                        BvhEntry::Node(bounds) => ControlFlow::Continue(blocks_ortho(bounds, a, b)),
-                        BvhEntry::Item(&wall) if blocks_ortho(wall, a, b) => ControlFlow::Break(()),
-                        BvhEntry::Item(_) => ControlFlow::Continue(true),
-                    })
-                })?;
-                Ok(flow.is_continue())
-            }
+            Ok(true)
         }
     }
 
@@ -644,18 +662,15 @@ impl<'a> WallLookup<'a> {
     }
 
     fn union_with(&self, mut outer: Bounds, work: &mut Work<'_>) -> LayoutResult<Bounds> {
-        match self {
-            Self::Slice(walls) => {
-                for &r in *walls {
-                    work.visit(1)?;
-                    outer = outer.union(r);
-                }
-                Ok(outer)
-            }
-            Self::Tree { bvh, .. } => {
+        if let Some(bvh) = &self.bvh {
+            work.visit(1)?;
+            Ok(bvh.root_bounds().map_or(outer, |root| outer.union(root)))
+        } else {
+            for &r in self.raw {
                 work.visit(1)?;
-                Ok(bvh.root_bounds().map_or(outer, |root| outer.union(root)))
+                outer = outer.union(r);
             }
+            Ok(outer)
         }
     }
 
@@ -665,17 +680,8 @@ impl<'a> WallLookup<'a> {
         mut on_item: impl FnMut(Bounds, &mut Work<'_>) -> LayoutResult<ControlFlow<()>>,
         work: &mut Work<'_>,
     ) -> LayoutResult<ControlFlow<()>> {
-        match self {
-            Self::Slice(walls) => {
-                for &wall in *walls {
-                    work.visit(1)?;
-                    if node_matches(wall) && on_item(wall, work)?.is_break() {
-                        return Ok(ControlFlow::Break(()));
-                    }
-                }
-                Ok(ControlFlow::Continue(()))
-            }
-            Self::Tree { bvh, .. } => bvh.visit(|entry| -> LayoutResult<ControlFlow<(), bool>> {
+        if let Some(bvh) = &self.bvh {
+            bvh.visit(|entry| -> LayoutResult<ControlFlow<(), bool>> {
                 work.visit(1)?;
                 Ok(match entry {
                     BvhEntry::Node(bounds) => ControlFlow::Continue(node_matches(bounds)),
@@ -687,7 +693,15 @@ impl<'a> WallLookup<'a> {
                         }
                     }
                 })
-            }),
+            })
+        } else {
+            for &wall in self.raw {
+                work.visit(1)?;
+                if node_matches(wall) && on_item(wall, work)?.is_break() {
+                    return Ok(ControlFlow::Break(()));
+                }
+            }
+            Ok(ControlFlow::Continue(()))
         }
     }
 }
@@ -729,7 +743,7 @@ pub(super) fn corridor_path(
 ) -> LayoutResult<Vec<Point>> {
     let mut path = Vec::new();
     let mut build = |walls: &[Bounds], work: &mut Work<'_>| -> LayoutResult<()> {
-        let lookup = WallLookup::new(walls, work)?;
+        let mut lookup = WallLookup::new(walls);
         path.clear();
         let mut previous = start;
         for &next in via.iter().chain(std::iter::once(&end)) {
@@ -737,7 +751,7 @@ pub(super) fn corridor_path(
                 &mut path,
                 previous,
                 next,
-                &lookup,
+                &mut lookup,
                 gap,
                 max_ortho_grid_nodes,
                 work,
@@ -795,15 +809,15 @@ pub(super) fn corridor_connect(
     max_ortho_grid_nodes: usize,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    let lookup = WallLookup::new(&walls.0, work)?;
-    corridor_connect_with(out, a, b, &lookup, gap, max_ortho_grid_nodes, work)
+    let mut lookup = WallLookup::new(&walls.0);
+    corridor_connect_with(out, a, b, &mut lookup, gap, max_ortho_grid_nodes, work)
 }
 
 fn corridor_connect_with(
     out: &mut Vec<Point>,
     a: Point,
     b: Point,
-    walls: &WallLookup<'_>,
+    walls: &mut WallLookup<'_>,
     gap: f64,
     max_ortho_grid_nodes: usize,
     work: &mut Work<'_>,
@@ -811,12 +825,19 @@ fn corridor_connect_with(
     if a == b {
         return emit(out, &[a]);
     }
+    if walls.linear_probes >= 4 {
+        walls.ensure_bvh(work)?;
+    }
     for turn in [Point { x: a.x, y: b.y }, Point { x: b.x, y: a.y }] {
         let path = [a, turn, b];
+        if walls.bvh.is_none() {
+            walls.linear_probes += 1;
+        }
         if walls.clear_path(&path, work)? {
             return emit(out, &path);
         }
     }
+    walls.ensure_bvh(work)?;
     let outer = walls.union_with(Bounds::between(a, b), work)?;
     let mut best = None;
     for (p, q) in [
@@ -1468,7 +1489,8 @@ mod tests {
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
         let bounds: Vec<_> = staggered.iter().map(|&r| rect_bounds(r).unwrap()).collect();
-        let lookup = WallLookup::new(&bounds, &mut work).unwrap();
+        let mut lookup = WallLookup::new(&bounds);
+        lookup.ensure_bvh(&mut work).unwrap();
         let a = p(148.0, 132.0);
         let b = p(228.0, 252.0);
         let outer = lookup.union_with(Bounds::between(a, b), &mut work).unwrap();
@@ -1581,12 +1603,87 @@ mod tests {
         ]);
         let mut budget = Budget(4);
         let mut work = Work::new(&mut budget);
-        let lookup = WallLookup::Slice(&walls.0);
+        let lookup = WallLookup::new(&walls.0);
         let outer = Bounds {
             x: [-3.0, 10.0],
             y: [-3.0, 3.0],
         };
         let res = perimeter_fallback(p(0.0, 0.0), p(8.0, 0.0), outer, &lookup, 2.0, &mut work);
         assert_eq!(res, Err(LayoutError::Work(WorkError::Interrupted)));
+    }
+
+    #[test]
+    fn wall_lookup_builds_bvh_lazily_only_when_direct_and_l_turn_fail() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let walls: Vec<Bounds> = (0..128)
+            .map(|i| rect_bounds(rect(i as f64 * 20.0, 100.0, 12.0, 12.0)).unwrap())
+            .collect();
+
+        // Clean direct/1-bend segment far above all 128 walls skips BVH construction completely.
+        let mut clean = WallLookup::new(&walls);
+        let mut path = Vec::new();
+        corridor_connect_with(
+            &mut path,
+            p(0.0, 0.0),
+            p(400.0, 40.0),
+            &mut clean,
+            4.0,
+            10_000,
+            &mut work,
+        )
+        .unwrap();
+        assert!(
+            clean.bvh.is_none(),
+            "clean L-turn should not eagerly build WallLookup BVH"
+        );
+        assert_eq!(path.len(), 3);
+
+        // Blocked route crossing the wall row triggers lazy BVH build and detours cleanly.
+        let mut blocked = WallLookup::new(&walls);
+        let mut detour = Vec::new();
+        corridor_connect_with(
+            &mut detour,
+            p(4.0, 50.0),
+            p(4.0, 150.0),
+            &mut blocked,
+            4.0,
+            10_000,
+            &mut work,
+        )
+        .unwrap();
+        assert!(
+            blocked.bvh.is_some(),
+            "blocked multi-query corridor should lazily materialize WallLookup BVH"
+        );
+        assert!(detour.len() >= 4);
+    }
+
+    #[test]
+    fn obstacle_index_bitmask_tracks_only_occupied_levels() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let mut index = ObstacleIndex::new();
+        // 128 items = 4 * OBSTACLE_BATCH(32) -> only level 2 (bit 2) should be occupied.
+        for i in 0..128 {
+            let b = rect_bounds(rect(i as f64 * 20.0, 0.0, 10.0, 10.0)).unwrap();
+            index.insert((Owner::Node, b), &mut work).unwrap();
+        }
+        assert_eq!(index.occupied, 0b100);
+        assert!(index.levels[0].is_none());
+        assert!(index.levels[1].is_none());
+        assert!(index.levels[2].is_some());
+
+        let mut seen = 0usize;
+        index
+            .visit_all(
+                |_, _, _| {
+                    seen += 1;
+                    Ok(())
+                },
+                &mut work,
+            )
+            .unwrap();
+        assert_eq!(seen, 128);
     }
 }

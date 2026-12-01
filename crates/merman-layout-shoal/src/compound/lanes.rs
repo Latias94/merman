@@ -46,11 +46,47 @@ pub(super) struct PendingLanes {
     pub(super) editor_choice: bool,
 }
 
+/// Fallible single-element heap wrapper backed by a 1-element `Vec` so storing deferred lane
+/// state never performs an infallible `Box::new` allocation.
+pub(super) struct PendingBox(Vec<PendingLanes>);
+
+impl PendingBox {
+    fn try_new(value: PendingLanes) -> LayoutResult<Self> {
+        let mut slot = reserved(1)?;
+        slot.push(value);
+        Ok(Self(slot))
+    }
+
+    pub(super) fn into_inner(mut self) -> PendingLanes {
+        self.0.pop().expect("single pending lane state")
+    }
+}
+
+impl std::ops::Deref for PendingBox {
+    type Target = PendingLanes;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0[0]
+    }
+}
+
+impl std::ops::DerefMut for PendingBox {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0[0]
+    }
+}
+
+impl std::fmt::Debug for PendingBox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self, f)
+    }
+}
+
 // `Completed` is the common path and is immediately unpacked; avoid an extra heap allocation.
 #[allow(clippy::large_enum_variant)]
 pub(super) enum LaneRoot {
     Completed(Frame),
-    Pending(Box<PendingLanes>),
+    Pending(PendingBox),
 }
 
 impl std::fmt::Debug for PendingLanes {
@@ -1863,7 +1899,7 @@ pub(super) fn root(
                 work,
             )?;
             if width_floor > max_width {
-                return Ok(LaneRoot::Pending(Box::new(PendingLanes {
+                return Ok(LaneRoot::Pending(PendingBox::try_new(PendingLanes {
                     width_floor,
                     options: *ctx.options,
                     graph,
@@ -1882,7 +1918,7 @@ pub(super) fn root(
                     trial_wires: step.trial_wires,
                     openings,
                     editor_choice: false,
-                })));
+                })?));
             }
             saved_openings = Some(openings);
         }

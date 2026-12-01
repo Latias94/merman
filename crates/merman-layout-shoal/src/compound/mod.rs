@@ -79,7 +79,7 @@ pub(super) enum CandidateWidth {
 enum PreparedState {
     Completed(Drawing),
     PendingLanes {
-        pending: Box<lanes::PendingLanes>,
+        pending: lanes::PendingBox,
         editor_choice: bool,
     },
 }
@@ -1363,7 +1363,7 @@ impl Prepared {
             } => {
                 let (first, _) = order.passes(graph, options, topology);
                 solve::finish_pending_lane_root(
-                    *pending,
+                    pending.into_inner(),
                     &first,
                     &mut frames.levels,
                     expanded,

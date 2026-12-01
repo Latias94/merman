@@ -724,9 +724,8 @@ enum CurveLevel {
 fn curved_levels(
     pieces: &[Piece],
     ids: &[usize],
-    height: f64,
-    room: f64,
-    max_promotable_span: f64,
+    (height, room, max_promotable_span): (f64, f64, f64),
+    dense_curves: bool,
     levels: &mut [CurveLevel],
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
@@ -739,7 +738,12 @@ fn curved_levels(
     meetings(pieces, ids, work, |left, right, work| {
         let (pa, pb) = (&pieces[ids[left]], &pieces[ids[right]]);
         let (a, b) = (pa.span, pb.span);
-        if !pa.clashes_curved_with(pb, crossbar_run) {
+        let clashes = if dense_curves {
+            pa.clashes_curved_with(pb, crossbar_run)
+        } else {
+            pa.clashes_with(pb)
+        };
+        if !clashes {
             peers[left].get_or_insert(false);
             peers[right].get_or_insert(false);
             return Ok(());
@@ -1058,6 +1062,7 @@ fn curved_tracks(
     ids: &mut Vec<usize>,
     levels: &mut Vec<CurveLevel>,
     edge_sep: f64,
+    dense_curves: bool,
     work: &mut Work<'_>,
 ) -> LayoutResult<(usize, f64)> {
     if !levels.contains(&CurveLevel::Shelf) {
@@ -1086,7 +1091,7 @@ fn curved_tracks(
         }
         let cluster = &ids[first..last];
         let levels = &levels[first..last];
-        let tracks = weighed_tracks(pieces, cluster, Some(levels), work)?;
+        let tracks = weighed_tracks(pieces, cluster, dense_curves.then_some(levels), work)?;
         work.charge(tracks)?;
         clear_reserve(&mut rows, tracks)?;
         rows.resize(tracks, [0.0_f64; 2]);
@@ -1367,9 +1372,8 @@ impl Gap {
                 if curved_levels(
                     &self.pieces,
                     ids,
-                    self.height,
-                    room,
-                    max_promotable_span,
+                    (self.height, room, max_promotable_span),
+                    dense_curves,
                     &mut levels,
                     work,
                 )? {
@@ -1404,6 +1408,7 @@ impl Gap {
                     ids,
                     &mut levels,
                     options.spacing.edge,
+                    dense_curves,
                     work,
                 )?;
                 self.tracks = tracks;
@@ -1875,12 +1880,28 @@ struct FaceOcc {
     peer_node: usize,
     offset: f64,
     peer_x: f64,
-    reversed: bool,
-    marked: bool,
+    group_key: (bool, u64, u64),
     marker_width: f64,
     marker_depth: f64,
     eligible: bool,
     hub_movable: bool,
+}
+
+#[derive(Clone, Copy)]
+struct TrunkGroup {
+    key: (bool, u64, u64),
+    start: usize,
+    end: usize,
+    mean_peer: f64,
+    mean_off: f64,
+}
+
+fn norm_metric_bits(v: f64) -> u64 {
+    if v == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        v.to_bits()
+    }
 }
 
 /// Coalesce overcapacity crowded hub faces onto separated directional trunks.
@@ -1888,9 +1909,10 @@ struct FaceOcc {
 /// When a hub face has more crowded ports than its primary and shoulder faces can hold at
 /// `min_port_pitch`, leaving distinct sub-pitch ports produces long near-overlapping departure
 /// stems, whereas collapsing ports without flagging `coalesced` lets curved/greedy track
-/// assignment collapse horizontal crossbars to `gap = 0`. Grouping by `(reversed, marked)`
-/// yields clean shared vertical trunks while flagging each coalesced end so horizontal tracks
-/// remain separated by `spacing.edge`.
+/// assignment collapse horizontal crossbars to `gap = 0`. Grouping by
+/// `(reversed, marker.length, marker.width)` yields clean shared vertical trunks while keeping
+/// distinct marker symbols (such as circle vs. arrow endpoints) on separated contacts and
+/// flagging each coalesced end so horizontal tracks remain separated by `spacing.edge`.
 #[allow(clippy::too_many_arguments)]
 fn coalesce_overcapacity_crowded_faces(
     g: &mut Expanded,
@@ -2023,6 +2045,11 @@ fn coalesce_overcapacity_crowded_faces(
                 continue;
             }
             let marked = marker.width > 0.0 && marker.length > 0.0;
+            let group_key = (
+                reversed,
+                norm_metric_bits(marker.length),
+                norm_metric_bits(marker.width),
+            );
             let hub_movable = base_hub_movable
                 && (spec.label.is_none() || c.nodes[v].contour == ShapeContourHint::Stadium);
             entries[cursor[slot]] = FaceOcc {
@@ -2030,8 +2057,7 @@ fn coalesce_overcapacity_crowded_faces(
                 peer_node,
                 offset,
                 peer_x,
-                reversed,
-                marked,
+                group_key,
                 marker_width: if marked { marker.width } else { 0.0 },
                 marker_depth: marker.length,
                 eligible: hint == PortSideHint::Auto && term_label.is_none(),
@@ -2041,6 +2067,7 @@ fn coalesce_overcapacity_crowded_faces(
         }
     }
     let mut coalesced = Vec::new();
+    let mut groups = Vec::<TrunkGroup>::new();
     let spacing = options.spacing;
     for slot in 0..face_count {
         let range = starts[slot]..starts[slot + 1];
@@ -2088,14 +2115,13 @@ fn coalesce_overcapacity_crowded_faces(
             continue;
         }
         // Only coalesce genuine multi-peer fans (>= 3 distinct peers) where no two edges
-        // in the same `(reversed, marked)` trunk group share a far endpoint (parallel bundles
-        // between the same pair of nodes keep their own separated port runs).
+        // in the same `(reversed, marker.length, marker.width)` trunk group share a far endpoint
+        // (parallel bundles between the same pair of nodes keep their own separated port runs).
         work.charge_sort(occ.len())?;
         occ.sort_unstable_by(|a, b| {
             a.peer_node
                 .cmp(&b.peer_node)
-                .then(a.reversed.cmp(&b.reversed))
-                .then(a.marked.cmp(&b.marked))
+                .then(a.group_key.cmp(&b.group_key))
                 .then(a.segment.cmp(&b.segment))
         });
         work.check()?;
@@ -2105,7 +2131,7 @@ fn coalesce_overcapacity_crowded_faces(
             work.visit(1)?;
             if idx == 0 || item.peer_node != occ[idx - 1].peer_node {
                 distinct_peers += 1;
-            } else if item.reversed == occ[idx - 1].reversed && item.marked == occ[idx - 1].marked {
+            } else if item.group_key == occ[idx - 1].group_key {
                 has_duplicate_peer_in_group = true;
                 break;
             }
@@ -2148,37 +2174,51 @@ fn coalesce_overcapacity_crowded_faces(
             work.charge(total_segments)?;
             coalesced = filled(total_segments, [false; 2])?;
         }
-        let mut group_count_by_key = [0usize; 4];
-        let mut group_peer_sum = [0.0_f64; 4];
-        let mut group_offset_sum = [0.0_f64; 4];
-        for item in occ.iter() {
-            let key = usize::from(item.reversed) * 2 + usize::from(item.marked);
-            group_count_by_key[key] += 1;
-            group_peer_sum[key] += item.peer_x;
-            group_offset_sum[key] += item.offset;
-        }
-        let mut active_keys = [0usize; 4];
-        let mut group_count = 0usize;
-        for (key, &cnt) in group_count_by_key.iter().enumerate() {
-            if cnt > 0 {
-                active_keys[group_count] = key;
-                group_count += 1;
-            }
-        }
-        // Order multi-group trunks to match each group's peer-side bias (e.g. parallel
-        // forward/reverse port pairs on leaves) so straight branches do not cross at the hub.
-        active_keys[..group_count].sort_unstable_by(|&a, &b| {
-            let mean_peer = |k: usize| group_peer_sum[k] / group_count_by_key[k] as f64;
-            let mean_off = |k: usize| group_offset_sum[k] / group_count_by_key[k] as f64;
-            mean_peer(a)
-                .total_cmp(&mean_peer(b))
-                .then_with(|| mean_off(a).total_cmp(&mean_off(b)))
-                .then(a.cmp(&b))
+        work.charge_sort(occ.len())?;
+        occ.sort_unstable_by(|a, b| {
+            a.group_key
+                .cmp(&b.group_key)
+                .then(a.segment.cmp(&b.segment))
         });
-        let mut group_order = [0usize; 4];
-        for (slot_idx, &key) in active_keys[..group_count].iter().enumerate() {
-            group_order[key] = slot_idx;
+        work.check()?;
+        groups.clear();
+        let mut start = 0usize;
+        while start < occ.len() {
+            let key = occ[start].group_key;
+            let mut end = start;
+            let mut peer_sum = 0.0_f64;
+            let mut off_sum = 0.0_f64;
+            while end < occ.len() && occ[end].group_key == key {
+                work.visit(1)?;
+                peer_sum += occ[end].peer_x;
+                off_sum += occ[end].offset;
+                end += 1;
+            }
+            let cnt = (end - start) as f64;
+            push(
+                &mut groups,
+                TrunkGroup {
+                    key,
+                    start,
+                    end,
+                    mean_peer: peer_sum / cnt,
+                    mean_off: off_sum / cnt,
+                },
+            )?;
+            start = end;
         }
+        let group_count = groups.len();
+        // Order multi-group trunks to match each group's peer-side bias (e.g. parallel
+        // forward/reverse port pairs on leaves or distinct marker groups) so straight branches
+        // do not cross at the hub.
+        work.charge_sort(group_count)?;
+        groups.sort_unstable_by(|a, b| {
+            a.mean_peer
+                .total_cmp(&b.mean_peer)
+                .then_with(|| a.mean_off.total_cmp(&b.mean_off))
+                .then(a.key.cmp(&b.key))
+        });
+        work.check()?;
         let step = if group_count > 1 && main_span > 0.0 {
             let desired = spacing
                 .edge
@@ -2193,17 +2233,17 @@ fn coalesce_overcapacity_crowded_faces(
         } else {
             &mut g.target_offset
         };
-        for item in occ.iter() {
-            work.visit(1)?;
-            let key = usize::from(item.reversed) * 2 + usize::from(item.marked);
-            let slot_idx = group_order[key];
+        for (slot_idx, group) in groups.iter().enumerate() {
             let trunk_offset = if group_count == 1 {
                 0.0
             } else {
                 (slot_idx as f64 - (group_count - 1) as f64 * 0.5) * step
             };
-            offsets[item.segment] = trunk_offset;
-            coalesced[item.segment][face] = true;
+            for item in &occ[group.start..group.end] {
+                work.visit(1)?;
+                offsets[item.segment] = trunk_offset;
+                coalesced[item.segment][face] = true;
+            }
         }
     }
     Ok(coalesced)

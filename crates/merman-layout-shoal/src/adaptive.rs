@@ -444,6 +444,7 @@ fn candidates(
     } else if can_turn && !graph.lane_order.is_empty() {
         let floor = compound::swimlane_longitudinal_width_floor(graph, &tight, max_width, work)?;
         if floor > max_width {
+            validate_original_edges(graph, work)?;
             let mut turned = copy_graph(graph, work)?;
             let mut turned_wrapped = wrapped;
             let mut turned_tight = tight;
@@ -946,6 +947,33 @@ fn has_multi_component_group(graph: &Graph, work: &mut Work<'_>) -> LayoutResult
     Ok(false)
 }
 
+fn validate_original_edges(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<()> {
+    let missing = LayoutError::InvalidInput("edge endpoint is outside its input array");
+    for edge in &graph.edges {
+        work.visit(1)?;
+        validate::edge(edge)?;
+        for (endpoint, port) in [
+            (edge.source, edge.source_port),
+            (edge.target, edge.target_port),
+        ] {
+            match endpoint {
+                Endpoint::Node(id) => {
+                    let node = graph.nodes.get(id.0 as usize).ok_or(missing)?;
+                    validate::port(node.size, port)?;
+                }
+                Endpoint::Group(id) => {
+                    graph.groups.get(id.0 as usize).ok_or(missing)?;
+                    if matches!(port, PortSideHint::FixedOffset { offset, .. } if !offset.is_finite())
+                    {
+                        return Err(LayoutError::InvalidInput("non-finite group port offset"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn copy_graph(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<Graph> {
     fn copy<T: Copy>(items: &[T], work: &mut Work<'_>) -> LayoutResult<Vec<T>> {
         work.charge(items.len())?;
@@ -1087,12 +1115,16 @@ pub(crate) fn turn_graph_to_direction(
                     .ok_or(LayoutError::InvalidInput(
                         "edge endpoint is outside its input array",
                     ))?;
+                validate::port(node.size, hint)?;
                 (Some(node), node_axis(&node))
             }
             Endpoint::Group(id) => {
                 let levels = levels.as_ref().ok_or(LayoutError::InvalidInput(
                     "group port is outside the group array",
                 ))?;
+                if matches!(hint, PortSideHint::FixedOffset { offset, .. } if !offset.is_finite()) {
+                    return Err(LayoutError::InvalidInput("non-finite group port offset"));
+                }
                 (
                     None,
                     levels.group_port_axis(id, opposite, &graph.nodes, work)?,
@@ -2182,6 +2214,55 @@ mod tests {
                 &mut Cancel,
             ),
             Err(LayoutError::Work(WorkError::Interrupted))
+        );
+    }
+
+    #[test]
+    fn early_turn_swimlane_validates_original_port_offsets_before_turning() {
+        let lane = GroupSpec::new(0);
+        let mut n0 = NodeSpec::new(
+            Size {
+                width: 200.0,
+                height: 30.0,
+            },
+            0,
+        );
+        n0.parent = Some(GroupId(0));
+        let mut n1 = NodeSpec::new(
+            Size {
+                width: 200.0,
+                height: 30.0,
+            },
+            1,
+        );
+        n1.parent = Some(GroupId(0));
+        let mut e = EdgeSpec::new(NodeId(0).into(), NodeId(1).into());
+        // 20.0 exceeds half of the 30px-tall right face (15.0), even though it would fit on
+        // the 200px-wide bottom face after turning rightward -> downward.
+        e.source_port = PortSideHint::FixedOffset {
+            side: Side::Right,
+            offset: 20.0,
+        };
+        let graph = Graph {
+            direction: Direction::Right,
+            groups: vec![lane],
+            lane_order: vec![GroupId(0)],
+            nodes: vec![n0, n1],
+            edges: vec![e],
+            ..Graph::default()
+        };
+        let options = Options {
+            width_policy: WidthPolicy::FitWidth {
+                max_width: 300.0,
+                allow_turn: true,
+                turn_breakpoint: 1000.0,
+                fold_wide_ranks: true,
+            },
+            ..Options::default()
+        };
+        assert_eq!(
+            crate::layout(&graph, &options),
+            Err(LayoutError::InvalidInput("port offset outside face"))
         );
     }
 }

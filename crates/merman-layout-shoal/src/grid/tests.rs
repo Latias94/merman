@@ -1628,3 +1628,63 @@ fn fit_width_admits_natural_vertical_caption_gaps_without_sideways_spill() {
         natural.bounds
     );
 }
+
+#[test]
+fn fit_width_preserves_natural_disconnected_grid_when_natural_fits_budget() {
+    let widths = [220.0, 40.0, 40.0, 220.0, 40.0, 40.0];
+    let graph = Graph {
+        nodes: widths
+            .into_iter()
+            .enumerate()
+            .map(|(seq, width)| {
+                NodeSpec::new(
+                    Size {
+                        width,
+                        height: 40.0,
+                    },
+                    seq as u32,
+                )
+            })
+            .collect(),
+        ..Default::default()
+    };
+
+    let natural = solve(&graph, &[]);
+    assert!(
+        natural.bounds.width <= 600.0,
+        "natural 3-column layout should fit within 600px: {:?}",
+        natural.bounds
+    );
+    let fit_options = |max_width| Options {
+        routing: RoutingStyle::Orthogonal,
+        capture_node_ranks: true,
+        width_policy: crate::WidthPolicy::FitWidth {
+            max_width,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        },
+        ..Default::default()
+    };
+    let fitted =
+        layout_with_control(&graph, &[], &fit_options(600.0), &mut NoopWorkControl).unwrap();
+    assert_eq!(
+        fitted, natural,
+        "FitWidth(600.0) must return exact Natural layout instead of wrapping early"
+    );
+
+    // When the budget is strictly smaller than the natural width, FitWidth still wraps.
+    let tighter_limit = natural.bounds.width - 20.0;
+    let wrapped = layout_with_control(
+        &graph,
+        &[],
+        &fit_options(tighter_limit),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
+    assert!(
+        wrapped.bounds.width <= tighter_limit,
+        "FitWidth({tighter_limit}) should wrap overflowing disconnected nodes: {:?}",
+        wrapped.bounds
+    );
+}

@@ -384,16 +384,27 @@ impl Handoffs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct LiveMark(u32);
 
-/// Snapshot returned by [`LaneScene::replace_wire`] enabling O(1) rollback of a wire replacement.
-#[derive(Clone, Copy, Debug)]
+/// Snapshot returned by [`LaneScene::replace_wire`] enabling rollback of a wire replacement.
 pub(super) struct WireSnapshot {
+    #[cfg(test)]
     wire_id: usize,
+    #[cfg(test)]
     prev_gen: u32,
+    #[cfg(test)]
+    prev_next_gen: u32,
+    #[cfg(test)]
     prev_live_len: usize,
+    #[cfg(test)]
+    prev_mask: u64,
+    #[cfg(test)]
+    prev_indexed: usize,
+    #[cfg(test)]
+    displaced: Vec<(u8, Bvh<LiveEntry>)>,
 }
 
 /// Authoritative spatial obstacle index owning static node/header obstacles and incremental
-/// live wire footprints with generation-tracked replacement and rollback.
+/// live wire footprints with generation-tracked replacement, rollback, and an `O(log R)`
+/// binary-counter live BVH forest.
 pub(super) struct LaneScene<'a> {
     pub(super) graph: &'a Graph,
     pub(super) nodes: &'a [Rect],
@@ -402,7 +413,8 @@ pub(super) struct LaneScene<'a> {
     wire_gen: Vec<u32>,
     next_gen: u32,
     live: Vec<LiveEntry>,
-    live_chunks: Vec<Bvh<LiveEntry>>,
+    live_levels: Vec<Option<Bvh<LiveEntry>>>,
+    live_mask: u64,
     live_indexed: usize,
 }
 
@@ -426,9 +438,20 @@ impl<'a> LaneScene<'a> {
             wire_gen: filled(wires.len(), 0)?,
             next_gen: 0,
             live: Vec::new(),
-            live_chunks: Vec::new(),
+            live_levels: Vec::new(),
+            live_mask: 0,
             live_indexed: 0,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn live_len(&self) -> usize {
+        self.live.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn live_tree_count(&self) -> u32 {
+        self.live_mask.count_ones()
     }
 
     pub(super) fn is_wire_live(&self, id: usize) -> bool {
@@ -456,13 +479,35 @@ impl<'a> LaneScene<'a> {
         footprints: impl IntoIterator<Item = (Bounds, Paint)>,
         work: &mut Work<'_>,
     ) -> LayoutResult<WireSnapshot> {
+        #[cfg(test)]
         let prev_gen = self.wire_gen[id];
+        #[cfg(test)]
+        let prev_next_gen = self.next_gen;
         let prev_live_len = self.live.len();
+        #[cfg(test)]
+        let prev_mask = self.live_mask;
+        #[cfg(test)]
+        let prev_indexed = self.live_indexed;
         let Some(next_gen) = self.next_gen.checked_add(1) else {
             return Err(WorkError::ArithmeticOverflow.into());
         };
-        for (bounds, paint) in footprints {
-            work.visit(1)?;
+        let iter = footprints.into_iter();
+        let (hint, _) = iter.size_hint();
+        if hint > 0 {
+            work.charge(hint)?;
+            self.live
+                .try_reserve(hint)
+                .map_err(|_| LayoutError::AllocationLimit)?;
+        }
+        let mut appended = 0usize;
+        for (bounds, paint) in iter {
+            appended += 1;
+            if appended > hint
+                && let Err(err) = work.visit(1)
+            {
+                self.live.truncate(prev_live_len);
+                return Err(err);
+            }
             if !bounds.finite() {
                 self.live.truncate(prev_live_len);
                 return Err(WorkError::ArithmeticOverflow.into());
@@ -482,40 +527,137 @@ impl<'a> LaneScene<'a> {
                 return Err(err);
             }
         }
-        self.next_gen = next_gen;
-        self.wire_gen[id] = next_gen;
-        let snapshot = WireSnapshot {
-            wire_id: id,
-            prev_gen,
-            prev_live_len,
-        };
-        if let Err(err) = self.freeze_live_chunks(work) {
-            self.rollback(snapshot);
+        if appended > hint
+            && let Err(err) = work.charge(0)
+        {
+            self.live.truncate(prev_live_len);
             return Err(err);
         }
-        Ok(snapshot)
+        #[cfg(test)]
+        let displaced = match self.freeze_live_chunks(work) {
+            Ok(displaced) => displaced,
+            Err(err) => {
+                self.live.truncate(prev_live_len);
+                return Err(err);
+            }
+        };
+        #[cfg(not(test))]
+        if let Err(err) = self.freeze_live_chunks(work) {
+            self.live.truncate(prev_live_len);
+            return Err(err);
+        }
+        self.next_gen = next_gen;
+        self.wire_gen[id] = next_gen;
+        Ok(WireSnapshot {
+            #[cfg(test)]
+            wire_id: id,
+            #[cfg(test)]
+            prev_gen,
+            #[cfg(test)]
+            prev_next_gen,
+            #[cfg(test)]
+            prev_live_len,
+            #[cfg(test)]
+            prev_mask,
+            #[cfg(test)]
+            prev_indexed,
+            #[cfg(test)]
+            displaced,
+        })
     }
 
     /// Reverts the most recent [`Self::replace_wire`] call represented by `snapshot`.
+    #[cfg(test)]
     pub(super) fn rollback(&mut self, snapshot: WireSnapshot) {
         self.live.truncate(snapshot.prev_live_len);
-        while self.live_indexed > self.live.len() {
-            self.live_chunks.pop();
-            self.live_indexed -= LIVE_CHUNK_SIZE;
+        let mut clear = self.live_mask & !snapshot.prev_mask;
+        while clear != 0 {
+            let lvl = clear.trailing_zeros() as usize;
+            clear &= clear - 1;
+            self.live_levels[lvl] = None;
         }
+        for (lvl, tree) in snapshot.displaced {
+            self.live_levels[lvl as usize] = Some(tree);
+        }
+        self.live_mask = snapshot.prev_mask;
+        self.live_indexed = snapshot.prev_indexed;
         self.wire_gen[snapshot.wire_id] = snapshot.prev_gen;
+        self.next_gen = snapshot.prev_next_gen;
     }
 
-    fn freeze_live_chunks(&mut self, work: &mut Work<'_>) -> LayoutResult<()> {
-        while self.live.len() - self.live_indexed >= LIVE_CHUNK_SIZE {
-            let end = self.live_indexed + LIVE_CHUNK_SIZE;
-            let mut chunk_items = reserved(LIVE_CHUNK_SIZE)?;
-            chunk_items.extend_from_slice(&self.live[self.live_indexed..end]);
-            let chunk = Bvh::build_with_work(chunk_items, |e| e.item.bounds, work)?;
-            push(&mut self.live_chunks, chunk)?;
-            self.live_indexed = end;
+    fn freeze_live_chunks(
+        &mut self,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<(u8, Bvh<LiveEntry>)>> {
+        let old_k = self.live_indexed / LIVE_CHUNK_SIZE;
+        let new_k = self.live.len() / LIVE_CHUNK_SIZE;
+        if new_k <= old_k {
+            return Ok(Vec::new());
         }
-        Ok(())
+        let old_mask = self.live_mask;
+        let new_mask = u64::try_from(new_k).map_err(|_| WorkError::ArithmeticOverflow)?;
+        let changed = old_mask ^ new_mask;
+        let top_changed = (u64::BITS - 1 - changed.leading_zeros()) as usize;
+        let keep_mask = if top_changed + 1 >= u64::BITS as usize {
+            0
+        } else {
+            !((1u64 << (top_changed + 1)) - 1)
+        };
+        let prefix_chunks =
+            usize::try_from(old_mask & keep_mask).map_err(|_| WorkError::ArithmeticOverflow)?;
+        let mut cursor = prefix_chunks
+            .checked_mul(LIVE_CHUNK_SIZE)
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        let build_mask = new_mask & !keep_mask;
+        let mut built = reserved(build_mask.count_ones() as usize)?;
+        for lvl in (0..=top_changed).rev() {
+            if (build_mask & (1u64 << lvl)) == 0 {
+                continue;
+            }
+            let span = LIVE_CHUNK_SIZE
+                .checked_shl(lvl as u32)
+                .ok_or(WorkError::ArithmeticOverflow)?;
+            let end = cursor
+                .checked_add(span)
+                .ok_or(WorkError::ArithmeticOverflow)?;
+            work.charge(span)?;
+            let mut chunk_items = reserved(span)?;
+            chunk_items.extend_from_slice(&self.live[cursor..end]);
+            let chunk = Bvh::build_with_work(chunk_items, |e| e.item.bounds, work)?;
+            built.push((lvl as u8, chunk));
+            cursor = end;
+        }
+        let displaced_mask = old_mask & !keep_mask;
+        #[cfg(test)]
+        let mut displaced = reserved(displaced_mask.count_ones() as usize)?;
+        #[cfg(not(test))]
+        let displaced = Vec::new();
+        let needed_levels = top_changed + 1;
+        if self.live_levels.len() < needed_levels {
+            self.live_levels
+                .try_reserve(needed_levels - self.live_levels.len())
+                .map_err(|_| LayoutError::AllocationLimit)?;
+            self.live_levels.resize_with(needed_levels, || None);
+        }
+        // Commit infallibly now that all trees and rollback storage are allocated.
+        let mut clear = displaced_mask;
+        while clear != 0 {
+            let lvl = clear.trailing_zeros() as usize;
+            clear &= clear - 1;
+            let old_tree = self.live_levels[lvl].take();
+            #[cfg(test)]
+            if let Some(old_tree) = old_tree {
+                displaced.push((lvl as u8, old_tree));
+            }
+            #[cfg(not(test))]
+            drop(old_tree);
+        }
+        for (lvl, tree) in built {
+            self.live_levels[lvl as usize] = Some(tree);
+        }
+        self.live_mask = new_mask;
+        self.live_indexed = cursor;
+        Ok(displaced)
     }
 
     fn is_live_entry_active(&self, entry: &LiveEntry) -> bool {
@@ -532,7 +674,13 @@ impl<'a> LaneScene<'a> {
         mut f: impl FnMut(&Occupied) -> ControlFlow<()>,
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
-        for chunk in &self.live_chunks {
+        let mut mask = self.live_mask;
+        while mask != 0 {
+            let lvl = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let chunk = self.live_levels[lvl]
+                .as_ref()
+                .expect("occupied live BVH level");
             let flow = chunk.visit(|e| -> LayoutResult<_> {
                 work.visit(1)?;
                 Ok(match e {
@@ -1076,7 +1224,8 @@ impl<'a> LaneScene<'a> {
             wire_gen: filled(wire_count, 0)?,
             next_gen: 0,
             live: Vec::new(),
-            live_chunks: Vec::new(),
+            live_levels: Vec::new(),
+            live_mask: 0,
             live_indexed: 0,
         })
     }
