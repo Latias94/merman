@@ -1,14 +1,14 @@
 use super::{anchors, frame, hints, previous_frame};
-use crate::graph_layout::ir::{Axis, MeasuredGraph, SolvedGraph};
+use crate::graph_layout::ir::{Axis, Direction, MeasuredGraph, SolvedGraph};
 use crate::graph_layout::shoal_bridge::{self, GroupDirectionHint};
 use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::{
     DiagramFamilyId, Error, LayoutAdaptation, LayoutAdaptationObservation, LayoutExecution, Result,
 };
-use merman_layout_shoal::{LayoutScratch, RankConstraint};
+use merman_layout_shoal::{LayoutScratch, PackingPolicy, RankConstraint};
 use merman_render_core::graph_layout::shoal::{
-    Constraints as BridgeConstraints, Placement, WidthPolicy,
+    Constraints as BridgeConstraints, Placement, WidthPolicy, project_input, project_output,
 };
 use std::sync::{Arc, Mutex};
 
@@ -29,6 +29,71 @@ pub(crate) struct Constraints<'a> {
     pub(crate) viewport_x_outset: f64,
     pub(crate) adaptive_centered_titles: bool,
     pub(crate) flush_top_left_titles: bool,
+    /// Locks a single-shot solve to a previously settled flow direction.
+    ///
+    /// Under `FitWidth`, this bypasses multi-trial width/orientation retries (`WidthPolicy::Natural`)
+    /// while preserving `PackingPolicy::FitWidth { max_width }` so port-refinement re-solves keep
+    /// their `edge_ports` aligned with the settled direction in one solve.
+    pub(crate) locked_direction: Option<Direction>,
+}
+
+fn solve_with_optional_lock(
+    graph: &MeasuredGraph,
+    placement: Placement<'_>,
+    scope_hints: shoal_bridge::ScopeHints<'_>,
+    locked_direction: Option<Direction>,
+    packing_fit_width: Option<f64>,
+    scratch: &mut LayoutScratch,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<SolvedGraph> {
+    let Some(direction) = locked_direction else {
+        return shoal_bridge::solve(graph, placement, scope_hints, scratch, work);
+    };
+    let mut options = placement.options_for(graph);
+    options.group_policy.adaptive_centered_titles = scope_hints.adaptive_centered_titles;
+    if let Some(max_width) = packing_fit_width {
+        options.packing = PackingPolicy::FitWidth { max_width };
+    }
+    if direction != graph.direction {
+        options.group_policy.inherit_crossed_direction = false;
+    }
+    let mut projected = project_input(graph, &placement, work)?;
+    projected.direction = direction;
+    if !scope_hints.split_incoming_ports.is_empty() {
+        work.charge_adapter(scope_hints.split_incoming_ports.len())?;
+        for &index in scope_hints.split_incoming_ports {
+            work.charge_adapter(0)?;
+            let node = projected
+                .nodes
+                .get_mut(index)
+                .ok_or_else(|| Error::InvalidModel {
+                    message: "Shoal split port hint does not match a measured node occurrence"
+                        .into(),
+                })?;
+            node.split_incoming_ports = true;
+        }
+    }
+    if !scope_hints.width_turn_groups.is_empty() {
+        work.charge_adapter(scope_hints.width_turn_groups.len())?;
+        for hint in scope_hints.width_turn_groups {
+            work.charge_adapter(0)?;
+            let group = projected
+                .groups
+                .get_mut(hint.ordinal as usize)
+                .ok_or_else(|| Error::InvalidModel {
+                    message:
+                        "Shoal width-turn direction does not match a measured group occurrence"
+                            .into(),
+                })?;
+            group.width_turn_direction = Some(hint.width_turn_direction);
+            group.flow_relative_children_follow_parent = hint.flow_relative_children_follow_parent;
+        }
+    }
+    let solved = crate::layout_work::measure_layout_solve!(
+        merman_layout_shoal::layout_geometry_with_control(&projected, &options, scratch, work)
+    )
+    .map_err(|error| work.map_shoal_error(error))?;
+    project_output(graph, solved, work)
 }
 
 /// IDs are supplied in measured node and group order so persisted hints survive reindexing.
@@ -40,6 +105,7 @@ pub(crate) fn solve<'id>(
     constraints: Constraints<'_>,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(SolvedGraph, GraphPlacement)> {
+    let locked_direction = constraints.locked_direction;
     let projected = BridgeConstraints {
         flow_relative_nodes: constraints.flow_relative_nodes,
         edge_ports: constraints.edge_ports,
@@ -56,13 +122,15 @@ pub(crate) fn solve<'id>(
         adaptive_centered_titles: constraints.adaptive_centered_titles,
     };
     let Some(execution) = execution else {
-        let solved = shoal_bridge::solve(
+        let solved = solve_with_optional_lock(
             graph,
             Placement {
                 constraints: projected,
                 ..Placement::default()
             },
             scope_hints,
+            locked_direction,
+            None,
             &mut LayoutScratch::with_max_retained_bytes(0),
             work,
         )?;
@@ -70,6 +138,7 @@ pub(crate) fn solve<'id>(
     };
     let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
     let viewport_outset = 2.0 * constraints.viewport_x_outset;
+    let max_width = (execution.container_width - viewport_outset).max(1.0);
     let observe = |solved: &SolvedGraph| {
         fit_width.then(|| {
             LayoutAdaptationObservation::fit_width(
@@ -78,15 +147,22 @@ pub(crate) fn solve<'id>(
             )
         })
     };
-    let width = if fit_width {
-        WidthPolicy::FitWidth {
-            max_width: (execution.container_width - viewport_outset).max(1.0),
-            allow_turn: constraints.allow_turn,
-            turn_breakpoint: 640.0,
-            fold_wide_ranks: execution.fold_wide_ranks,
+    let (width, packing_fit_width) = if fit_width {
+        if locked_direction.is_some() {
+            (WidthPolicy::Natural, Some(max_width))
+        } else {
+            (
+                WidthPolicy::FitWidth {
+                    max_width,
+                    allow_turn: constraints.allow_turn,
+                    turn_breakpoint: 640.0,
+                    fold_wide_ranks: execution.fold_wide_ranks,
+                },
+                None,
+            )
         }
     } else {
-        WidthPolicy::Natural
+        (WidthPolicy::Natural, None)
     };
     let family = execution.family_id().as_str();
     let previous = previous_frame(execution);
@@ -140,8 +216,17 @@ pub(crate) fn solve<'id>(
         && placement.constraints.lane_order.is_empty()
         && let Some(pool) = execution.family.session().shoal_scratch()
     {
-        let solved = pool
-            .solve(|scratch| shoal_bridge::solve(graph, placement, scope_hints, scratch, work))?;
+        let solved = pool.solve(|scratch| {
+            solve_with_optional_lock(
+                graph,
+                placement,
+                scope_hints,
+                locked_direction,
+                packing_fit_width,
+                scratch,
+                work,
+            )
+        })?;
         let placement = GraphPlacement {
             adaptation: observe(&solved),
             frame: None,
@@ -153,7 +238,15 @@ pub(crate) fn solve<'id>(
     } else {
         LayoutScratch::with_max_retained_bytes(0)
     };
-    let solved = shoal_bridge::solve(graph, placement, scope_hints, &mut scratch, work)?;
+    let solved = solve_with_optional_lock(
+        graph,
+        placement,
+        scope_hints,
+        locked_direction,
+        packing_fit_width,
+        &mut scratch,
+        work,
+    )?;
     let placement = GraphPlacement {
         adaptation: observe(&solved),
         frame: if capture {

@@ -161,14 +161,12 @@ pub(super) fn seat(
     let half_along = (along[1] - along[0]) / 2.0;
     let half_across = (across[1] - across[0]) / 2.0;
     work.charge_adapter(walls.len())?;
-    let mut occupied: Vec<_> = walls
-        .iter()
-        .filter_map(|wall| {
-            let ([lo, hi], [a, b]) = project(wall.rect);
-            (lo < along_center + half_along && along_center - half_along < hi)
-                .then_some([a - half_across, b + half_across])
-        })
-        .collect();
+    let mut occupied = work.try_vec_with_capacity(walls.len())?;
+    occupied.extend(walls.iter().filter_map(|wall| {
+        let ([lo, hi], [a, b]) = project(wall.rect);
+        (lo < along_center + half_along && along_center - half_along < hi)
+            .then_some([a - half_across, b + half_across])
+    }));
     let levels = occupied.len().checked_ilog2().map_or(0, |n| n as usize + 1);
     work.charge_adapter(work.checked_mul(occupied.len(), levels)?)?;
     occupied.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));

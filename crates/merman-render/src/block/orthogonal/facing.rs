@@ -33,12 +33,12 @@ pub(super) fn place(
 ) -> Result<()> {
     work.charge_adapter(work.checked_mul(placements.len(), 2)?)?;
     let shapes = &layout.shape_geometries;
-    let mut groups = HashMap::<_, LaneGroup>::new();
-    let facing: Vec<_> = placements
-        .iter()
-        .map(|&placement| {
-            let facing = Facing::new(placement, shapes, bounds, padding == 0.0)?;
-            let group = groups.entry(facing.nodes).or_default();
+    let mut groups: HashMap<[u32; 2], LaneGroup> = work.try_hash_map(placements.len())?;
+    let mut facing = work.try_vec_with_capacity(placements.len())?;
+    for &placement in placements {
+        let lane = Facing::new(placement, shapes, bounds, padding == 0.0);
+        if let Some(lane) = lane {
+            let group = groups.entry(lane.nodes).or_default();
             group.count += 1;
             for marker in placement
                 .markers(&model.edges[placement.occurrence])
@@ -47,9 +47,9 @@ pub(super) fn place(
             {
                 group.marker_width = group.marker_width.max(marker.routing.width);
             }
-            Some(facing)
-        })
-        .collect();
+        }
+        facing.push(lane);
+    }
     for (&placement, facing) in placements.iter().zip(facing) {
         let occurrence = placement.occurrence;
         let edge = &model.edges[occurrence];
@@ -97,6 +97,7 @@ pub(super) fn place(
             route.reserved_shaft = true;
             reservations.reserve(&route.request, margin, work)?;
             work.charge_adapter(route.points.len())?;
+            work.try_reserve_vec(walls, work.checked_add(route.points.len(), 3)?)?;
             walls.extend(route.shafts());
             walls.extend(route.request.marker_walls().into_iter().flatten());
             if let Some(label) = caption.as_ref() {

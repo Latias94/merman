@@ -30,7 +30,7 @@ use merman_render_structured::block::{
 };
 use merman_theme_contract::v2::EdgeStyle;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     ops::ControlFlow,
     sync::Arc,
 };
@@ -131,6 +131,7 @@ impl Wall {
         }
     }
 
+    #[cfg(test)]
     fn obstacle(self, node_outset: f64) -> Obstacle {
         let rect = if matches!(self.owner, ObstacleOwner::Node(_)) {
             self.rect.inflate(node_outset, node_outset)
@@ -177,7 +178,8 @@ impl<'a> WallSearch<'a> {
 
     fn build(walls: &[Wall], work: &mut OperationLayoutWorkControl) -> Result<Bvh<Wall>> {
         work.charge_adapter(walls.len())?;
-        Bvh::build_controlled(walls.to_vec(), |wall| rect_bounds(wall.rect), work)
+        let copy = work.try_copy_slice(walls)?;
+        Bvh::build_controlled(copy, |wall| rect_bounds(wall.rect), work)
             .map_err(|error| work.map_shoal_error(error))
     }
 
@@ -1082,6 +1084,9 @@ impl Reservations {
         work: &mut OperationLayoutWorkControl,
     ) -> Result<()> {
         for (end, node) in request.ends.iter().zip(request.placement.bodies) {
+            self.ports.try_reserve(1).map_err(|_| {
+                work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+            })?;
             self.ports
                 .entry((node, end.side as u8))
                 .or_default()
@@ -1277,7 +1282,7 @@ fn fixed_walls(
 ) -> Result<Option<Vec<Wall>>> {
     work.charge_adapter(model.blocks_flat.len())?;
     let sources = resolve_block_node_sources(model);
-    let mut walls = Vec::new();
+    let mut walls = work.try_vec_with_capacity(work.checked_mul(layout.nodes.len(), 2)?)?;
     for (index, (node, shape)) in layout
         .nodes
         .iter()
@@ -1336,6 +1341,410 @@ fn active_caption_wall(
     label.map(|label| Wall::label(label, occurrence))
 }
 
+fn obstacle_of(rect: Rect) -> Obstacle {
+    Obstacle {
+        x: rect.x0,
+        y: rect.y0,
+        width: rect.width(),
+        height: rect.height(),
+    }
+}
+
+fn obstacle_bounds(r: Obstacle) -> Bounds {
+    rect_bounds(Rect::new(r.x, r.y, r.x + r.width, r.y + r.height))
+}
+
+fn rect_key(rect: Rect) -> [u64; 4] {
+    [rect.x0, rect.y0, rect.width(), rect.height()].map(f64::to_bits)
+}
+
+fn encloses_bounds(outer: Bounds, inner: Bounds) -> bool {
+    outer.x[0] <= inner.x[0]
+        && inner.x[1] <= outer.x[1]
+        && outer.y[0] <= inner.y[0]
+        && inner.y[1] <= outer.y[1]
+}
+
+fn inflate_bounds(bounds: Bounds, outset: f64) -> Bounds {
+    Bounds {
+        x: [bounds.x[0] - outset, bounds.x[1] + outset],
+        y: [bounds.y[0] - outset, bounds.y[1] + outset],
+    }
+}
+
+fn overlaps_bounds(a: Bounds, b: Bounds) -> bool {
+    a.x[0] < b.x[1] && b.x[0] < a.x[1] && a.y[0] < b.y[1] && b.y[0] < a.y[1]
+}
+
+#[derive(Clone, Copy)]
+struct OtherWall {
+    rect: Rect,
+    guide: bool,
+    title_node: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+struct BaseBvhItem {
+    rect: Rect,
+    is_node: bool,
+    guide: bool,
+    title_node: Option<u32>,
+}
+
+impl BaseBvhItem {
+    fn bounds(self, node_outset: f64) -> Bounds {
+        let rect = if self.is_node {
+            self.rect.inflate(node_outset, node_outset)
+        } else {
+            self.rect
+        };
+        obstacle_bounds(obstacle_of(rect))
+    }
+}
+
+/// Shared obstacle set derived once per `solve_requests` call from the invariant `walls`
+/// and request marker footprints, then materialized linearly per batch and `node_outset`.
+struct BaseSpanObstacles {
+    body_by_node: Vec<Option<Rect>>,
+    base_bodies: Vec<Rect>,
+    base_other_walls: Vec<OtherWall>,
+    base_other_guides: usize,
+    base_other_blockers: usize,
+    has_composites: bool,
+    base_bvh: Option<Bvh<BaseBvhItem>>,
+}
+
+impl BaseSpanObstacles {
+    fn new(
+        walls: &[Wall],
+        markers: &[Wall],
+        min_nodes: usize,
+        has_composites: bool,
+        need_bvh: bool,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<Self> {
+        let count = work.checked_add(walls.len(), markers.len())?;
+        work.charge_adapter(work.checked_add(count, walls.len())?)?;
+        let mut node_slots = min_nodes;
+        let mut body_count = 0usize;
+        for wall in walls {
+            match wall.owner {
+                ObstacleOwner::Node(node) => {
+                    body_count += 1;
+                    node_slots = node_slots.max(work.checked_add(node as usize, 1)?);
+                }
+                ObstacleOwner::GroupTitle(node) => {
+                    node_slots = node_slots.max(work.checked_add(node as usize, 1)?);
+                }
+                _ => {}
+            }
+        }
+        let mut body_by_node = work.try_filled(node_slots, None)?;
+        let mut seen_bodies: HashMap<[u64; 4], ()> = work.try_hash_map(body_count)?;
+        let mut base_bodies = work.try_vec_with_capacity(body_count)?;
+        for wall in walls {
+            if let ObstacleOwner::Node(node) = wall.owner {
+                body_by_node[node as usize] = Some(wall.rect);
+                if seen_bodies.insert(rect_key(wall.rect), ()).is_none() {
+                    base_bodies.push(wall.rect);
+                }
+            }
+        }
+        let other_cap = count.saturating_sub(body_count);
+        let mut seen_others: HashMap<[u64; 4], usize> = work.try_hash_map(other_cap)?;
+        let mut base_other_walls: Vec<OtherWall> = work.try_vec_with_capacity(other_cap)?;
+        for &wall in walls.iter().chain(markers) {
+            if matches!(wall.owner, ObstacleOwner::Node(_)) {
+                continue;
+            }
+            // A node and an enclosed caption give the same exclusion region as the node alone
+            // for every non-negative node outset.
+            if let ObstacleOwner::GroupTitle(node) = wall.owner
+                && let Some(body) = body_by_node[node as usize]
+                && encloses_bounds(
+                    obstacle_bounds(obstacle_of(body)),
+                    obstacle_bounds(obstacle_of(wall.rect)),
+                )
+            {
+                continue;
+            }
+            let guide = !matches!(wall.owner, ObstacleOwner::Marker(..));
+            let title_node = match wall.owner {
+                ObstacleOwner::GroupTitle(node) => Some(node),
+                _ => None,
+            };
+            let key = rect_key(wall.rect);
+            match seen_others.entry(key) {
+                std::collections::hash_map::Entry::Occupied(entry) => {
+                    let existing = &mut base_other_walls[*entry.get()];
+                    existing.guide |= guide;
+                    if existing.title_node != title_node {
+                        existing.title_node = None;
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(base_other_walls.len());
+                    base_other_walls.push(OtherWall {
+                        rect: wall.rect,
+                        guide,
+                        title_node,
+                    });
+                }
+            }
+        }
+        let mut base_other_guides = 0usize;
+        let mut base_other_blockers = 0usize;
+        for other in &base_other_walls {
+            if other.guide {
+                base_other_guides += 1;
+            } else {
+                base_other_blockers += 1;
+            }
+        }
+        let base_bvh = if need_bvh {
+            let bvh_cap = work.checked_add(base_bodies.len(), base_other_walls.len())?;
+            work.charge_adapter(bvh_cap)?;
+            let mut bvh_items = work.try_vec_with_capacity(bvh_cap)?;
+            for &rect in &base_bodies {
+                bvh_items.push(BaseBvhItem {
+                    rect,
+                    is_node: true,
+                    guide: true,
+                    title_node: None,
+                });
+            }
+            for &other in &base_other_walls {
+                if other.rect.width() > 0.0 && other.rect.height() > 0.0 {
+                    bvh_items.push(BaseBvhItem {
+                        rect: other.rect,
+                        is_node: false,
+                        guide: other.guide,
+                        title_node: other.title_node,
+                    });
+                }
+            }
+            Some(
+                Bvh::build_controlled(
+                    bvh_items,
+                    |item| obstacle_bounds(obstacle_of(item.rect)),
+                    work,
+                )
+                .map_err(|error| work.map_shoal_error(error))?,
+            )
+        } else {
+            None
+        };
+        Ok(Self {
+            body_by_node,
+            base_bodies,
+            base_other_walls,
+            base_other_guides,
+            base_other_blockers,
+            has_composites,
+            base_bvh,
+        })
+    }
+
+    fn body_for(&self, node: u32, exterior_walls: &[Wall]) -> Option<Rect> {
+        self.body_by_node
+            .get(node as usize)
+            .copied()
+            .flatten()
+            .or_else(|| {
+                exterior_walls
+                    .iter()
+                    .find(|wall| wall.owner == ObstacleOwner::Node(node))
+                    .map(|wall| wall.rect)
+            })
+    }
+
+    fn title_enclosed(
+        &self,
+        title_node: Option<u32>,
+        rect: Rect,
+        exterior_walls: &[Wall],
+        node_outset: f64,
+    ) -> bool {
+        let Some(node) = title_node else {
+            return false;
+        };
+        let Some(body) = self.body_for(node, exterior_walls) else {
+            return false;
+        };
+        encloses_bounds(
+            obstacle_bounds(obstacle_of(body.inflate(node_outset, node_outset))),
+            obstacle_bounds(obstacle_of(rect)),
+        )
+    }
+
+    fn materialize(
+        &self,
+        exterior_walls: &[Wall],
+        node_outset: f64,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<[Vec<Obstacle>; 2]> {
+        let mut ext_rects = [Rect::ZERO; 2];
+        let mut ext_len = 0usize;
+        for wall in exterior_walls {
+            let key = rect_key(wall.rect);
+            if ext_rects[..ext_len]
+                .iter()
+                .all(|&existing| rect_key(existing) != key)
+            {
+                ext_rects[ext_len] = wall.rect;
+                ext_len += 1;
+            }
+        }
+        let guides_cap = work.checked_add(
+            work.checked_add(self.base_bodies.len(), ext_len)?,
+            self.base_other_guides,
+        )?;
+        let blockers_cap = self.base_other_blockers;
+        work.charge_adapter(work.checked_add(guides_cap, blockers_cap)?)?;
+
+        if !self.has_composites || node_outset <= 0.0 {
+            let mut guides = work.try_vec_with_capacity(guides_cap)?;
+            let mut blockers = work.try_vec_with_capacity(blockers_cap)?;
+            for &rect in self.base_bodies.iter().chain(&ext_rects[..ext_len]) {
+                guides.push(obstacle_of(rect.inflate(node_outset, node_outset)));
+            }
+            for &other in &self.base_other_walls {
+                if self.title_enclosed(other.title_node, other.rect, exterior_walls, node_outset) {
+                    continue;
+                }
+                let obstacle = obstacle_of(other.rect);
+                if other.guide {
+                    guides.push(obstacle);
+                } else {
+                    blockers.push(obstacle);
+                }
+            }
+            return Ok([guides, blockers]);
+        }
+
+        let index = self
+            .base_bvh
+            .as_ref()
+            .expect("base_bvh is built whenever composite subsumption runs");
+        let ext_inflated = [
+            if ext_len > 0 {
+                obstacle_bounds(obstacle_of(ext_rects[0].inflate(node_outset, node_outset)))
+            } else {
+                Bounds {
+                    x: [0.0, 0.0],
+                    y: [0.0, 0.0],
+                }
+            },
+            if ext_len > 1 {
+                obstacle_bounds(obstacle_of(ext_rects[1].inflate(node_outset, node_outset)))
+            } else {
+                Bounds {
+                    x: [0.0, 0.0],
+                    y: [0.0, 0.0],
+                }
+            },
+        ];
+        let is_covered = |bounds: Bounds,
+                          is_other_non_guide: bool,
+                          work: &mut OperationLayoutWorkControl|
+         -> Result<bool> {
+            for &outer in &ext_inflated[..ext_len] {
+                if (outer != bounds || is_other_non_guide) && encloses_bounds(outer, bounds) {
+                    return Ok(true);
+                }
+            }
+            let covered = index.visit(|entry| -> Result<_> {
+                work.charge_adapter(1)?;
+                Ok(match entry {
+                    BvhEntry::Node(outer) => ControlFlow::Continue(encloses_bounds(
+                        inflate_bounds(outer, node_outset),
+                        bounds,
+                    )),
+                    BvhEntry::Item(item) => {
+                        if self.title_enclosed(
+                            item.title_node,
+                            item.rect,
+                            exterior_walls,
+                            node_outset,
+                        ) {
+                            return Ok(ControlFlow::Continue(true));
+                        }
+                        let outer = item.bounds(node_outset);
+                        let same_as_guide = is_other_non_guide && item.is_node && outer == bounds;
+                        if (outer != bounds || same_as_guide) && encloses_bounds(outer, bounds) {
+                            ControlFlow::Break(())
+                        } else {
+                            ControlFlow::Continue(true)
+                        }
+                    }
+                })
+            })?;
+            Ok(covered.is_break())
+        };
+        let subsumes_guide =
+            |bounds: Bounds, work: &mut OperationLayoutWorkControl| -> Result<bool> {
+                for &inner in &ext_inflated[..ext_len] {
+                    if encloses_bounds(bounds, inner) {
+                        return Ok(true);
+                    }
+                }
+                let found = index.visit(|entry| -> Result<_> {
+                    work.charge_adapter(1)?;
+                    Ok(match entry {
+                        BvhEntry::Node(outer) => ControlFlow::Continue(overlaps_bounds(
+                            bounds,
+                            inflate_bounds(outer, node_outset),
+                        )),
+                        BvhEntry::Item(item) if item.guide => {
+                            if self.title_enclosed(
+                                item.title_node,
+                                item.rect,
+                                exterior_walls,
+                                node_outset,
+                            ) {
+                                return Ok(ControlFlow::Continue(true));
+                            }
+                            if encloses_bounds(bounds, item.bounds(node_outset)) {
+                                ControlFlow::Break(())
+                            } else {
+                                ControlFlow::Continue(true)
+                            }
+                        }
+                        BvhEntry::Item(_) => ControlFlow::Continue(true),
+                    })
+                })?;
+                Ok(found.is_break())
+            };
+
+        let mut guides = work.try_vec_with_capacity(work.checked_add(guides_cap, blockers_cap)?)?;
+        let mut blockers = work.try_vec_with_capacity(blockers_cap)?;
+        for &rect in self.base_bodies.iter().chain(&ext_rects[..ext_len]) {
+            let obstacle = obstacle_of(rect.inflate(node_outset, node_outset));
+            let bounds = obstacle_bounds(obstacle);
+            if !is_covered(bounds, false, work)? {
+                guides.push(obstacle);
+            }
+        }
+        for &other in &self.base_other_walls {
+            if self.title_enclosed(other.title_node, other.rect, exterior_walls, node_outset) {
+                continue;
+            }
+            let obstacle = obstacle_of(other.rect);
+            let bounds = obstacle_bounds(obstacle);
+            if is_covered(bounds, !other.guide, work)? {
+                continue;
+            }
+            let guide = other.guide || subsumes_guide(bounds, work)?;
+            if guide {
+                guides.push(obstacle);
+            } else {
+                blockers.push(obstacle);
+            }
+        }
+        Ok([guides, blockers])
+    }
+}
+
 fn solve_requests(
     requests: Vec<Request>,
     walls: &[Wall],
@@ -1345,13 +1754,33 @@ fn solve_requests(
     solved: &mut [Option<SolvedRequest>],
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
-    if requests.iter().all(|request| {
-        request.placement.enclosure().is_none()
-            && request.placement.exterior_composites == [None; 2]
-    }) {
+    if requests.is_empty() {
+        return Ok(());
+    }
+    let marker_capacity = work.checked_mul(requests.len(), 2)?;
+    work.charge_adapter(marker_capacity)?;
+    let mut all_markers = work.try_vec_with_capacity(marker_capacity)?;
+    all_markers.extend(requests.iter().flat_map(Request::marker_walls).flatten());
+    let has_composites = requests.iter().any(|request| {
+        request.placement.enclosure().is_some()
+            || request.placement.exterior_composites != [None; 2]
+    });
+    let pitch = parallel_spacing(edge_sep / 2.0);
+    let extra = (pitch - edge_sep) / 2.0;
+    let need_bvh = has_composites && prefer_node_clearance && extra > 0.0;
+    let base = BaseSpanObstacles::new(
+        walls,
+        &all_markers,
+        bounds.len(),
+        has_composites,
+        need_bvh,
+        work,
+    )?;
+    if !has_composites {
         return solve_batch(
             requests,
-            walls,
+            &base,
+            &[],
             (edge_sep, route_style),
             prefer_node_clearance,
             None,
@@ -1359,37 +1788,42 @@ fn solve_requests(
             work,
         );
     }
-    let mut batches = BTreeMap::<_, Vec<_>>::new();
-    work.charge_adapter(work.checked_add(walls.len(), work.checked_mul(requests.len(), 3)?)?)?;
-    let mut shared_walls = walls.to_vec();
-    shared_walls.extend(requests.iter().flat_map(Request::marker_walls).flatten());
-    for request in requests {
-        let placement = request.placement;
-        batches
-            .entry((placement.enclosure(), placement.exterior_composites))
-            .or_default()
-            .push(request);
-    }
-    let base = shared_walls.len();
-    for ((enclosure, _), requests) in batches {
+    let levels = requests.len().checked_ilog2().map_or(0, |n| n as usize + 1);
+    work.charge_adapter(work.checked_mul(requests.len(), levels)?)?;
+    let mut ordered = work.try_vec_with_capacity(requests.len())?;
+    ordered.extend(requests.into_iter().enumerate());
+    ordered.sort_unstable_by(|(ia, a), (ib, b)| {
+        (a.placement.enclosure(), a.placement.exterior_composites)
+            .cmp(&(b.placement.enclosure(), b.placement.exterior_composites))
+            .then_with(|| ia.cmp(ib))
+    });
+    let mut iter = ordered.into_iter().peekable();
+    while let Some((_, first)) = iter.next() {
+        let key = (
+            first.placement.enclosure(),
+            first.placement.exterior_composites,
+        );
+        let mut ext_walls = [Wall {
+            rect: Rect::ZERO,
+            owner: ObstacleOwner::Node(0),
+        }; 2];
+        let mut ext_len = 0usize;
+        for wall in first.placement.exterior_walls(bounds).into_iter().flatten() {
+            ext_walls[ext_len] = wall;
+            ext_len += 1;
+        }
         // A composite is a wall for its external endpoints. Interior edges and edges
         // leaving descendants still use the existing scope and may cross its boundary.
-        work.charge_adapter(
-            requests[0]
-                .placement
-                .exterior_composites
-                .iter()
-                .flatten()
-                .count(),
-        )?;
-        shared_walls.extend(
-            requests[0]
-                .placement
-                .exterior_walls(bounds)
-                .into_iter()
-                .flatten(),
-        );
-        let frame = enclosure.map(|body| {
+        work.charge_adapter(ext_len)?;
+        let mut batch = work.try_vec_with_capacity(1)?;
+        batch.push(first);
+        while let Some((_, next)) = iter.next_if(|(_, req)| {
+            (req.placement.enclosure(), req.placement.exterior_composites) == key
+        }) {
+            work.try_reserve_vec(&mut batch, 1)?;
+            batch.push(next);
+        }
+        let frame = key.0.map(|body| {
             let rect = frames[body as usize];
             Obstacle {
                 x: rect.x0,
@@ -1399,34 +1833,33 @@ fn solve_requests(
             }
         });
         solve_batch(
-            requests,
-            &shared_walls,
+            batch,
+            &base,
+            &ext_walls[..ext_len],
             (edge_sep, route_style),
             prefer_node_clearance,
             frame,
             solved,
             work,
         )?;
-        shared_walls.truncate(base);
     }
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Batch routing shares precomputed base obstacles, frame bounds, and work budget."
+)]
 fn solve_batch(
     mut requests: Vec<Request>,
-    walls: &[Wall],
+    base: &BaseSpanObstacles,
+    exterior_walls: &[Wall],
     (edge_sep, route_style): (f64, RouteStyle),
     prefer_node_clearance: bool,
     frame: Option<Obstacle>,
     solved: &mut [Option<SolvedRequest>],
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
-    // Every request owns the same terminals throughout the two clearance passes.
-    // Keep the solved terminals' marker ink in the obstacle set for the retries.
-    let marker_capacity = work.checked_mul(requests.len(), 2)?;
-    work.charge_adapter(marker_capacity)?;
-    let mut markers = work.try_vec_with_capacity(marker_capacity)?;
-    markers.extend(requests.iter().flat_map(Request::marker_walls).flatten());
     let pitch = parallel_spacing(edge_sep / 2.0);
     let extra = (pitch - edge_sep) / 2.0;
     // A detour should use the available channel instead of tracing the ink halo.
@@ -1439,7 +1872,7 @@ fn solve_batch(
         if requests.is_empty() {
             break;
         }
-        let [guides, blockers] = span_obstacles(walls, &markers, node_outset, work)?;
+        let [guides, blockers] = base.materialize(exterior_walls, node_outset, work)?;
         let span_capacity = requests.iter().try_fold(requests.len(), |count, request| {
             count.checked_add(usize::from(request.label.is_some()))
         });
@@ -1447,14 +1880,16 @@ fn solve_batch(
         let mut spans = work.try_vec_with_capacity(span_capacity)?;
         spans.extend(requests.iter().flat_map(Request::spans));
         work.charge_adapter(solved.len())?;
-        let tracks: Vec<_> = solved
-            .iter()
-            .flatten()
-            // The bypass pass already has the fixed shafts as walls. Score the
-            // free routes as tracks to preserve their spacing and crossing costs.
-            .filter(|route| !prefer_node_clearance || !route.reserved_shaft)
-            .map(|route| route.points.as_slice())
-            .collect();
+        let mut tracks = work.try_vec_with_capacity(solved.len())?;
+        tracks.extend(
+            solved
+                .iter()
+                .flatten()
+                // The bypass pass already has the fixed shafts as walls. Score the
+                // free routes as tracks to preserve their spacing and crossing costs.
+                .filter(|route| !prefer_node_clearance || !route.reserved_shaft)
+                .map(|route| route.points.as_slice()),
+        );
         let mut paths = route_grid_spans_with_blockers(
             (&guides, &blockers),
             frame,
@@ -1500,119 +1935,15 @@ fn solve_batch(
     Ok(())
 }
 
+#[cfg(test)]
 fn span_obstacles(
     walls: &[Wall],
     markers: &[Wall],
     node_outset: f64,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<[Vec<Obstacle>; 2]> {
-    let count = work.checked_add(walls.len(), markers.len())?;
-    work.charge_adapter(work.checked_add(count, walls.len())?)?;
-    let bounds_of = |r: Obstacle| rect_bounds(Rect::new(r.x, r.y, r.x + r.width, r.y + r.height));
-    let bodies: HashMap<_, _> = walls
-        .iter()
-        .filter_map(|wall| match wall.owner {
-            ObstacleOwner::Node(node) => Some((node, bounds_of(wall.obstacle(node_outset)))),
-            _ => None,
-        })
-        .collect();
-    let mut seen: HashMap<_, usize> = work.try_hash_map(count)?;
-    let mut obstacles: Vec<(Obstacle, bool)> = work.try_vec_with_capacity(count)?;
-    for &wall in walls.iter().chain(markers) {
-        let obstacle = wall.obstacle(node_outset);
-        let bounds = bounds_of(obstacle);
-        // A node and an enclosed caption give the same exclusion region as the node alone.
-        // Both receive the same halo in the span router. Terminal and paint checks still use
-        // the separate caption wall so a lead on its own body cannot run through the text.
-        if let ObstacleOwner::GroupTitle(node) = wall.owner
-            && let Some(body) = bodies.get(&node)
-            && body.x[0] <= bounds.x[0]
-            && bounds.x[1] <= body.x[1]
-            && body.y[0] <= bounds.y[0]
-            && bounds.y[1] <= body.y[1]
-        {
-            continue;
-        }
-        let guide = !matches!(wall.owner, ObstacleOwner::Marker(..));
-        let key = [obstacle.x, obstacle.y, obstacle.width, obstacle.height].map(f64::to_bits);
-        match seen.entry(key) {
-            std::collections::hash_map::Entry::Occupied(entry) => {
-                obstacles[*entry.get()].1 |= guide;
-            }
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(obstacles.len());
-                obstacles.push((obstacle, guide));
-            }
-        }
-    }
-    if node_outset > 0.0 {
-        // Nested rectangles receive the same router halo. Only the outer one can
-        // bound a corridor, so keep the inner walls for terminal and paint checks.
-        work.charge_adapter(obstacles.len())?;
-        let index = Bvh::build_controlled(
-            obstacles
-                .iter()
-                .filter(|(obstacle, _)| obstacle.width > 0.0 && obstacle.height > 0.0)
-                .map(|&(obstacle, guide)| (bounds_of(obstacle), guide))
-                .collect(),
-            |(bounds, _)| *bounds,
-            work,
-        )
-        .map_err(|error| work.map_shoal_error(error))?;
-        let encloses = |outer: Bounds, inner: Bounds| {
-            outer.x[0] <= inner.x[0]
-                && inner.x[1] <= outer.x[1]
-                && outer.y[0] <= inner.y[0]
-                && inner.y[1] <= outer.y[1]
-        };
-        let mut kept = 0;
-        for index_in_input in 0..obstacles.len() {
-            let (obstacle, mut guide) = obstacles[index_in_input];
-            let bounds = bounds_of(obstacle);
-            let covered = index.visit(|entry| -> Result<_> {
-                work.charge_adapter(1)?;
-                Ok(match entry {
-                    BvhEntry::Node(outer) => ControlFlow::Continue(encloses(outer, bounds)),
-                    BvhEntry::Item(&(outer, _)) if outer != bounds && encloses(outer, bounds) => {
-                        ControlFlow::Break(())
-                    }
-                    BvhEntry::Item(_) => ControlFlow::Continue(true),
-                })
-            })?;
-            if covered.is_break() {
-                continue;
-            }
-            if !guide {
-                // A retained wall supplies the visibility faces of a guide it subsumes.
-                guide = index
-                    .visit(|entry| -> Result<_> {
-                        work.charge_adapter(1)?;
-                        Ok(match entry {
-                            BvhEntry::Node(outer) => ControlFlow::Continue(
-                                [bounds.x, bounds.y]
-                                    .into_iter()
-                                    .zip([outer.x, outer.y])
-                                    .all(|([a, b], [c, d])| a < d && c < b),
-                            ),
-                            BvhEntry::Item(&(inner, true)) if encloses(bounds, inner) => {
-                                ControlFlow::Break(())
-                            }
-                            BvhEntry::Item(_) => ControlFlow::Continue(true),
-                        })
-                    })?
-                    .is_break();
-            }
-            obstacles[kept] = (obstacle, guide);
-            kept += 1;
-        }
-        obstacles.truncate(kept);
-    }
-    work.charge_adapter(obstacles.len())?;
-    let mut separated = [Vec::new(), Vec::new()];
-    for (obstacle, guide) in obstacles {
-        separated[usize::from(!guide)].push(obstacle);
-    }
-    Ok(separated)
+    let base = BaseSpanObstacles::new(walls, markers, 0, true, node_outset > 0.0, work)?;
+    base.materialize(&[], node_outset, work)
 }
 
 #[cfg(test)]
@@ -1709,6 +2040,12 @@ pub(super) fn prepare_with_shafts(
     else {
         return Ok(Vec::new());
     };
+    let mut group_title_wall = work.try_filled(layout.nodes.len(), None)?;
+    for wall in &walls {
+        if let ObstacleOwner::GroupTitle(node) = wall.owner {
+            group_title_wall[node as usize] = Some(wall.rect);
+        }
+    }
     let stroke_width = typography
         .css_binding()
         .edge_stroke_width_px
@@ -1761,35 +2098,24 @@ pub(super) fn prepare_with_shafts(
         (margin, route_style),
         &mut work,
     )?;
-    let mut placed_loops = HashSet::new();
-    placed_loops
-        .try_reserve(loop_plans.len())
-        .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+    let mut placed_loops = work.try_filled(model.edges.len(), false)?;
     for (placement, plan) in &loop_plans {
         work.charge_adapter(1)?;
-        placed_loops.insert(placement.occurrence);
+        placed_loops[placement.occurrence] = true;
+        let wall_count = plan.walls(placement.occurrence, 0.0).count();
+        work.try_reserve_vec(&mut walls, wall_count)?;
         for wall in plan.walls(placement.occurrence, 0.0) {
             work.charge_adapter(1)?;
             walls.push(wall);
         }
     }
-    let remaining: Vec<_>;
-    let grid_placements = if placed_loops.is_empty() {
-        &placements
-    } else {
-        work.charge_adapter(placements.len())?;
-        remaining = placements
-            .iter()
-            .copied()
-            .filter(|placement| !placed_loops.contains(&placement.occurrence))
-            .collect();
-        &remaining
-    };
-    let grid = fallback::grid_edges(
+    let fixed_index = WallSearch::build(&walls, &mut work)?;
+    let mut grid = fallback::LazyGridEdges::new(
         model,
         layout,
-        grid_placements,
-        &walls[..node_wall_count],
+        &placements,
+        &placed_loops,
+        &fixed_index,
         &captions,
         edge_style,
         &mut work,
@@ -1840,7 +2166,8 @@ pub(super) fn prepare_with_shafts(
                 label.is_some(),
             )
         };
-        let mut label_passes = Vec::new();
+        let mut label_passes = [None; 2];
+        let mut label_pass_count = 0usize;
         if let Some(label) = label {
             for pass in LabelPass::candidates(label, centers, margin) {
                 if frame.is_none_or(|frame| containment::encloses(frame, pass.bridge()))
@@ -1849,15 +2176,17 @@ pub(super) fn prepare_with_shafts(
                         reserved.clear_box(pass.bridge().inflate(margin, margin), work)
                     })?
                 {
-                    label_passes.push(Some(pass));
+                    label_passes[label_pass_count] = Some(pass);
+                    label_pass_count += 1;
                 }
             }
         } else {
-            label_passes.push(None);
+            label_pass_count = 1;
         }
-        if label_passes.is_empty() {
+        if label_pass_count == 0 {
             return Ok(None);
         }
+        let label_passes = &label_passes[..label_pass_count];
         let mut ends = [Vec::new(), Vec::new()];
         for (slot, node) in bodies.into_iter().enumerate() {
             let shape = &layout.shape_geometries[node as usize];
@@ -1868,12 +2197,7 @@ pub(super) fn prepare_with_shafts(
             let inset = (half_width + margin).max(minimum_pitch(margin) / 2.0);
             let pitch = (2.0 * half_width + margin).max(minimum_pitch(margin));
             let title = if reserved.is_some() || inward {
-                work.charge_adapter(walls.walls.len())?;
-                walls
-                    .walls
-                    .iter()
-                    .find(|wall| wall.owner == ObstacleOwner::GroupTitle(node))
-                    .map(|wall| wall.rect.inflate(margin, margin))
+                group_title_wall[node as usize].map(|rect| rect.inflate(margin, margin))
             } else {
                 None
             };
@@ -1910,7 +2234,7 @@ pub(super) fn prepare_with_shafts(
                         })?
                     {
                         let mut elbows = [true; 2];
-                        for (clear, pass) in elbows.iter_mut().zip(&label_passes) {
+                        for (clear, pass) in elbows.iter_mut().zip(label_passes) {
                             if let Some(pass) = pass {
                                 *clear = has_clear_elbow(
                                     terminal.anchor(),
@@ -1921,6 +2245,7 @@ pub(super) fn prepare_with_shafts(
                                 )?;
                             }
                         }
+                        work.try_reserve_vec(&mut ends[slot], 1)?;
                         ends[slot].push((terminal, elbows));
                     }
                 }
@@ -1937,7 +2262,7 @@ pub(super) fn prepare_with_shafts(
             .iter()
             .enumerate()
             .flat_map(|(a, (start, start_elbows))| {
-                let passes = &label_passes;
+                let passes = label_passes;
                 finishes
                     .iter()
                     .enumerate()
@@ -1988,8 +2313,7 @@ pub(super) fn prepare_with_shafts(
             }
         }))
     };
-    let fixed_index = WallSearch::build(&walls, &mut work)?;
-    let mut requests = Vec::new();
+    let mut requests = work.try_vec_with_capacity(placements.len())?;
     let mut candidate = work.try_filled(model.edges.len(), false)?;
     for &placement in &placements {
         work.charge_adapter(1)?;
@@ -2009,13 +2333,14 @@ pub(super) fn prepare_with_shafts(
         }
     }
     let mut seating_walls = walls;
-    work.charge_adapter(grid.len())?;
-    seating_walls.extend(
-        grid.iter()
-            .zip(candidate.into_iter().zip(&solved))
-            .filter(|(_, (candidate, route))| !candidate && route.is_none())
-            .flat_map(|(grid, _)| grid.walls()),
-    );
+    work.charge_adapter(model.edges.len())?;
+    for (occurrence, (is_candidate, route)) in candidate.into_iter().zip(&solved).enumerate() {
+        if !is_candidate && route.is_none() && grid.has_placement(occurrence) {
+            let fallback_edge = grid.get(occurrence, &mut work)?;
+            work.try_reserve_vec(&mut seating_walls, 3)?;
+            seating_walls.extend(fallback_edge.walls());
+        }
+    }
     spread_face_terminals(
         &mut requests,
         &layout.shape_geometries,
@@ -2024,7 +2349,7 @@ pub(super) fn prepare_with_shafts(
         margin,
         &mut work,
     )?;
-    let mut admitted = Vec::new();
+    let mut admitted = work.try_vec_with_capacity(requests.len())?;
     let mut rejected = Vec::new();
     for request in requests {
         if request.clear(
@@ -2037,6 +2362,7 @@ pub(super) fn prepare_with_shafts(
             reserved.reserve(&request, margin, &mut work)?;
             admitted.push(request);
         } else {
+            work.try_reserve_vec(&mut rejected, 1)?;
             rejected.push(request);
         }
     }
@@ -2052,7 +2378,9 @@ pub(super) fn prepare_with_shafts(
             reserved.reserve(&request, margin, &mut work)?;
             admitted.push(request);
         } else {
-            seating_walls.extend(grid[original.placement.occurrence].walls());
+            let fallback_edge = grid.get(original.placement.occurrence, &mut work)?;
+            work.try_reserve_vec(&mut seating_walls, 3)?;
+            seating_walls.extend(fallback_edge.walls());
         }
     }
     // Inner branches take their short corridors first. A farther branch can then leave the
@@ -2066,9 +2394,13 @@ pub(super) fn prepare_with_shafts(
     });
     // Defer a later branch when a bypass already precedes it on the same fan face.
     // Otherwise the direct pass can seal the inner lane before the nearer branch uses it.
-    work.charge_adapter(work.checked_mul(admitted.len(), 2)?)?;
-    let mut bypass_faces = HashSet::new();
-    let (bypasses, direct): (Vec<_>, Vec<_>) = admitted.into_iter().partition(|request| {
+    let face_budget = work.checked_mul(admitted.len(), 2)?;
+    work.charge_adapter(face_budget)?;
+    let mut bypass_faces: HashSet<(u32, u8, Option<u32>, usize)> =
+        work.try_hash_set(face_budget)?;
+    let mut bypasses = Vec::new();
+    let mut direct = Vec::new();
+    for request in admitted {
         let faces = [0, 1].map(|slot| {
             (
                 request.placement.bodies[slot],
@@ -2077,15 +2409,21 @@ pub(super) fn prepare_with_shafts(
                 slot,
             )
         });
-        let defer = grid[request.placement.occurrence].blocked
-            || faces.iter().any(|face| bypass_faces.contains(face));
+        let defer = faces.iter().any(|face| bypass_faces.contains(face))
+            || grid.is_blocked(request.placement.occurrence, &mut work)?;
         if defer {
             bypass_faces.extend(faces);
+            work.try_reserve_vec(&mut bypasses, 1)?;
+            bypasses.push(request);
+        } else {
+            work.try_reserve_vec(&mut direct, 1)?;
+            direct.push(request);
         }
-        defer
-    });
+    }
     let draft_wall_start = seating_walls.len();
-    work.charge_adapter(work.checked_mul(bypasses.len(), 2)?)?;
+    let bypass_markers = work.checked_mul(bypasses.len(), 2)?;
+    work.charge_adapter(bypass_markers)?;
+    work.try_reserve_vec(&mut seating_walls, bypass_markers)?;
     seating_walls.extend(bypasses.iter().flat_map(Request::marker_walls).flatten());
     solve_requests(
         direct,
@@ -2097,7 +2435,9 @@ pub(super) fn prepare_with_shafts(
         &mut work,
     )?;
     seating_walls.truncate(draft_wall_start);
-    work.charge_adapter(work.checked_mul(solved.len(), 2)?)?;
+    let solved_markers = work.checked_mul(solved.len(), 2)?;
+    work.charge_adapter(solved_markers)?;
+    work.try_reserve_vec(&mut seating_walls, solved_markers)?;
     seating_walls.extend(
         solved
             .iter()
@@ -2116,58 +2456,73 @@ pub(super) fn prepare_with_shafts(
         &mut work,
     )?;
     seating_walls.truncate(draft_wall_start);
-    fallback::restore(&mut solved, &grid, margin, &mut work)?;
+    fallback::restore(&mut solved, &mut grid, margin, &mut work)?;
     let rounded = matches!(route_style, RouteStyle::Rounded(_));
     let active_walls = |solved: &[Option<SolvedRequest>],
                         captions: &[Option<LayoutLabel>],
+                        grid: &mut fallback::LazyGridEdges<'_>,
                         fallback_to_grid_label: bool,
                         work: &mut OperationLayoutWorkControl|
      -> Result<Vec<Wall>> {
-        work.charge_adapter(
-            work.checked_add(node_wall_count, work.checked_mul(solved.len(), 3)?)?,
-        )?;
+        let base_cap = work.checked_add(node_wall_count, work.checked_mul(solved.len(), 3)?)?;
+        work.charge_adapter(base_cap)?;
         let caption_outset = if fallback_to_grid_label {
             typography.canvas_caption_outset()
         } else {
             0.0
         };
-        let mut walls = seating_walls[..node_wall_count].to_vec();
+        let mut walls = work.try_vec_with_capacity(base_cap)?;
+        walls.extend_from_slice(&seating_walls[..node_wall_count]);
         for (placement, plan) in &loop_plans {
+            let wall_count = plan.walls(placement.occurrence, caption_outset).count();
+            work.try_reserve_vec(&mut walls, wall_count)?;
             for wall in plan.walls(placement.occurrence, caption_outset) {
                 work.charge_adapter(1)?;
                 walls.push(wall);
             }
         }
-        walls.extend(placements.iter().filter_map(|placement| {
+        work.try_reserve_vec(&mut walls, placements.len())?;
+        for placement in &placements {
             let occurrence = placement.occurrence;
-            if placed_loops.contains(&occurrence) {
+            if placed_loops[occurrence] {
                 // The loop plan already reserved the caption at its new position.
-                return None;
+                continue;
             }
-            active_caption_wall(
+            let is_solved = solved[occurrence].is_some();
+            let grid_label = layout.edges[placement.index].label.as_ref();
+            let blocked_grid = if !is_solved && grid_label.is_some() {
+                grid.is_blocked(occurrence, work)?
+            } else {
+                false
+            };
+            if let Some(wall) = active_caption_wall(
                 occurrence,
                 captions[occurrence].as_ref(),
-                layout.edges[placement.index].label.as_ref(),
-                solved[occurrence].is_some(),
-                grid[occurrence].blocked,
+                grid_label,
+                is_solved,
+                blocked_grid,
                 fallback_to_grid_label,
-            )
-            .map(|wall| wall.outset(caption_outset))
-        }));
-        walls.extend(solved.iter().zip(&grid).flat_map(|(route, grid)| {
-            route
-                .as_ref()
-                .map_or(grid.markers, |route| route.request.marker_walls())
-                .into_iter()
-                .flatten()
-        }));
+            ) {
+                walls.push(wall.outset(caption_outset));
+            }
+        }
+        work.try_reserve_vec(&mut walls, work.checked_mul(solved.len(), 2)?)?;
+        for (occurrence, route) in solved.iter().enumerate() {
+            let markers = match route {
+                Some(route) => route.request.marker_walls(),
+                None if grid.has_placement(occurrence) => grid.get(occurrence, work)?.markers,
+                None => [None; 2],
+            };
+            walls.extend(markers.into_iter().flatten());
+        }
         for route in solved.iter().flatten().filter(|route| route.reserved_shaft) {
             work.charge_adapter(route.points.len())?;
+            work.try_reserve_vec(&mut walls, route.points.len())?;
             walls.extend(route.shafts());
         }
         Ok(walls)
     };
-    let mut label_walls = active_walls(&solved, &captions, false, &mut work)?;
+    let mut label_walls = active_walls(&solved, &captions, &mut grid, false, &mut work)?;
     // Settle shaft positions before measuring caption seats against them.
     let mut wall_index = separation::separate(
         &mut solved,
@@ -2179,6 +2534,7 @@ pub(super) fn prepare_with_shafts(
     let mut shafts = Vec::new();
     for route in solved.iter().flatten() {
         work.charge_adapter(route.points.len())?;
+        work.try_reserve_vec(&mut shafts, route.points.len())?;
         shafts.extend(route.shafts());
     }
     let mut shaft_index = None;
@@ -2209,23 +2565,22 @@ pub(super) fn prepare_with_shafts(
                 (margin, frame),
                 &mut work,
             )? {
+                work.try_reserve_vec(&mut label_walls, 1)?;
                 label_walls.push(Wall::label(&caption, occurrence));
                 captions[occurrence] = Some(caption);
                 continue;
             }
-        } else if !grid[occurrence].blocked {
+        } else if !grid.is_blocked(occurrence, &mut work)? {
             continue;
         }
         // A route with no nearby caption seat needs a clear bridge of its own.
         // Exclude the current route's draft footprints during that retry.
         work.charge_adapter(work.checked_add(label_walls.len(), solved.len())?)?;
-        let mut repair_walls: Vec<_> = label_walls
-            .iter()
-            .copied()
-            .filter(|wall| {
-                !matches!(wall.owner, ObstacleOwner::Marker(owner, _) if owner == occurrence)
-            })
-            .collect();
+        let mut repair_walls =
+            work.try_vec_with_capacity(work.checked_add(label_walls.len(), 3)?)?;
+        repair_walls.extend(label_walls.iter().copied().filter(
+            |wall| !matches!(wall.owner, ObstacleOwner::Marker(owner, _) if owner == occurrence),
+        ));
         let mut reserved = Reservations::default();
         for route in solved.iter().flatten() {
             if route.request.placement.occurrence != occurrence {
@@ -2253,11 +2608,14 @@ pub(super) fn prepare_with_shafts(
         )? {
             repair_walls.extend(label.map(|label| Wall::label(label, occurrence)));
             let draft = solved[occurrence].take();
+            let mut single = work.try_vec_with_capacity(1)?;
+            single.push(request);
+            let prefer_clearance = grid.is_blocked(occurrence, &mut work)?;
             solve_requests(
-                vec![request],
+                single,
                 &repair_walls,
                 (edge_sep, route_style),
-                grid[occurrence].blocked,
+                prefer_clearance,
                 (&frames, &bounds),
                 &mut solved,
                 &mut work,
@@ -2265,9 +2623,11 @@ pub(super) fn prepare_with_shafts(
             if let Some(route) = &solved[occurrence] {
                 captions[occurrence] = caption.or_else(|| edge.label.clone());
                 label_walls = repair_walls;
+                work.try_reserve_vec(&mut label_walls, 2)?;
                 label_walls.extend(route.request.marker_walls().into_iter().flatten());
                 work.charge_adapter(work.checked_add(shafts.len(), route.points.len())?)?;
                 shafts.retain(|shaft| shaft.owner != ObstacleOwner::EdgeLabel(occurrence));
+                work.try_reserve_vec(&mut shafts, route.points.len())?;
                 shafts.extend(route.shafts());
                 // A successful repair replaces marker walls and shafts within the indexed prefixes.
                 wall_index = None;
@@ -2276,19 +2636,17 @@ pub(super) fn prepare_with_shafts(
             }
             solved[occurrence] = draft;
         }
-        if solved[occurrence].is_some() {
-            label_walls.extend(
-                edge.label
-                    .as_ref()
-                    .map(|label| Wall::label(label, occurrence)),
-            );
+        if solved[occurrence].is_some()
+            && let Some(label) = edge.label.as_ref()
+        {
+            work.try_reserve_vec(&mut label_walls, 1)?;
+            label_walls.push(Wall::label(label, occurrence));
         }
     }
     let clearance = if rounded {
-        let walls: Vec<_> = active_walls(&solved, &captions, true, &mut work)?
-            .into_iter()
-            .map(|wall| (wall.rect, wall.owner))
-            .collect();
+        let active = active_walls(&solved, &captions, &mut grid, true, &mut work)?;
+        let mut walls = work.try_vec_with_capacity(active.len())?;
+        walls.extend(active.into_iter().map(|wall| (wall.rect, wall.owner)));
         let levels = walls.len().checked_ilog2().map_or(0, |n| n as usize + 1);
         work.charge_adapter(work.checked_mul(walls.len(), levels)?)?;
         Some(
@@ -2311,7 +2669,8 @@ pub(super) fn prepare_with_shafts(
         *shafts = work.try_vec_with_capacity(model.edges.len())?;
         shafts.resize_with(model.edges.len(), Vec::new);
     }
-    let mut updates = Vec::new();
+    let mut updates =
+        work.try_vec_with_capacity(work.checked_add(solved.len(), loop_plans.len())?)?;
     let mut scratch = route_paint::RoutePaintScratch::default();
     let mut paint_declined = false;
     for slot in &mut solved {
@@ -2341,8 +2700,9 @@ pub(super) fn prepare_with_shafts(
         routes[placement.occurrence] = painted;
     }
     if paint_declined {
-        fallback::restore(&mut solved, &grid, margin, &mut work)?;
+        fallback::restore(&mut solved, &mut grid, margin, &mut work)?;
     }
+    drop(grid);
     work.charge_adapter(solved.len())?;
     for (solved, painted) in solved.into_iter().zip(&mut routes) {
         let Some(solved) = solved else {
@@ -2350,11 +2710,13 @@ pub(super) fn prepare_with_shafts(
             continue;
         };
         let placement = solved.request.placement;
-        let points = solved
-            .points
-            .into_iter()
-            .map(|point| layout_point(knot_point(point)))
-            .collect();
+        let mut points = work.try_vec_with_capacity(solved.points.len())?;
+        points.extend(
+            solved
+                .points
+                .into_iter()
+                .map(|point| layout_point(knot_point(point))),
+        );
         updates.push((
             placement.index,
             points,
@@ -2366,6 +2728,7 @@ pub(super) fn prepare_with_shafts(
         updates.push((placement.index, plan.points, plan.caption));
     }
     work.charge_adapter(updates.len())?;
+    work.finish()?;
     for (index, points, caption) in updates {
         let edge = &mut layout.edges[index];
         edge.points = points;

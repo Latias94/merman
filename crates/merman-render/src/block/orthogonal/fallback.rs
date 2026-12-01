@@ -1,8 +1,8 @@
 use super::{
     BlockDiagramLayout, BlockDiagramRenderModel, BlockShapeGeometry, EdgePlacement, EdgeStyle,
-    LayoutLabel, OperationLayoutWorkControl, Point, Rect, Result, RoutePoint, Side, SolvedRequest,
-    Wall, block_render_marked_edge_points, contact_work, intersects, knot_point, marker_bounds,
-    rect_bounds, to_point,
+    LayoutLabel, LayoutPoint, OperationLayoutWorkControl, Point, Rect, Result, RoutePoint, Side,
+    SolvedRequest, Vec2, Wall, block_render_marked_edge_points, contact_work, intersects,
+    knot_point, marker_bounds, rect_bounds, to_point,
 };
 use kurbo::{ParamCurve, PathSeg, Shape};
 use merman_layout_shoal::geom::{Bounds, Bvh, BvhEntry};
@@ -23,70 +23,153 @@ impl GridEdge {
     }
 }
 
-/// Inspect the grid fallback with the same terminal insets as the painter.
-pub(super) fn grid_edges(
-    model: &BlockDiagramRenderModel,
-    layout: &BlockDiagramLayout,
-    placements: &[EdgePlacement],
-    fixed: &[Wall],
-    captions: &[Option<LayoutLabel>],
+/// On-demand cache for grid fallback routes and blockage checks.
+///
+/// Reuses the shared `fixed_index` BVH (filtering to fixed `Node` and `GroupTitle` walls)
+/// so diagrams that route all edges orthogonally incur zero duplicate BVH builds and zero
+/// unnecessary curved fallback path builds.
+pub(super) struct LazyGridEdges<'a> {
+    model: &'a BlockDiagramRenderModel,
+    layout: &'a BlockDiagramLayout,
+    fixed: &'a Bvh<Wall>,
     style: Option<EdgeStyle>,
-    work: &mut OperationLayoutWorkControl,
-) -> Result<Vec<GridEdge>> {
-    work.charge_adapter(work.checked_add(model.edges.len(), layout.shape_geometries.len())?)?;
-    let mut fallback = work.try_filled(model.edges.len(), GridEdge::default())?;
-    let geometries: HashMap<&str, &BlockShapeGeometry> = layout
-        .shape_geometries
-        .iter()
-        .map(|shape| (shape.id.as_str(), shape))
-        .collect();
-    work.charge_adapter(fixed.len())?;
-    let mut obstacles = work.try_vec_with_capacity(fixed.len())?;
-    obstacles.extend_from_slice(fixed);
-    let fixed = Bvh::build_controlled(obstacles, |wall| rect_bounds(wall.rect), work)
-        .map_err(|error| work.map_shoal_error(error))?;
-    for &placement in placements {
-        let EdgePlacement {
-            occurrence,
-            index,
-            bodies,
-            ..
-        } = placement;
-        let edge = &model.edges[occurrence];
+    placements: Vec<Option<EdgePlacement>>,
+    initial_captions: Vec<bool>,
+    geometries: Option<HashMap<&'a str, &'a BlockShapeGeometry>>,
+    cache: Vec<Option<GridEdge>>,
+}
+
+impl<'a> LazyGridEdges<'a> {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Borrows the shared block layout inputs and fixed BVH for lazy fallback queries."
+    )]
+    pub(super) fn new(
+        model: &'a BlockDiagramRenderModel,
+        layout: &'a BlockDiagramLayout,
+        placements: &[EdgePlacement],
+        placed_loops: &[bool],
+        fixed: &'a Bvh<Wall>,
+        captions: &[Option<LayoutLabel>],
+        style: Option<EdgeStyle>,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<Self> {
+        work.charge_adapter(work.checked_add(model.edges.len(), placements.len())?)?;
+        let mut by_occurrence = work.try_filled(model.edges.len(), None)?;
+        for &placement in placements {
+            if !placed_loops[placement.occurrence] {
+                by_occurrence[placement.occurrence] = Some(placement);
+            }
+        }
+        let mut initial_captions = work.try_vec_with_capacity(captions.len())?;
+        initial_captions.extend(captions.iter().map(Option::is_some));
+        let cache = work.try_filled(model.edges.len(), None)?;
+        Ok(Self {
+            model,
+            layout,
+            fixed,
+            style,
+            placements: by_occurrence,
+            initial_captions,
+            geometries: None,
+            cache,
+        })
+    }
+
+    pub(super) fn has_placement(&self, occurrence: usize) -> bool {
+        self.placements.get(occurrence).is_some_and(Option::is_some)
+    }
+
+    pub(super) fn is_blocked(
+        &mut self,
+        occurrence: usize,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<bool> {
+        Ok(self.get(occurrence, work)?.blocked)
+    }
+
+    pub(super) fn get(
+        &mut self,
+        occurrence: usize,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<GridEdge> {
+        if let Some(cached) = self.cache[occurrence] {
+            return Ok(cached);
+        }
+        let computed = self.compute(occurrence, work)?;
+        self.cache[occurrence] = Some(computed);
+        Ok(computed)
+    }
+
+    /// Inspect one edge's grid fallback with the same terminal insets as the painter.
+    fn compute(
+        &mut self,
+        occurrence: usize,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<GridEdge> {
+        let Some(placement) = self.placements[occurrence] else {
+            return Ok(GridEdge::default());
+        };
+        let EdgePlacement { index, bodies, .. } = placement;
+        let edge = &self.model.edges[occurrence];
         let markers = placement.markers(edge);
-        let grid = &mut fallback[occurrence];
+        let mut grid = GridEdge::default();
         if placement.enclosure().is_some() {
             // The compatibility path addresses the ancestor's outer face.
             // Its terminals cannot reserve ink for an interior route.
             grid.blocked = true;
-            continue;
+            return Ok(grid);
         }
-        let edge_layout = &layout.edges[index];
+        let edge_layout = &self.layout.edges[index];
         work.charge_adapter(edge_layout.points.len())?;
         for body in bodies {
-            work.charge_adapter(contact_work(&layout.shape_geometries[body as usize]))?;
+            work.charge_adapter(contact_work(&self.layout.shape_geometries[body as usize]))?;
         }
+        let geometries = match &self.geometries {
+            Some(geometries) => geometries,
+            None => {
+                work.charge_adapter(self.layout.shape_geometries.len())?;
+                let mut map = work.try_hash_map(self.layout.shape_geometries.len())?;
+                map.extend(
+                    self.layout
+                        .shape_geometries
+                        .iter()
+                        .map(|shape| (shape.id.as_str(), shape)),
+                );
+                self.geometries.insert(map)
+            }
+        };
         let fallback_points = block_render_marked_edge_points(
             edge,
             edge_layout,
-            &geometries,
-            style,
+            geometries,
+            self.style,
             placement.marker_theme,
         );
         let points = fallback_points.rendered_points;
-        if matches!(style, None | Some(EdgeStyle::Curved)) {
-            work.charge_adapter(points.len())?;
-            let path = curve_basis_bez_path(&points);
-            for segment in path.segments() {
-                if Footprint::Curve(segment).blocked_by(&fixed, bodies, work)? {
+        if matches!(self.style, None | Some(EdgeStyle::Curved)) {
+            if is_collinear_monotone(&points) {
+                if let (Some(first), Some(last)) = (points.first(), points.last())
+                    && points.len() >= 2
+                    && Footprint::Shaft(to_point(first), to_point(last))
+                        .blocked_by(self.fixed, bodies, work)?
+                {
                     grid.blocked = true;
-                    break;
+                }
+            } else {
+                work.charge_adapter(points.len())?;
+                let path = curve_basis_bez_path(&points);
+                for segment in path.segments() {
+                    if Footprint::Curve(segment).blocked_by(self.fixed, bodies, work)? {
+                        grid.blocked = true;
+                        break;
+                    }
                 }
             }
         } else {
             for leg in points.windows(2) {
                 if Footprint::Shaft(to_point(&leg[0]), to_point(&leg[1]))
-                    .blocked_by(&fixed, bodies, work)?
+                    .blocked_by(self.fixed, bodies, work)?
                 {
                     grid.blocked = true;
                     break;
@@ -94,7 +177,7 @@ pub(super) fn grid_edges(
             }
         }
         if grid.blocked {
-            continue;
+            return Ok(grid);
         }
         for (slot, (marker, body)) in markers.into_iter().zip(bodies).enumerate() {
             let Some(marker) = marker.filter(|_| !fallback_points.suppressed_markers[slot]) else {
@@ -109,12 +192,11 @@ pub(super) fn grid_edges(
             if let Some((first, outward)) = terminal {
                 let rect = marker_bounds(marker, first, outward);
                 if rect.is_finite() {
-                    if Footprint::Marker(rect).blocked_by(&fixed, bodies, work)? {
-                        *grid = GridEdge {
+                    if Footprint::Marker(rect).blocked_by(self.fixed, bodies, work)? {
+                        return Ok(GridEdge {
                             blocked: true,
                             ..Default::default()
-                        };
-                        break;
+                        });
                     }
                     // The grid path can approach diagonally, so it has no orthogonal face.
                     let contact = first - outward * marker.routing.trim;
@@ -127,14 +209,27 @@ pub(super) fn grid_edges(
                 }
             }
         }
-        if !grid.blocked && captions[occurrence].is_some() {
+        if !grid.blocked && self.initial_captions[occurrence] {
             grid.caption = edge_layout
                 .label
                 .as_ref()
                 .map(|label| Wall::label(label, occurrence));
         }
+        Ok(grid)
     }
-    Ok(fallback)
+}
+
+fn is_collinear_monotone(points: &[LayoutPoint]) -> bool {
+    match points {
+        [] | [_] | [_, _] => true,
+        [a, b, c] => {
+            let ab = Vec2::new(b.x - a.x, b.y - a.y);
+            let bc = Vec2::new(c.x - b.x, c.y - b.y);
+            let scale = ab.hypot() * bc.hypot();
+            scale.is_finite() && ab.cross(bc).abs() <= 1e-9 * scale && ab.dot(bc) >= 0.0
+        }
+        _ => false,
+    }
 }
 
 fn marker_tangent(mut points: impl Iterator<Item = Point>) -> Option<(Point, kurbo::Vec2)> {
@@ -225,13 +320,13 @@ impl Footprint {
                     Rect::new(x0, y0, x1, y1),
                 ))),
                 BvhEntry::Item(wall) => {
-                    let endpoint = match wall.owner {
+                    let fixed_non_endpoint = match wall.owner {
                         ObstacleOwner::Node(node) | ObstacleOwner::GroupTitle(node) => {
-                            endpoints.contains(&node)
+                            !endpoints.contains(&node)
                         }
                         _ => false,
                     };
-                    if !endpoint && self.enters(wall.rect) {
+                    if fixed_non_endpoint && self.enters(wall.rect) {
                         Ok(ControlFlow::Break(()))
                     } else {
                         Ok(ControlFlow::Continue(true))
@@ -243,29 +338,104 @@ impl Footprint {
     }
 }
 
+pub(super) trait GridEdgeSource {
+    fn has_placement(&self, occurrence: usize) -> bool;
+    fn get(&mut self, occurrence: usize, work: &mut OperationLayoutWorkControl)
+    -> Result<GridEdge>;
+}
+
+impl GridEdgeSource for LazyGridEdges<'_> {
+    fn has_placement(&self, occurrence: usize) -> bool {
+        LazyGridEdges::has_placement(self, occurrence)
+    }
+
+    fn get(
+        &mut self,
+        occurrence: usize,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<GridEdge> {
+        LazyGridEdges::get(self, occurrence, work)
+    }
+}
+
+impl<T: GridEdgeSource + ?Sized> GridEdgeSource for &mut T {
+    fn has_placement(&self, occurrence: usize) -> bool {
+        (**self).has_placement(occurrence)
+    }
+
+    fn get(
+        &mut self,
+        occurrence: usize,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<GridEdge> {
+        (**self).get(occurrence, work)
+    }
+}
+
+#[cfg(test)]
+impl GridEdgeSource for &[GridEdge] {
+    fn has_placement(&self, occurrence: usize) -> bool {
+        occurrence < self.len()
+    }
+
+    fn get(
+        &mut self,
+        occurrence: usize,
+        _work: &mut OperationLayoutWorkControl,
+    ) -> Result<GridEdge> {
+        Ok(self[occurrence])
+    }
+}
+
+#[cfg(test)]
+impl<const N: usize> GridEdgeSource for &[GridEdge; N] {
+    fn has_placement(&self, occurrence: usize) -> bool {
+        occurrence < N
+    }
+
+    fn get(
+        &mut self,
+        occurrence: usize,
+        _work: &mut OperationLayoutWorkControl,
+    ) -> Result<GridEdge> {
+        Ok(self[occurrence])
+    }
+}
+
 /// A safe grid fallback restores its markers and any displaced caption. Remove
 /// solved paths that intersect the restored ink, then examine their grid ink too.
 /// Each edge can fall back once, and BVH construction and visits share the layout budget.
 pub(super) fn restore(
     solved: &mut [Option<SolvedRequest>],
-    fallback: &[GridEdge],
+    mut fallback: impl GridEdgeSource,
     margin: f64,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
     work.charge_adapter(solved.len())?;
-    let mut pending: Vec<_> = solved
+    if solved
         .iter()
-        .zip(fallback)
         .enumerate()
-        .filter(|(_, (route, grid))| route.is_none() && grid.walls().next().is_some())
-        .map(|(edge, _)| edge)
-        .collect();
+        .all(|(edge, route)| route.is_some() || !fallback.has_placement(edge))
+    {
+        return Ok(());
+    }
+    let mut pending = work.try_vec_with_capacity(solved.len())?;
+    for (edge, route) in solved.iter().enumerate() {
+        if route.is_none()
+            && fallback.has_placement(edge)
+            && fallback.get(edge, work)?.walls().next().is_some()
+        {
+            pending.push(edge);
+        }
+    }
     if pending.is_empty() {
         return Ok(());
     }
     let mut footprints = Vec::new();
     for route in solved.iter().flatten() {
-        work.charge_adapter(work.checked_add(route.points.len(), 2)?)?;
+        let count = work.checked_add(route.points.len(), 2)?;
+        work.charge_adapter(count)?;
+        work.try_reserve_vec(&mut footprints, count)?;
         let edge = route.request.placement.occurrence;
         footprints.extend(route.points.windows(2).map(|pair| {
             (
@@ -286,7 +456,8 @@ pub(super) fn restore(
         Bvh::build_controlled(footprints, |(_, item)| rect_bounds(item.bounds()), work)
             .map_err(|error| work.map_shoal_error(error))?;
     while let Some(edge) = pending.pop() {
-        for wall in fallback[edge].walls() {
+        let grid = fallback.get(edge, work)?;
+        for wall in grid.walls() {
             work.charge_adapter(1)?;
             let halo = wall.rect.inflate(margin, margin);
             let _ = footprints.visit(|entry| -> Result<ControlFlow<(), bool>> {

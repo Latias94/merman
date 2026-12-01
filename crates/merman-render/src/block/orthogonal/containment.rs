@@ -34,11 +34,13 @@ pub(super) fn ancestry(
                 ranges[body as usize][1] = next;
             }
         } else {
-            work.charge_adapter(1 + block.children.len())?;
+            let additional = work.checked_add(1, block.children.len())?;
+            work.charge_adapter(additional)?;
             if let Some(body) = body {
                 ranges[body as usize][0] = next;
                 next += 1;
             }
+            work.try_reserve_vec(&mut stack, additional)?;
             stack.push((index, true));
             stack.extend(block.children.iter().rev().map(|&child| (child, false)));
         }

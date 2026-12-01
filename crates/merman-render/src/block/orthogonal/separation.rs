@@ -124,6 +124,7 @@ pub(super) fn separate(
     let mut entries = Vec::new();
     for (edge, route) in solved.iter().enumerate() {
         let Some(route) = route else { continue };
+        work.try_reserve_vec(&mut entries, route.points.len())?;
         let mut start = 0;
         for end in 1..route.points.len() {
             work.charge_adapter(1)?;

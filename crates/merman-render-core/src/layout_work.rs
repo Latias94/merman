@@ -1,11 +1,23 @@
 //! Bridges layout kernels to the shared render operation budget.
 
-use crate::resources::{OperationWorkError, OperationWorkMeter, PreparedTextRetainedReservation};
+use crate::resources::{
+    OperationWorkError, OperationWorkMeter, PreparedTextRetainedReservation, ResourceLimitId,
+};
 use crate::{Error, Result};
-#[cfg(all(feature = "layout-elk", any(test, feature = "test-support")))]
-use std::cell::Cell;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
+
+const ADAPTER_BATCH: usize = 512;
+
+fn compute_adapter_batch_limit(meter: &OperationWorkMeter) -> usize {
+    if meter.control().is_cancelled() {
+        return 0;
+    }
+    match meter.policy().value(ResourceLimitId::MaxLayoutWorkUnits) {
+        Some(max) => ADAPTER_BATCH.min(max.saturating_sub(meter.used())),
+        None => ADAPTER_BATCH,
+    }
+}
 
 /// One operation-owned adapter shared by the lower layout kernels.
 ///
@@ -15,15 +27,22 @@ use std::sync::Arc;
 pub struct OperationLayoutWorkControl {
     meter: Arc<OperationWorkMeter>,
     rejection: RefCell<Option<OperationWorkError>>,
+    pending_adapter: usize,
+    adapter_batch_limit: usize,
+    rejected: Cell<bool>,
     #[cfg(all(feature = "layout-elk", any(test, feature = "test-support")))]
     adapter_work: Cell<usize>,
 }
 
 impl OperationLayoutWorkControl {
     pub fn new(meter: Arc<OperationWorkMeter>) -> Self {
+        let adapter_batch_limit = compute_adapter_batch_limit(&meter);
         Self {
             meter,
             rejection: RefCell::new(None),
+            pending_adapter: 0,
+            adapter_batch_limit,
+            rejected: Cell::new(false),
             #[cfg(all(feature = "layout-elk", any(test, feature = "test-support")))]
             adapter_work: Cell::new(0),
         }
@@ -41,17 +60,164 @@ impl OperationLayoutWorkControl {
             .map_err(Error::from)
     }
 
-    pub fn charge_adapter(&mut self, units: usize) -> Result<()> {
+    #[cold]
+    #[inline(never)]
+    fn sticky_rejection(&self) -> Option<Error> {
         if let Some(error) = self.rejection.borrow().clone() {
-            return Err(error.into());
+            return Some(error.into());
         }
-        self.meter.charge(units).map_err(|error| {
-            *self.rejection.borrow_mut() = Some(error.clone());
-            Error::from(error)
-        })?;
+        self.meter
+            .checkpoint(merman_model::OperationPhase::Layout)
+            .err()
+            .map(Error::from)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_rejection(&mut self, error: OperationWorkError) -> Error {
+        *self.rejection.borrow_mut() = Some(error.clone());
+        self.rejected.set(true);
+        Error::from(error)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn charge_adapter_rejected(&mut self) -> Result<()> {
+        self.pending_adapter = 0;
+        if let Some(error) = self.sticky_rejection() {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Flushes any accumulated per-visit adapter work into the shared `OperationWorkMeter`.
+    pub fn flush_adapter(&mut self) -> Result<()> {
+        if self.rejected.get()
+            && let Some(error) = self.sticky_rejection()
+        {
+            self.pending_adapter = 0;
+            return Err(error);
+        }
+        let pending = std::mem::take(&mut self.pending_adapter);
+        if pending == 0 {
+            return Ok(());
+        }
+        if let Err(error) = self.meter.charge(pending) {
+            return Err(self.record_rejection(error));
+        }
+        #[cfg(all(feature = "layout-elk", any(test, feature = "test-support")))]
+        self.adapter_work
+            .set(self.adapter_work.get().saturating_add(pending));
+        self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+        Ok(())
+    }
+
+    /// Flushes pending adapter work and runs a final cancellation checkpoint.
+    pub fn finish(&mut self) -> Result<()> {
+        let had_pending = self.pending_adapter != 0;
+        self.flush_adapter()?;
+        if !had_pending {
+            self.meter
+                .checkpoint(merman_model::OperationPhase::Layout)
+                .map_err(|error| self.record_rejection(error))?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub fn charge_adapter(&mut self, units: usize) -> Result<()> {
+        if self.rejected.get() {
+            return self.charge_adapter_rejected();
+        }
+        if units == 1 {
+            if let Some(next) = self.pending_adapter.checked_add(1) {
+                self.pending_adapter = next;
+                if next < self.adapter_batch_limit {
+                    return Ok(());
+                }
+                return self.flush_adapter();
+            }
+            return self.charge_adapter_slow(1);
+        }
+        self.charge_adapter_slow(units)
+    }
+
+    fn charge_adapter_slow(&mut self, units: usize) -> Result<()> {
+        if units == 0 {
+            if self.pending_adapter != 0 {
+                return self.flush_adapter();
+            }
+            return self
+                .meter
+                .checkpoint(merman_model::OperationPhase::Layout)
+                .map_err(|error| self.record_rejection(error));
+        }
+        let pending = self.pending_adapter;
+        if pending == 0 {
+            if let Err(error) = self.meter.charge(units) {
+                return Err(self.record_rejection(error));
+            }
+            #[cfg(all(feature = "layout-elk", any(test, feature = "test-support")))]
+            self.adapter_work
+                .set(self.adapter_work.get().saturating_add(units));
+            self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+            return Ok(());
+        }
+        let combined = pending.checked_add(units);
+        let fits = combined.is_some_and(|total| {
+            self.meter
+                .policy()
+                .value(ResourceLimitId::MaxLayoutWorkUnits)
+                .is_none_or(|max| {
+                    self.meter
+                        .used()
+                        .checked_add(total)
+                        .is_some_and(|next| next <= max)
+                })
+        });
+        if fits && let Some(total) = combined {
+            self.pending_adapter = 0;
+            if let Err(error) = self.meter.charge(total) {
+                return Err(self.record_rejection(error));
+            }
+            #[cfg(all(feature = "layout-elk", any(test, feature = "test-support")))]
+            self.adapter_work
+                .set(self.adapter_work.get().saturating_add(total));
+            self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+            return Ok(());
+        }
+        self.flush_adapter()?;
+        if let Err(error) = self.meter.charge(units) {
+            return Err(self.record_rejection(error));
+        }
         #[cfg(all(feature = "layout-elk", any(test, feature = "test-support")))]
         self.adapter_work
             .set(self.adapter_work.get().saturating_add(units));
+        self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+        Ok(())
+    }
+
+    #[cfg(any(
+        feature = "layout-dagre",
+        feature = "layout-shoal",
+        feature = "layout-cytoscape",
+        feature = "layout-elk"
+    ))]
+    fn flush_for_kernel(&mut self) -> std::result::Result<(), ()> {
+        if self.rejected.get() && self.rejection.borrow().is_some() {
+            return Err(());
+        }
+        if self.pending_adapter != 0 {
+            let pending = std::mem::take(&mut self.pending_adapter);
+            if let Err(error) = self.meter.charge(pending) {
+                let _ = self.record_rejection(error);
+                return Err(());
+            }
+            #[cfg(all(feature = "layout-elk", any(test, feature = "test-support")))]
+            self.adapter_work
+                .set(self.adapter_work.get().saturating_add(pending));
+            self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+        }
         Ok(())
     }
 
@@ -89,10 +255,12 @@ impl OperationLayoutWorkControl {
 
     pub fn record_arithmetic_overflow(&self) -> OperationWorkError {
         if let Some(error) = self.rejection.borrow().clone() {
+            self.rejected.set(true);
             return error;
         }
         let error = self.meter.arithmetic_overflow();
         *self.rejection.borrow_mut() = Some(error.clone());
+        self.rejected.set(true);
         error
     }
 
@@ -103,6 +271,9 @@ impl OperationLayoutWorkControl {
 
     #[cfg(feature = "layout-dagre")]
     pub fn map_dugong_error(&mut self, error: impl Into<dugong::LayoutError>) -> Error {
+        if self.pending_adapter != 0 && !self.rejected.get() {
+            let _ = self.flush_adapter();
+        }
         match error.into() {
             dugong::LayoutError::Work(dugong::WorkError::Interrupted) => {
                 let rejection = self.rejection.borrow().clone();
@@ -129,6 +300,28 @@ impl OperationLayoutWorkControl {
         Ok(values)
     }
 
+    /// Reserves additional capacity on an existing vector when needed.
+    #[doc(hidden)]
+    #[cfg(feature = "layout-shoal")]
+    pub fn try_reserve_vec<T>(&self, values: &mut Vec<T>, additional: usize) -> Result<()> {
+        if values.capacity() - values.len() < additional {
+            self.checkpoint()?;
+            values.try_reserve(additional).map_err(|_| {
+                self.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Copies a slice into a fallibly reserved vector.
+    #[doc(hidden)]
+    #[cfg(feature = "layout-shoal")]
+    pub fn try_copy_slice<T: Copy>(&self, slice: &[T]) -> Result<Vec<T>> {
+        let mut values = self.try_vec_with_capacity(slice.len())?;
+        values.extend_from_slice(slice);
+        Ok(values)
+    }
+
     /// Initializes a fixed set of already admitted adapter rows.
     #[doc(hidden)]
     #[cfg(feature = "layout-shoal")]
@@ -151,6 +344,21 @@ impl OperationLayoutWorkControl {
         map.try_reserve(len)
             .map_err(|_| self.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
         Ok(map)
+    }
+
+    /// Reserves a set for already admitted adapter rows.
+    #[doc(hidden)]
+    #[cfg(feature = "layout-shoal")]
+    pub fn try_hash_set<T, S>(&self, len: usize) -> Result<std::collections::HashSet<T, S>>
+    where
+        T: Eq + std::hash::Hash,
+        S: std::hash::BuildHasher + Default,
+    {
+        self.checkpoint()?;
+        let mut set = std::collections::HashSet::with_hasher(S::default());
+        set.try_reserve(len)
+            .map_err(|_| self.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+        Ok(set)
     }
 
     #[cfg(feature = "layout-shoal")]
@@ -202,6 +410,9 @@ impl OperationLayoutWorkControl {
         error: merman_layout_elk::Error,
         context: &str,
     ) -> Error {
+        if self.pending_adapter != 0 && !self.rejected.get() {
+            let _ = self.flush_adapter();
+        }
         match error.work_error() {
             Some(merman_layout_elk::WorkError::Interrupted) => {
                 let rejection = self.rejection.borrow_mut().take();
@@ -220,6 +431,9 @@ impl OperationLayoutWorkControl {
 
     #[cfg(feature = "layout-cytoscape")]
     pub fn map_manatee_error(&mut self, error: manatee::Error) -> Error {
+        if self.pending_adapter != 0 && !self.rejected.get() {
+            let _ = self.flush_adapter();
+        }
         match error {
             manatee::Error::WorkFailure(manatee::WorkFailure::Interrupted) => self
                 .rejection
@@ -241,20 +455,30 @@ impl OperationLayoutWorkControl {
 
     #[cfg(all(feature = "layout-elk", any(test, feature = "test-support")))]
     pub fn adapter_work(&self) -> usize {
-        self.adapter_work.get()
+        self.adapter_work.get().saturating_add(self.pending_adapter)
+    }
+}
+
+impl Drop for OperationLayoutWorkControl {
+    fn drop(&mut self) {
+        if self.pending_adapter != 0 && !self.rejected.get() {
+            let pending = std::mem::take(&mut self.pending_adapter);
+            let _ = self.meter.charge(pending);
+        }
     }
 }
 
 #[cfg(feature = "layout-dagre")]
 impl dugong::WorkControl for OperationLayoutWorkControl {
     fn charge(&mut self, units: usize) -> std::result::Result<(), dugong::WorkError> {
-        if self.rejection.borrow().is_some() {
+        self.flush_for_kernel()
+            .map_err(|()| dugong::WorkError::Interrupted)?;
+        if let Err(error) = self.meter.charge(units) {
+            let _ = self.record_rejection(error);
             return Err(dugong::WorkError::Interrupted);
         }
-        self.meter.charge(units).map_err(|error| {
-            *self.rejection.borrow_mut() = Some(error);
-            dugong::WorkError::Interrupted
-        })
+        self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+        Ok(())
     }
 }
 
@@ -265,13 +489,16 @@ impl merman_layout_shoal::WorkControl for OperationLayoutWorkControl {
     }
 
     fn charge(&mut self, units: usize) -> std::result::Result<(), merman_layout_shoal::WorkError> {
-        if self.rejection.borrow().is_some() {
+        self.flush_for_kernel()
+            .map_err(|()| merman_layout_shoal::WorkError::Interrupted)?;
+        if let Err(error) = self.meter.charge(units) {
+            let _ = self.record_rejection(error);
             return Err(merman_layout_shoal::WorkError::Interrupted);
         }
-        self.meter.charge(units).map_err(|error| {
-            *self.rejection.borrow_mut() = Some(error);
-            merman_layout_shoal::WorkError::Interrupted
-        })
+        if units != 0 {
+            self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+        }
+        Ok(())
     }
 
     fn charge_with_checkpoint(
@@ -286,15 +513,19 @@ impl merman_layout_shoal::WorkControl for OperationLayoutWorkControl {
         units: usize,
         headroom: usize,
     ) -> std::result::Result<bool, merman_layout_shoal::WorkError> {
-        if self.rejection.borrow().is_some() {
-            return Err(merman_layout_shoal::WorkError::Interrupted);
-        }
-        self.meter
+        self.flush_for_kernel()
+            .map_err(|()| merman_layout_shoal::WorkError::Interrupted)?;
+        let admitted = self
+            .meter
             .try_charge_optional_layout_work(units, headroom)
             .map_err(|error| {
-                *self.rejection.borrow_mut() = Some(error);
+                let _ = self.record_rejection(error);
                 merman_layout_shoal::WorkError::Interrupted
-            })
+            })?;
+        if admitted && units != 0 {
+            self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+        }
+        Ok(admitted)
     }
 
     fn try_charge_optional_with_checkpoint(
@@ -309,46 +540,48 @@ impl merman_layout_shoal::WorkControl for OperationLayoutWorkControl {
 #[cfg(feature = "layout-cytoscape")]
 impl manatee::WorkControl for OperationLayoutWorkControl {
     fn check(&mut self, units: usize) -> std::result::Result<(), manatee::WorkFailure> {
-        if self.rejection.borrow().is_some() {
+        self.flush_for_kernel()
+            .map_err(|()| manatee::WorkFailure::Interrupted)?;
+        if let Err(error) = self.meter.preflight(units) {
+            let _ = self.record_rejection(error);
             return Err(manatee::WorkFailure::Interrupted);
         }
-        self.meter.preflight(units).map_err(|error| {
-            *self.rejection.borrow_mut() = Some(error);
-            manatee::WorkFailure::Interrupted
-        })
+        Ok(())
     }
 
     fn charge(&mut self, units: usize) -> std::result::Result<(), manatee::WorkFailure> {
-        if self.rejection.borrow().is_some() {
+        self.flush_for_kernel()
+            .map_err(|()| manatee::WorkFailure::Interrupted)?;
+        if let Err(error) = self.meter.charge(units) {
+            let _ = self.record_rejection(error);
             return Err(manatee::WorkFailure::Interrupted);
         }
-        self.meter.charge(units).map_err(|error| {
-            *self.rejection.borrow_mut() = Some(error);
-            manatee::WorkFailure::Interrupted
-        })
+        self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+        Ok(())
     }
 }
 
 #[cfg(feature = "layout-elk")]
 impl merman_layout_elk::WorkControl for OperationLayoutWorkControl {
     fn check(&mut self, units: usize) -> std::result::Result<(), merman_layout_elk::WorkError> {
-        if self.rejection.borrow().is_some() {
+        self.flush_for_kernel()
+            .map_err(|()| merman_layout_elk::WorkError::Interrupted)?;
+        if let Err(error) = self.meter.preflight(units) {
+            let _ = self.record_rejection(error);
             return Err(merman_layout_elk::WorkError::Interrupted);
         }
-        self.meter.preflight(units).map_err(|error| {
-            *self.rejection.borrow_mut() = Some(error);
-            merman_layout_elk::WorkError::Interrupted
-        })
+        Ok(())
     }
 
     fn charge(&mut self, units: usize) -> std::result::Result<(), merman_layout_elk::WorkError> {
-        if self.rejection.borrow().is_some() {
+        self.flush_for_kernel()
+            .map_err(|()| merman_layout_elk::WorkError::Interrupted)?;
+        if let Err(error) = self.meter.charge(units) {
+            let _ = self.record_rejection(error);
             return Err(merman_layout_elk::WorkError::Interrupted);
         }
-        self.meter.charge(units).map_err(|error| {
-            *self.rejection.borrow_mut() = Some(error);
-            merman_layout_elk::WorkError::Interrupted
-        })
+        self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+        Ok(())
     }
 }
 
@@ -441,6 +674,15 @@ mod shoal_tests {
         ));
         assert!(matches!(
             work.try_hash_map::<u64, u64, std::hash::RandomState>(usize::MAX),
+            Err(Error::LayoutAllocationFailed { backend: "shoal" })
+        ));
+        assert!(matches!(
+            work.try_hash_set::<u64, std::hash::RandomState>(usize::MAX),
+            Err(Error::LayoutAllocationFailed { backend: "shoal" })
+        ));
+        let mut vec = Vec::<u64>::new();
+        assert!(matches!(
+            work.try_reserve_vec(&mut vec, usize::MAX),
             Err(Error::LayoutAllocationFailed { backend: "shoal" })
         ));
         assert_eq!(meter.used(), 0);
@@ -660,5 +902,152 @@ mod tests {
             control.terminal_checkpoint_at(OperationPhase::Emit),
             Err(terminal)
         );
+    }
+}
+
+#[cfg(test)]
+mod adapter_batch_tests {
+    use super::{ADAPTER_BATCH, OperationLayoutWorkControl};
+    use crate::Error;
+    use crate::resources::{
+        OperationWorkMeter, RenderResourcePolicy, ResourceLimitCause, ResourceLimitId,
+    };
+    use merman_model::{CancelReason, OperationCancelled, OperationControl, OperationPhase};
+    use std::sync::Arc;
+
+    #[test]
+    fn adapter_single_unit_charges_batch_until_threshold_or_flush() {
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        ));
+        let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+
+        for _ in 0..(ADAPTER_BATCH - 1) {
+            work.charge_adapter(1).unwrap();
+        }
+        assert_eq!(
+            meter.used(),
+            0,
+            "1-unit adapter visits stay buffered until the batch limit"
+        );
+
+        work.charge_adapter(1).unwrap();
+        assert_eq!(meter.used(), ADAPTER_BATCH);
+
+        for _ in 0..37 {
+            work.charge_adapter(1).unwrap();
+        }
+        assert_eq!(meter.used(), ADAPTER_BATCH);
+
+        work.flush_adapter().unwrap();
+        assert_eq!(meter.used(), ADAPTER_BATCH + 37);
+
+        work.finish().unwrap();
+        assert_eq!(meter.used(), ADAPTER_BATCH + 37);
+    }
+
+    #[test]
+    fn adapter_batching_preserves_exact_one_unit_limit_trip_fidelity() {
+        for limit in [
+            1usize,
+            5,
+            ADAPTER_BATCH - 1,
+            ADAPTER_BATCH,
+            ADAPTER_BATCH + 3,
+        ] {
+            let policy = RenderResourcePolicy::constrained()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, limit)
+                .unwrap();
+            let meter = Arc::new(OperationWorkMeter::new(policy));
+            let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+
+            for _ in 0..limit {
+                work.charge_adapter(1).unwrap();
+            }
+            assert_eq!(meter.used(), limit);
+
+            let Error::ResourceLimitExceeded(error) = work.charge_adapter(1).unwrap_err() else {
+                panic!("expected ResourceLimitExceeded at exact limit {limit}");
+            };
+            assert_eq!(error.cause, ResourceLimitCause::Ceiling);
+            assert_eq!((error.actual, error.max), (limit + 1, limit));
+            assert_eq!(meter.used(), limit);
+
+            // Rejection remains sticky and never advances usage on subsequent charges or drop.
+            let Error::ResourceLimitExceeded(sticky) = work.charge_adapter(1).unwrap_err() else {
+                panic!("expected sticky ResourceLimitExceeded");
+            };
+            assert_eq!(sticky, error);
+            drop(work);
+            assert_eq!(meter.used(), limit);
+        }
+
+        // Mixed pending 1-unit visits + overflowing bulk tranche commits prior visits before rejecting.
+        let policy = RenderResourcePolicy::constrained()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 5)
+            .unwrap();
+        let meter = Arc::new(OperationWorkMeter::new(policy));
+        let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+        for _ in 0..3 {
+            work.charge_adapter(1).unwrap();
+        }
+        assert_eq!(meter.used(), 0);
+        let Error::ResourceLimitExceeded(error) = work.charge_adapter(4).unwrap_err() else {
+            panic!("expected ResourceLimitExceeded on overflowing bulk tranche");
+        };
+        assert_eq!((error.actual, error.max), (7, 5));
+        assert_eq!(meter.used(), 3);
+    }
+
+    #[test]
+    fn charge_adapter_zero_detects_cancellation_immediately() {
+        for buffered in [0usize, 17] {
+            let control = OperationControl::new();
+            let meter = Arc::new(OperationWorkMeter::new_with_control(
+                RenderResourcePolicy::unbounded_for_trusted_input(),
+                control.clone(),
+            ));
+            let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+            for _ in 0..buffered {
+                work.charge_adapter(1).unwrap();
+            }
+            assert_eq!(meter.used(), 0);
+            control.cancel();
+
+            let Error::Cancelled(cancelled) = work.charge_adapter(0).unwrap_err() else {
+                panic!("expected immediate cancellation from charge_adapter(0)");
+            };
+            assert_eq!(
+                cancelled,
+                OperationCancelled {
+                    phase: OperationPhase::Layout,
+                    reason: CancelReason::Requested,
+                }
+            );
+            assert_eq!(meter.used(), 0);
+
+            // Sticky cancellation persists and Drop does not flush cancelled work.
+            assert!(matches!(
+                work.charge_adapter(1),
+                Err(Error::Cancelled(error)) if error == cancelled
+            ));
+            drop(work);
+            assert_eq!(meter.used(), 0);
+        }
+    }
+
+    #[test]
+    fn drop_flushes_pending_adapter_units_into_meter() {
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        ));
+        {
+            let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+            for _ in 0..73 {
+                work.charge_adapter(1).unwrap();
+            }
+            assert_eq!(meter.used(), 0);
+        }
+        assert_eq!(meter.used(), 73);
     }
 }

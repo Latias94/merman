@@ -134,11 +134,7 @@ pub(super) fn reserve_dense_terminal_faces(
     let node_count = graph.nodes.len();
     work.charge_adapter(work.checked_mul(node_count, 2)?)?;
     work.charge_adapter(work.checked_mul(graph.edges.len(), 2)?)?;
-    let mut demands = Vec::new();
-    demands
-        .try_reserve_exact(node_count)
-        .map_err(|_| work.map_shoal_error(LayoutError::AllocationLimit))?;
-    demands.resize(node_count, [FaceDemand::default(); 2]);
+    let mut demands = work.try_filled(node_count, [FaceDemand::default(); 2])?;
     let spacing = Spacing::default();
     for edge in &graph.edges {
         work.checkpoint()?;
@@ -358,10 +354,7 @@ pub(super) fn reserve_terminal_faces(
     }
     let capacity = work.checked_mul(edges.len(), 2)?;
     work.charge_adapter(capacity)?;
-    let mut contacts = Vec::new();
-    contacts
-        .try_reserve_exact(capacity)
-        .map_err(|_| work.map_shoal_error(LayoutError::AllocationLimit))?;
+    let mut contacts = work.try_vec_with_capacity(capacity)?;
     for (edge, (spec, physical)) in edges.iter().zip(&solved.edges).enumerate() {
         work.charge_adapter(0)?;
         let [first, .., last] = physical.points.as_slice() else {
