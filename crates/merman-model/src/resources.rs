@@ -187,21 +187,57 @@ impl ModelComplexity {
     /// so resource policy rejects it without panicking. Use [`Self::from_json`] for an exact count
     /// of a managed JSON value at arbitrary depth.
     pub fn from_serializable<T: Serialize + ?Sized>(model: &T) -> Self {
-        let mut counter = ModelComplexitySerializer::default();
-        if model.serialize(&mut counter).is_err() {
-            return Self::new(usize::MAX, usize::MAX, usize::MAX);
+        match Self::try_from_serializable_with_checkpoint(model, |_| {
+            Ok::<(), std::convert::Infallible>(())
+        }) {
+            Ok(complexity) => complexity,
+            Err(never) => match never {},
         }
-        counter.finish()
+    }
+
+    /// Counts a serializable model while invoking `on_progress` at a bounded cadence so callers
+    /// can cancel or enforce resource limits before traversing unbounded payloads.
+    pub fn try_from_serializable_with_checkpoint<T: Serialize + ?Sized, E>(
+        model: &T,
+        on_progress: impl FnMut(Self) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let mut counter = ModelComplexitySerializer::new(on_progress);
+        let serialized = model.serialize(&mut counter);
+        if let Some(error) = counter.aborted {
+            return Err(error);
+        }
+        if serialized.is_err() {
+            return Ok(Self::new(usize::MAX, usize::MAX, usize::MAX));
+        }
+        Ok(counter.finish())
     }
 
     /// Counts JSON's serialized shape without invoking a recursive serializer.
     pub fn from_json(model: &serde_json::Value) -> Self {
-        let complexity = json_value_complexity(model, 0);
-        Self::new(
+        match Self::try_from_json_with_checkpoint(model, |_| Ok::<(), std::convert::Infallible>(()))
+        {
+            Ok(complexity) => complexity,
+            Err(never) => match never {},
+        }
+    }
+
+    /// Counts JSON's serialized shape iteratively while invoking `on_progress` at a bounded cadence.
+    pub fn try_from_json_with_checkpoint<E>(
+        model: &serde_json::Value,
+        mut on_progress: impl FnMut(Self) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let complexity = try_json_value_complexity(model, 0, |raw| {
+            on_progress(Self::new(
+                raw.items.max(1),
+                raw.text_bytes,
+                raw.container_depth,
+            ))
+        })?;
+        Ok(Self::new(
             complexity.items.max(1),
             complexity.text_bytes,
             complexity.container_depth,
-        )
+        ))
     }
 
     #[cfg(feature = "diagram-requirement")]
@@ -291,30 +327,66 @@ impl ModelComplexity {
     }
 }
 
-#[derive(Debug, Default)]
-struct ModelComplexitySerializer {
+const COMPLEXITY_CHECKPOINT_STRIDE: usize = 64;
+
+struct ModelComplexitySerializer<F, E> {
     items: usize,
     text_bytes: usize,
     current_depth: usize,
     max_depth: usize,
+    steps: usize,
+    on_progress: F,
+    aborted: Option<E>,
 }
 
-impl ModelComplexitySerializer {
-    fn enter(&mut self) {
-        self.current_depth = self.current_depth.saturating_add(1);
-        self.max_depth = self.max_depth.max(self.current_depth);
+impl<F, E> ModelComplexitySerializer<F, E>
+where
+    F: FnMut(ModelComplexity) -> Result<(), E>,
+{
+    fn new(on_progress: F) -> Self {
+        Self {
+            items: 0,
+            text_bytes: 0,
+            current_depth: 0,
+            max_depth: 0,
+            steps: 0,
+            on_progress,
+            aborted: None,
+        }
     }
 
-    fn leave(&mut self) {
-        self.current_depth = self.current_depth.saturating_sub(1);
-    }
-
-    fn finish(self) -> ModelComplexity {
+    fn snapshot(&self) -> ModelComplexity {
         ModelComplexity::new(
             self.items.max(1),
             self.text_bytes,
             self.max_depth.saturating_sub(1),
         )
+    }
+
+    fn step(&mut self) -> Result<(), ModelComplexitySerializationError> {
+        if self.aborted.is_some() {
+            return Err(ModelComplexitySerializationError);
+        }
+        let steps = self.steps;
+        self.steps = self.steps.wrapping_add(1);
+        if steps.is_multiple_of(COMPLEXITY_CHECKPOINT_STRIDE) {
+            let snapshot = self.snapshot();
+            if let Err(error) = (self.on_progress)(snapshot) {
+                self.aborted = Some(error);
+                return Err(ModelComplexitySerializationError);
+            }
+        }
+        Ok(())
+    }
+
+    fn enter(&mut self) -> Result<(), ModelComplexitySerializationError> {
+        self.current_depth = self.current_depth.saturating_add(1);
+        self.max_depth = self.max_depth.max(self.current_depth);
+        self.step()
+    }
+
+    fn finish(self) -> ModelComplexity {
+        self.snapshot()
     }
 }
 
@@ -335,18 +407,24 @@ impl serde::ser::Error for ModelComplexitySerializationError {
     }
 }
 
-struct ModelCompound<'a> {
-    counter: &'a mut ModelComplexitySerializer,
+struct ModelCompound<'a, F, E> {
+    counter: &'a mut ModelComplexitySerializer<F, E>,
     count_items: bool,
 }
 
-impl<'a> ModelCompound<'a> {
-    fn new(counter: &'a mut ModelComplexitySerializer, count_items: bool) -> Self {
-        counter.enter();
-        Self {
+impl<'a, F, E> ModelCompound<'a, F, E>
+where
+    F: FnMut(ModelComplexity) -> Result<(), E>,
+{
+    fn try_new(
+        counter: &'a mut ModelComplexitySerializer<F, E>,
+        count_items: bool,
+    ) -> Result<Self, ModelComplexitySerializationError> {
+        counter.enter()?;
+        Ok(Self {
             counter,
             count_items,
-        }
+        })
     }
 
     fn serialize_value<T: Serialize + ?Sized>(
@@ -356,17 +434,21 @@ impl<'a> ModelCompound<'a> {
         if self.count_items {
             self.counter.items = self.counter.items.saturating_add(1);
         }
+        self.counter.step()?;
         value.serialize(&mut *self.counter)
     }
 }
 
-impl Drop for ModelCompound<'_> {
+impl<F, E> Drop for ModelCompound<'_, F, E> {
     fn drop(&mut self) {
-        self.counter.leave();
+        self.counter.current_depth = self.counter.current_depth.saturating_sub(1);
     }
 }
 
-impl SerializeSeq for ModelCompound<'_> {
+impl<F, E> SerializeSeq for ModelCompound<'_, F, E>
+where
+    F: FnMut(ModelComplexity) -> Result<(), E>,
+{
     type Ok = ();
     type Error = ModelComplexitySerializationError;
 
@@ -382,7 +464,10 @@ impl SerializeSeq for ModelCompound<'_> {
     }
 }
 
-impl SerializeTuple for ModelCompound<'_> {
+impl<F, E> SerializeTuple for ModelCompound<'_, F, E>
+where
+    F: FnMut(ModelComplexity) -> Result<(), E>,
+{
     type Ok = ();
     type Error = ModelComplexitySerializationError;
 
@@ -398,7 +483,10 @@ impl SerializeTuple for ModelCompound<'_> {
     }
 }
 
-impl SerializeTupleStruct for ModelCompound<'_> {
+impl<F, E> SerializeTupleStruct for ModelCompound<'_, F, E>
+where
+    F: FnMut(ModelComplexity) -> Result<(), E>,
+{
     type Ok = ();
     type Error = ModelComplexitySerializationError;
 
@@ -414,7 +502,10 @@ impl SerializeTupleStruct for ModelCompound<'_> {
     }
 }
 
-impl SerializeTupleVariant for ModelCompound<'_> {
+impl<F, E> SerializeTupleVariant for ModelCompound<'_, F, E>
+where
+    F: FnMut(ModelComplexity) -> Result<(), E>,
+{
     type Ok = ();
     type Error = ModelComplexitySerializationError;
 
@@ -430,7 +521,10 @@ impl SerializeTupleVariant for ModelCompound<'_> {
     }
 }
 
-impl SerializeMap for ModelCompound<'_> {
+impl<F, E> SerializeMap for ModelCompound<'_, F, E>
+where
+    F: FnMut(ModelComplexity) -> Result<(), E>,
+{
     type Ok = ();
     type Error = ModelComplexitySerializationError;
 
@@ -442,6 +536,7 @@ impl SerializeMap for ModelCompound<'_> {
         &mut self,
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
+        self.counter.step()?;
         value.serialize(&mut *self.counter)
     }
 
@@ -450,7 +545,10 @@ impl SerializeMap for ModelCompound<'_> {
     }
 }
 
-impl SerializeStruct for ModelCompound<'_> {
+impl<F, E> SerializeStruct for ModelCompound<'_, F, E>
+where
+    F: FnMut(ModelComplexity) -> Result<(), E>,
+{
     type Ok = ();
     type Error = ModelComplexitySerializationError;
 
@@ -459,6 +557,7 @@ impl SerializeStruct for ModelCompound<'_> {
         _key: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
+        self.counter.step()?;
         value.serialize(&mut *self.counter)
     }
 
@@ -467,7 +566,10 @@ impl SerializeStruct for ModelCompound<'_> {
     }
 }
 
-impl SerializeStructVariant for ModelCompound<'_> {
+impl<F, E> SerializeStructVariant for ModelCompound<'_, F, E>
+where
+    F: FnMut(ModelComplexity) -> Result<(), E>,
+{
     type Ok = ();
     type Error = ModelComplexitySerializationError;
 
@@ -476,6 +578,7 @@ impl SerializeStructVariant for ModelCompound<'_> {
         _key: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
+        self.counter.step()?;
         value.serialize(&mut *self.counter)
     }
 
@@ -484,16 +587,19 @@ impl SerializeStructVariant for ModelCompound<'_> {
     }
 }
 
-impl<'a> serde::Serializer for &'a mut ModelComplexitySerializer {
+impl<'a, F, E> serde::Serializer for &'a mut ModelComplexitySerializer<F, E>
+where
+    F: FnMut(ModelComplexity) -> Result<(), E>,
+{
     type Ok = ();
     type Error = ModelComplexitySerializationError;
-    type SerializeSeq = ModelCompound<'a>;
-    type SerializeTuple = ModelCompound<'a>;
-    type SerializeTupleStruct = ModelCompound<'a>;
-    type SerializeTupleVariant = ModelCompound<'a>;
-    type SerializeMap = ModelCompound<'a>;
-    type SerializeStruct = ModelCompound<'a>;
-    type SerializeStructVariant = ModelCompound<'a>;
+    type SerializeSeq = ModelCompound<'a, F, E>;
+    type SerializeTuple = ModelCompound<'a, F, E>;
+    type SerializeTupleStruct = ModelCompound<'a, F, E>;
+    type SerializeTupleVariant = ModelCompound<'a, F, E>;
+    type SerializeMap = ModelCompound<'a, F, E>;
+    type SerializeStruct = ModelCompound<'a, F, E>;
+    type SerializeStructVariant = ModelCompound<'a, F, E>;
 
     fn serialize_bool(self, _value: bool) -> Result<Self::Ok, Self::Error> {
         Ok(())
@@ -554,12 +660,12 @@ impl<'a> serde::Serializer for &'a mut ModelComplexitySerializer {
 
     fn serialize_str(self, value: &str) -> Result<Self::Ok, Self::Error> {
         self.text_bytes = self.text_bytes.saturating_add(value.len());
-        Ok(())
+        self.step()
     }
 
     fn serialize_bytes(self, value: &[u8]) -> Result<Self::Ok, Self::Error> {
         self.items = self.items.saturating_add(value.len());
-        Ok(())
+        self.step()
     }
 
     fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
@@ -606,11 +712,11 @@ impl<'a> serde::Serializer for &'a mut ModelComplexitySerializer {
     }
 
     fn serialize_seq(self, _length: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
-        Ok(ModelCompound::new(self, true))
+        ModelCompound::try_new(self, true)
     }
 
     fn serialize_tuple(self, _length: usize) -> Result<Self::SerializeTuple, Self::Error> {
-        Ok(ModelCompound::new(self, true))
+        ModelCompound::try_new(self, true)
     }
 
     fn serialize_tuple_struct(
@@ -618,7 +724,7 @@ impl<'a> serde::Serializer for &'a mut ModelComplexitySerializer {
         _name: &'static str,
         _length: usize,
     ) -> Result<Self::SerializeTupleStruct, Self::Error> {
-        Ok(ModelCompound::new(self, true))
+        ModelCompound::try_new(self, true)
     }
 
     fn serialize_tuple_variant(
@@ -628,11 +734,11 @@ impl<'a> serde::Serializer for &'a mut ModelComplexitySerializer {
         _variant: &'static str,
         _length: usize,
     ) -> Result<Self::SerializeTupleVariant, Self::Error> {
-        Ok(ModelCompound::new(self, true))
+        ModelCompound::try_new(self, true)
     }
 
     fn serialize_map(self, _length: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
-        Ok(ModelCompound::new(self, true))
+        ModelCompound::try_new(self, true)
     }
 
     fn serialize_struct(
@@ -640,7 +746,7 @@ impl<'a> serde::Serializer for &'a mut ModelComplexitySerializer {
         _name: &'static str,
         _length: usize,
     ) -> Result<Self::SerializeStruct, Self::Error> {
-        Ok(ModelCompound::new(self, false))
+        ModelCompound::try_new(self, false)
     }
 
     fn serialize_struct_variant(
@@ -650,7 +756,7 @@ impl<'a> serde::Serializer for &'a mut ModelComplexitySerializer {
         _variant: &'static str,
         _length: usize,
     ) -> Result<Self::SerializeStructVariant, Self::Error> {
-        Ok(ModelCompound::new(self, false))
+        ModelCompound::try_new(self, false)
     }
 
     fn collect_str<T: std::fmt::Display + ?Sized>(
@@ -658,7 +764,7 @@ impl<'a> serde::Serializer for &'a mut ModelComplexitySerializer {
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
         self.text_bytes = self.text_bytes.saturating_add(value.to_string().len());
-        Ok(())
+        self.step()
     }
 
     fn is_human_readable(&self) -> bool {
@@ -695,9 +801,28 @@ pub fn json_value_complexity(
     value: &serde_json::Value,
     initial_depth: usize,
 ) -> JsonValueComplexity {
+    match try_json_value_complexity(value, initial_depth, |_| {
+        Ok::<(), std::convert::Infallible>(())
+    }) {
+        Ok(complexity) => complexity,
+        Err(never) => match never {},
+    }
+}
+
+/// Counts an arbitrary JSON subtree iteratively while invoking `on_progress` at a bounded cadence.
+pub fn try_json_value_complexity<E>(
+    value: &serde_json::Value,
+    initial_depth: usize,
+    mut on_progress: impl FnMut(JsonValueComplexity) -> Result<(), E>,
+) -> Result<JsonValueComplexity, E> {
     let mut complexity = JsonValueComplexity::default();
     let mut pending = vec![JsonTraversalFrame::Value(value, initial_depth)];
+    let mut steps = 0usize;
     while let Some(frame) = pending.pop() {
+        if steps.is_multiple_of(COMPLEXITY_CHECKPOINT_STRIDE) {
+            on_progress(complexity)?;
+        }
+        steps = steps.wrapping_add(1);
         match frame {
             JsonTraversalFrame::Value(value, depth) => {
                 complexity.nesting_depth = complexity.nesting_depth.max(depth);
@@ -741,5 +866,5 @@ pub fn json_value_complexity(
             }
         }
     }
-    complexity
+    Ok(complexity)
 }
