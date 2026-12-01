@@ -33,6 +33,7 @@ fn assert_binding_ascii_exact_boundary(limit_id: &str, phase: &str, expected: u6
     assert_eq!(details.cause, BindingResourceLimitCause::Ceiling);
 }
 
+#[cfg(feature = "compat-json")]
 #[test]
 fn theme_evaluation_limits_keep_resource_status_for_ascii_output() {
     let error = classify_render_error(
