@@ -1569,3 +1569,62 @@ fn fit_width_monotonically_folds_scopes_widened_by_compact_fan_captions() {
         "Group 1 should fold vertically once compact fan captions widen it"
     );
 }
+
+#[test]
+fn fit_width_admits_natural_vertical_caption_gaps_without_sideways_spill() {
+    let mut link = edge(0, 1, Side::Bottom, Side::Top);
+    let label_size = Size {
+        width: 40.0,
+        height: 180.0,
+    };
+    link.label = Some(label_size);
+    let graph = Graph {
+        nodes: vec![node(0, None), node(1, None)],
+        edges: vec![link],
+        ..Default::default()
+    };
+
+    let natural = solve(&graph, &[]);
+    assert!(
+        natural.bounds.width <= 100.0,
+        "natural width should stay compact: {:?}",
+        natural.bounds
+    );
+    let fit_options = |max_width| Options {
+        routing: RoutingStyle::Orthogonal,
+        capture_node_ranks: true,
+        width_policy: crate::WidthPolicy::FitWidth {
+            max_width,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        },
+        ..Default::default()
+    };
+
+    // Under FitWidth(100.0), natural vertical caption_gaps keeps the tall caption centered
+    // between the two nodes instead of pushing it sideways to ~170px.
+    let fitted =
+        layout_with_control(&graph, &[], &fit_options(100.0), &mut NoopWorkControl).unwrap();
+    assert!(
+        fitted.bounds.width <= 100.0,
+        "FitWidth(100.0) must keep tall vertical caption centered (got {:?}, natural={:?})",
+        fitted.bounds,
+        natural.bounds
+    );
+    assert_eq!(fitted, natural);
+    let label = Bounds::centered(fitted.edges[0].label_center.unwrap(), label_size);
+    assert!(label.y[0] >= fitted.nodes[0].y + fitted.nodes[0].height);
+    assert!(label.y[1] <= fitted.nodes[1].y);
+
+    // Even when max_width is tighter than the natural width itself, FitWidth must not
+    // widen beyond natural.
+    let tighter =
+        layout_with_control(&graph, &[], &fit_options(50.0), &mut NoopWorkControl).unwrap();
+    assert!(
+        tighter.bounds.width <= natural.bounds.width,
+        "tight FitWidth widened past natural: {:?} vs {:?}",
+        tighter.bounds,
+        natural.bounds
+    );
+}

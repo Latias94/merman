@@ -160,9 +160,9 @@ impl Run {
         let node = &c.nodes[hub];
         let compact_stadium = node.contour == ShapeContourHint::Stadium && face.count >= 3;
         if face.held
-            || (face.marked < 2 && !compact_stadium)
             || !pitch.is_finite()
-            || (face.count == 2 && face.right - face.left >= pitch)
+            || face.count < 2
+            || (face.count == 2 && (face.marked < 2 || face.right - face.left >= pitch))
         {
             return None;
         }
@@ -192,7 +192,9 @@ impl Run {
         let footprint_pitch = spacing.min_port_pitch.max(face.width);
         let main_capacity = capacity(main_span, footprint_pitch, face.count);
         let side_capacity = capacity(side_span, footprint_pitch, face.count);
-        if (face.count - main_capacity).div_ceil(2) > side_capacity {
+        if (face.marked < 2 && !compact_stadium && face.count <= main_capacity)
+            || (face.count - main_capacity).div_ceil(2) > side_capacity
+        {
             return None;
         }
         Some(Self {
@@ -935,8 +937,15 @@ fn spread_faces(
             break;
         }
         let across = |i: usize| run.end.point(&drawing.edges[i].1.points, 0).x;
+        let peer_across = |i: usize| {
+            let points = &drawing.edges[i].1.points;
+            run.end.point(points, points.len() - 1).x
+        };
         work.sort(&mut run.edges, |&a, &b| {
-            across(a).total_cmp(&across(b)).then(a.cmp(&b))
+            across(a)
+                .total_cmp(&across(b))
+                .then_with(|| peer_across(a).total_cmp(&peer_across(b)))
+                .then(a.cmp(&b))
         })?;
         work.visit(run.edges.len())?;
         if !run

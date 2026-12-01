@@ -1257,3 +1257,158 @@ fn four_nested_c4_boundaries_emit_no_micro_hairpin_uturns() {
         }
     }
 }
+
+#[test]
+fn indexed_flanking_places_many_external_cards_accurately_and_respects_work_budget() {
+    struct Budget {
+        used: usize,
+        limit: Option<usize>,
+    }
+
+    impl WorkControl for Budget {
+        fn check(&mut self) -> Result<(), WorkError> {
+            Ok(())
+        }
+
+        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            self.used = self
+                .used
+                .checked_add(units)
+                .ok_or(WorkError::ArithmeticOverflow)?;
+            if self.limit.is_some_and(|limit| self.used > limit) {
+                return Err(WorkError::Interrupted);
+            }
+            Ok(())
+        }
+    }
+
+    // Build a tall dominant boundary with left and right interior columns, plus 12 external
+    // cards (6 wired to the left interior column, 6 wired to the right interior column).
+    let mut graph = Graph::default();
+    let mut boundary = GroupSpec::new(0);
+    boundary.min_size = Size {
+        width: 480.0,
+        height: 900.0,
+    };
+    graph.groups.push(boundary);
+
+    // Interior cards 0..4 (2 columns x 2 rows spanning the boundary width).
+    for seq in 0..4u32 {
+        let mut inner = NodeSpec::new(
+            Size {
+                width: 216.0,
+                height: 60.0,
+            },
+            seq,
+        );
+        inner.parent = Some(GroupId(0));
+        graph.nodes.push(inner);
+    }
+    // External cards 4..16 (even indices connect to left column card 0, odd to right column card 1).
+    for seq in 4..16u32 {
+        graph.nodes.push(NodeSpec::new(
+            Size {
+                width: 80.0,
+                height: 44.0,
+            },
+            seq,
+        ));
+        let target = if seq % 2 == 0 { 0 } else { 1 };
+        graph.edges.push(edge(seq, target));
+    }
+
+    let hints = CardGridOptions::default().compact_mixed_scopes(true);
+    let output =
+        layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
+    let b_rect = output.groups[0].rect;
+    for (seq, &card) in output.nodes.iter().enumerate().take(16).skip(4) {
+        if seq % 2 == 0 {
+            assert!(
+                card.x + card.width < b_rect.x,
+                "left-wired card {seq} must flank left of boundary: card={card:?}, boundary={b_rect:?}"
+            );
+        } else {
+            assert!(
+                card.x > b_rect.x + b_rect.width,
+                "right-wired card {seq} must flank right of boundary: card={card:?}, boundary={b_rect:?}"
+            );
+        }
+        assert!(card.y >= b_rect.y && card.y + card.height <= b_rect.y + b_rect.height);
+    }
+    assert_eq!(
+        output,
+        layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap()
+    );
+
+    // Multi-scope many-card flanking graph: nested chain of 6 boundaries, each flanked by
+    // 10 local sibling cards connected into the inner boundary, verifying deterministic
+    // cancellation under a low work budget.
+    let mut nested = Graph::default();
+    let scopes = 6u32;
+    for g in 0..scopes {
+        let mut grp = GroupSpec::new(g);
+        if g > 0 {
+            grp.parent = Some(GroupId(g - 1));
+        }
+        grp.min_size = Size {
+            width: 480.0,
+            height: 600.0,
+        };
+        nested.groups.push(grp);
+    }
+    let mut seq = 0u32;
+    // Two leaf nodes spanning the innermost boundary width.
+    let inner_left = seq;
+    for _ in 0..2 {
+        let mut n = NodeSpec::new(
+            Size {
+                width: 216.0,
+                height: 40.0,
+            },
+            seq,
+        );
+        n.parent = Some(GroupId(scopes - 1));
+        nested.nodes.push(n);
+        seq += 1;
+    }
+    let inner_right = inner_left + 1;
+    // Add 10 external sibling cards per enclosing scope (root and groups 0..scopes-1).
+    for scope_idx in 0..scopes {
+        let parent = (scope_idx > 0).then(|| GroupId(scope_idx - 1));
+        for k in 0..10u32 {
+            let mut n = NodeSpec::new(
+                Size {
+                    width: 60.0,
+                    height: 30.0,
+                },
+                seq,
+            );
+            n.parent = parent;
+            nested.nodes.push(n);
+            let target = if k % 2 == 0 { inner_left } else { inner_right };
+            nested.edges.push(edge(seq, target));
+            seq += 1;
+        }
+    }
+
+    let mut measure = Budget {
+        used: 0,
+        limit: None,
+    };
+    let full = layout_with_hints(&nested, &Options::default(), hints, &mut measure).unwrap();
+    assert!(measure.used > 0);
+    // Low budget must interrupt cleanly during flanking / placement.
+    let mut tight = Budget {
+        used: 0,
+        limit: Some(measure.used / 8),
+    };
+    assert_eq!(
+        layout_with_hints(&nested, &Options::default(), hints, &mut tight),
+        Err(LayoutError::Work(WorkError::Interrupted))
+    );
+    // Unrestricted re-run still reproduces the exact same layout.
+    assert_eq!(
+        layout_with_hints(&nested, &Options::default(), hints, &mut NoopWorkControl).unwrap(),
+        full
+    );
+}

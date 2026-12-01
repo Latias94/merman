@@ -278,9 +278,9 @@ impl Placement<'_> {
             if self.blocks[neighbors[0]].end(axis) > self.blocks[neighbors[1]].at[axis] {
                 continue;
             }
-            let tracks = if compact {
-                if axis != 0
-                    || link.ends != link.items
+            let compact_fan = compact && axis == 0;
+            let tracks = if compact_fan {
+                if link.ends != link.items
                     || a >= self.hierarchy.node_count
                     || b >= self.hierarchy.node_count
                     || !link
@@ -303,7 +303,7 @@ impl Placement<'_> {
             if tracks[0] != tracks[1] {
                 continue;
             }
-            let minimum = if compact {
+            let minimum = if compact_fan {
                 env.metrics.fan_caption_run(label.width)
                     + 2.0 * env.options.spacing.min_port_pitch.max(8.0)
                     + env.metrics.marker
@@ -316,7 +316,7 @@ impl Placement<'_> {
             if !minimum.is_finite() {
                 return Err(PRECISION);
             }
-            if minimum > env.gap_on(axis, compact) {
+            if minimum > env.gap_on(axis, compact_fan) {
                 push(&mut gaps[axis], CaptionGap { neighbors, minimum })?;
             }
         }
@@ -1159,12 +1159,7 @@ impl GridEnv<'_> {
             }
             placement.scope(scope, limit, fold, work)?;
         }
-        let [col_captions, row_captions] =
-            if compact || matches!(self.options.width_policy, WidthPolicy::Natural) {
-                placement.caption_gaps(self, compact, work)?
-            } else {
-                [Vec::new(), Vec::new()]
-            };
+        let [col_captions, row_captions] = placement.caption_gaps(self, compact, work)?;
         let mut blocks = placement.blocks;
         let mut node_ranks = Vec::new();
         if self.options.capture_node_ranks {
@@ -1380,8 +1375,8 @@ pub(super) fn fit(
             rows_basis = Some(candidate.xs);
         }
     }
-    // `original` omits `caption_gaps` under FitWidth, so a scope whose horizontal edge
-    // captions push it past `available[id]` only shows up in the compacted `rows_basis`.
+    // Compact fan caption gaps and tightened content_limit after routed overhang can push
+    // a scope past `available[id]` in `rows_basis` even when it fit in `original.xs`.
     // Merge monotonically so already-folded scopes stay folded while newly overflowing
     // caption-bearing scopes fold as well.
     if let Some(basis) = rows_basis

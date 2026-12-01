@@ -129,9 +129,11 @@ impl Span {
     fn contains(self, x: f64) -> bool {
         self.lo() <= x && x <= self.hi()
     }
+    #[cfg(test)]
     fn mates(self, other: Self) -> bool {
         self.from == other.from || self.to == other.to
     }
+    #[cfg(test)]
     fn clashes(self, other: Self) -> bool {
         !self.mates(other) && self.lo().max(other.lo()) < self.hi().min(other.hi())
     }
@@ -157,11 +159,38 @@ struct Piece {
     span: Span,
     occupied: Span,
     leads: [f64; 2],
+    marked: [bool; 2],
+    coalesced: [bool; 2],
+    reversed: bool,
     horizon: Option<usize>,
     keep_landing_runway: bool,
     lower: usize,
     parallel: Option<(u32, u32)>,
     track: Option<Track>,
+}
+
+impl Piece {
+    fn shares_track_with(&self, other: &Self) -> bool {
+        if self.reversed != other.reversed {
+            return false;
+        }
+        let shared_from = self.span.from == other.span.from
+            && !self.marked[0]
+            && !other.marked[0]
+            && !self.coalesced[0]
+            && !other.coalesced[0];
+        let shared_to = self.span.to == other.span.to
+            && !self.marked[1]
+            && !other.marked[1]
+            && !self.coalesced[1]
+            && !other.coalesced[1];
+        shared_from || shared_to
+    }
+
+    fn clashes_with(&self, other: &Self) -> bool {
+        !self.shares_track_with(other)
+            && self.span.lo().max(other.span.lo()) < self.span.hi().min(other.span.hi())
+    }
 }
 
 #[derive(Default)]
@@ -255,6 +284,7 @@ struct RankedComponent<'a> {
     orientation: &'a Orientation,
     side_ports: &'a [[Option<SidePort>; 2]],
     direct_offsets: &'a [[f64; 2]],
+    coalesced_segments: &'a [[bool; 2]],
 }
 
 fn collect_pieces(
@@ -440,12 +470,26 @@ fn collect_pieces(
         let first = chain[0] as usize;
         let last = chain[chain.len() - 1] as usize;
         let [side_start, side_end] = ranked.side_ports.get(edge).copied().unwrap_or_default();
+        let spec = &graph.edges[ranked.component.links[edge].edge as usize];
+        let reversed = ranked.orientation.reversed[edge];
+        let has_marker = |marker: MarkerMetrics| marker.width > 0.0 && marker.length > 0.0;
+        let [upper_marked, lower_marked] = if reversed {
+            [has_marker(spec.end_marker), has_marker(spec.start_marker)]
+        } else {
+            [has_marker(spec.start_marker), has_marker(spec.end_marker)]
+        };
         let mut upper = row(first);
         let mut start_lead = if side_start.is_none() {
             ends[first][0].reach()?
         } else {
             0.0
         };
+        let mut start_marked = side_start.is_none() && upper_marked;
+        let mut start_coalesced = side_start.is_none()
+            && ranked
+                .coalesced_segments
+                .get(segment)
+                .is_some_and(|flags| flags[0]);
         let mut from = finite(
             side_start.map_or(node_center(first)? + g.source_offset[segment], |port| {
                 port.rail
@@ -468,6 +512,13 @@ fn collect_pieces(
                 let horizon = (upper == row(first) && side_start.is_none() && from != to)
                     .then_some(ends[first][0].horizon)
                     .flatten();
+                let end_marked = lower == last && side_end.is_none() && lower_marked;
+                let end_coalesced = lower == last
+                    && side_end.is_none()
+                    && ranked
+                        .coalesced_segments
+                        .get(segment)
+                        .is_some_and(|flags| flags[1]);
                 gaps[upper].pieces.push(Piece {
                     span,
                     occupied: span,
@@ -479,6 +530,9 @@ fn collect_pieces(
                             0.0
                         },
                     ],
+                    marked: [start_marked, end_marked],
+                    coalesced: [start_coalesced, end_coalesced],
+                    reversed,
                     horizon,
                     keep_landing_runway: horizon == Some(next) && lower != last,
                     lower,
@@ -486,6 +540,8 @@ fn collect_pieces(
                     track: None,
                 });
                 start_lead = 0.0;
+                start_marked = false;
+                start_coalesced = false;
                 upper = next;
                 if lower != last {
                     from = finite(x[lower] + g.source_offset[segment + 1])?;
@@ -660,8 +716,9 @@ fn curved_levels(
     let crossbar_run = room.max(2.0 * MIN_CROSSBAR_ARM);
     let shelf_run = room.max(2.0 * SHELF_MARGIN);
     meetings(pieces, ids, work, |left, right, work| {
-        let (a, b) = (pieces[ids[left]].span, pieces[ids[right]].span);
-        if !a.clashes(b) {
+        let (pa, pb) = (&pieces[ids[left]], &pieces[ids[right]]);
+        let (a, b) = (pa.span, pb.span);
+        if !pa.clashes_with(pb) {
             peers[left].get_or_insert(false);
             peers[right].get_or_insert(false);
             return Ok(());
@@ -689,7 +746,7 @@ fn curved_levels(
         if levels[left] == CurveLevel::Shelf && levels[right] == CurveLevel::Shelf || opposing {
             return Ok(());
         }
-        let crossing = (a.from < b.from) != (a.to < b.to);
+        let crossing = a.from != b.from && a.to != b.to && (a.from < b.from) != (a.to < b.to);
         let limit = if wide_a || wide_b {
             LEVEL_CLEAR
         } else {
@@ -812,18 +869,19 @@ fn grade_shelf_neighbors(
     }
     let (mut crossed, mut alongside) = (0u64, 0u64);
     meetings(pieces, ids, work, |left, right, work| {
-        let (a, b) = (pieces[ids[left]].span, pieces[ids[right]].span);
+        let (pa, pb) = (&pieces[ids[left]], &pieces[ids[right]]);
+        let (a, b) = (pa.span, pb.span);
         let left_shelf = levels[left] == CurveLevel::Shelf;
         let right_shelf = levels[right] == CurveLevel::Shelf;
         if left_shelf && right_shelf {
-            if a.clashes(b) {
-                if (a.from < b.from) != (a.to < b.to) {
+            if pa.clashes_with(pb) {
+                if a.from != b.from && a.to != b.to && (a.from < b.from) != (a.to < b.to) {
                     crossed += 1;
                 } else {
                     alongside += 1;
                 }
             }
-        } else if !a.mates(b) && a.crossings_above(b) != b.crossings_above(a) {
+        } else if !pa.shares_track_with(pb) && a.crossings_above(b) != b.crossings_above(a) {
             let mut left = root(&mut components, left, work)?;
             let mut right = root(&mut components, right, work)?;
             if left != right {
@@ -869,11 +927,16 @@ fn weighed_tracks(pieces: &mut [Piece], ids: &[usize], work: &mut Work<'_>) -> L
     let mut neighbors = filled(count, Vec::new())?;
     let mut waiting = filled(count, 0usize)?;
     meetings(pieces, ids, work, |left, right, work| {
-        let (a, b) = (pieces[ids[left]].span, pieces[ids[right]].span);
-        if a.mates(b) {
+        let (pa, pb) = (&pieces[ids[left]], &pieces[ids[right]]);
+        if pa.shares_track_with(pb) {
             return Ok(());
         }
-        let (ab, ba, clash) = (a.crossings_above(b), b.crossings_above(a), a.clashes(b));
+        let (a, b) = (pa.span, pb.span);
+        let (ab, ba, clash) = (
+            a.crossings_above(b),
+            b.crossings_above(a),
+            pa.clashes_with(pb),
+        );
         if clash || ab != ba {
             work.visit(2)?;
             push(
@@ -1055,7 +1118,12 @@ fn greedy_tracks(pieces: &mut [Piece], ids: &[usize], work: &mut Work<'_>) -> La
     let mut permutation = reserved(count)?;
     permutation.extend(0..count);
     let mut owner = filled(count, usize::MAX)?;
-    for source in [true, false] {
+    for end in [0usize, 1usize] {
+        let source = end == 0;
+        let shareable = |i: usize| {
+            let piece = &pieces[ids[i]];
+            !piece.marked[end] && !piece.coalesced[end]
+        };
         let contact = |i: usize| {
             let span = pieces[ids[i]].span;
             if source { span.from } else { span.to }
@@ -1064,11 +1132,20 @@ fn greedy_tracks(pieces: &mut [Piece], ids: &[usize], work: &mut Work<'_>) -> La
             permutation.retain(|&i| owner[i] == usize::MAX);
         }
         work.sort(&mut permutation, |&a, &b| {
-            contact(a).total_cmp(&contact(b)).then(a.cmp(&b))
+            shareable(a)
+                .cmp(&shareable(b))
+                .then_with(|| pieces[ids[a]].reversed.cmp(&pieces[ids[b]].reversed))
+                .then_with(|| contact(a).total_cmp(&contact(b)))
+                .then(a.cmp(&b))
         })?;
-        for bus in permutation.chunk_by(|&a, &b| contact(a) == contact(b)) {
+        for bus in permutation.chunk_by(|&a, &b| {
+            shareable(a)
+                && shareable(b)
+                && pieces[ids[a]].reversed == pieces[ids[b]].reversed
+                && contact(a) == contact(b)
+        }) {
             work.visit(bus.len())?;
-            if bus.len() > 1 || !source {
+            if (bus.len() > 1 && shareable(bus[0])) || !source {
                 for &i in bus {
                     owner[i] = bus[0];
                 }
@@ -1761,6 +1838,346 @@ fn direct_port(rect: Rect, hint: PortSideHint, dir: Direction, side: Side, slot:
     (rect.center().x + offset).clamp(rect.x, rect.x + rect.width)
 }
 
+#[derive(Clone, Copy, Default)]
+struct FaceOcc {
+    segment: usize,
+    peer_node: usize,
+    offset: f64,
+    peer_x: f64,
+    reversed: bool,
+    marked: bool,
+    marker_width: f64,
+    marker_depth: f64,
+    eligible: bool,
+    hub_movable: bool,
+}
+
+/// Coalesce overcapacity crowded hub faces onto separated directional trunks.
+///
+/// When a hub face has more crowded ports than its primary and shoulder faces can hold at
+/// `min_port_pitch`, leaving distinct sub-pitch ports produces long near-overlapping departure
+/// stems, whereas collapsing ports without flagging `coalesced` lets curved/greedy track
+/// assignment collapse horizontal crossbars to `gap = 0`. Grouping by `(reversed, marked)`
+/// yields clean shared vertical trunks while flagging each coalesced end so horizontal tracks
+/// remain separated by `spacing.edge`.
+#[allow(clippy::too_many_arguments)]
+fn coalesce_overcapacity_crowded_faces(
+    g: &mut Expanded,
+    c: &Component,
+    orientation: &Orientation,
+    graph: &Graph,
+    options: &Options,
+    x: &[f64],
+    side_ports: &[[Option<SidePort>; 2]],
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<[bool; 2]>> {
+    let node_count = c.nodes.len();
+    if c.pinned || c.links.len() < 3 || node_count == 0 {
+        return Ok(Vec::new());
+    }
+    let face_count = node_count
+        .checked_mul(2)
+        .ok_or(WorkError::ArithmeticOverflow)?;
+    work.charge(face_count)?;
+    work.charge(g.chains.len())?;
+    let mut degree = filled(face_count, 0usize)?;
+    let mut has_candidate = false;
+    let mut total_segments = 0usize;
+    for (edge, chain) in g.chains.iter().enumerate() {
+        work.visit(1)?;
+        if g.direct[edge] {
+            continue;
+        }
+        total_segments = total_segments
+            .checked_add(chain.len() - 1)
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        let [side_start, side_end] = side_ports.get(edge).copied().unwrap_or_default();
+        let first = chain[0] as usize;
+        let last = *chain.last().unwrap() as usize;
+        for (v, face, side) in [(first, 0usize, side_start), (last, 1usize, side_end)] {
+            if side.is_none() && v < node_count {
+                let slot = v * 2 + face;
+                degree[slot] += 1;
+                has_candidate |= degree[slot] >= 3;
+            }
+        }
+    }
+    if !has_candidate {
+        return Ok(Vec::new());
+    }
+    let mut has_loop = filled(node_count, false)?;
+    for loop_edge in &c.loops {
+        work.visit(1)?;
+        if let Some(flag) = has_loop.get_mut(loop_edge.node as usize) {
+            *flag = true;
+        }
+    }
+    let mut starts = filled(face_count + 1, 0usize)?;
+    let mut total_entries = 0usize;
+    for slot in 0..face_count {
+        work.visit(1)?;
+        starts[slot] = total_entries;
+        if degree[slot] >= 3 {
+            total_entries = total_entries
+                .checked_add(degree[slot])
+                .ok_or(WorkError::ArithmeticOverflow)?;
+        }
+    }
+    starts[face_count] = total_entries;
+    work.charge(total_entries)?;
+    let mut cursor = reserved(face_count)?;
+    cursor.extend_from_slice(&starts[..face_count]);
+    let mut entries = filled(total_entries, FaceOcc::default())?;
+    let mut segment = 0usize;
+    for (edge, chain) in g.chains.iter().enumerate() {
+        work.visit(1)?;
+        if g.direct[edge] {
+            continue;
+        }
+        let first_seg = segment;
+        let last_seg = segment + chain.len() - 2;
+        segment += chain.len() - 1;
+        let first = chain[0] as usize;
+        let last = *chain.last().unwrap() as usize;
+        let [side_start, side_end] = side_ports.get(edge).copied().unwrap_or_default();
+        let spec = &graph.edges[c.links[edge].edge as usize];
+        let reversed = orientation.reversed[edge];
+        let base_hub_movable = !reversed
+            && side_start.is_none()
+            && side_end.is_none()
+            && spec.source_port == PortSideHint::Auto
+            && spec.target_port == PortSideHint::Auto
+            && first < node_count
+            && last < node_count
+            && c.nodes[first].anchor_y.is_none()
+            && c.nodes[last].anchor_y.is_none()
+            && spec.start_label.is_none()
+            && spec.end_label.is_none();
+        let ends = [
+            (
+                first,
+                last,
+                0usize,
+                side_start,
+                first_seg,
+                g.source_offset[first_seg],
+                x[chain[1] as usize] + g.target_offset[first_seg],
+                if reversed {
+                    (spec.target_port, spec.end_marker, spec.end_label)
+                } else {
+                    (spec.source_port, spec.start_marker, spec.start_label)
+                },
+            ),
+            (
+                last,
+                first,
+                1usize,
+                side_end,
+                last_seg,
+                g.target_offset[last_seg],
+                x[chain[chain.len() - 2] as usize] + g.source_offset[last_seg],
+                if reversed {
+                    (spec.source_port, spec.start_marker, spec.start_label)
+                } else {
+                    (spec.target_port, spec.end_marker, spec.end_label)
+                },
+            ),
+        ];
+        for (v, peer_node, face, side, seg, offset, peer_x, (hint, marker, term_label)) in ends {
+            if side.is_some() || v >= node_count {
+                continue;
+            }
+            let slot = v * 2 + face;
+            if degree[slot] < 3 {
+                continue;
+            }
+            let marked = marker.width > 0.0 && marker.length > 0.0;
+            let hub_movable = base_hub_movable
+                && (spec.label.is_none() || c.nodes[v].contour == ShapeContourHint::Stadium);
+            entries[cursor[slot]] = FaceOcc {
+                segment: seg,
+                peer_node,
+                offset,
+                peer_x,
+                reversed,
+                marked,
+                marker_width: if marked { marker.width } else { 0.0 },
+                marker_depth: marker.length,
+                eligible: hint == PortSideHint::Auto && term_label.is_none(),
+                hub_movable,
+            };
+            cursor[slot] += 1;
+        }
+    }
+    let mut coalesced = Vec::new();
+    let spacing = options.spacing;
+    for slot in 0..face_count {
+        let range = starts[slot]..starts[slot + 1];
+        let count = range.len();
+        if count < 3 {
+            continue;
+        }
+        work.visit(1)?;
+        let v = slot / 2;
+        let face = slot % 2;
+        let node = &c.nodes[v];
+        if !node.allows_local_routing() || node.anchor_y.is_some() || has_loop[v] {
+            continue;
+        }
+        let occ = &mut entries[range];
+        if !occ.iter().all(|o| o.eligible) {
+            continue;
+        }
+        work.charge_sort(occ.len())?;
+        occ.sort_unstable_by(|a, b| {
+            a.offset
+                .total_cmp(&b.offset)
+                .then_with(|| a.peer_x.total_cmp(&b.peer_x))
+                .then(a.segment.cmp(&b.segment))
+        });
+        work.check()?;
+        let mut min_gap = f64::INFINITY;
+        let mut max_marker_width = 0.0_f64;
+        let mut max_marker_depth = 0.0_f64;
+        let mut all_hub_movable = true;
+        for (idx, item) in occ.iter().enumerate() {
+            work.visit(1)?;
+            if idx > 0 {
+                min_gap = min_gap.min(item.offset - occ[idx - 1].offset);
+            }
+            max_marker_width = max_marker_width.max(item.marker_width);
+            max_marker_depth = max_marker_depth.max(item.marker_depth);
+            all_hub_movable &= item.hub_movable;
+        }
+        let required_pitch = spacing
+            .min_port_pitch
+            .min(spacing.edge)
+            .max(max_marker_width);
+        if !(required_pitch > 0.0 && required_pitch.is_finite()) || min_gap >= required_pitch {
+            continue;
+        }
+        // Only coalesce genuine multi-peer fans (>= 3 distinct peers) where no two edges
+        // in the same `(reversed, marked)` trunk group share a far endpoint (parallel bundles
+        // between the same pair of nodes keep their own separated port runs).
+        work.charge_sort(occ.len())?;
+        occ.sort_unstable_by(|a, b| {
+            a.peer_node
+                .cmp(&b.peer_node)
+                .then(a.reversed.cmp(&b.reversed))
+                .then(a.marked.cmp(&b.marked))
+                .then(a.segment.cmp(&b.segment))
+        });
+        work.check()?;
+        let mut distinct_peers = 0usize;
+        let mut has_duplicate_peer_in_group = false;
+        for (idx, item) in occ.iter().enumerate() {
+            work.visit(1)?;
+            if idx == 0 || item.peer_node != occ[idx - 1].peer_node {
+                distinct_peers += 1;
+            } else if item.reversed == occ[idx - 1].reversed && item.marked == occ[idx - 1].marked {
+                has_duplicate_peer_in_group = true;
+                break;
+            }
+        }
+        if distinct_peers < 3 || has_duplicate_peer_in_group {
+            continue;
+        }
+        let main_span = super::ports::face_port_span(
+            node,
+            Axis::Vertical,
+            g.width[v],
+            spacing.corner_clearance,
+        )
+        .min((g.width[v] - max_marker_width).max(0.0));
+        let side_span = super::ports::face_port_span(
+            node,
+            Axis::Horizontal,
+            g.height[v],
+            spacing.corner_clearance,
+        )
+        .min((g.height[v] - max_marker_width).max(0.0));
+        let footprint_pitch = spacing.min_port_pitch.max(max_marker_width);
+        let hub_can_spread = all_hub_movable
+            && !c.boundaries
+            && !c.group_proxies
+            && main_span > 0.0
+            && side_span > 0.0
+            && footprint_pitch > 0.0
+            && footprint_pitch.is_finite()
+            && (max_marker_depth + spacing.edge) > 0.0
+            && {
+                let main_cap = 1 + ((main_span / footprint_pitch).floor() as usize).min(count - 1);
+                let side_cap = 1 + ((side_span / footprint_pitch).floor() as usize).min(count - 1);
+                (count - main_cap).div_ceil(2) <= side_cap
+            };
+        if hub_can_spread {
+            continue;
+        }
+        if coalesced.is_empty() {
+            work.charge(total_segments)?;
+            coalesced = filled(total_segments, [false; 2])?;
+        }
+        let mut group_count_by_key = [0usize; 4];
+        let mut group_peer_sum = [0.0_f64; 4];
+        let mut group_offset_sum = [0.0_f64; 4];
+        for item in occ.iter() {
+            let key = usize::from(item.reversed) * 2 + usize::from(item.marked);
+            group_count_by_key[key] += 1;
+            group_peer_sum[key] += item.peer_x;
+            group_offset_sum[key] += item.offset;
+        }
+        let mut active_keys = [0usize; 4];
+        let mut group_count = 0usize;
+        for (key, &cnt) in group_count_by_key.iter().enumerate() {
+            if cnt > 0 {
+                active_keys[group_count] = key;
+                group_count += 1;
+            }
+        }
+        // Order multi-group trunks to match each group's peer-side bias (e.g. parallel
+        // forward/reverse port pairs on leaves) so straight branches do not cross at the hub.
+        active_keys[..group_count].sort_unstable_by(|&a, &b| {
+            let mean_peer = |k: usize| group_peer_sum[k] / group_count_by_key[k] as f64;
+            let mean_off = |k: usize| group_offset_sum[k] / group_count_by_key[k] as f64;
+            mean_peer(a)
+                .total_cmp(&mean_peer(b))
+                .then_with(|| mean_off(a).total_cmp(&mean_off(b)))
+                .then(a.cmp(&b))
+        });
+        let mut group_order = [0usize; 4];
+        for (slot_idx, &key) in active_keys[..group_count].iter().enumerate() {
+            group_order[key] = slot_idx;
+        }
+        let step = if group_count > 1 && main_span > 0.0 {
+            let desired = spacing
+                .edge
+                .max(spacing.min_port_pitch)
+                .max(max_marker_width);
+            desired.min(main_span / (group_count - 1) as f64)
+        } else {
+            0.0
+        };
+        let offsets = if face == 0 {
+            &mut g.source_offset
+        } else {
+            &mut g.target_offset
+        };
+        for item in occ.iter() {
+            work.visit(1)?;
+            let key = usize::from(item.reversed) * 2 + usize::from(item.marked);
+            let slot_idx = group_order[key];
+            let trunk_offset = if group_count == 1 {
+                0.0
+            } else {
+                (slot_idx as f64 - (group_count - 1) as f64 * 0.5) * step
+            };
+            offsets[item.segment] = trunk_offset;
+            coalesced[item.segment][face] = true;
+        }
+    }
+    Ok(coalesced)
+}
+
 #[cfg(test)]
 pub(super) fn route(
     g: &Expanded,
@@ -1777,6 +2194,7 @@ pub(super) fn route(
         orientation,
         side_ports: &[],
         direct_offsets: &[],
+        coalesced_segments: &[],
     };
     route_ranked(
         ranked,
@@ -1845,6 +2263,16 @@ pub(super) fn route_with_label_gaps(
             work,
         )?;
     }
+    let coalesced_segments = coalesce_overcapacity_crowded_faces(
+        g,
+        c,
+        orientation,
+        graph,
+        options,
+        x,
+        &side_ports,
+        work,
+    )?;
     let mut scratch = std::mem::take(&mut g.routing_scratch);
     let ranked = RankedComponent {
         component: c,
@@ -1852,6 +2280,7 @@ pub(super) fn route_with_label_gaps(
         orientation,
         side_ports: &side_ports,
         direct_offsets: &direct_offsets,
+        coalesced_segments: &coalesced_segments,
     };
     let result = route_ranked(ranked, graph, options, x, &mut scratch, work);
     g.routing_scratch = scratch;

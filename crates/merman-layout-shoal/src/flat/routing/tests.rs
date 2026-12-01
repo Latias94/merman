@@ -648,6 +648,9 @@ fn gap(spans: &[(f64, f64)]) -> Gap {
                     span,
                     occupied: span,
                     leads: [0.0; 2],
+                    marked: [false; 2],
+                    coalesced: [false; 2],
+                    reversed: false,
                     horizon: None,
                     keep_landing_runway: false,
                     lower: 0,
@@ -1903,4 +1906,403 @@ fn wide_marker_guards_do_not_crush_curved_gap_into_pancake_slit() {
         g.tracks, 1,
         "isolated realistic-span pancake curve should promote to a clean horizontal track"
     );
+}
+
+fn build_star_graph(
+    direction: Direction,
+    leaves: u32,
+    hub_size: Size,
+    bidi: bool,
+    paired: bool,
+) -> Graph {
+    let arrow = MarkerMetrics {
+        length: 16.619429464123963,
+        width: 14.0,
+    };
+    let mut graph = Graph {
+        direction,
+        ..Graph::default()
+    };
+    graph.nodes.push(NodeSpec::new(hub_size, 0));
+    for i in 1..=leaves {
+        graph.nodes.push(NodeSpec::new(
+            Size {
+                width: 60.0,
+                height: 38.0,
+            },
+            i,
+        ));
+        let mut edge = EdgeSpec::new(NodeId(0).into(), NodeId(i).into());
+        edge.end_marker = arrow;
+        if bidi {
+            edge.start_marker = arrow;
+        }
+        graph.edges.push(edge);
+        if paired {
+            let mut back = EdgeSpec::new(NodeId(i).into(), NodeId(0).into());
+            back.end_marker = arrow;
+            graph.edges.push(back);
+        }
+    }
+    graph
+}
+
+fn assert_no_close_parallel_non_bus_tracks(
+    graph: &Graph,
+    out: &crate::LayoutOutput,
+    min_gap: f64,
+    context: &str,
+) {
+    struct AxisSeg {
+        edge: usize,
+        vertical: bool,
+        coord: f64,
+        lo: f64,
+        hi: f64,
+        increasing: bool,
+        at_start: bool,
+        at_end: bool,
+    }
+    let mut segments = Vec::new();
+    for (edge_idx, route) in out.edges.iter().enumerate() {
+        if route.shared_bus {
+            continue;
+        }
+        let pts = &route.points;
+        let len = pts.len();
+        let mut merged: Vec<(Point, Point, bool, bool)> = Vec::new();
+        for (wi, pair) in pts.windows(2).enumerate() {
+            let a = Point {
+                x: pair[0].x,
+                y: pair[0].y,
+            };
+            let b = Point {
+                x: pair[1].x,
+                y: pair[1].y,
+            };
+            if (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6 {
+                continue;
+            }
+            let at_start = wi == 0;
+            let at_end = wi + 2 == len;
+            if let Some(last) = merged.last_mut() {
+                let prev_v = (last.0.x - last.1.x).abs() < 1e-6;
+                let prev_h = (last.0.y - last.1.y).abs() < 1e-6;
+                let cur_v = (a.x - b.x).abs() < 1e-6;
+                let cur_h = (a.y - b.y).abs() < 1e-6;
+                if (prev_v && cur_v && (b.y - a.y).signum() == (last.1.y - last.0.y).signum())
+                    || (prev_h && cur_h && (b.x - a.x).signum() == (last.1.x - last.0.x).signum())
+                {
+                    last.1 = b;
+                    last.3 |= at_end;
+                    continue;
+                }
+            }
+            merged.push((a, b, at_start, at_end));
+        }
+        for (a, b, at_start, at_end) in merged {
+            if (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() >= 12.0 {
+                segments.push(AxisSeg {
+                    edge: edge_idx,
+                    vertical: true,
+                    coord: a.x,
+                    lo: a.y.min(b.y),
+                    hi: a.y.max(b.y),
+                    increasing: b.y > a.y,
+                    at_start,
+                    at_end,
+                });
+            } else if (a.y - b.y).abs() < 1e-6 && (a.x - b.x).abs() >= 12.0 {
+                segments.push(AxisSeg {
+                    edge: edge_idx,
+                    vertical: false,
+                    coord: a.y,
+                    lo: a.x.min(b.x),
+                    hi: a.x.max(b.x),
+                    increasing: b.x > a.x,
+                    at_start,
+                    at_end,
+                });
+            } else {
+                let (across, along) = if graph.direction.axis() == Axis::Vertical {
+                    ((b.x - a.x).abs(), (b.y - a.y).abs())
+                } else {
+                    ((b.y - a.y).abs(), (b.x - a.x).abs())
+                };
+                assert!(
+                    !(across > 48.0
+                        && across <= 960.0
+                        && along >= 2.0 * MIN_CROSSBAR_ARM
+                        && along < steep_sweep_run_limit(across)),
+                    "{context}: edge {edge_idx} left an untracked steep sweep (across={across:.1}, along={along:.1}) that collapses at paint time"
+                );
+            }
+        }
+    }
+    for i in 0..segments.len() {
+        for j in i + 1..segments.len() {
+            let (a, b) = (&segments[i], &segments[j]);
+            if a.edge == b.edge || a.vertical != b.vertical {
+                continue;
+            }
+            let overlap = a.hi.min(b.hi) - a.lo.max(b.lo);
+            let gap = (a.coord - b.coord).abs();
+            if overlap < 12.0 || gap >= min_gap {
+                continue;
+            }
+            let ea = &graph.edges[a.edge];
+            let eb = &graph.edges[b.edge];
+            let pa = &out.edges[a.edge].points;
+            let pb = &out.edges[b.edge].points;
+            let shared_prefix = gap < 1e-6
+                && a.increasing == b.increasing
+                && a.at_start
+                && b.at_start
+                && ea.source == eb.source
+                && ea.target != eb.target
+                && ea.start_marker == eb.start_marker
+                && (pa[0].x - pb[0].x).abs() < 1e-6
+                && (pa[0].y - pb[0].y).abs() < 1e-6;
+            let shared_suffix = gap < 1e-6
+                && a.increasing == b.increasing
+                && a.at_end
+                && b.at_end
+                && ea.target == eb.target
+                && ea.source != eb.source
+                && ea.end_marker == eb.end_marker
+                && (pa.last().unwrap().x - pb.last().unwrap().x).abs() < 1e-6
+                && (pa.last().unwrap().y - pb.last().unwrap().y).abs() < 1e-6;
+            assert!(
+                shared_prefix || shared_suffix,
+                "{context}: parallel {} tracks between edges {} and {} are only {gap:.3}px apart over {overlap:.1}px (required >= {min_gap}px)",
+                if a.vertical { "vertical" } else { "horizontal" },
+                a.edge,
+                b.edge,
+            );
+        }
+    }
+}
+
+#[test]
+fn plain_high_fanout_stars_spread_shoulders_and_separate_parallel_tracks() {
+    let mut options = Options::default();
+    options.spacing.node = 50.0;
+    options.spacing.rank = 50.0;
+
+    // Moderate plain stars without source markers now use Left/Right hub shoulders
+    // instead of crowding all branches below min_port_pitch on the primary face.
+    for (leaves, hub_size) in [
+        (
+            12,
+            Size {
+                width: 80.0,
+                height: 38.0,
+            },
+        ),
+        (
+            20,
+            Size {
+                width: 160.0,
+                height: 45.0,
+            },
+        ),
+        (
+            32,
+            Size {
+                width: 240.0,
+                height: 54.0,
+            },
+        ),
+    ] {
+        let graph = build_star_graph(Direction::Down, leaves, hub_size, false, false);
+        let out = crate::layout(&graph, &options).unwrap();
+        let left_count = out.edges.iter().filter(|e| e.ports.0 == Side::Left).count();
+        let right_count = out
+            .edges
+            .iter()
+            .filter(|e| e.ports.0 == Side::Right)
+            .count();
+        assert!(
+            left_count > 0 && right_count > 0,
+            "plain {leaves}-way star on {}x{} should spread onto both shoulders, got L={left_count} R={right_count}",
+            hub_size.width,
+            hub_size.height
+        );
+        assert_no_close_parallel_non_bus_tracks(
+            &graph,
+            &out,
+            6.0,
+            &format!("plain {leaves}-way {}x{}", hub_size.width, hub_size.height),
+        );
+    }
+
+    // Overcapacity 32-way plain stars (including 60x38, 80x38, and 160x45 where 32 distinct
+    // ports used to run parallel at 4.387px < 6.0px) keep >= 6.0px separation everywhere.
+    for hub_size in [
+        Size {
+            width: 60.0,
+            height: 38.0,
+        },
+        Size {
+            width: 80.0,
+            height: 38.0,
+        },
+        Size {
+            width: 160.0,
+            height: 45.0,
+        },
+    ] {
+        for direction in [Direction::Down, Direction::Right] {
+            let oriented_hub = if direction == Direction::Right {
+                Size {
+                    width: hub_size.height,
+                    height: hub_size.width,
+                }
+            } else {
+                hub_size
+            };
+            let graph = build_star_graph(direction, 32, oriented_hub, false, false);
+            let out = crate::layout(&graph, &options).unwrap();
+            assert_no_close_parallel_non_bus_tracks(
+                &graph,
+                &out,
+                6.0,
+                &format!(
+                    "plain 32-way {:?} {}x{}",
+                    direction, hub_size.width, hub_size.height
+                ),
+            );
+        }
+    }
+}
+
+#[test]
+fn bidirectional_32_way_stars_separate_horizontal_tracks_and_preserve_bus_routing() {
+    for hub_size in [
+        Size {
+            width: 60.0,
+            height: 38.0,
+        },
+        Size {
+            width: 80.0,
+            height: 38.0,
+        },
+        Size {
+            width: 160.0,
+            height: 45.0,
+        },
+    ] {
+        let bidi = build_star_graph(Direction::Down, 32, hub_size, true, false);
+
+        // Curved bidirectional 32-way star: zero gap=0 horizontal crossbar collapse,
+        // and distinct shelves separated by >= spacing.edge.
+        let mut curved_opts = Options {
+            routing: RoutingStyle::Curved,
+            ..Options::default()
+        };
+        curved_opts.spacing.node = 50.0;
+        curved_opts.spacing.rank = 50.0;
+        let curved_out = crate::layout(&bidi, &curved_opts).unwrap();
+        assert_no_close_parallel_non_bus_tracks(
+            &bidi,
+            &curved_out,
+            6.0,
+            &format!("bidi 32-way Curved {}x{}", hub_size.width, hub_size.height),
+        );
+        let mut shelf_ys: Vec<f64> = curved_out
+            .edges
+            .iter()
+            .filter_map(|e| {
+                e.points
+                    .windows(2)
+                    .find(|w| (w[0].y - w[1].y).abs() < 1e-6 && (w[0].x - w[1].x).abs() >= 12.0)
+                    .map(|w| w[0].y)
+            })
+            .collect();
+        assert_eq!(
+            shelf_ys.len(),
+            32,
+            "all 32 bidirectional branches should have explicit horizontal shelves"
+        );
+        shelf_ys.sort_by(f64::total_cmp);
+        shelf_ys.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        assert_eq!(
+            shelf_ys.len(),
+            16,
+            "symmetric 32-way fan should produce 16 left/right shelf levels"
+        );
+        for pair in shelf_ys.windows(2) {
+            assert!(
+                pair[1] - pair[0] >= curved_opts.spacing.edge - 1e-6,
+                "adjacent shelf gap {:.3} < spacing.edge {}",
+                pair[1] - pair[0],
+                curved_opts.spacing.edge
+            );
+        }
+
+        // Orthogonal without bus routing: zero gap=0 horizontal track collapse.
+        let mut ortho_no_bus = curved_opts;
+        ortho_no_bus.routing = RoutingStyle::Orthogonal;
+        ortho_no_bus.bus_routing = false;
+        let ortho_out = crate::layout(&bidi, &ortho_no_bus).unwrap();
+        assert_no_close_parallel_non_bus_tracks(
+            &bidi,
+            &ortho_out,
+            6.0,
+            &format!(
+                "bidi 32-way Ortho(no-bus) {}x{}",
+                hub_size.width, hub_size.height
+            ),
+        );
+
+        // Orthogonal with bus routing: preserves valid shared orthogonal bus routing.
+        let mut ortho_bus = ortho_no_bus;
+        ortho_bus.bus_routing = true;
+        let bus_out = crate::layout(&bidi, &ortho_bus).unwrap();
+        assert!(
+            bus_out.edges.iter().all(|e| e.shared_bus),
+            "orthogonal bus_routing=true should still bundle the 32-way fan cleanly"
+        );
+
+        // Paired opposing 32-way star (H -> N_i and N_i -> H, 64 edges): separates forward
+        // and reversed vertical trunks and all horizontal shelves cleanly.
+        let paired = build_star_graph(Direction::Down, 32, hub_size, false, true);
+        let paired_out = crate::layout(&paired, &curved_opts).unwrap();
+        assert_no_close_parallel_non_bus_tracks(
+            &paired,
+            &paired_out,
+            6.0,
+            &format!("pair 32-way Curved {}x{}", hub_size.width, hub_size.height),
+        );
+    }
+
+    // Determinism and strict WorkControl metering on overcapacity coalescing.
+    let star = build_star_graph(
+        Direction::Down,
+        32,
+        Size {
+            width: 80.0,
+            height: 38.0,
+        },
+        true,
+        false,
+    );
+    let options = Options::default();
+    let first = crate::layout(&star, &options).unwrap();
+    let second = crate::layout(&star, &options).unwrap();
+    assert_eq!(first.nodes, second.nodes);
+    assert_eq!(first.edges, second.edges);
+    let mut tight = Meter {
+        limit: Some(50),
+        ..Meter::default()
+    };
+    assert!(matches!(
+        crate::layout_with_control(
+            &star,
+            &options,
+            &mut crate::LayoutScratch::default(),
+            &mut tight,
+        ),
+        Err(LayoutError::Work(WorkError::Interrupted))
+    ));
 }

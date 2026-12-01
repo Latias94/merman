@@ -175,9 +175,62 @@ struct Placer<'a> {
     margin: f64,
     gap: Size,
     options: &'a Options,
+    scope_proj_start: Vec<usize>,
+    scope_proj_entries: Vec<usize>,
+    card_slot: Vec<Option<usize>>,
 }
 
 impl Placer<'_> {
+    fn ensure_flanking_index(&mut self, work: &mut Work<'_>) -> LayoutResult<()> {
+        if !self.scope_proj_start.is_empty() {
+            return Ok(());
+        }
+        let scope_count = self.hierarchy.scopes.len();
+        let nodes = self.graph.nodes.len();
+        let start_len = scope_count
+            .checked_add(1)
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        work.charge(
+            start_len
+                .checked_add(nodes)
+                .ok_or(WorkError::ArithmeticOverflow)?,
+        )?;
+        let mut start = filled(start_len, 0usize)?;
+        for proj in self.projections {
+            work.visit(1)?;
+            if let [Some(a), Some(b)] = proj.items
+                && (a < nodes) != (b < nodes)
+            {
+                let bucket = &mut start[proj.scope + 1];
+                *bucket = bucket.checked_add(1).ok_or(WorkError::ArithmeticOverflow)?;
+            }
+        }
+        for i in 1..start_len {
+            work.visit(1)?;
+            start[i] = start[i]
+                .checked_add(start[i - 1])
+                .ok_or(WorkError::ArithmeticOverflow)?;
+        }
+        let total = start[scope_count];
+        work.charge(total)?;
+        let mut entries = filled(total, 0usize)?;
+        for (idx, proj) in self.projections.iter().enumerate() {
+            work.visit(1)?;
+            if let [Some(a), Some(b)] = proj.items
+                && (a < nodes) != (b < nodes)
+            {
+                let cursor = &mut start[proj.scope];
+                entries[*cursor] = idx;
+                *cursor += 1;
+            }
+        }
+        start.copy_within(..scope_count, 1);
+        start[0] = 0;
+        self.scope_proj_start = start;
+        self.scope_proj_entries = entries;
+        self.card_slot = filled(nodes, None)?;
+        Ok(())
+    }
     fn relative_center(
         &self,
         mut item: usize,
@@ -426,6 +479,7 @@ impl Placer<'_> {
         if can_compact && local[0].is_empty() {
             let boundary_item = boundaries[0];
             let boundary_scope = boundary_item - nodes;
+            self.ensure_flanking_index(work)?;
             work.charge(
                 cards
                     .len()
@@ -434,11 +488,18 @@ impl Placer<'_> {
             )?;
             let mut target_sum = filled(cards.len(), [0.0_f64; 2])?;
             let mut target_cnt = filled(cards.len(), 0usize)?;
-            work.visit(self.projections.len())?;
-            for proj in self.projections {
-                if proj.scope != scope_id {
-                    continue;
+            for (slot, &card) in cards.iter().enumerate() {
+                work.visit(1)?;
+                self.card_slot[card] = Some(slot);
+            }
+            let range = self.scope_proj_start[scope_id]..self.scope_proj_start[scope_id + 1];
+            let mut lookup_err = None;
+            for entry_idx in range {
+                if let Err(err) = work.visit(1) {
+                    lookup_err = Some(err);
+                    break;
                 }
+                let proj = &self.projections[self.scope_proj_entries[entry_idx]];
                 let [Some(a), Some(b)] = proj.items else {
                     continue;
                 };
@@ -452,12 +513,25 @@ impl Placer<'_> {
                 if target_end == boundary_item {
                     continue;
                 }
-                if let Some(slot) = cards.iter().position(|&c| c == card_item) {
-                    let center = self.relative_center(target_end, boundary_scope, work)?;
-                    target_sum[slot][0] += center[0];
-                    target_sum[slot][1] += center[1];
-                    target_cnt[slot] += 1;
+                if let Some(slot) = self.card_slot[card_item] {
+                    match self.relative_center(target_end, boundary_scope, work) {
+                        Ok(center) => {
+                            target_sum[slot][0] += center[0];
+                            target_sum[slot][1] += center[1];
+                            target_cnt[slot] += 1;
+                        }
+                        Err(err) => {
+                            lookup_err = Some(err);
+                            break;
+                        }
+                    }
                 }
+            }
+            for &card in cards {
+                self.card_slot[card] = None;
+            }
+            if let Some(err) = lookup_err {
+                return Err(err);
             }
             let half_w = boundary_size.width * 0.5;
             let mut left_slots = Vec::new();
@@ -731,6 +805,9 @@ pub(super) fn place(
             margin,
             gap,
             options,
+            scope_proj_start: Vec::new(),
+            scope_proj_entries: Vec::new(),
+            card_slot: Vec::new(),
         };
         for &id in hierarchy.order.iter().rev() {
             work.visit(1)?;
