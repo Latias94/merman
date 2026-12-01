@@ -121,7 +121,9 @@ pub(crate) use width::SafeText;
         reason = "Family adapters use different projections of the shared text API"
     )
 )]
-pub(crate) use width::{SafeLine, terminal_char_display_width, terminal_line_display_width};
+pub(crate) use width::{
+    SafeLine, grapheme_display_width, terminal_char_display_width, terminal_line_display_width,
+};
 #[cfg_attr(
     not(feature = "all-diagrams"),
     allow(

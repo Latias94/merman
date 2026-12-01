@@ -3056,4 +3056,22 @@ mod tests {
             "<span style=\"color:#ff0000\">&lt;&amp;&gt;</span>\n"
         );
     }
+
+    #[test]
+    fn overwriting_wide_continuation_cell_does_not_bleed_owner_background() {
+        let mut canvas = Canvas::new(3, 1);
+        canvas
+            .write_text_role(0, 0, "中", AsciiColorRole::Text)
+            .expect("wide glyph should fit");
+        canvas.set_background_color(0, 0, AsciiRgb::new(10, 20, 30));
+
+        // Overwriting the continuation cell at x=1 clears '中' at x=0 and must NOT inherit
+        // '中''s background onto the overwriting structural glyph.
+        canvas.set(1, 0, 'X');
+
+        assert_eq!(canvas.get(0, 0), Some(' '));
+        assert_eq!(canvas.get(1, 0), Some('X'));
+        assert_eq!(canvas.get_style(0, 0), None);
+        assert_eq!(canvas.get_style(1, 0), None);
+    }
 }

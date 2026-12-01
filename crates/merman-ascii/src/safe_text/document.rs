@@ -268,8 +268,20 @@ impl BudgetedTextDocument {
     }
 
     fn admit_normalized_line_fragment(&mut self, value: &str) -> Result<()> {
+        const ADMIT_CHECKPOINT_STRIDE: usize = 64;
         let mut additional = 0usize;
+        let mut steps = 0usize;
+        let mut projected_work = 0usize;
         visit_normalized_segments(value, |segment| {
+            if steps.is_multiple_of(ADMIT_CHECKPOINT_STRIDE) {
+                self.resources.checkpoint()?;
+            }
+            steps = steps.wrapping_add(1);
+            segment.check_grapheme_budget(&self.resources)?;
+            projected_work = self
+                .resources
+                .checked_work_add(projected_work, segment.layout_work())?;
+            self.resources.check_usage(projected_work, 0)?;
             let segment_bytes = match segment.kind {
                 NormalizedSegmentKind::LineBreak => 1,
                 _ => {
@@ -286,6 +298,16 @@ impl BudgetedTextDocument {
                     .policy()
                     .overflow(AsciiResourceLimitId::MaxOutputBytes)
             })?;
+            let projected_total =
+                self.encoded_bytes_used
+                    .checked_add(additional)
+                    .ok_or_else(|| {
+                        self.resources
+                            .policy()
+                            .overflow(AsciiResourceLimitId::MaxOutputBytes)
+                    })?;
+            self.resources
+                .check(AsciiResourceLimitId::MaxOutputBytes, projected_total)?;
             Ok::<(), AsciiError>(())
         })?;
         self.admit_output_bytes(additional)
