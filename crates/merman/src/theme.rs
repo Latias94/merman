@@ -8,8 +8,8 @@ use merman_theme_contract::v2::SCHEMA_VERSION;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 pub use merman_theme_contract::v2::{
-    Appearance, BuiltinPreset, Category, Color, Paint, ResolvedThemeV2, ThemeCapabilityFlags,
-    ThemeCompiler, ThemeDocumentV2, ThemeError, ThemeNotice,
+    Appearance, BuiltinPreset, Category, Color, ContrastGrade, ContrastRow, Paint, ResolvedThemeV2,
+    ThemeCapabilityFlags, ThemeCompiler, ThemeDocumentV2, ThemeError, ThemeNotice,
 };
 
 /// Parses a solid CSS color for an SVG canvas or export backdrop.

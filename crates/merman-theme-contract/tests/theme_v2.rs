@@ -1,5 +1,6 @@
 use merman_theme_contract::v2::{
-    Appearance, BuiltinPreset, Color, Elevation, Paint, ResolvedThemeV2, ThemeCompiler, ThemeNotice,
+    Appearance, BuiltinPreset, Color, ContrastGrade, Elevation, MAX_FAMILIES_PER_OVERRIDE,
+    MAX_FAMILY_OVERRIDES, Paint, ResolvedThemeV2, ThemeCompiler, ThemeNotice,
 };
 use serde_json::{Value, json};
 
@@ -759,4 +760,231 @@ fn family_overrides_apply_in_order_to_the_selected_appearance() {
     assert_eq!(dark.family("flowchart").form.radius, 14.0);
     assert_eq!(dark.family("state").form.radius, 10.0);
     assert_eq!(dark.family("sequence").form.radius, dark.form().radius);
+}
+
+#[test]
+fn builtin_presets_use_portable_font_stacks() {
+    const GENERIC_FAMILIES: &[&str] = &["sans-serif", "serif", "monospace"];
+    const MACOS_ONLY_FIRST: &[&str] = &[
+        "Avenir",
+        "Avenir Next",
+        "Avenir Next Condensed",
+        "Menlo",
+        "Helvetica Neue",
+        "SF Pro",
+        "SF Mono",
+    ];
+    for &preset in BuiltinPreset::ALL {
+        let value: Value = serde_json::from_str(preset.json()).unwrap();
+        let Some(typo) = value.get("typography").and_then(Value::as_object) else {
+            continue;
+        };
+        for slot in ["sans", "mono", "serif"] {
+            let Some(stack) = typo.get(slot).and_then(Value::as_array) else {
+                continue;
+            };
+            assert!(
+                stack.len() >= 2,
+                "{preset}: typography.{slot} needs at least 2 entries"
+            );
+            let first = stack.first().and_then(Value::as_str).unwrap();
+            assert_ne!(
+                first, "system-ui",
+                "{preset}: typography.{slot} must not put system-ui first"
+            );
+            assert!(
+                !MACOS_ONLY_FIRST.contains(&first),
+                "{preset}: typography.{slot} must not put macOS-only `{first}` first"
+            );
+            let last = stack.last().and_then(Value::as_str).unwrap();
+            assert!(
+                GENERIC_FAMILIES.contains(&last),
+                "{preset}: typography.{slot} must end with a generic CSS family"
+            );
+        }
+    }
+}
+
+#[test]
+fn builtin_presets_are_perceptually_distinct_in_oklab() {
+    let compiler = ThemeCompiler::new().with_strict_contrast(true);
+    let mut signatures = Vec::new();
+    for &preset in BuiltinPreset::ALL {
+        let raw: Value = serde_json::from_str(preset.json()).unwrap();
+        for &mode in preset.supported_appearances() {
+            let resolved = compiler.compile_preset(preset, Some(mode)).unwrap();
+            let accent = raw["appearances"][mode.as_str()]["seed"]["accent"]
+                .as_str()
+                .and_then(|hex| Color::parse(hex).ok())
+                .unwrap_or(resolved.roles().status_info);
+            signatures.push((
+                format!("{preset}:{mode}"),
+                mode,
+                resolved.roles().canvas.first_color(),
+                resolved.roles().surface_node,
+                accent,
+                resolved.roles().text_primary,
+            ));
+        }
+    }
+    for i in 0..signatures.len() {
+        for j in (i + 1)..signatures.len() {
+            let (tag_a, mode_a, c_a, n_a, a_a, i_a) = &signatures[i];
+            let (tag_b, mode_b, c_b, n_b, a_b, i_b) = &signatures[j];
+            if mode_a != mode_b {
+                continue;
+            }
+            let avg_delta = (c_a.oklab_distance(*c_b)
+                + n_a.oklab_distance(*n_b)
+                + a_a.oklab_distance(*a_b)
+                + i_a.oklab_distance(*i_b))
+                / 4.0;
+            assert!(
+                avg_delta >= 0.035,
+                "{tag_a} vs {tag_b} avg OKLab delta = {avg_delta:.4} < 0.035"
+            );
+        }
+    }
+}
+
+#[test]
+fn contrast_grade_handles_aaa_aa_warning_translucent_and_gradient_canvases() {
+    let compiler = ThemeCompiler::new();
+    // High-contrast monochrome light document reaches AAA (even with translucent white canvas
+    // composited over light backdrop and linear gradient canvas!).
+    let aaa_doc = br##"{
+        "schema_version": 2,
+        "appearances": {
+            "light": {
+                "seed": {"canvas": "#FFFFFFE0", "ink": "#000000", "accent": "#000000", "surface": "#FFFFFF", "callout": "#FFFFFF"},
+                "roles": {
+                    "canvas": {"kind": "linear_gradient", "angle_deg": 90, "stops": [{"offset": 0, "color": "#FFFFFF"}, {"offset": 1, "color": "#F8FAFC"}]},
+                    "surface.container": "#F8FAFC",
+                    "surface.emphasis": "#F1F5F9",
+                    "text.primary": "#000000",
+                    "text.muted": "#111827",
+                    "text.title": "#000000",
+                    "text.callout": "#000000",
+                    "text.on_emphasis": "#000000"
+                },
+                "data": {
+                    "ink": ["#000000", "#111827", "#1F2937", "#0F172A"],
+                    "fill": ["#FFFFFF", "#F8FAFC", "#F1F5F9", "#E2E8F0"],
+                    "fill_ink": "#000000"
+                }
+            }
+        }
+    }"##;
+    let aaa = compiler
+        .compile_json(aaa_doc, Some(Appearance::Light))
+        .unwrap();
+    assert_eq!(aaa.contrast_grade(), ContrastGrade::Aaa);
+
+    // Lowering text.muted to #595959 (~7.0 on white, <7.0 on #F8FAFC) drops AAA to AA without warning.
+    let aa_doc = br##"{
+        "schema_version": 2,
+        "extends": "studio",
+        "roles": {"text.muted": "#595959"}
+    }"##;
+    let aa = compiler
+        .compile_json(aa_doc, Some(Appearance::Light))
+        .unwrap();
+    assert_eq!(aa.contrast_grade(), ContrastGrade::Aa);
+
+    // Low-contrast text triggers Warning.
+    let warn_doc = br##"{
+        "schema_version": 2,
+        "extends": "studio",
+        "roles": {"text.primary": "#EEEEEE"}
+    }"##;
+    let warn = compiler
+        .compile_json(warn_doc, Some(Appearance::Light))
+        .unwrap();
+    assert_eq!(warn.contrast_grade(), ContrastGrade::Warning);
+}
+
+#[test]
+fn apply_contrast_fix_scopes_changes_and_respects_override_capacity() {
+    let compiler = ThemeCompiler::new();
+    let fixer = ThemeCompiler::new().with_auto_fix_contrast(true);
+
+    // Top-level low-contrast role is fixed in light while preserving dark's authored value.
+    let raw = br##"{
+        "schema_version": 2,
+        "extends": "studio",
+        "roles": {"text.primary": "#EEEEEE"}
+    }"##;
+    let document = compiler.parse_json(raw).unwrap();
+    let before = compiler
+        .compile(&document, Some(Appearance::Light))
+        .unwrap();
+    let after = fixer.compile(&document, Some(Appearance::Light)).unwrap();
+    let fixed_doc = document
+        .apply_contrast_fix(&before, &after)
+        .unwrap()
+        .expect("contrast fix should fit");
+    let fixed_json = serde_json::to_value(&fixed_doc).unwrap();
+    assert!(fixed_json.get("roles").is_none());
+    assert_eq!(
+        fixed_json["appearances"]["dark"]["roles"]["text.primary"],
+        "#EEEEEE"
+    );
+    let recompiled = compiler
+        .compile(&fixed_doc, Some(Appearance::Light))
+        .unwrap();
+    assert_ne!(recompiled.contrast_grade(), ContrastGrade::Warning);
+
+    // At capacity (32 overrides) with a shared last writer on a paired theme, decline cleanly.
+    let mut full_overrides: Vec<Value> = (0..(MAX_FAMILY_OVERRIDES - 2))
+        .map(|_| json!({"families": ["flowchart"], "appearance": "dark", "form": {"radius": 5}}))
+        .collect();
+    full_overrides.push(json!({"families": ["flowchart"], "appearance": "light", "roles": {"text.primary": "#222222"}}));
+    full_overrides.push(json!({"families": ["flowchart"], "roles": {"text.primary": "#FFFFFF"}}));
+    assert_eq!(full_overrides.len(), MAX_FAMILY_OVERRIDES);
+    let full_raw = serde_json::to_vec(&json!({
+        "schema_version": 2,
+        "extends": "studio",
+        "overrides": full_overrides,
+    }))
+    .unwrap();
+    let full_doc = compiler.parse_json(&full_raw).unwrap();
+    let full_before = compiler
+        .compile(&full_doc, Some(Appearance::Light))
+        .unwrap();
+    let full_after = fixer.compile(&full_doc, Some(Appearance::Light)).unwrap();
+    assert_eq!(
+        full_doc
+            .apply_contrast_fix(&full_before, &full_after)
+            .unwrap(),
+        None
+    );
+
+    // All 34 families share one appearance-scoped override in the last slot.
+    let all_families: Vec<String> = (0..MAX_FAMILIES_PER_OVERRIDE)
+        .map(|i| format!("family-{i}"))
+        .collect();
+    let mut near_full: Vec<Value> = (0..(MAX_FAMILY_OVERRIDES - 2))
+        .map(|_| json!({"families": ["flowchart"], "appearance": "dark", "form": {"radius": 5}}))
+        .collect();
+    near_full.push(json!({"families": all_families, "roles": {"text.primary": "#FFFFFF"}}));
+    let near_raw = serde_json::to_vec(&json!({
+        "schema_version": 2,
+        "extends": "studio",
+        "overrides": near_full,
+    }))
+    .unwrap();
+    let near_doc = compiler.parse_json(&near_raw).unwrap();
+    let near_before = compiler
+        .compile(&near_doc, Some(Appearance::Light))
+        .unwrap();
+    let near_after = fixer.compile(&near_doc, Some(Appearance::Light)).unwrap();
+    let near_fixed = near_doc
+        .apply_contrast_fix(&near_before, &near_after)
+        .unwrap()
+        .expect("34 families share one final slot");
+    let near_fixed_json = serde_json::to_value(&near_fixed).unwrap();
+    assert_eq!(
+        near_fixed_json["overrides"].as_array().unwrap().len(),
+        MAX_FAMILY_OVERRIDES
+    );
 }

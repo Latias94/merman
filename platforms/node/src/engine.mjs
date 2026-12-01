@@ -312,7 +312,7 @@ export class MermanEngine {
     return this.#executeThemeJson("export-theme-preset", presetId, options);
   }
 
-  async resolveTheme(document, { appearance, auto_fix_contrast, signal, timeoutMs } = {}) {
+  async resolveTheme(document, { appearance, auto_fix_contrast, expand, signal, timeoutMs } = {}) {
     if (typeof document !== "string" && !isPlainObject(document)) {
       throw new TypeError("theme document must be a plain object or JSON text.");
     }
@@ -321,6 +321,7 @@ export class MermanEngine {
         document,
         ...(appearance === undefined ? {} : { appearance }),
         ...(auto_fix_contrast === undefined ? {} : { auto_fix_contrast }),
+        ...(expand === undefined ? {} : { expand }),
       },
       "theme resolution request",
       THEME_REQUEST_LIMITS,

@@ -2,7 +2,10 @@ use super::document::{
     ElevationEffect, ElevationSpec, FillInk, FormPatch, RoleOverrides, ThemeDocumentFields,
     TypographyPatch,
 };
-use super::{FontRole, Paint, SCHEMA_VERSION, Texture, ThemeError};
+use super::{
+    FontRole, MAX_FAMILIES_PER_OVERRIDE, MAX_FAMILY_OVERRIDES, Paint, SCHEMA_VERSION, Texture,
+    ThemeError,
+};
 
 pub(super) fn document(doc: &ThemeDocumentFields) -> Result<(), ThemeError> {
     if doc.schema_version != SCHEMA_VERSION {
@@ -49,7 +52,12 @@ pub(super) fn document(doc: &ThemeDocumentFields) -> Result<(), ThemeError> {
     if let Some(patch) = &doc.typography {
         typography("typography", patch)?;
     }
-    bounds("overrides", doc.overrides.len() as f64, 0.0, 32.0)?;
+    bounds(
+        "overrides",
+        doc.overrides.len() as f64,
+        0.0,
+        MAX_FAMILY_OVERRIDES as f64,
+    )?;
 
     for appearance in doc.appearances() {
         let path = format!("appearances.{appearance}");
@@ -115,7 +123,7 @@ pub(super) fn document(doc: &ThemeDocumentFields) -> Result<(), ThemeError> {
             &format!("{path}.families"),
             patch.families.len() as f64,
             1.0,
-            34.0,
+            MAX_FAMILIES_PER_OVERRIDE as f64,
         )?;
         if patch.families.iter().any(|family| family.is_empty()) {
             return Err(ThemeError::invalid(

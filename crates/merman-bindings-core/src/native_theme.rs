@@ -195,6 +195,8 @@ struct ResolveOptions {
     appearance: Option<Appearance>,
     #[serde(default)]
     auto_fix_contrast: bool,
+    #[serde(default)]
+    expand: bool,
 }
 
 #[derive(Deserialize)]
@@ -206,6 +208,8 @@ struct ResolveRequest<'a> {
     appearance: Option<Appearance>,
     #[serde(default)]
     auto_fix_contrast: bool,
+    #[serde(default)]
+    expand: bool,
 }
 
 /// Resolves a `resolve-theme` request with an inline document or its original JSON text.
@@ -239,6 +243,7 @@ pub fn resolve_theme_request_json(request_json: &[u8]) -> Result<Vec<u8>, Bindin
         ResolveOptions {
             appearance: request.appearance,
             auto_fix_contrast: request.auto_fix_contrast,
+            expand: request.expand,
         },
     )
 }
@@ -266,19 +271,57 @@ fn is_object(json: &[u8]) -> bool {
 }
 
 fn resolve_document(document: &[u8], options: ResolveOptions) -> Result<Vec<u8>, BindingError> {
-    let compiler = ThemeCompiler::new().with_auto_fix_contrast(options.auto_fix_contrast);
-    match compiler.compile_json(document, options.appearance) {
-        Ok(resolved) => {
+    let base_compiler = ThemeCompiler::new();
+    let compiled = (|| -> Result<_, ThemeError> {
+        let parsed = base_compiler.parse_json(document)?;
+        let (resolved, fixed_document) = if options.auto_fix_contrast {
+            let before = base_compiler.compile(&parsed, options.appearance)?;
+            let after = base_compiler
+                .clone()
+                .with_auto_fix_contrast(true)
+                .compile(&parsed, options.appearance)?;
+            let fixed =
+                if after.notices().iter().any(|notice| {
+                    matches!(notice, merman::theme::ThemeNotice::ContrastAdjusted { .. })
+                }) {
+                    parsed.apply_contrast_fix(&before, &after)?
+                } else {
+                    None
+                };
+            (after, fixed)
+        } else {
+            (base_compiler.compile(&parsed, options.appearance)?, None)
+        };
+        let expanded_document = if options.expand {
+            Some(parsed.expand()?)
+        } else {
+            None
+        };
+        Ok((resolved, expanded_document, fixed_document))
+    })();
+
+    match compiled {
+        Ok((resolved, expanded_document, fixed_document)) => {
             #[derive(Serialize)]
             struct Resolution<'a> {
                 ok: bool,
                 resolved: &'a merman::theme::ResolvedThemeV2,
                 notices: &'a [merman::theme::ThemeNotice],
+                contrast_grade: merman::theme::ContrastGrade,
+                contrast_rows: [merman::theme::ContrastRow; 13],
+                #[serde(skip_serializing_if = "Option::is_none")]
+                expanded_document: Option<merman::theme::ThemeDocumentV2>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                fixed_document: Option<merman::theme::ThemeDocumentV2>,
             }
             serde_json::to_vec(&Resolution {
                 ok: true,
+                contrast_grade: resolved.contrast_grade(),
+                contrast_rows: resolved.contrast_rows(),
                 resolved: &resolved,
                 notices: resolved.notices(),
+                expanded_document,
+                fixed_document,
             })
         }
         Err(error) => {
@@ -382,5 +425,46 @@ mod tests {
             let error = crate::BindingEngine::new(options).err().unwrap();
             assert!(error.message().contains("duplicate key"), "{error:?}");
         }
+    }
+
+    #[test]
+    fn resolve_theme_emits_contrast_grade_expanded_and_fixed_documents() {
+        let low_contrast = serde_json::json!({
+            "schema_version": 2,
+            "extends": "studio",
+            "roles": { "text.primary": "#EEEEEE" }
+        });
+        let request = serde_json::to_vec(&serde_json::json!({
+            "document": low_contrast,
+            "appearance": "light",
+            "expand": true
+        }))
+        .unwrap();
+        let response: Value =
+            serde_json::from_slice(&resolve_theme_request_json(&request).unwrap()).unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["contrast_grade"], "warning");
+        assert_eq!(response["contrast_rows"].as_array().unwrap().len(), 13);
+        assert!(response["expanded_document"]["extends"].is_null());
+        assert!(
+            response["expanded_document"]["appearances"]["light"]["seed"]["canvas"].is_string()
+        );
+        assert!(response.get("fixed_document").is_none());
+
+        let fix_request = serde_json::to_vec(&serde_json::json!({
+            "document": low_contrast,
+            "appearance": "light",
+            "auto_fix_contrast": true
+        }))
+        .unwrap();
+        let fixed: Value =
+            serde_json::from_slice(&resolve_theme_request_json(&fix_request).unwrap()).unwrap();
+        assert_eq!(fixed["ok"], true);
+        assert_ne!(fixed["contrast_grade"], "warning");
+        assert!(fixed["fixed_document"].is_object());
+        assert_eq!(
+            fixed["fixed_document"]["appearances"]["dark"]["roles"]["text.primary"],
+            "#EEEEEE"
+        );
     }
 }

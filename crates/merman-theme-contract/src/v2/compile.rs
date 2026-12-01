@@ -291,28 +291,35 @@ impl ThemeCompiler {
             if family.roles.canvas != base.roles.canvas {
                 family.data = derive_palette(&data, accent, &family.roles.canvas, appearance);
             }
-            if id == "pie" {
-                let opacity = family.form.chart.pie_opacity;
-                set_automatic_fill_ink(&mut family.data, &family.roles.canvas, opacity, appearance);
-                contrast.check_family(family, opacity, "pie.data.fill", accent, authored_text);
-            } else {
-                contrast.check_family(family, 1.0, "data.fill", accent, authored_text);
+            let (fill_opacity, fill_bg) =
+                super::family_fill_contrast_context(Some(id.as_str()), &family.form);
+            if id == super::PIE_FAMILY_ID {
+                set_automatic_fill_ink(
+                    &mut family.data,
+                    &family.roles.canvas,
+                    fill_opacity,
+                    appearance,
+                );
             }
+            contrast.check_family(family, fill_opacity, fill_bg, accent, authored_text);
         }
-        if base.form.chart.pie_opacity != 1.0 && !family_overrides.contains_key("pie") {
+        if base.form.chart.pie_opacity != 1.0
+            && !family_overrides.contains_key(super::PIE_FAMILY_ID)
+        {
             let mut pie = base.clone();
-            let opacity = pie.form.chart.pie_opacity;
+            let (opacity, fill_bg) =
+                super::family_fill_contrast_context(Some(super::PIE_FAMILY_ID), &pie.form);
             pie.data.fill_ink = base_fill_ink;
             set_automatic_fill_ink(&mut pie.data, &pie.roles.canvas, opacity, appearance);
             ContrastChecks {
                 appearance,
                 auto_fix,
                 notices: &mut notices,
-                scope: NoticeScope::Family("pie", &shared_inputs),
+                scope: NoticeScope::Family(super::PIE_FAMILY_ID, &shared_inputs),
             }
-            .check_fill_ink(&mut pie, opacity, "pie.data.fill");
+            .check_fill_ink(&mut pie, opacity, fill_bg);
             if pie.data.fill_ink != base.data.fill_ink {
-                family_overrides.insert("pie".to_owned(), pie);
+                family_overrides.insert(super::PIE_FAMILY_ID.to_owned(), pie);
             }
         }
         if strict
