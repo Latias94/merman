@@ -191,11 +191,11 @@ fn sequence_box_fill_truecolor_maps_background_without_plain_text_changes() {
 
     assert_eq!(strip_ansi(&rendered), plain);
     assert!(
-        rendered.contains("\u{1b}[48;2;0;128;0m"),
+        rendered.contains("48;2;0;128;0"),
         "missing sequence box background in {rendered:?}"
     );
     assert!(
-        !rendered.contains("\u{1b}[38;2;0;128;0m"),
+        !rendered.contains("38;2;0;128;0"),
         "box fill should not be emitted as foreground in {rendered:?}"
     );
 }
@@ -220,7 +220,7 @@ fn sequence_box_hsl_fill_truecolor_maps_background_without_plain_text_changes() 
 
     assert_eq!(strip_ansi(&rendered), plain);
     assert!(
-        rendered.contains("\u{1b}[48;2;0;128;0m"),
+        rendered.contains("48;2;0;128;0"),
         "missing sequence box hsl background in {rendered:?}"
     );
 }

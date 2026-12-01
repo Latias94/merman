@@ -48,13 +48,8 @@ impl<'a> SafeText<'a> {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn as_str(&self) -> &str {
         self.value.as_ref()
-    }
-
-    pub(crate) fn lines(&self) -> impl Iterator<Item = &str> {
-        self.value.split('\n')
     }
 }
 
@@ -63,11 +58,6 @@ impl<'a> SafeLine<'a> {
         Ok(Self {
             value: try_normalize_terminal_line_text(value)?,
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn new(value: &'a str) -> Self {
-        Self::try_new(value).expect("test text should fit in memory")
     }
 
     pub(crate) fn graphemes(

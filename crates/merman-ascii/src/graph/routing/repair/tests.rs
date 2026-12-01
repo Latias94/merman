@@ -98,7 +98,6 @@ fn initial_routes<'layout>(
     label.anchor = LabelAnchor::Segment {
         start: path[0],
         end: path[path.len() - 1],
-        route_segment: None,
     };
     let first = request(graph, layout, charset, 0);
     let owner = RouteOwner::for_test(0, "a", "b");
@@ -301,7 +300,6 @@ fn reorder_requires_both_blocking_contributors_and_preserves_their_relationships
         label.anchor = LabelAnchor::Segment {
             start: path[0],
             end: path[path.len() - 1],
-            route_segment: None,
         };
         let prior = request(&graph, &layout, &charset, index);
         let owner = RouteOwner::for_test(index, &prior.edge.from, &prior.edge.to);

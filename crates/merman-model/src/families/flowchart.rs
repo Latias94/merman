@@ -112,6 +112,15 @@ impl FlowchartSubgraphStyles {
             .is_some_and(|sources| sources.contains_key(id))
     }
 
+    /// Visits retained subgraph-vertex CSS sources with their declaration ordinals.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, usize, &FlowSubgraphVertexStyle)> {
+        self.sources
+            .as_deref()
+            .into_iter()
+            .flat_map(|sources| sources.iter())
+            .map(|(id, source)| (id.as_str(), source.declaration_ordinal, &source.style))
+    }
+
     /// Records a complete vertex CSS source for one canonical subgraph declaration.
     ///
     /// A later entry with the same ID replaces the previous source, including its ordinal.

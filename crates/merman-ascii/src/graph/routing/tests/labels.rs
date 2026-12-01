@@ -16,7 +16,6 @@ fn exhausted_label_search_keeps_the_authored_edge_index_and_heuristic_diagnostic
     label.anchor = LabelAnchor::Segment {
         start: CanvasCoord { x: 2, y: 2 },
         end: CanvasCoord { x: 8, y: 2 },
-        route_segment: None,
     };
     let plan = RoutePlan::new_without_markers_for_test(
         (2..=8)
@@ -198,7 +197,6 @@ fn route_label_relocates_instead_of_covering_an_unrelated_route() {
     label.anchor = LabelAnchor::Segment {
         start: CanvasCoord { x: 0, y: 2 },
         end: CanvasCoord { x: 4, y: 2 },
-        route_segment: Some(PlannedRouteSegment::Direct),
     };
     let labeled_route = RoutePlan::new_without_markers_for_test(
         (0..=4)
@@ -241,7 +239,6 @@ fn route_label_relocates_instead_of_covering_an_unrelated_route() {
         LabelAnchor::Segment {
             start: CanvasCoord { x: 0, y: 2 },
             end: CanvasCoord { x: 4, y: 2 },
-            route_segment: Some(PlannedRouteSegment::Direct),
         }
     );
 }
@@ -253,7 +250,6 @@ fn label_can_cover_only_its_own_host_segment() {
     let anchor = LabelAnchor::Segment {
         start: CanvasCoord { x: 0, y: 2 },
         end: CanvasCoord { x: 4, y: 2 },
-        route_segment: Some(PlannedRouteSegment::Direct),
     };
     let plan = RoutePlan::new_without_markers_for_test(
         vec![
@@ -306,7 +302,6 @@ fn label_cannot_move_across_an_unrelated_parallel_route() {
     let anchor = LabelAnchor::Segment {
         start: CanvasCoord { x: 2, y: 6 },
         end: CanvasCoord { x: 18, y: 6 },
-        route_segment: Some(PlannedRouteSegment::Direct),
     };
     let routes: Vec<_> = [6, 4]
         .into_iter()
@@ -369,7 +364,6 @@ fn committed_label_protects_the_gap_to_its_host_from_later_routes() {
     label.anchor = LabelAnchor::Segment {
         start: CanvasCoord { x: 2, y: 6 },
         end: CanvasCoord { x: 18, y: 6 },
-        route_segment: Some(PlannedRouteSegment::Direct),
     };
     let mut routes = vec![PreparedRoute::for_test_with_endpoints(
         RoutePlan::new_without_markers_for_test(

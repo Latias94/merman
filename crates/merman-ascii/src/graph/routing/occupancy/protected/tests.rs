@@ -11,6 +11,12 @@ fn scene(geometry: Vec<ProtectedGeometry<'static>>) -> ProtectedScene<'static> {
     let mut scene = ProtectedScene {
         geometry,
         index: Vec::new(),
+        point_grid: None,
+        has_group_borders: false,
+        min_extent: CanvasCoord {
+            x: usize::MAX,
+            y: usize::MAX,
+        },
         extent: CanvasCoord { x: 0, y: 0 },
     };
     scene.build_index(&resources()).unwrap();
@@ -230,6 +236,12 @@ fn spatial_protection_admits_storage_before_allocating_the_index() {
     let mut scene = ProtectedScene {
         geometry: vec![node(2, 2, 3, 3); 64],
         index: Vec::new(),
+        point_grid: None,
+        has_group_borders: false,
+        min_extent: CanvasCoord {
+            x: usize::MAX,
+            y: usize::MAX,
+        },
         extent: CanvasCoord { x: 0, y: 0 },
     };
     let policy = AsciiResourcePolicy::unbounded()

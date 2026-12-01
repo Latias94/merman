@@ -1,120 +1,99 @@
 //! Source-index identities and complete GitGraph records, including detached models.
 
-use super::record::{RecordWriter, details, write_plain_record};
-use super::{AsciiDiagram, AsciiError, RawValue, Result, SemanticFallbackWriter};
-use serde::Deserialize;
-use std::collections::BTreeMap;
-
-type Fields<'a> = BTreeMap<String, &'a RawValue>;
+use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
+use super::{AsciiDiagram, Result};
+use crate::AsciiSourceContext;
 
 pub(super) fn write_if_git_graph(
     model: &AsciiDiagram<'_>,
-    bytes: &[u8],
-    lines: &mut SemanticFallbackWriter<'_>,
+    source: AsciiSourceContext<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
 ) -> Result<bool> {
     let AsciiDiagram::GitGraph(model) = model else {
         return Ok(false);
     };
     lines.admit_node(0)?;
-    lines.semantic_resources.charge_layout_work(bytes.len())?;
-    let mut root: Fields<'_> = serde_json::from_slice(bytes).map_err(|_| invalid_projection())?;
-    let commits: Vec<&RawValue> = decode(root.remove("commits"), lines)?;
-    let branches: Vec<&RawValue> = decode(root.remove("branches"), lines)?;
-    if commits.len() != model.commits.len() || branches.len() != model.branches.len() {
-        return Err(invalid_projection());
-    }
     lines.push("GitGraph records")?;
     write_plain_record(
         "Keys: C1..Cn and B1..Bn follow model order. Parent lists retain literal IDs and order; a cherry-pick's second entry is its source, not ancestry.",
         lines,
     )?;
-    for (index, (branch, raw)) in model.branches.iter().zip(branches).enumerate() {
-        let mut fields: Fields<'_> = decode(Some(raw), lines)?;
+    for (index, branch) in model.branches.iter().enumerate() {
+        lines.admit_node(1)?;
         let mut record = RecordWriter::new(lines)?;
-        record.text(&format!("B{} [branch] name=", index + 1), false)?;
-        record.text(&branch.name, true)?;
+        record.plain(&format!("B{} [branch] name=", index + 1))?;
+        record.quoted(&branch.name)?;
         record.finish()?;
-        fields.remove("name");
-        details(&format!("B{}", index + 1), &fields, lines)?;
     }
-    for (index, (commit, raw)) in model.commits.iter().zip(commits).enumerate() {
+    for (index, commit) in model.commits.iter().enumerate() {
+        lines.admit_node(1)?;
         let key = format!("C{}", index + 1);
-        let mut fields: Fields<'_> = decode(Some(raw), lines)?;
         let mut record = RecordWriter::new(lines)?;
-        record.text(&key, false)?;
-        record.text(" [commit] id=", false)?;
-        record.text(&commit.id, true)?;
-        record.text(" branch=", false)?;
-        record.text(&commit.branch, true)?;
-        record.text(" kind=", false)?;
-        record.text(
-            crate::git_graph::commit_kind(commit.commit_type).unwrap_or("unknown"),
-            false,
-        )?;
-        record.text(" message=", false)?;
-        record.text(&commit.message, true)?;
-        record.text(" tags=[", false)?;
-        for (index, tag) in commit.tags.iter().enumerate() {
-            if index > 0 {
-                record.text(", ", false)?;
+        record.plain(&key)?;
+        record.plain(" [commit] id=")?;
+        record.quoted(&commit.id)?;
+        record.plain(" branch=")?;
+        record.quoted(&commit.branch)?;
+        record.plain(" kind=")?;
+        record.plain(crate::git_graph::commit_kind(commit.commit_type).unwrap_or("unknown"))?;
+        record.plain(" message=")?;
+        record.quoted(&commit.message)?;
+        record.plain(" tags=[")?;
+        for (tag_index, tag) in commit.tags.iter().enumerate() {
+            if tag_index > 0 {
+                record.plain(", ")?;
             }
-            record.text(tag, true)?;
+            record.quoted(tag)?;
         }
-        record.text("] parents=[", false)?;
-        for (index, parent) in commit.parents.iter().enumerate() {
-            if index > 0 {
-                record.text(", ", false)?;
+        record.plain("] parents=[")?;
+        for (parent_index, parent) in commit.parents.iter().enumerate() {
+            if parent_index > 0 {
+                record.plain(", ")?;
             }
-            record.text(parent, true)?;
+            record.quoted(parent)?;
         }
-        record.text("]", false)?;
+        record.plain("]")?;
         if commit.commit_type == 4
-            && let Some(source) = commit.parents.get(1)
+            && let Some(parent_source) = commit.parents.get(1)
         {
-            record.text(" cherry-picked from=", false)?;
-            record.text(source, true)?;
+            record.plain(" cherry-picked from=")?;
+            record.quoted(parent_source)?;
         }
         record.finish()?;
-        for name in ["id", "branch", "message", "tags", "parents"] {
-            fields.remove(name);
+        lines.details(&key, |details| {
+            details.field_opt_bool_some("customId", commit.custom_id)?;
+            details.field_opt_int_some("customType", commit.custom_type)?;
+            details.field_int("seq", commit.seq)?;
+            details.field_int("type", commit.commit_type)
+        })?;
+    }
+    lines.details("gitGraph", |details| {
+        details.field_opt_str("accDescr", model.acc_descr.as_deref())?;
+        details.field_opt_str("accTitle", model.acc_title.as_deref())?;
+        details.field_str("currentBranch", &model.current_branch)?;
+        details.field_str("direction", &model.direction)?;
+        details.field_source_config(source, false)?;
+        details.field_source_title(source, false)?;
+        details.field_opt_str("title", model.title.as_deref())?;
+        details.field_str("type", &model.diagram_type)?;
+        if !model.warning_facts.is_empty() {
+            details.field_json("warningFacts", &model.warning_facts)?;
         }
-        // Keep numeric type, sequence, explicit false overrides, future commit fields, and
-        // every metadata field. Warning rule IDs are data, not just human-readable messages.
-        details(&key, &fields, lines)?;
-    }
-    details("gitGraph", &root, lines)?;
+        Ok(())
+    })?;
     Ok(true)
-}
-
-fn decode<'a, T: Deserialize<'a>>(
-    raw: Option<&'a RawValue>,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<T> {
-    let raw = raw.ok_or_else(invalid_projection)?;
-    lines.admit_node(1)?;
-    lines
-        .semantic_resources
-        .charge_layout_work(raw.get().len())?;
-    serde_json::from_str(raw.get()).map_err(|_| invalid_projection())
-}
-
-fn invalid_projection() -> AsciiError {
-    AsciiError::UnsupportedFeature {
-        diagram_type: "gitGraph",
-        feature: "invalid serialized semantic projection",
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::AsciiError;
     use crate::operation::AsciiExecution;
-    use crate::{AsciiColorMode, AsciiResourceLimitId, AsciiResourcePolicy};
-    use crate::{AsciiRenderOptions, AsciiSourceContext};
+    use crate::{AsciiColorMode, AsciiRenderOptions, AsciiResourceLimitId, AsciiResourcePolicy};
     use merman_model::families::git_graph::{GitGraphBranch, GitGraphCommit, GitGraphDiagramModel};
 
     #[test]
-    fn primary_peak_admits_retained_tracks_projection_and_records_for_every_encoding() {
+    fn primary_peak_admits_retained_tracks_and_records_for_every_encoding() {
         let data = GitGraphDiagramModel {
             diagram_type: "gitGraph".into(),
             commits: vec![GitGraphCommit {
@@ -147,12 +126,6 @@ mod tests {
             title: None,
         };
         let unbounded = AsciiResourcePolicy::unbounded();
-        let projection = super::super::semantic_fallback_projection(
-            &model,
-            source,
-            AsciiExecution::for_test(&unbounded),
-        )
-        .unwrap_or_else(|_| panic!("valid projection"));
         let topology = "retained tracks";
         let baseline = super::super::render_reading_primary(
             &model,
@@ -162,7 +135,7 @@ mod tests {
             Some(topology),
         )
         .unwrap();
-        let peak = topology.len() + projection.len() + baseline.len();
+        let plain_peak = topology.len() + baseline.len();
         for color in [
             AsciiColorMode::Plain,
             AsciiColorMode::Ansi16,
@@ -177,11 +150,11 @@ mod tests {
             )
             .unwrap();
             let peak = if color == AsciiColorMode::Html {
-                peak.max(topology.len() + baseline.len() + encoded.len())
+                plain_peak.max(topology.len() + baseline.len() + encoded.len())
             } else {
-                peak
+                plain_peak
             };
-            for limit in [encoded.len(), peak - 1, peak] {
+            for limit in [peak - 1, peak] {
                 let policy = unbounded
                     .with_limit(AsciiResourceLimitId::MaxOutputBytes, limit)
                     .unwrap();

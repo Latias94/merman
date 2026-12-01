@@ -65,6 +65,62 @@ impl<'a> StateTerminalView<'a> {
         }
     }
 
+    pub fn document(self) -> &'a super::StateDocument {
+        match self.owner {
+            StateTerminalOwner::Semantic(model) => &model.document,
+            #[cfg(feature = "presentation-data")]
+            StateTerminalOwner::Render(model) => &model.document,
+        }
+    }
+
+    pub fn acc_title(self) -> Option<&'a str> {
+        match self.owner {
+            StateTerminalOwner::Semantic(model) => model.acc_title.as_deref(),
+            #[cfg(feature = "presentation-data")]
+            StateTerminalOwner::Render(model) => model.acc_title.as_deref(),
+        }
+    }
+
+    pub fn acc_descr(self) -> Option<&'a str> {
+        match self.owner {
+            StateTerminalOwner::Semantic(model) => model.acc_descr.as_deref(),
+            #[cfg(feature = "presentation-data")]
+            StateTerminalOwner::Render(model) => model.acc_descr.as_deref(),
+        }
+    }
+
+    pub fn relations(self) -> &'a [super::StateRelation] {
+        match self.owner {
+            StateTerminalOwner::Semantic(model) => &model.relations,
+            #[cfg(feature = "presentation-data")]
+            StateTerminalOwner::Render(model) => &model.relations,
+        }
+    }
+
+    pub fn links(self) -> &'a std::collections::HashMap<String, super::StateLinks> {
+        match self.owner {
+            StateTerminalOwner::Semantic(model) => &model.links,
+            #[cfg(feature = "presentation-data")]
+            StateTerminalOwner::Render(model) => &model.links,
+        }
+    }
+
+    pub fn states(self) -> &'a std::collections::HashMap<String, super::StateRecord> {
+        match self.owner {
+            StateTerminalOwner::Semantic(model) => &model.states,
+            #[cfg(feature = "presentation-data")]
+            StateTerminalOwner::Render(model) => &model.states,
+        }
+    }
+
+    pub fn style_classes(self) -> &'a indexmap::IndexMap<String, super::StateStyleClass> {
+        match self.owner {
+            StateTerminalOwner::Semantic(model) => &model.style_classes,
+            #[cfg(feature = "presentation-data")]
+            StateTerminalOwner::Render(model) => &model.style_classes,
+        }
+    }
+
     /// Counts this complete serialized shape, retaining the authored logical nesting bound.
     pub fn complexity(self) -> ModelComplexity {
         let mut complexity = ModelComplexity::from_serializable(&self);
@@ -234,7 +290,9 @@ pub struct StateTerminalNode<'a> {
     pub label: Option<&'a Value>,
     pub description: Option<&'a [String]>,
     pub is_group: bool,
+    pub node_type: Option<&'a str>,
     pub parent_id: Option<&'a str>,
+    pub css_classes: &'a str,
     pub css_compiled_styles: &'a [String],
     pub css_styles: &'a [String],
     pub dir: Option<&'a str>,
@@ -252,7 +310,9 @@ impl<'a> StateTerminalNode<'a> {
             label: node.label.as_ref(),
             description: node.description.as_deref(),
             is_group: node.is_group,
+            node_type: node.node_type.as_deref(),
             parent_id: node.parent_id.as_deref(),
+            css_classes: &node.css_classes,
             css_compiled_styles: &node.css_compiled_styles,
             css_styles: &node.css_styles,
             dir: node.dir.as_deref(),
@@ -270,7 +330,9 @@ impl<'a> StateTerminalNode<'a> {
             label: node.label.as_ref(),
             description: node.description.as_deref(),
             is_group: node.is_group,
+            node_type: node.node_type.as_deref(),
             parent_id: node.parent_id.as_deref(),
+            css_classes: &node.css_classes,
             css_compiled_styles: &node.css_compiled_styles,
             css_styles: &node.css_styles,
             dir: node.dir.as_deref(),

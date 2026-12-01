@@ -5,17 +5,16 @@ use crate::options::TerminalWidthProfile;
 use crate::resource::{AsciiResourceLimitId, AsciiResourceLimitPhase, ResourceContext};
 #[cfg(test)]
 use crate::resource::{AsciiResourcePolicy, CheckedOutput};
-#[cfg(test)]
-use crate::safe_text::SafeText;
 use crate::safe_text::{
-    DeferredTextLine, SafeLine, terminal_char_display_width, terminal_line_display_width,
+    SafeLine, SafeTextLine, terminal_char_display_width, terminal_line_display_width,
     visit_quoted_terminal_text, visit_safe_line_graphemes,
 };
+#[cfg(test)]
+use crate::safe_text::{SafeText, wrap_safe_lines};
 use crate::terminal::{
     CanvasColor, CanvasStyle, GlyphArena, SurfaceCellCheckpoints, TerminalCell,
     is_retained_glyph_budget_error, owner_index, primary_width_with_checkpoints, style_at,
     try_append_cells_from_surface_with_checkpoint,
-    try_push_primary_deferred_style_with_resources_and_checkpoints,
     try_push_primary_grapheme_style_with_resources_and_checkpoint,
     try_write_primary_cell_from_surface_with_resources_and_checkpoint,
     try_write_primary_grapheme_style_with_resources_and_checkpoint,
@@ -34,6 +33,8 @@ pub(crate) struct StyledLine {
     width_profile: TerminalWidthProfile,
     resources: ResourceContext,
 }
+
+const _: () = assert!(std::mem::size_of::<StyledLine>() <= 64);
 
 impl PartialEq for StyledLine {
     fn eq(&self, other: &Self) -> bool {
@@ -408,7 +409,7 @@ impl StyledLine {
     }
 
     pub(crate) fn try_push_role_char(&mut self, ch: char, role: AsciiColorRole) -> Result<()> {
-        self.try_push_char_style(ch, CanvasStyle::foreground(CanvasColor::Role(role)))
+        self.try_push_char_style(ch, CanvasStyle::foreground(CanvasColor::role(role)))
     }
 
     #[cfg(test)]
@@ -418,7 +419,7 @@ impl StyledLine {
     }
 
     pub(crate) fn try_push_role_text(&mut self, text: &str, role: AsciiColorRole) -> Result<()> {
-        let style = CanvasStyle::foreground(CanvasColor::Role(role));
+        let style = CanvasStyle::foreground(CanvasColor::role(role));
         let work_resources = self.resources.clone();
         let mut resources = self.resources.scoped();
         let result = visit_safe_line_graphemes(
@@ -448,7 +449,7 @@ impl StyledLine {
         work_resources: &ResourceContext,
         mut checkpoint: impl FnMut() -> Result<()>,
     ) -> Result<()> {
-        let style = CanvasStyle::foreground(CanvasColor::Role(role));
+        let style = CanvasStyle::foreground(CanvasColor::role(role));
         let mut resources = self.resources.scoped();
         let result = visit_safe_line_graphemes(
             &mut resources,
@@ -475,42 +476,12 @@ impl StyledLine {
         Ok(())
     }
 
-    pub(crate) fn try_push_deferred_text(
+    pub(crate) fn try_push_safe_line(
         &mut self,
-        text: &DeferredTextLine,
+        text: &SafeTextLine,
         role: AsciiColorRole,
     ) -> Result<()> {
-        let initial_len = self.cells.len();
-        let final_len = self
-            .cells
-            .len()
-            .checked_add(text.width())
-            .ok_or_else(document_allocation_failed)?;
-        let style = CanvasStyle::foreground(CanvasColor::Role(role));
-        let resources = self.resources.clone();
-        let result = resources.transaction(|resources| {
-            resources.check_usage(0, text.width())?;
-            resources.check(AsciiResourceLimitId::MaxGridCells, final_len)?;
-            let mut checkpoints = SurfaceCellCheckpoints::cadenced(|| resources.checkpoint());
-            for glyph in text.glyphs() {
-                try_push_primary_deferred_style_with_resources_and_checkpoints(
-                    &mut self.cells,
-                    glyph.id(),
-                    glyph.width(),
-                    style,
-                    resources,
-                    &mut checkpoints,
-                )?;
-            }
-            resources.charge_usage(0, text.width())
-        });
-        match result {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                self.cells.truncate(initial_len);
-                self.record_error(error)
-            }
-        }
+        self.try_push_role_text(text.as_str(), role)
     }
 
     pub(crate) fn try_push_role_quoted_text(
@@ -541,7 +512,7 @@ impl StyledLine {
         role: AsciiColorRole,
     ) -> Result<()> {
         for _ in 0..count {
-            self.try_push_char_style(ch, CanvasStyle::foreground(CanvasColor::Role(role)))?;
+            self.try_push_char_style(ch, CanvasStyle::foreground(CanvasColor::role(role)))?;
         }
         Ok(())
     }
@@ -572,7 +543,7 @@ impl StyledLine {
             grapheme,
             1,
             CanvasStyle {
-                foreground: Some(CanvasColor::Role(role)),
+                foreground: Some(CanvasColor::role(role)),
                 background,
             },
             &resources,
@@ -662,7 +633,7 @@ impl StyledLine {
                     grapheme,
                     width,
                     CanvasStyle {
-                        foreground: Some(CanvasColor::Role(role)),
+                        foreground: Some(CanvasColor::role(role)),
                         background,
                     },
                     work_resources,
@@ -958,15 +929,7 @@ pub(crate) fn wrap_display_lines_with_profile(
     max_width: usize,
     width_profile: TerminalWidthProfile,
 ) -> Vec<String> {
-    let max_width = max_width.max(1);
-    let mut lines = Vec::new();
-    let normalized = SafeText::new(text);
-
-    for paragraph in normalized.lines() {
-        wrap_display_paragraph(paragraph, max_width, width_profile, &mut lines);
-    }
-
-    lines
+    wrap_safe_lines(text, max_width, width_profile, false)
 }
 
 #[cfg(test)]
@@ -993,19 +956,7 @@ pub(crate) fn wrap_label_lines_with_profile(
     width_profile: TerminalWidthProfile,
 ) -> Vec<String> {
     let normalized = normalize_label_breaks(raw);
-    let mut lines = Vec::new();
-    for paragraph in normalized.split('\n') {
-        if paragraph.is_empty() {
-            lines.push(String::new());
-        } else {
-            lines.extend(wrap_display_lines_with_profile(
-                paragraph,
-                max_width,
-                width_profile,
-            ));
-        }
-    }
-    lines
+    wrap_safe_lines(&normalized, max_width, width_profile, true)
 }
 
 #[cfg(test)]
@@ -1025,7 +976,6 @@ fn normalize_label_breaks(raw: &str) -> String {
             continue;
         }
 
-        // This scalar advances the UTF-8 syntax scanner; text layout remains grapheme-based.
         let Some(ch) = raw[index..].chars().next() else {
             break;
         };
@@ -1065,71 +1015,6 @@ pub(crate) fn html_break_end(raw: &str, start: usize) -> Option<usize> {
 
 fn byte_eq_ignore_ascii_case(left: u8, right: u8) -> bool {
     left.eq_ignore_ascii_case(&right)
-}
-
-#[cfg(test)]
-fn wrap_display_paragraph(
-    text: &str,
-    max_width: usize,
-    width_profile: TerminalWidthProfile,
-    lines: &mut Vec<String>,
-) {
-    let mut current = String::new();
-    let mut current_width = 0;
-
-    for word in text.split_whitespace() {
-        let word_width = display_width_with_profile(word, width_profile);
-        if word_width > max_width {
-            if !current.is_empty() {
-                lines.push(std::mem::take(&mut current));
-                current_width = 0;
-            }
-            push_wrapped_word(word, max_width, width_profile, lines);
-            continue;
-        }
-
-        let separator_width = usize::from(!current.is_empty());
-        if current_width + separator_width + word_width > max_width && !current.is_empty() {
-            lines.push(std::mem::take(&mut current));
-            current_width = 0;
-        }
-
-        if !current.is_empty() {
-            current.push(' ');
-            current_width += 1;
-        }
-        current.push_str(word);
-        current_width += word_width;
-    }
-
-    if !current.is_empty() {
-        lines.push(current);
-    }
-}
-
-#[cfg(test)]
-fn push_wrapped_word(
-    word: &str,
-    max_width: usize,
-    width_profile: TerminalWidthProfile,
-    lines: &mut Vec<String>,
-) {
-    let mut current = String::new();
-    let mut current_width = 0;
-
-    let word = SafeLine::new(word);
-    for grapheme in word.graphemes(width_profile) {
-        if current_width + grapheme.width() > max_width && !current.is_empty() {
-            lines.push(std::mem::take(&mut current));
-            current_width = 0;
-        }
-        current.push_str(grapheme.text());
-        current_width += grapheme.width();
-    }
-
-    if !current.is_empty() {
-        lines.push(current);
-    }
 }
 
 #[cfg(test)]
@@ -1468,10 +1353,7 @@ mod tests {
                     .with_color_theme(theme),
             )
             .expect("test output should fit the unbounded canvas policy");
-        assert_eq!(
-            output,
-            "a\u{1b}[38;2;1;2;3m\u{1b}[48;2;4;5;6m中\u{1b}[0md\n"
-        );
+        assert_eq!(output, "a\u{1b}[38;2;1;2;3;48;2;4;5;6m中\u{1b}[0md\n");
     }
 
     #[test]

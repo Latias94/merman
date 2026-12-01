@@ -105,6 +105,16 @@ pub(super) fn mermaid_compat_merge_with_observer_controlled<F>(
 where
     F: FnMut(&[&str]),
 {
+    mermaid_compat_merge_with_observer_controlled_inner(target, other, control, record)
+}
+
+#[inline(never)]
+fn mermaid_compat_merge_with_observer_controlled_inner(
+    target: &mut MermaidConfig,
+    other: &Value,
+    control: Option<&OperationControl>,
+    record: &mut dyn FnMut(&[&str]),
+) -> OperationControlResult<()> {
     let mut merge_control = MergeControl::new(control)?;
     if matches!(other, Value::Object(map) if map.is_empty()) {
         return Ok(());
@@ -115,12 +125,16 @@ where
                 merge_sections(target, updates, &mut merge_control, record)?;
             }
             Value::Array(items) => {
-                let _ = visit_array_updates(items, &mut merge_control, |update, merge_control| {
-                    if let Value::Object(updates) = update {
-                        merge_sections(target, updates, merge_control, record)?;
-                    }
-                    Ok(ControlFlow::Continue(()))
-                })?;
+                let _ = visit_array_updates(
+                    items,
+                    &mut merge_control,
+                    &mut |update, merge_control| {
+                        if let Value::Object(updates) = update {
+                            merge_sections(target, updates, merge_control, record)?;
+                        }
+                        Ok(ControlFlow::Continue(()))
+                    },
+                )?;
             }
             _ => {}
         }
@@ -161,7 +175,7 @@ fn merge_sections(
     target: &mut MermaidConfig,
     updates: &Map<String, Value>,
     merge_control: &mut MergeControl<'_>,
-    record: &mut impl FnMut(&[&str]),
+    record: &mut dyn FnMut(&[&str]),
 ) -> OperationControlResult<()> {
     let mut path = Vec::new();
     for (key, update) in updates {
@@ -271,7 +285,7 @@ fn merge_member_action(destination: Option<&Value>, source: &Value) -> MergeMemb
 fn visit_array_updates<'source>(
     source_items: &'source [Value],
     merge_control: &mut MergeControl<'_>,
-    mut visit: impl FnMut(
+    visit: &mut dyn FnMut(
         &'source Value,
         &mut MergeControl<'_>,
     ) -> OperationControlResult<ControlFlow<()>>,
@@ -314,13 +328,14 @@ impl MergeTarget<'_> {
         }
     }
 
+    #[inline(never)]
     fn apply<'source>(
         &mut self,
         source: &'source Value,
         depth: usize,
         path: &mut Vec<&'source str>,
         merge_control: &mut MergeControl<'_>,
-        record: &mut impl FnMut(&[&str]),
+        record: &mut dyn FnMut(&[&str]),
     ) -> OperationControlResult<ControlFlow<()>> {
         merge_control.step()?;
         if let Value::Array(source_items) = source {
@@ -333,7 +348,7 @@ impl MergeTarget<'_> {
                     return visit_array_updates(
                         source_items,
                         merge_control,
-                        |source, merge_control| {
+                        &mut |source, merge_control| {
                             self.apply(source, depth, path, merge_control, record)
                         },
                     );
@@ -422,7 +437,7 @@ impl MergeTarget<'_> {
         source: &'source Value,
         path: &mut Vec<&'source str>,
         merge_control: &mut MergeControl<'_>,
-        record: &mut impl FnMut(&[&str]),
+        record: &mut dyn FnMut(&[&str]),
     ) -> OperationControlResult<ControlFlow<()>> {
         match (self.value(), source) {
             (Value::Object(_), Value::Object(source_map)) => {
@@ -448,7 +463,7 @@ impl MergeTarget<'_> {
         source: &Value,
         path: &[&str],
         merge_control: &mut MergeControl<'_>,
-        record: &mut impl FnMut(&[&str]),
+        record: &mut dyn FnMut(&[&str]),
     ) -> OperationControlResult<ControlFlow<()>> {
         record(path);
         match self {
@@ -468,7 +483,7 @@ impl MergeTarget<'_> {
         source: &Value,
         path: &mut Vec<&'source str>,
         merge_control: &mut MergeControl<'_>,
-        record: &mut impl FnMut(&[&str]),
+        record: &mut dyn FnMut(&[&str]),
     ) -> OperationControlResult<ControlFlow<()>> {
         path.push(key);
         record(path);

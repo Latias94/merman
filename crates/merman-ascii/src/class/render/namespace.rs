@@ -1,9 +1,9 @@
 use super::{
     CLASS_LEVEL_HORIZONTAL_GAP, ClassEndpointIndex, ClassNoteIndex, ClassRelationLabels,
     ClassRenderSettings, RelationDirection, RenderedClassBox, RenderedClassBoxIndex,
-    authored_display_projection_is_lossy, external_namespace_note_summary_rows, grid_overflow,
-    layout_allocation_failed, nesting_overflow, note_relation_layouts_for_notes, relation_layout,
-    render_class_box, render_class_component_lines, render_class_document_lines_with_execution,
+    external_namespace_note_summary_rows, grid_overflow, layout_allocation_failed,
+    nesting_overflow, note_relation_layouts_for_notes, relation_layout, render_class_box,
+    render_class_component_lines, render_class_document_lines_with_execution,
     render_horizontal_class_component_lines, render_interface_box, render_note_box, work_overflow,
 };
 use crate::color::AsciiColorRole;
@@ -11,7 +11,7 @@ use crate::operation::AsciiExecution;
 use crate::options::TerminalWidthProfile;
 use crate::relation_graph::{self, RelationGraphBox, RelationGraphBoxStyle, RelationGraphLine};
 use crate::resource::ResourceContext;
-use crate::safe_text::{ComposedTextPlan, DeferredTextRegistry, terminal_text_is_blank};
+use crate::safe_text::{SafeTextLine, terminal_text_is_blank};
 use crate::{AsciiError, Result};
 use merman_model::OperationPhase;
 use merman_model::families::class::{
@@ -492,14 +492,13 @@ fn route_layout_for_scope<'a>(
     scope: Option<&'a str>,
     scope_index: &NamespaceScopeIndex<'a>,
     width_profile: TerminalWidthProfile,
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &ResourceContext,
     execution: AsciiExecution<'_>,
 ) -> Result<super::RelationLayout<'a>> {
     resources.transaction(|resources| {
         let top = scope_index.endpoint_for_scope(layout.top, scope, resources, execution)?;
         let bottom = scope_index.endpoint_for_scope(layout.bottom, scope, resources, execution)?;
-        layout.with_render_endpoints(top, bottom, width_profile, deferred_text, resources)
+        layout.with_render_endpoints(top, bottom, width_profile, resources)
     })
 }
 
@@ -636,7 +635,6 @@ pub(super) fn render_namespaced_class_diagram<'a>(
     settings: ClassRenderSettings<'_>,
     endpoint_index: &ClassEndpointIndex<'a>,
     relation_labels: &[ClassRelationLabels],
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &mut ResourceContext,
     execution: AsciiExecution<'_>,
 ) -> Result<String> {
@@ -657,7 +655,7 @@ pub(super) fn render_namespaced_class_diagram<'a>(
         relation_labels,
         execution,
     };
-    let boxes = render_namespaced_class_boxes(&context, deferred_text, resources)?;
+    let boxes = render_namespaced_class_boxes(&context, resources)?;
     let mut external_layouts = Vec::new();
     external_layouts
         .try_reserve_exact(model.relations().len())
@@ -681,7 +679,6 @@ pub(super) fn render_namespaced_class_diagram<'a>(
             None,
             &scope_index,
             settings.options.terminal_width_profile,
-            deferred_text,
             resources,
             execution,
         )?);
@@ -694,7 +691,6 @@ pub(super) fn render_namespaced_class_diagram<'a>(
         model,
         endpoint_index,
         settings.options.terminal_width_profile,
-        deferred_text,
         resources,
     )?;
 
@@ -711,7 +707,6 @@ pub(super) fn render_namespaced_class_diagram<'a>(
                 lines,
                 settings.options,
                 resources,
-                deferred_text,
                 execution,
             );
         }
@@ -726,15 +721,13 @@ pub(super) fn render_namespaced_class_diagram<'a>(
                 lines,
                 settings.options,
                 resources,
-                deferred_text,
                 execution,
             );
         }
-        return relation_graph::render_stacked_boxes_with_deferred_options_with_execution(
+        return relation_graph::render_stacked_boxes_with_options_with_execution(
             &boxes,
             settings.options,
             resources,
-            deferred_text,
             execution,
         );
     }
@@ -746,7 +739,6 @@ pub(super) fn render_namespaced_class_diagram<'a>(
             &external_layouts,
             settings,
             resources,
-            deferred_text,
             execution,
         )?
     } else {
@@ -756,7 +748,6 @@ pub(super) fn render_namespaced_class_diagram<'a>(
             &external_layouts,
             settings,
             resources,
-            deferred_text,
             execution,
         )?
     };
@@ -766,7 +757,6 @@ pub(super) fn render_namespaced_class_diagram<'a>(
             routed_lines,
             settings.options,
             resources,
-            deferred_text,
             execution,
         );
     }
@@ -804,7 +794,6 @@ pub(super) fn render_namespaced_class_diagram<'a>(
             lines,
             settings.options,
             resources,
-            deferred_text,
             execution,
         );
     }
@@ -830,7 +819,6 @@ pub(super) fn render_namespaced_class_diagram<'a>(
             lines,
             settings.options,
             resources,
-            deferred_text,
             execution,
         );
     }
@@ -849,17 +837,10 @@ pub(super) fn render_namespaced_class_diagram<'a>(
             )
         },
     )?;
-    render_class_document_lines_with_execution(
-        lines,
-        settings.options,
-        resources,
-        deferred_text,
-        execution,
-    )
+    render_class_document_lines_with_execution(lines, settings.options, resources, execution)
 }
 fn render_namespaced_class_boxes<'a>(
     context: &NamespaceRenderContext<'a, '_>,
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &mut ResourceContext,
 ) -> Result<Vec<RenderedClassBox>> {
     let mut rendered_namespaces = HashMap::new();
@@ -882,8 +863,7 @@ fn render_namespaced_class_boxes<'a>(
                     .ok_or_else(inconsistent_class_namespace_ownership)?,
             );
         }
-        let rendered =
-            render_namespace_box(context, *namespace, children, deferred_text, resources)?;
+        let rendered = render_namespace_box(context, *namespace, children, resources)?;
         rendered_namespaces.insert(namespace.namespace.id.as_str(), rendered);
     }
 
@@ -920,7 +900,6 @@ fn render_namespaced_class_boxes<'a>(
             class.node,
             context.settings.options,
             context.settings.charset,
-            deferred_text,
             resources,
         )?);
     }
@@ -930,7 +909,6 @@ fn render_namespaced_class_boxes<'a>(
             *interface,
             context.settings.options,
             context.settings.charset,
-            deferred_text,
             resources,
         )?);
     }
@@ -940,7 +918,6 @@ fn render_namespaced_class_boxes<'a>(
             note,
             context.settings.options,
             context.settings.charset,
-            deferred_text,
             resources,
         )?);
     }
@@ -952,7 +929,6 @@ fn render_namespace_box<'model>(
     context: &NamespaceRenderContext<'model, '_>,
     namespace: NamespaceTopologyView<'model>,
     mut children: Vec<RenderedClassBox>,
-    deferred_text: &mut DeferredTextRegistry<'model>,
     resources: &mut ResourceContext,
 ) -> Result<RenderedClassBox> {
     checkpoint_layout(context.execution)?;
@@ -985,7 +961,6 @@ fn render_namespace_box<'model>(
                 class.node,
                 context.settings.options,
                 context.settings.charset,
-                deferred_text,
                 resources,
             )?);
         }
@@ -1000,7 +975,6 @@ fn render_namespace_box<'model>(
             *interface,
             context.settings.options,
             context.settings.charset,
-            deferred_text,
             resources,
         )?);
     }
@@ -1012,7 +986,6 @@ fn render_namespace_box<'model>(
                 note,
                 context.settings.options,
                 context.settings.charset,
-                deferred_text,
                 resources,
             )?);
         }
@@ -1049,7 +1022,6 @@ fn render_namespace_box<'model>(
             Some(namespace.namespace.id.as_str()),
             context.scope_index,
             context.settings.options.terminal_width_profile,
-            deferred_text,
             resources,
             context.execution,
         )?);
@@ -1074,7 +1046,6 @@ fn render_namespace_box<'model>(
         context.endpoint_index,
         &box_by_id,
         context.settings.options.terminal_width_profile,
-        deferred_text,
         resources,
     )?);
     for layout in &mut direct_layouts {
@@ -1091,7 +1062,6 @@ fn render_namespace_box<'model>(
                 &direct_layouts,
                 context.settings,
                 resources,
-                deferred_text,
                 context.execution,
             )?
         } else {
@@ -1101,7 +1071,6 @@ fn render_namespace_box<'model>(
                 &direct_layouts,
                 context.settings,
                 resources,
-                deferred_text,
                 context.execution,
             )?
         };
@@ -1119,7 +1088,6 @@ fn render_namespace_box<'model>(
         namespace,
         children,
         context.settings,
-        deferred_text,
         resources,
         context.execution,
     )
@@ -1129,7 +1097,6 @@ pub(super) fn render_namespace_container_box<'a>(
     namespace: NamespaceTopologyView<'a>,
     mut children: Vec<RenderedClassBox>,
     settings: ClassRenderSettings<'_>,
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &mut ResourceContext,
     execution: AsciiExecution<'_>,
 ) -> Result<RenderedClassBox> {
@@ -1155,18 +1122,15 @@ pub(super) fn render_namespace_container_box<'a>(
     }
 
     let (raw_title, has_authored_title) = namespace_title(namespace.namespace, resources)?;
-    let title_plan = ComposedTextPlan::try_new_html_decoded(raw_title, resources)?;
-    let title_projection_is_lossy =
-        authored_display_projection_is_lossy(&title_plan, raw_title, resources)?;
-    let disclose_label = has_authored_title && title_projection_is_lossy;
-    let title = deferred_text.try_register(
-        title_plan,
+    let (title, title_projection_is_lossy) = SafeTextLine::try_from_html_decoded(
+        raw_title,
         settings.options.terminal_width_profile,
         resources,
     )?;
+    let disclose_label = has_authored_title && title_projection_is_lossy;
     let authored_label = disclose_label
         .then(|| {
-            deferred_text.try_register_framed_value(
+            SafeTextLine::try_framed_value(
                 "namespaceLabel(bytes=",
                 &namespace.namespace.label,
                 settings.options.terminal_width_profile,
@@ -1180,7 +1144,7 @@ pub(super) fn render_namespace_container_box<'a>(
         !has_authored_title && title_projection_is_lossy,
     )
     .map(|id| {
-        deferred_text.try_register_framed_value(
+        SafeTextLine::try_framed_value(
             "namespaceId(bytes=",
             id,
             settings.options.terminal_width_profile,
@@ -1245,7 +1209,7 @@ pub(super) fn render_namespace_container_box<'a>(
         settings.options.terminal_width_profile,
         resources,
     )?);
-    lines.push(RelationGraphLine::deferred_box_content(
+    lines.push(RelationGraphLine::safe_box_content(
         &title,
         content_width,
         settings.options.box_border_padding,
@@ -1254,7 +1218,7 @@ pub(super) fn render_namespace_container_box<'a>(
         resources,
     )?);
     if let Some(authored_label) = authored_label.as_ref() {
-        lines.push(RelationGraphLine::deferred_box_content(
+        lines.push(RelationGraphLine::safe_box_content(
             authored_label,
             content_width,
             settings.options.box_border_padding,
@@ -1264,7 +1228,7 @@ pub(super) fn render_namespace_container_box<'a>(
         )?);
     }
     if let Some(identity) = identity.as_ref() {
-        lines.push(RelationGraphLine::deferred_box_content(
+        lines.push(RelationGraphLine::safe_box_content(
             identity,
             content_width,
             settings.options.box_border_padding,

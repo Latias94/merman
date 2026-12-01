@@ -11,15 +11,13 @@ where
     R: TestRelationEndpoints,
 {
     let mut resources = test_resources(policy);
-    let mut deferred = DeferredTextRegistry::new();
     let control = OperationControl::new();
-    render_relation_components_with_deferred_with_execution(
+    render_relation_components_with_execution(
         boxes,
         relations,
         &AsciiRenderOptions::ascii(),
         &mut resources,
         adapter,
-        &mut deferred,
         AsciiExecution::new(&control, &policy),
     )
 }
@@ -88,7 +86,6 @@ fn disconnected_component_rendering_borrows_non_clone_relations() {
         summary_reason: Cell::new(None),
         overlap: TestRelationOverlap::None,
     };
-    let mut deferred = DeferredTextRegistry::new();
     let projected_box = boxes[0].shared_projection();
     let shared_line = boxes[0].lines[0].clone();
 
@@ -96,16 +93,10 @@ fn disconnected_component_rendering_borrows_non_clone_relations() {
     assert!(Rc::ptr_eq(&boxes[0].lines, &projected_box.lines));
     assert!(Rc::ptr_eq(&boxes[0].lines[0].line, &shared_line.line));
 
-    let lines = render_relation_component_lines(
-        &boxes,
-        &relations,
-        &options,
-        &mut resources,
-        &adapter,
-        &mut deferred,
-    )
-    .expect("disconnected components should render");
-    let rendered = render_lines_with_deferred_options(&lines, &options, &mut resources, &deferred)
+    let lines =
+        render_relation_component_lines(&boxes, &relations, &options, &mut resources, &adapter)
+            .expect("disconnected components should render");
+    let rendered = render_lines_with_options(&lines, &options, &mut resources)
         .expect("component lines should encode");
 
     for label in ["A", "B", "C", "D", "I"] {
@@ -167,7 +158,6 @@ fn cancelled_edge_admission_precedes_work_limit_without_ledger_pollution() {
         summary_reason: Cell::new(None),
         overlap: TestRelationOverlap::None,
     };
-    let mut deferred = DeferredTextRegistry::new();
 
     let error = render_relation_component_lines_with_execution(
         &boxes,
@@ -175,7 +165,6 @@ fn cancelled_edge_admission_precedes_work_limit_without_ledger_pollution() {
         &AsciiRenderOptions::ascii(),
         &mut resources,
         &adapter,
-        &mut deferred,
         AsciiExecution::new(&control, &policy),
     )
     .expect_err("cancellation must win over the first edge-work charge");

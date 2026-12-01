@@ -1,483 +1,27 @@
-//! Complete ZenUML reading records and a borrowed, nonrecursive semantic projection.
+//! Complete ZenUML reading records and iterative complexity accounting over borrowed models.
 //!
-//! `participants` and `groups` retain model order (P1/G1 onward). `statements` is a flat
-//! depth-first preorder stream (S1 onward), not the model's recursive wire format. Each
-//! statement retains its shallow authored fields, plus a one-based `ordinal`, nullable
-//! parent statement ordinal, and nullable one-based `section` within a fragment parent.
-//! Message/creation bodies become `bodyCount`, including zero. Fragment `sections` stay
-//! shallow: label, optional bodyComment, span, and statementCount, including empty sections.
-//! Scalar names, enum spellings, nulls, and optional field omission match canonical serde.
-//! The canonical model serializer materializes JSON; serializing a statement kind recurses.
-//! Both are avoided so the bounded writer observes each field before more work is admitted.
+//! `participants` and `groups` retain model order (P1/G1 onward). Statements are emitted in
+//! flat depth-first preorder (S1 onward) using an explicit heap stack so deeply nested diagrams
+//! never recurse on the call stack and observe cancellation, nesting, and work budgets at each
+//! frame and item.
 
-use super::record::{RecordWriter, details, write_plain_record};
-use super::{AsciiDiagram, AsciiError, RawValue, Result, SemanticFallbackWriter};
+use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
+use super::{AsciiDiagram, AsciiError, Result};
+use crate::AsciiSourceContext;
 use crate::resource::{AsciiResourceLimitId, ResourceContext};
-use merman_model::SourceSpan;
 use merman_model::families::zenuml::{
-    ZenumlDiagramModel, ZenumlFragmentKind, ZenumlFragmentSection, ZenumlGroup, ZenumlMessageStyle,
-    ZenumlParticipant, ZenumlStatement, ZenumlStatementKind,
+    ZenumlDiagramModel, ZenumlFragmentSection, ZenumlMessageStyle, ZenumlStatement,
+    ZenumlStatementKind,
 };
 use merman_model::resources::ModelComplexity;
-use serde::ser::{SerializeMap, SerializeSeq, SerializeStruct};
-use serde::{Deserialize, Serialize, Serializer};
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::slice;
-
-type Fields<'a> = BTreeMap<String, &'a RawValue>;
-
-pub(crate) struct Projection<'a>(pub &'a ZenumlDiagramModel);
-
-impl Serialize for Projection<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let resources = ResourceContext::new(crate::AsciiResourcePolicy::unbounded());
-        ControlledProjection::new(self.0, &resources).serialize(serializer)
-    }
-}
-
-/// A shallow projection whose traversal errors survive serde's erased error channel.
-pub(crate) struct ControlledProjection<'model, 'resources> {
-    model: &'model ZenumlDiagramModel,
-    control: ProjectionControl<'resources>,
-}
-
-impl<'model, 'resources> ControlledProjection<'model, 'resources> {
-    pub(crate) fn new(
-        model: &'model ZenumlDiagramModel,
-        resources: &'resources ResourceContext,
-    ) -> Self {
-        Self {
-            model,
-            control: ProjectionControl::new(resources),
-        }
-    }
-
-    pub(crate) fn take_error(&self) -> Option<AsciiError> {
-        self.control.error.borrow_mut().take()
-    }
-}
-
-pub(crate) fn complexity(
-    model: &ZenumlDiagramModel,
-    resources: &ResourceContext,
-) -> Result<ModelComplexity> {
-    let projection = ControlledProjection::new(model, resources);
-    // This serializer only counts the shallow projection. Nested statements are visited by
-    // Traversal, never by the canonical model serializer or a recursive statement serializer.
-    let mut complexity = ModelComplexity::from_serializable(&projection);
-    if let Some(error) = projection.take_error() {
-        return Err(error);
-    }
-    complexity.nesting_depth = complexity
-        .nesting_depth
-        .max(projection.control.nesting_depth.get());
-    Ok(complexity)
-}
-
-impl Serialize for ControlledProjection<'_, '_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let control = &self.control;
-        control.capture(control.resources.charge_layout_work(1))?;
-        control.capture(control.nesting(0))?;
-        let mut root = serializer.serialize_struct("ZenumlProjection", 5)?;
-        root.serialize_field("title", &control.value(&self.model.title, 1))?;
-        root.serialize_field("starter", &control.value(&self.model.starter, 1))?;
-        root.serialize_field("participants", &control.value(&self.model.participants, 1))?;
-        root.serialize_field("groups", &control.value(&self.model.groups, 1))?;
-        root.serialize_field(
-            "statements",
-            &Statements {
-                models: &self.model.statements,
-                control,
-            },
-        )?;
-        root.end()
-    }
-}
-
-struct ProjectionControl<'resources> {
-    resources: &'resources ResourceContext,
-    error: RefCell<Option<AsciiError>>,
-    nesting_depth: Cell<usize>,
-    #[cfg(test)]
-    before_reserve: Cell<Option<&'resources dyn Fn() -> Result<()>>>,
-}
-
-impl<'resources> ProjectionControl<'resources> {
-    fn new(resources: &'resources ResourceContext) -> Self {
-        Self {
-            resources,
-            error: RefCell::new(None),
-            nesting_depth: Cell::new(0),
-            #[cfg(test)]
-            before_reserve: Cell::new(None),
-        }
-    }
-
-    fn capture<T, E: serde::ser::Error>(&self, result: Result<T>) -> std::result::Result<T, E> {
-        result.map_err(|error| {
-            self.error.borrow_mut().get_or_insert(error);
-            E::custom("controlled ZenUML semantic projection rejected")
-        })
-    }
-
-    fn nesting(&self, depth: usize) -> Result<()> {
-        self.resources.check_nesting_depth(depth)?;
-        self.nesting_depth.set(self.nesting_depth.get().max(depth));
-        Ok(())
-    }
-
-    fn child_depth(&self, depth: usize) -> Result<usize> {
-        depth
-            .checked_add(1)
-            .ok_or_else(|| self.resources.nesting_overflow())
-    }
-
-    fn value<'a, T: Project + ?Sized>(
-        &'a self,
-        value: &'a T,
-        depth: usize,
-    ) -> ControlledValue<'a, 'resources, T> {
-        ControlledValue {
-            value,
-            control: self,
-            depth,
-        }
-    }
-}
-
-// Only shallow values implement Project. In particular, ZenumlStatementKind and the
-// canonical diagram model deliberately cannot be passed to this wrapper.
-trait Project {
-    fn serialize_controlled<S: Serializer>(
-        &self,
-        control: &ProjectionControl<'_>,
-        depth: usize,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error>;
-}
-
-struct ControlledValue<'a, 'resources, T: ?Sized> {
-    value: &'a T,
-    control: &'a ProjectionControl<'resources>,
-    depth: usize,
-}
-
-impl<T: Project + ?Sized> Serialize for ControlledValue<'_, '_, T> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        self.control
-            .capture(self.control.resources.charge_layout_work(1))?;
-        self.value
-            .serialize_controlled(self.control, self.depth, serializer)
-    }
-}
-
-macro_rules! project_scalars {
-    ($($ty:ty),* $(,)?) => {$(
-        impl Project for $ty {
-            fn serialize_controlled<S: Serializer>(
-                &self,
-                _control: &ProjectionControl<'_>,
-                _depth: usize,
-                serializer: S,
-            ) -> std::result::Result<S::Ok, S::Error> {
-                self.serialize(serializer)
-            }
-        }
-    )*};
-}
-
-project_scalars!(bool, usize, ZenumlMessageStyle, ZenumlFragmentKind);
-
-impl Project for str {
-    fn serialize_controlled<S: Serializer>(
-        &self,
-        control: &ProjectionControl<'_>,
-        _depth: usize,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        control.capture(control.resources.charge_layout_work(self.len()))?;
-        serializer.serialize_str(self)
-    }
-}
-
-impl Project for String {
-    fn serialize_controlled<S: Serializer>(
-        &self,
-        control: &ProjectionControl<'_>,
-        depth: usize,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        self.as_str()
-            .serialize_controlled(control, depth, serializer)
-    }
-}
-
-impl<T: Project> Project for Option<T> {
-    fn serialize_controlled<S: Serializer>(
-        &self,
-        control: &ProjectionControl<'_>,
-        depth: usize,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        match self {
-            Some(value) => serializer.serialize_some(&control.value(value, depth)),
-            None => serializer.serialize_none(),
-        }
-    }
-}
-
-impl<T: Project> Project for Vec<T> {
-    fn serialize_controlled<S: Serializer>(
-        &self,
-        control: &ProjectionControl<'_>,
-        depth: usize,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        control.capture(control.nesting(depth))?;
-        let child_depth = control.capture(control.child_depth(depth))?;
-        let mut sequence = serializer.serialize_seq(Some(self.len()))?;
-        for value in self {
-            sequence.serialize_element(&control.value(value, child_depth))?;
-        }
-        sequence.end()
-    }
-}
-
-impl Project for SourceSpan {
-    fn serialize_controlled<S: Serializer>(
-        &self,
-        control: &ProjectionControl<'_>,
-        depth: usize,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        control.capture(control.nesting(depth))?;
-        // The span has exactly two scalar fields; no input-sized work is hidden here.
-        control.capture(control.resources.charge_layout_work(2))?;
-        self.serialize(serializer)
-    }
-}
-
-impl Project for ZenumlParticipant {
-    fn serialize_controlled<S: Serializer>(
-        &self,
-        control: &ProjectionControl<'_>,
-        depth: usize,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        control.capture(control.nesting(depth))?;
-        let child_depth = control.capture(control.child_depth(depth))?;
-        let fields =
-            11 + usize::from(self.width_source.is_some()) + usize::from(self.comment.is_some());
-        let mut participant = serializer.serialize_struct("ZenumlParticipant", fields)?;
-        participant.serialize_field("name", &control.value(&self.name, child_depth))?;
-        participant.serialize_field("label", &control.value(&self.label, child_depth))?;
-        participant.serialize_field(
-            "participantType",
-            &control.value(&self.participant_type, child_depth),
-        )?;
-        participant.serialize_field("stereotype", &control.value(&self.stereotype, child_depth))?;
-        participant.serialize_field("emoji", &control.value(&self.emoji, child_depth))?;
-        if let Some(width) = &self.width_source {
-            participant.serialize_field("widthSource", &control.value(width, child_depth))?;
-        }
-        participant.serialize_field("color", &control.value(&self.color, child_depth))?;
-        if let Some(comment) = &self.comment {
-            participant.serialize_field("comment", &control.value(comment, child_depth))?;
-        }
-        participant.serialize_field("groupId", &control.value(&self.group_id, child_depth))?;
-        participant.serialize_field("explicit", &control.value(&self.explicit, child_depth))?;
-        participant.serialize_field("isStarter", &control.value(&self.is_starter, child_depth))?;
-        participant.serialize_field(
-            "declarationSpan",
-            &control.value(&self.declaration_span, child_depth),
-        )?;
-        participant.serialize_field(
-            "occurrences",
-            &control.value(&self.occurrences, child_depth),
-        )?;
-        participant.end()
-    }
-}
-
-impl Project for ZenumlGroup {
-    fn serialize_controlled<S: Serializer>(
-        &self,
-        control: &ProjectionControl<'_>,
-        depth: usize,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        control.capture(control.nesting(depth))?;
-        let child_depth = control.capture(control.child_depth(depth))?;
-        let mut group = serializer.serialize_struct("ZenumlGroup", 3)?;
-        group.serialize_field("id", &control.value(&self.id, child_depth))?;
-        group.serialize_field(
-            "participantNames",
-            &control.value(&self.participant_names, child_depth),
-        )?;
-        group.serialize_field("span", &control.value(&self.span, child_depth))?;
-        group.end()
-    }
-}
-
-impl Project for ZenumlFragmentSection {
-    fn serialize_controlled<S: Serializer>(
-        &self,
-        control: &ProjectionControl<'_>,
-        depth: usize,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        control.capture(control.nesting(depth))?;
-        let child_depth = control.capture(control.child_depth(depth))?;
-        let fields = 3 + usize::from(self.body_comment.is_some());
-        let mut section = serializer.serialize_struct("Section", fields)?;
-        section.serialize_field("label", &control.value(&self.label, child_depth))?;
-        if let Some(comment) = &self.body_comment {
-            section.serialize_field("bodyComment", &control.value(comment, child_depth))?;
-        }
-        section.serialize_field("span", &control.value(&self.span, child_depth))?;
-        section.serialize_field(
-            "statementCount",
-            &control.value(&self.statements.len(), child_depth),
-        )?;
-        section.end()
-    }
-}
-
-struct Statements<'a, 'resources> {
-    models: &'a [ZenumlStatement],
-    control: &'a ProjectionControl<'resources>,
-}
-
-impl Serialize for Statements<'_, '_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        self.control
-            .capture(self.control.resources.charge_layout_work(1))?;
-        self.control.capture(self.control.nesting(1))?;
-        let mut stream = serializer.serialize_seq(None)?;
-        let mut traversal = self
-            .control
-            .capture(Traversal::new(self.models, self.control))?;
-        while let Some(statement) = self.control.capture(traversal.next())? {
-            stream.serialize_element(&self.control.value(&statement, 2))?;
-        }
-        stream.end()
-    }
-}
 
 struct Statement<'a> {
     ordinal: usize,
     parent: Option<usize>,
     section: Option<usize>,
     model: &'a ZenumlStatement,
-}
-
-impl Project for Statement<'_> {
-    fn serialize_controlled<S: Serializer>(
-        &self,
-        control: &ProjectionControl<'_>,
-        depth: usize,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        control.capture(control.nesting(depth))?;
-        let child_depth = control.capture(control.child_depth(depth))?;
-        let mut record = serializer.serialize_map(None)?;
-        record.serialize_entry("ordinal", &control.value(&self.ordinal, child_depth))?;
-        record.serialize_entry("parent", &control.value(&self.parent, child_depth))?;
-        record.serialize_entry("section", &control.value(&self.section, child_depth))?;
-        record.serialize_entry("id", &control.value(&self.model.id, child_depth))?;
-        record.serialize_entry("comment", &control.value(&self.model.comment, child_depth))?;
-        record.serialize_entry("span", &control.value(&self.model.span, child_depth))?;
-        record.serialize_entry(
-            "kind",
-            &control.value(kind_name(&self.model.kind), child_depth),
-        )?;
-        match &self.model.kind {
-            ZenumlStatementKind::Message {
-                explicit_from,
-                resolved_from,
-                resolved_to,
-                label,
-                assignment,
-                style,
-                body,
-                body_comment,
-            } => {
-                record
-                    .serialize_entry("explicit_from", &control.value(explicit_from, child_depth))?;
-                record
-                    .serialize_entry("resolved_from", &control.value(resolved_from, child_depth))?;
-                record.serialize_entry("resolved_to", &control.value(resolved_to, child_depth))?;
-                record.serialize_entry("label", &control.value(label, child_depth))?;
-                record.serialize_entry("assignment", &control.value(assignment, child_depth))?;
-                record.serialize_entry("style", &control.value(style, child_depth))?;
-                record.serialize_entry("bodyCount", &control.value(&body.len(), child_depth))?;
-                if let Some(comment) = body_comment {
-                    record.serialize_entry("body_comment", &control.value(comment, child_depth))?;
-                }
-            }
-            ZenumlStatementKind::Creation {
-                resolved_from,
-                resolved_to,
-                constructor,
-                parameters,
-                assignment,
-                label,
-                body,
-                body_comment,
-            } => {
-                record
-                    .serialize_entry("resolved_from", &control.value(resolved_from, child_depth))?;
-                record.serialize_entry("resolved_to", &control.value(resolved_to, child_depth))?;
-                record.serialize_entry("constructor", &control.value(constructor, child_depth))?;
-                record.serialize_entry("parameters", &control.value(parameters, child_depth))?;
-                record.serialize_entry("assignment", &control.value(assignment, child_depth))?;
-                record.serialize_entry("label", &control.value(label, child_depth))?;
-                record.serialize_entry("bodyCount", &control.value(&body.len(), child_depth))?;
-                if let Some(comment) = body_comment {
-                    record.serialize_entry("body_comment", &control.value(comment, child_depth))?;
-                }
-            }
-            ZenumlStatementKind::Return {
-                explicit_from,
-                resolved_from,
-                explicit_to,
-                resolved_to,
-                label,
-            } => {
-                record
-                    .serialize_entry("explicit_from", &control.value(explicit_from, child_depth))?;
-                record
-                    .serialize_entry("resolved_from", &control.value(resolved_from, child_depth))?;
-                record.serialize_entry("explicit_to", &control.value(explicit_to, child_depth))?;
-                record.serialize_entry("resolved_to", &control.value(resolved_to, child_depth))?;
-                record.serialize_entry("label", &control.value(label, child_depth))?;
-            }
-            ZenumlStatementKind::Fragment {
-                fragment_kind,
-                label,
-                sections,
-            } => {
-                record
-                    .serialize_entry("fragment_kind", &control.value(fragment_kind, child_depth))?;
-                record.serialize_entry("label", &control.value(label, child_depth))?;
-                record.serialize_entry("sections", &control.value(sections, child_depth))?;
-            }
-            ZenumlStatementKind::Reference {
-                participants,
-                label,
-            } => {
-                record
-                    .serialize_entry("participants", &control.value(participants, child_depth))?;
-                record.serialize_entry("label", &control.value(label, child_depth))?;
-            }
-            ZenumlStatementKind::Divider { label } => {
-                record.serialize_entry("label", &control.value(label, child_depth))?;
-            }
-        }
-        record.end()
-    }
 }
 
 enum Frame<'a> {
@@ -494,21 +38,23 @@ enum Frame<'a> {
     },
 }
 
-struct Traversal<'a, 'control, 'resources> {
+struct Traversal<'a, 'resources> {
     frames: Vec<Frame<'a>>,
     ordinal: usize,
-    control: &'control ProjectionControl<'resources>,
+    max_nesting: usize,
+    resources: &'resources ResourceContext,
 }
 
-impl<'a, 'control, 'resources> Traversal<'a, 'control, 'resources> {
+impl<'a, 'resources> Traversal<'a, 'resources> {
     fn new(
         statements: &'a [ZenumlStatement],
-        control: &'control ProjectionControl<'resources>,
+        resources: &'resources ResourceContext,
     ) -> Result<Self> {
         let mut traversal = Self {
             frames: Vec::new(),
             ordinal: 0,
-            control,
+            max_nesting: 0,
+            resources,
         };
         if !statements.is_empty() {
             traversal.push(Frame::Statements {
@@ -521,17 +67,24 @@ impl<'a, 'control, 'resources> Traversal<'a, 'control, 'resources> {
         Ok(traversal)
     }
 
+    fn record_nesting(&mut self, depth: usize) -> Result<()> {
+        self.resources.check_nesting_depth(depth)?;
+        self.max_nesting = self.max_nesting.max(depth);
+        Ok(())
+    }
+
+    fn child_depth(&self, depth: usize) -> Result<usize> {
+        depth
+            .checked_add(1)
+            .ok_or_else(|| self.resources.nesting_overflow())
+    }
+
     fn push(&mut self, frame: Frame<'a>) -> Result<()> {
-        self.control.resources.charge_layout_work(1)?;
+        self.resources.charge_layout_work(1)?;
         let nesting = match &frame {
             Frame::Statements { nesting, .. } | Frame::Sections { nesting, .. } => *nesting,
         };
-        self.control.nesting(nesting)?;
-        // Check admission before retaining another ancestor. Siblings reuse the same capacity.
-        #[cfg(test)]
-        if let Some(before_reserve) = self.control.before_reserve.get() {
-            before_reserve()?;
-        }
+        self.record_nesting(nesting)?;
         self.frames
             .try_reserve(1)
             .map_err(|_| allocation_failed())?;
@@ -541,8 +94,7 @@ impl<'a, 'control, 'resources> Traversal<'a, 'control, 'resources> {
 
     fn next(&mut self) -> Result<Option<Statement<'a>>> {
         loop {
-            // Empty sections and exhausted ancestor frames must also observe the work ledger.
-            self.control.resources.charge_layout_work(1)?;
+            self.resources.charge_layout_work(1)?;
             let Some(frame) = self.frames.last_mut() else {
                 return Ok(None);
             };
@@ -574,14 +126,14 @@ impl<'a, 'control, 'resources> Traversal<'a, 'control, 'resources> {
                         self.push(Frame::Statements {
                             remaining: section.statements.iter(),
                             parent: Some(parent),
-                            section: Some(self.control.resources.checked_work_add(index, 1)?),
+                            section: Some(self.resources.checked_work_add(index, 1)?),
                             nesting,
                         })?;
                     }
                     continue;
                 }
             };
-            self.ordinal = self.control.resources.checked_work_add(self.ordinal, 1)?;
+            self.ordinal = self.resources.checked_work_add(self.ordinal, 1)?;
             let statement = Statement {
                 ordinal: self.ordinal,
                 parent,
@@ -591,8 +143,8 @@ impl<'a, 'control, 'resources> Traversal<'a, 'control, 'resources> {
             match &model.kind {
                 ZenumlStatementKind::Message { body, .. }
                 | ZenumlStatementKind::Creation { body, .. } => {
-                    let nesting = self.control.child_depth(nesting)?;
-                    self.control.nesting(nesting)?;
+                    let nesting = self.child_depth(nesting)?;
+                    self.record_nesting(nesting)?;
                     if !body.is_empty() {
                         self.push(Frame::Statements {
                             remaining: body.iter(),
@@ -603,7 +155,7 @@ impl<'a, 'control, 'resources> Traversal<'a, 'control, 'resources> {
                     }
                 }
                 ZenumlStatementKind::Fragment { sections, .. } if !sections.is_empty() => {
-                    let nesting = self.control.child_depth(nesting)?;
+                    let nesting = self.child_depth(nesting)?;
                     self.push(Frame::Sections {
                         remaining: sections.iter().enumerate(),
                         parent: self.ordinal,
@@ -617,51 +169,218 @@ impl<'a, 'control, 'resources> Traversal<'a, 'control, 'resources> {
     }
 }
 
+/// Computes bounded structural complexity iteratively without recursive serde serialization.
+pub(crate) fn complexity(
+    model: &ZenumlDiagramModel,
+    resources: &ResourceContext,
+) -> Result<ModelComplexity> {
+    resources.charge_layout_work(1)?;
+    resources.check_nesting_depth(0)?;
+    let mut items = 1usize;
+    let mut text_bytes = 0usize;
+    let mut nesting_depth = 1usize;
+
+    let charge_text = |text: &str, items: &mut usize, text_bytes: &mut usize| -> Result<()> {
+        resources.charge_layout_work(text.len().max(1))?;
+        *items = items.saturating_add(1);
+        *text_bytes = text_bytes.saturating_add(text.len());
+        Ok(())
+    };
+
+    if let Some(title) = &model.title {
+        charge_text(title, &mut items, &mut text_bytes)?;
+    }
+    if let Some(starter) = &model.starter {
+        charge_text(starter, &mut items, &mut text_bytes)?;
+    }
+    for participant in &model.participants {
+        resources.charge_layout_work(1)?;
+        nesting_depth = nesting_depth.max(3);
+        resources.check_nesting_depth(2)?;
+        charge_text(&participant.name, &mut items, &mut text_bytes)?;
+        for opt in [
+            participant.label.as_deref(),
+            participant.participant_type.as_deref(),
+            participant.stereotype.as_deref(),
+            participant.emoji.as_deref(),
+            participant.width_source.as_deref(),
+            participant.color.as_deref(),
+            participant.comment.as_deref(),
+            participant.group_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            charge_text(opt, &mut items, &mut text_bytes)?;
+        }
+        items = items.saturating_add(participant.occurrences.len().saturating_mul(2).max(1));
+        resources.charge_layout_work(participant.occurrences.len())?;
+    }
+    for group in &model.groups {
+        resources.charge_layout_work(1)?;
+        nesting_depth = nesting_depth.max(3);
+        resources.check_nesting_depth(2)?;
+        if let Some(id) = &group.id {
+            charge_text(id, &mut items, &mut text_bytes)?;
+        }
+        for name in &group.participant_names {
+            charge_text(name, &mut items, &mut text_bytes)?;
+        }
+    }
+
+    let mut traversal = Traversal::new(&model.statements, resources)?;
+    while let Some(statement) = traversal.next()? {
+        nesting_depth = nesting_depth.max(3);
+        resources.check_nesting_depth(2)?;
+        charge_text(&statement.model.id, &mut items, &mut text_bytes)?;
+        if let Some(comment) = &statement.model.comment {
+            charge_text(comment, &mut items, &mut text_bytes)?;
+        }
+        match &statement.model.kind {
+            ZenumlStatementKind::Message {
+                explicit_from,
+                resolved_from,
+                resolved_to,
+                label,
+                assignment,
+                body_comment,
+                ..
+            } => {
+                charge_text(label, &mut items, &mut text_bytes)?;
+                for opt in [
+                    explicit_from.as_deref(),
+                    resolved_from.as_deref(),
+                    resolved_to.as_deref(),
+                    assignment.as_deref(),
+                    body_comment.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    charge_text(opt, &mut items, &mut text_bytes)?;
+                }
+            }
+            ZenumlStatementKind::Creation {
+                resolved_from,
+                resolved_to,
+                constructor,
+                parameters,
+                assignment,
+                label,
+                body_comment,
+                ..
+            } => {
+                for text in [resolved_to, constructor, parameters, label] {
+                    charge_text(text, &mut items, &mut text_bytes)?;
+                }
+                for opt in [
+                    resolved_from.as_deref(),
+                    assignment.as_deref(),
+                    body_comment.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    charge_text(opt, &mut items, &mut text_bytes)?;
+                }
+            }
+            ZenumlStatementKind::Return {
+                explicit_from,
+                resolved_from,
+                explicit_to,
+                resolved_to,
+                label,
+            } => {
+                charge_text(label, &mut items, &mut text_bytes)?;
+                for opt in [
+                    explicit_from.as_deref(),
+                    resolved_from.as_deref(),
+                    explicit_to.as_deref(),
+                    resolved_to.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    charge_text(opt, &mut items, &mut text_bytes)?;
+                }
+            }
+            ZenumlStatementKind::Fragment {
+                label, sections, ..
+            } => {
+                if let Some(label) = label {
+                    charge_text(label, &mut items, &mut text_bytes)?;
+                }
+                for section in sections {
+                    resources.charge_layout_work(1)?;
+                    items = items.saturating_add(1);
+                    nesting_depth = nesting_depth.max(4);
+                    resources.check_nesting_depth(3)?;
+                    if let Some(label) = &section.label {
+                        charge_text(label, &mut items, &mut text_bytes)?;
+                    }
+                    if let Some(comment) = &section.body_comment {
+                        charge_text(comment, &mut items, &mut text_bytes)?;
+                    }
+                }
+            }
+            ZenumlStatementKind::Reference {
+                participants,
+                label,
+            } => {
+                charge_text(label, &mut items, &mut text_bytes)?;
+                for participant in participants {
+                    charge_text(participant, &mut items, &mut text_bytes)?;
+                }
+            }
+            ZenumlStatementKind::Divider { label } => {
+                charge_text(label, &mut items, &mut text_bytes)?;
+            }
+        }
+    }
+    nesting_depth = nesting_depth.max(traversal.max_nesting);
+    Ok(ModelComplexity::new(items, text_bytes, nesting_depth))
+}
+
 pub(super) fn write_if_zenuml(
     model: &AsciiDiagram<'_>,
-    bytes: &[u8],
-    lines: &mut SemanticFallbackWriter<'_>,
+    source: AsciiSourceContext<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
 ) -> Result<bool> {
     let AsciiDiagram::Zenuml(model) = model else {
         return Ok(false);
     };
     lines.admit_node(0)?;
-    lines.semantic_resources.charge_layout_work(bytes.len())?;
-    lines
-        .semantic_resources
-        .check(AsciiResourceLimitId::MaxOutputBytes, bytes.len())?;
-    let mut root: Fields<'_> = serde_json::from_slice(bytes).map_err(|_| invalid_projection())?;
-    let participants = take_array(
-        &mut root,
-        "participants",
-        Some(model.participants.len()),
-        lines,
-    )?;
-    let groups = take_array(&mut root, "groups", Some(model.groups.len()), lines)?;
-    let statements = take_array(&mut root, "statements", None, lines)?;
     let identities = Identities::new(model, lines)?;
 
+    let statement_count = {
+        let resources = lines.semantic_resources.clone();
+        let mut counter = Traversal::new(&model.statements, &resources)?;
+        let mut count = 0usize;
+        while counter.next()?.is_some() {
+            count = resources.checked_work_add(count, 1)?;
+        }
+        count
+    };
+
     let mut record = RecordWriter::new(lines)?;
-    record.text("ZenUML title=", false)?;
-    optional_text(model.title.as_deref(), &mut record)?;
+    record.plain("ZenUML title=")?;
+    record.opt_quoted(model.title.as_deref())?;
     record.finish()?;
-    root.remove("title");
     let mut record = RecordWriter::new(lines)?;
-    record.text("ZenUML starter=", false)?;
+    record.plain("ZenUML starter=")?;
     identities.optional_reference(
         model.starter.as_deref(),
         IdentityKind::Participant,
         &mut record,
     )?;
     record.finish()?;
-    root.remove("starter");
     write_plain_record(
         &format!(
             "ZenUML participants={} groups={} rootStatements={} statements={}",
-            participants.len(),
-            groups.len(),
+            model.participants.len(),
+            model.groups.len(),
             model.statements.len(),
-            statements.len(),
+            statement_count,
         ),
         lines,
     )?;
@@ -670,33 +389,36 @@ pub(super) fn write_if_zenuml(
         lines,
     )?;
 
-    for (index, (participant, raw)) in model.participants.iter().zip(participants).enumerate() {
+    for (index, participant) in model.participants.iter().enumerate() {
+        lines.admit_node(1)?;
         let key = format!("P{}", index + 1);
-        let mut fields: Fields<'_> = decode(raw, lines)?;
         let mut record = RecordWriter::new(lines)?;
-        record.text(&format!("{key} [participant] name="), false)?;
-        record.text(&participant.name, true)?;
-        record.text(" label=", false)?;
-        optional_text(participant.label.as_deref(), &mut record)?;
-        record.text(" participantType=", false)?;
-        optional_text(participant.participant_type.as_deref(), &mut record)?;
-        record.text(
-            &format!(
-                " explicit={} isStarter={} group=",
-                participant.explicit, participant.is_starter,
-            ),
-            false,
-        )?;
+        record.plain(&format!("{key} [participant] name="))?;
+        record.quoted(&participant.name)?;
+        record.plain(" label=")?;
+        record.opt_quoted(participant.label.as_deref())?;
+        record.plain(" participantType=")?;
+        record.opt_quoted(participant.participant_type.as_deref())?;
+        record.plain(&format!(
+            " explicit={} isStarter={} group=",
+            participant.explicit, participant.is_starter,
+        ))?;
         identities.optional_reference(
             participant.group_id.as_deref(),
             IdentityKind::Group,
             &mut record,
         )?;
         record.finish()?;
-        for name in ["name", "label", "participantType", "explicit", "isStarter"] {
-            fields.remove(name);
-        }
-        details(&key, &fields, lines)?;
+        lines.details(&key, |details| {
+            details.field_opt_str("color", participant.color.as_deref())?;
+            details.field_opt_str_some("comment", participant.comment.as_deref())?;
+            details.field_json("declarationSpan", &participant.declaration_span)?;
+            details.field_opt_str("emoji", participant.emoji.as_deref())?;
+            details.field_opt_str("groupId", participant.group_id.as_deref())?;
+            details.field_json("occurrences", &participant.occurrences)?;
+            details.field_opt_str("stereotype", participant.stereotype.as_deref())?;
+            details.field_opt_str_some("widthSource", participant.width_source.as_deref())
+        })?;
         identities.disclose_duplicate(
             &participant.name,
             IdentityKind::Participant,
@@ -704,61 +426,57 @@ pub(super) fn write_if_zenuml(
             lines,
         )?;
     }
-    for (index, (group, raw)) in model.groups.iter().zip(groups).enumerate() {
+
+    for (index, group) in model.groups.iter().enumerate() {
+        lines.admit_node(1)?;
         let key = format!("G{}", index + 1);
-        let mut fields: Fields<'_> = decode(raw, lines)?;
         let mut record = RecordWriter::new(lines)?;
-        record.text(&format!("{key} [group] id="), false)?;
-        optional_text(group.id.as_deref(), &mut record)?;
-        record.text(" participants=", false)?;
+        record.plain(&format!("{key} [group] id="))?;
+        record.opt_quoted(group.id.as_deref())?;
+        record.plain(" participants=")?;
         identities.references(&group.participant_names, &mut record)?;
         record.finish()?;
-        fields.remove("id");
-        details(&key, &fields, lines)?;
+        lines.details(&key, |details| {
+            details.field_str_slice("participantNames", &group.participant_names)?;
+            details.field_json("span", &group.span)
+        })?;
         if let Some(id) = &group.id {
             identities.disclose_duplicate(id, IdentityKind::Group, index, lines)?;
         }
     }
+
     let traversal_resources = lines.semantic_resources.clone();
-    let traversal_control = ProjectionControl::new(&traversal_resources);
-    let mut traversal = Traversal::new(&model.statements, &traversal_control)?;
-    for raw in statements {
-        let statement = traversal.next()?.ok_or_else(invalid_projection)?;
-        write_statement(&statement, raw, &identities, lines)?;
+    let mut traversal = Traversal::new(&model.statements, &traversal_resources)?;
+    while let Some(statement) = traversal.next()? {
+        write_statement(&statement, &identities, lines)?;
     }
-    if traversal.next()?.is_some() {
-        return Err(invalid_projection());
-    }
-    details("zenuml", &root, lines)?;
+
+    lines.details("zenuml", |details| {
+        details.field_source_config(source, false)?;
+        details.field_source_title(source, false)?;
+        details.field_str("type", source.diagram_type)
+    })?;
     Ok(true)
 }
 
 fn write_statement(
     statement: &Statement<'_>,
-    raw: &RawValue,
     identities: &Identities<'_>,
-    lines: &mut SemanticFallbackWriter<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
 ) -> Result<()> {
     let key = format!("S{}", statement.ordinal);
-    let mut fields: Fields<'_> = decode(raw, lines)?;
     let mut record = RecordWriter::new(lines)?;
-    record.text(
-        &format!("{key} [{}] id=", kind_name(&statement.model.kind)),
-        false,
-    )?;
-    record.text(&statement.model.id, true)?;
-    record.text(" parent=", false)?;
+    record.plain(&format!("{key} [{}] id=", kind_name(&statement.model.kind)))?;
+    record.quoted(&statement.model.id)?;
+    record.plain(" parent=")?;
     match statement.parent {
-        Some(parent) => record.text(&format!("S{parent}"), false)?,
-        None => record.text("null", false)?,
+        Some(parent) => record.plain(&format!("S{parent}"))?,
+        None => record.plain("null")?,
     }
-    record.text(" section=", false)?;
+    record.plain(" section=")?;
     match statement.section {
-        Some(section) => record.text(&section.to_string(), false)?,
-        None => record.text("null", false)?,
-    }
-    for name in ["ordinal", "parent", "section", "kind", "id"] {
-        fields.remove(name);
+        Some(section) => record.plain(&section.to_string())?,
+        None => record.plain("null")?,
     }
     match &statement.model.kind {
         ZenumlStatementKind::Message {
@@ -776,29 +494,16 @@ fn write_statement(
                 identities,
                 &mut record,
             )?;
-            record.text(" style=", false)?;
-            record.text(
-                match style {
-                    ZenumlMessageStyle::Synchronous => "synchronous",
-                    ZenumlMessageStyle::Asynchronous => "asynchronous",
-                },
-                false,
-            )?;
-            record.text(" assignment=", false)?;
-            optional_text(assignment.as_deref(), &mut record)?;
-            record.text(" label=", false)?;
-            record.text(label, true)?;
-            record.text(&format!(" bodyCount={}", body.len()), false)?;
-            for name in [
-                "resolved_from",
-                "resolved_to",
-                "style",
-                "assignment",
-                "label",
-                "bodyCount",
-            ] {
-                fields.remove(name);
-            }
+            record.plain(" style=")?;
+            record.plain(match style {
+                ZenumlMessageStyle::Synchronous => "synchronous",
+                ZenumlMessageStyle::Asynchronous => "asynchronous",
+            })?;
+            record.plain(" assignment=")?;
+            record.opt_quoted(assignment.as_deref())?;
+            record.plain(" label=")?;
+            record.quoted(label)?;
+            record.plain(&format!(" bodyCount={}", body.len()))?;
         }
         ZenumlStatementKind::Creation {
             resolved_from,
@@ -814,20 +519,11 @@ fn write_statement(
                 identities,
                 &mut record,
             )?;
-            record.text(" assignment=", false)?;
-            optional_text(assignment.as_deref(), &mut record)?;
-            record.text(" label=", false)?;
-            record.text(label, true)?;
-            record.text(&format!(" bodyCount={}", body.len()), false)?;
-            for name in [
-                "resolved_from",
-                "resolved_to",
-                "assignment",
-                "label",
-                "bodyCount",
-            ] {
-                fields.remove(name);
-            }
+            record.plain(" assignment=")?;
+            record.opt_quoted(assignment.as_deref())?;
+            record.plain(" label=")?;
+            record.quoted(label)?;
+            record.plain(&format!(" bodyCount={}", body.len()))?;
         }
         ZenumlStatementKind::Return {
             resolved_from,
@@ -841,60 +537,99 @@ fn write_statement(
                 identities,
                 &mut record,
             )?;
-            record.text(" label=", false)?;
-            record.text(label, true)?;
-            for name in ["resolved_from", "resolved_to", "label"] {
-                fields.remove(name);
-            }
+            record.plain(" label=")?;
+            record.quoted(label)?;
         }
         ZenumlStatementKind::Fragment {
             fragment_kind,
             label,
             sections,
         } => {
-            record.text(" fragment=", false)?;
-            record.text(fragment_kind.as_str(), false)?;
-            record.text(" label=", false)?;
-            optional_text(label.as_deref(), &mut record)?;
-            record.text(&format!(" sections={}", sections.len()), false)?;
-            fields.remove("label");
+            record.plain(" fragment=")?;
+            record.plain(fragment_kind.as_str())?;
+            record.plain(" label=")?;
+            record.opt_quoted(label.as_deref())?;
+            record.plain(&format!(" sections={}", sections.len()))?;
         }
         ZenumlStatementKind::Reference {
             participants,
             label,
         } => {
-            record.text(" label=", false)?;
-            record.text(label, true)?;
-            record.text(" participants=", false)?;
+            record.plain(" label=")?;
+            record.quoted(label)?;
+            record.plain(" participants=")?;
             identities.references(participants, &mut record)?;
-            fields.remove("label");
         }
         ZenumlStatementKind::Divider { label } => {
-            record.text(" label=", false)?;
-            record.text(label, true)?;
-            fields.remove("label");
+            record.plain(" label=")?;
+            record.quoted(label)?;
         }
     }
     record.finish()?;
+
     if let ZenumlStatementKind::Fragment { sections, .. } = &statement.model.kind {
-        let raw_sections = take_array(&mut fields, "sections", Some(sections.len()), lines)?;
-        for (index, (section, raw)) in sections.iter().zip(raw_sections).enumerate() {
+        for (index, section) in sections.iter().enumerate() {
             let scope = format!("{key} section {}", index + 1);
-            let mut fields: Fields<'_> = decode(raw, lines)?;
             let mut record = RecordWriter::new(lines)?;
-            record.text(&format!("{scope} [fragment section] label="), false)?;
-            optional_text(section.label.as_deref(), &mut record)?;
-            record.text(
-                &format!(" statementCount={}", section.statements.len()),
-                false,
-            )?;
+            record.plain(&format!("{scope} [fragment section] label="))?;
+            record.opt_quoted(section.label.as_deref())?;
+            record.plain(&format!(" statementCount={}", section.statements.len()))?;
             record.finish()?;
-            fields.remove("label");
-            fields.remove("statementCount");
-            details(&scope, &fields, lines)?;
+            lines.details(&scope, |details| {
+                details.field_opt_str_some("bodyComment", section.body_comment.as_deref())?;
+                details.field_json("span", &section.span)
+            })?;
         }
     }
-    details(&key, &fields, lines)
+
+    lines.details(&key, |details| match &statement.model.kind {
+        ZenumlStatementKind::Message {
+            explicit_from,
+            body_comment,
+            ..
+        } => {
+            details.field_opt_str_some("body_comment", body_comment.as_deref())?;
+            details.field_opt_str("comment", statement.model.comment.as_deref())?;
+            details.field_opt_str("explicit_from", explicit_from.as_deref())?;
+            details.field_json("span", &statement.model.span)
+        }
+        ZenumlStatementKind::Creation {
+            constructor,
+            parameters,
+            body_comment,
+            ..
+        } => {
+            details.field_opt_str_some("body_comment", body_comment.as_deref())?;
+            details.field_opt_str("comment", statement.model.comment.as_deref())?;
+            details.field_str("constructor", constructor)?;
+            details.field_str("parameters", parameters)?;
+            details.field_json("span", &statement.model.span)
+        }
+        ZenumlStatementKind::Return {
+            explicit_from,
+            explicit_to,
+            ..
+        } => {
+            details.field_opt_str("comment", statement.model.comment.as_deref())?;
+            details.field_opt_str("explicit_from", explicit_from.as_deref())?;
+            details.field_opt_str("explicit_to", explicit_to.as_deref())?;
+            details.field_json("span", &statement.model.span)
+        }
+        ZenumlStatementKind::Fragment { fragment_kind, .. } => {
+            details.field_opt_str("comment", statement.model.comment.as_deref())?;
+            details.field_json("fragment_kind", fragment_kind)?;
+            details.field_json("span", &statement.model.span)
+        }
+        ZenumlStatementKind::Reference { participants, .. } => {
+            details.field_opt_str("comment", statement.model.comment.as_deref())?;
+            details.field_str_slice("participants", participants)?;
+            details.field_json("span", &statement.model.span)
+        }
+        ZenumlStatementKind::Divider { .. } => {
+            details.field_opt_str("comment", statement.model.comment.as_deref())?;
+            details.field_json("span", &statement.model.span)
+        }
+    })
 }
 
 fn kind_name(kind: &ZenumlStatementKind) -> &'static str {
@@ -908,22 +643,15 @@ fn kind_name(kind: &ZenumlStatementKind) -> &'static str {
     }
 }
 
-fn optional_text(text: Option<&str>, record: &mut RecordWriter<'_, '_>) -> Result<()> {
-    match text {
-        Some(text) => record.text(text, true),
-        None => record.text("null", false),
-    }
-}
-
 fn write_endpoints(
     from: Option<&str>,
     to: Option<&str>,
     identities: &Identities<'_>,
     record: &mut RecordWriter<'_, '_>,
 ) -> Result<()> {
-    record.text(" from=", false)?;
+    record.plain(" from=")?;
     identities.optional_reference(from, IdentityKind::Participant, record)?;
-    record.text(" to=", false)?;
+    record.plain(" to=")?;
     identities.optional_reference(to, IdentityKind::Participant, record)
 }
 
@@ -956,7 +684,7 @@ struct Identities<'a> {
 }
 
 impl<'a> Identities<'a> {
-    fn new(model: &'a ZenumlDiagramModel, lines: &SemanticFallbackWriter<'_>) -> Result<Self> {
+    fn new(model: &'a ZenumlDiagramModel, lines: &SemanticRecordWriter<'_>) -> Result<Self> {
         let resources = lines.semantic_resources.clone();
         let count = resources.checked_work_add(model.participants.len(), model.groups.len())?;
         resources.charge_layout_work(count)?;
@@ -1012,14 +740,14 @@ impl<'a> Identities<'a> {
         record: &mut RecordWriter<'_, '_>,
     ) -> Result<()> {
         self.resources.charge_layout_work(keys.len())?;
-        record.text("[", false)?;
+        record.plain("[")?;
         for (index, key) in keys.iter().enumerate() {
             if index > 0 {
-                record.text(",", false)?;
+                record.plain(",")?;
             }
-            record.text(&format!("{}{key}", kind.prefix()), false)?;
+            record.plain(&format!("{}{key}", kind.prefix()))?;
         }
-        record.text("]", false)
+        record.plain("]")
     }
 
     fn optional_reference(
@@ -1029,28 +757,28 @@ impl<'a> Identities<'a> {
         record: &mut RecordWriter<'_, '_>,
     ) -> Result<()> {
         let Some(name) = name else {
-            return record.text("null", false);
+            return record.plain("null");
         };
         let keys = self.keys(name, kind)?;
         self.write_keys(keys, kind, record)?;
         match keys {
-            [] => record.text(" (unresolved)", false)?,
+            [] => record.plain(" (unresolved)")?,
             [_] => {}
-            _ => record.text(" (ambiguous)", false)?,
+            _ => record.plain(" (ambiguous)")?,
         }
-        record.text(&format!(" {}=", kind.field()), false)?;
-        record.text(name, true)
+        record.plain(&format!(" {}=", kind.field()))?;
+        record.quoted(name)
     }
 
     fn references(&self, names: &[String], record: &mut RecordWriter<'_, '_>) -> Result<()> {
-        record.text("[", false)?;
+        record.plain("[")?;
         for (index, name) in names.iter().enumerate() {
             if index > 0 {
-                record.text("; ", false)?;
+                record.plain("; ")?;
             }
             self.optional_reference(Some(name), IdentityKind::Participant, record)?;
         }
-        record.text("]", false)
+        record.plain("]")
     }
 
     fn disclose_duplicate(
@@ -1058,59 +786,25 @@ impl<'a> Identities<'a> {
         name: &str,
         kind: IdentityKind,
         index: usize,
-        lines: &mut SemanticFallbackWriter<'_>,
+        lines: &mut SemanticRecordWriter<'_>,
     ) -> Result<()> {
         let keys = self.keys(name, kind)?;
         if keys.len() < 2 || keys.first() != Some(&(index + 1)) {
             return Ok(());
         }
         let mut record = RecordWriter::new(lines)?;
-        record.text(
-            &format!(
-                "{}{} identity diagnostic: duplicate {} ",
-                kind.prefix(),
-                index + 1,
-                kind.field(),
-            ),
-            false,
-        )?;
+        record.plain(&format!(
+            "{}{} identity diagnostic: duplicate {} ",
+            kind.prefix(),
+            index + 1,
+            kind.field(),
+        ))?;
         self.write_keys(keys, kind, &mut record)?;
-        record.text(" (ambiguous) ", false)?;
-        record.text(kind.field(), false)?;
-        record.text("=", false)?;
-        record.text(name, true)?;
+        record.plain(" (ambiguous) ")?;
+        record.plain(kind.field())?;
+        record.plain("=")?;
+        record.quoted(name)?;
         record.finish()
-    }
-}
-
-fn decode<'a, T: Deserialize<'a>>(
-    raw: &'a RawValue,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<T> {
-    lines.admit_node(1)?;
-    lines
-        .semantic_resources
-        .charge_layout_work(raw.get().len())?;
-    serde_json::from_str(raw.get()).map_err(|_| invalid_projection())
-}
-
-fn take_array<'a>(
-    fields: &mut Fields<'a>,
-    name: &str,
-    expected: Option<usize>,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<Vec<&'a RawValue>> {
-    let values: Vec<_> = decode(fields.remove(name).ok_or_else(invalid_projection)?, lines)?;
-    if expected.is_some_and(|expected| values.len() != expected) {
-        return Err(invalid_projection());
-    }
-    Ok(values)
-}
-
-fn invalid_projection() -> AsciiError {
-    AsciiError::UnsupportedFeature {
-        diagram_type: "zenuml",
-        feature: "invalid serialized semantic projection",
     }
 }
 
@@ -1120,12 +814,11 @@ fn allocation_failed() -> AsciiError {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{SemanticFallbackError, serialize_bounded_json};
     use super::*;
     use crate::operation::AsciiExecution;
     use crate::{AsciiResourcePolicy, TerminalWidthProfile};
-    use merman_model::{OperationControl, OperationPhase};
-    use serde_json::{Value, json};
+    use merman_model::families::zenuml::ZenumlFragmentKind;
+    use merman_model::{MermaidConfig, OperationControl, OperationPhase, SourceSpan};
 
     const MODEL: &[u8] = br##"{
         "title":"  Zen \"title\"\n  ","starter":"A",
@@ -1189,51 +882,28 @@ mod tests {
         ]
     }"##;
 
-    const SOURCE_CONFIG: &str = r#"{"zenuml":{"theme":"dark","empty":[],"flags":[true,false,null]},"opaque":"\ud800","number":1e+09}"#;
-
     fn model() -> ZenumlDiagramModel {
         serde_json::from_slice(MODEL).unwrap()
     }
 
-    fn projected(model: &ZenumlDiagramModel) -> Value {
-        // Only the borrowed projection is serialized; the canonical nested serializer is never used.
-        serde_json::from_slice(&serde_json::to_vec(&Projection(model)).unwrap()).unwrap()
-    }
-
-    fn envelope(model: &ZenumlDiagramModel) -> Vec<u8> {
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Envelope<'a> {
-            #[serde(flatten)]
-            model: Projection<'a>,
-            #[serde(rename = "type")]
-            diagram_type: &'static str,
-            source_config: &'a RawValue,
-            source_title: Option<&'a str>,
-            future_root: &'a RawValue,
-        }
-        serde_json::to_vec(&Envelope {
-            model: Projection(model),
-            diagram_type: "zenuml",
-            source_config: serde_json::from_str(SOURCE_CONFIG).unwrap(),
-            source_title: Some("  Source \"title\"\n  "),
-            future_root: serde_json::from_str(r#"{"opaque":"\ud800","number":1e+09}"#).unwrap(),
-        })
-        .unwrap()
-    }
-
     fn render(
         model: &ZenumlDiagramModel,
-        bytes: &[u8],
+        config: &MermaidConfig,
+        title: Option<&str>,
         policy: &AsciiResourcePolicy,
         width: usize,
     ) -> Result<String> {
+        let source = AsciiSourceContext {
+            diagram_type: "zenuml",
+            config,
+            semantic_config: config,
+            title,
+        };
         let execution = AsciiExecution::for_test(policy);
-        let mut lines =
-            SemanticFallbackWriter::new(execution, width, TerminalWidthProfile::Unicode);
+        let mut lines = SemanticRecordWriter::new(execution, width, TerminalWidthProfile::Unicode);
         assert!(write_if_zenuml(
             &AsciiDiagram::Zenuml(model),
-            bytes,
+            source,
             &mut lines,
         )?);
         Ok(lines.finish().into_text())
@@ -1267,21 +937,6 @@ mod tests {
     }
 
     #[test]
-    fn controlled_complexity_preserves_the_complete_shallow_serialized_shape() {
-        let model = model();
-        let resources = ResourceContext::new(AsciiResourcePolicy::unbounded());
-        let projection = ControlledProjection::new(&model, &resources);
-        let actual: Value =
-            serde_json::from_slice(&serde_json::to_vec(&projection).unwrap()).unwrap();
-        assert_eq!(actual, projected(&model));
-        assert_eq!(projection.take_error(), None);
-        assert_eq!(
-            complexity(&model, &resources).unwrap(),
-            ModelComplexity::from_serializable(&Projection(&model)),
-        );
-    }
-
-    #[test]
     fn one_work_unit_rejects_wide_participantless_models_before_scanning() {
         let mut siblings = empty_sections_model(0);
         siblings.statements = vec![siblings.statements[0].clone(); 16_384];
@@ -1297,419 +952,127 @@ mod tests {
                         && details.actual == 2
             ));
             assert_eq!(resources.layout_work_used(), 1);
-
-            let resources = ResourceContext::new(policy);
-            let projection = ControlledProjection::new(&model, &resources);
-            assert!(serde_json::to_writer(std::io::sink(), &projection).is_err());
-            assert!(matches!(
-                projection.take_error(),
-                Some(AsciiError::ResourceLimitExceeded(details))
-                    if details.limit == AsciiResourceLimitId::MaxLayoutWorkUnits
-                        && details.actual == 2
-            ));
-            assert_eq!(resources.layout_work_used(), 1);
         }
     }
 
     #[test]
-    fn traversal_charges_empty_sections_inside_a_single_next_call() {
-        let model = empty_sections_model(16_384);
-        let policy = AsciiResourcePolicy::unbounded()
-            .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, 4)
-            .unwrap();
-        let resources = ResourceContext::new(policy);
-        let control = ProjectionControl::new(&resources);
-        let mut traversal = Traversal::new(&model.statements, &control).unwrap();
-        assert_eq!(traversal.next().unwrap().unwrap().ordinal, 1);
-        let capacity = traversal.frames.capacity();
-        assert!(matches!(
-            traversal.next(),
-            Err(AsciiError::ResourceLimitExceeded(details))
-                if details.limit == AsciiResourceLimitId::MaxLayoutWorkUnits
-                    && details.actual == 5
-        ));
-        let Some(Frame::Sections { remaining, .. }) = traversal.frames.last() else {
-            panic!("the section cursor must remain bounded at the rejected scan");
+    fn deep_nesting_is_checked_iteratively_without_stack_overflow() {
+        let mut statement = ZenumlStatement {
+            id: "leaf".into(),
+            comment: None,
+            span: SourceSpan::new(0, 0),
+            kind: ZenumlStatementKind::Divider {
+                label: "leaf".into(),
+            },
         };
-        assert_eq!(remaining.len(), 16_383);
-        assert_eq!(traversal.frames.capacity(), capacity);
-    }
-
-    #[test]
-    fn controlled_projection_preserves_an_injected_traversal_allocation_error() {
-        #[derive(Serialize)]
-        struct Envelope<'a, 'model, 'resources> {
-            #[serde(flatten)]
-            model: &'a ControlledProjection<'model, 'resources>,
-        }
-
-        let model = empty_sections_model(0);
-        let resources = ResourceContext::new(AsciiResourcePolicy::unbounded());
-        let fail_reserve = || Err(allocation_failed());
-        let projection = ControlledProjection::new(&model, &resources);
-        projection.control.before_reserve.set(Some(&fail_reserve));
-        assert!(serde_json::to_writer(std::io::sink(), &Envelope { model: &projection }).is_err());
-        let error = projection.take_error().unwrap();
-        assert_eq!(error, allocation_failed());
-        assert!(matches!(
-            super::super::map_semantic_fallback_error(error),
-            SemanticFallbackError::Resource(AsciiError::AllocationFailed { .. })
-        ));
-        assert_eq!(projection.take_error(), None);
-    }
-
-    #[test]
-    fn complexity_and_controlled_projection_observe_cancellation_during_the_walk() {
-        let model = empty_sections_model(4_096);
-        for serialize in [false, true] {
-            let operation = OperationControl::new();
-            operation.cancel_after_checkpoints(128);
-            let resources = ResourceContext::new(AsciiResourcePolicy::unbounded())
-                .controlled(operation, OperationPhase::Semantic);
-            let error = if serialize {
-                let projection = ControlledProjection::new(&model, &resources);
-                assert!(serde_json::to_writer(std::io::sink(), &projection).is_err());
-                projection.take_error().unwrap()
-            } else {
-                complexity(&model, &resources).unwrap_err()
-            };
-            assert!(matches!(
-                error,
-                AsciiError::Cancelled(cancelled) if cancelled.phase == OperationPhase::Semantic
-            ));
-            assert!(resources.layout_work_used() > 0);
-            assert!(resources.layout_work_used() < 4_096);
-        }
-    }
-
-    #[test]
-    fn semantic_nesting_is_rejected_before_retaining_the_next_ancestor() {
-        let mut model = empty_sections_model(0);
-        for _ in 0..32 {
-            let body = std::mem::take(&mut model.statements);
-            model = empty_sections_model(1);
-            let ZenumlStatementKind::Fragment { sections, .. } = &mut model.statements[0].kind
-            else {
-                unreachable!();
-            };
-            sections[0].statements = body;
-        }
-        let policy = AsciiResourcePolicy::unbounded()
-            .with_limit(AsciiResourceLimitId::MaxNestingDepth, 8)
-            .unwrap();
-        let resources = ResourceContext::new(policy);
-        let reserves = Cell::new(0);
-        let count_reserves = || {
-            reserves.set(reserves.get() + 1);
-            Ok(())
-        };
-        let projection = ControlledProjection::new(&model, &resources);
-        projection.control.before_reserve.set(Some(&count_reserves));
-        assert!(serde_json::to_writer(std::io::sink(), &projection).is_err());
-        assert!(matches!(
-            projection.take_error(),
-            Some(AsciiError::ResourceLimitExceeded(details))
-                if details.limit == AsciiResourceLimitId::MaxNestingDepth
-                    && details.actual == 9
-        ));
-        assert_eq!(projection.control.nesting_depth.get(), 8);
-        // One root iterator and two iterators per admitted fragment level. No ninth level
-        // reaches the allocation hook, regardless of how many ancestors remain in the model.
-        assert_eq!(reserves.get(), 1 + 2 * 8);
-    }
-
-    #[test]
-    fn flat_preorder_retains_parent_and_section_without_using_authored_ids_as_keys() {
-        let model = model();
-        let projection = projected(&model);
-        let statements = projection["statements"].as_array().unwrap();
-        let expected = [
-            ("repeated-id", None, None),
-            ("fragment", Some(1), None),
-            ("create", Some(2), Some(2)),
-            ("empty-call", Some(3), None),
-            ("return", Some(2), Some(3)),
-            ("repeated-id", None, None),
-            ("divider", None, None),
-            ("empty-creation", None, None),
-            ("empty-fragment", None, None),
-        ];
-        assert_eq!(statements.len(), expected.len());
-        for (index, (statement, (id, parent, section))) in
-            statements.iter().zip(expected).enumerate()
-        {
-            assert_eq!(statement["ordinal"], json!(index + 1));
-            assert_eq!(statement["id"], id);
-            assert_eq!(statement["parent"], json!(parent));
-            assert_eq!(statement["section"], json!(section));
-            assert!(statement.get("body").is_none());
-        }
-        let output = render(
-            &model,
-            &envelope(&model),
-            &AsciiResourcePolicy::default(),
-            usize::MAX,
-        )
-        .unwrap();
-        let mut previous = 0;
-        for (index, kind) in [
-            "message",
-            "fragment",
-            "creation",
-            "message",
-            "return",
-            "reference",
-            "divider",
-            "creation",
-            "fragment",
-        ]
-        .iter()
-        .enumerate()
-        {
-            let position = output.find(&format!("S{} [{kind}]", index + 1)).unwrap();
-            assert!(position >= previous);
-            previous = position;
-        }
-        assert!(output.contains("parent=S2 section=2"));
-        assert!(output.contains("parent=S3 section=null"));
-        assert!(output.contains("parent=S2 section=3"));
-    }
-
-    #[test]
-    fn every_original_shallow_scalar_flag_null_and_span_survives() {
-        let source: Value = serde_json::from_slice(MODEL).unwrap();
-        let projection = projected(&model());
-        for field in ["title", "starter", "participants", "groups"] {
-            assert_eq!(projection[field], source[field], "changed {field}");
-        }
-        let source_statements = &source["statements"];
-        let fragment = &source_statements[0]["body"][0];
-        let creation = &fragment["sections"][1]["statements"][0];
-        let authored = [
-            &source_statements[0],
-            fragment,
-            creation,
-            &creation["body"][0],
-            &fragment["sections"][2]["statements"][0],
-            &source_statements[1],
-            &source_statements[2],
-            &source_statements[3],
-            &source_statements[4],
-        ];
-        for (expected, actual) in authored
-            .iter()
-            .zip(projection["statements"].as_array().unwrap())
-        {
-            for (name, value) in expected.as_object().unwrap() {
-                if name != "body" && name != "sections" {
-                    assert_eq!(actual.get(name), Some(value), "changed {name}: {expected}");
-                }
-            }
-            assert_eq!(
-                actual.get("body_comment").is_some(),
-                expected.get("body_comment").is_some(),
-            );
-        }
-        for (expected, actual) in fragment["sections"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .zip(projection["statements"][1]["sections"].as_array().unwrap())
-        {
-            for (name, value) in expected.as_object().unwrap() {
-                if name != "statements" {
-                    assert_eq!(actual.get(name), Some(value), "changed section {name}");
-                }
-            }
-            assert_eq!(
-                actual.get("bodyComment").is_some(),
-                expected.get("bodyComment").is_some(),
-            );
-            assert!(actual.get("statements").is_none());
-        }
-    }
-
-    #[test]
-    fn empty_bodies_sections_and_collections_remain_explicit() {
-        let model = model();
-        let projection = projected(&model);
-        let statements = &projection["statements"];
-        for (index, count) in [(0, 1), (2, 1), (3, 0), (7, 0)] {
-            assert_eq!(statements[index]["bodyCount"], count);
-        }
-        let sections = statements[1]["sections"].as_array().unwrap();
-        assert_eq!(sections.len(), 3);
-        for (section, count) in sections.iter().zip([0, 1, 1]) {
-            assert_eq!(section["statementCount"], count);
-        }
-        assert_eq!(statements[8]["sections"], json!([]));
-        let empty = ZenumlDiagramModel {
-            title: None,
-            starter: None,
-            participants: Vec::new(),
-            groups: Vec::new(),
-            statements: Vec::new(),
-        };
-        assert_eq!(
-            projected(&empty),
-            json!({"title":null,"starter":null,"participants":[],"groups":[],"statements":[]}),
-        );
-        let output = render(
-            &model,
-            &envelope(&model),
-            &AsciiResourcePolicy::default(),
-            usize::MAX,
-        )
-        .unwrap();
-        for text in [
-            "S2 section 1 [fragment section] label=\"\" statementCount=0",
-            "S8 [creation]",
-            "bodyCount=0",
-            "S9 [fragment] id=\"empty-fragment\" parent=null section=null fragment=opt label=\"\" sections=0",
-        ] {
-            assert!(output.contains(text), "missing {text}:\n{output}");
-        }
-        let empty_output = render(
-            &empty,
-            &envelope(&empty),
-            &AsciiResourcePolicy::default(),
-            usize::MAX,
-        )
-        .unwrap();
-        assert!(empty_output.contains("ZenUML title=null"));
-        assert!(empty_output.contains("ZenUML starter=null"));
-        assert!(empty_output.contains("participants=0 groups=0 rootStatements=0 statements=0"));
-    }
-
-    #[test]
-    fn reading_records_preserve_escaping_ambiguous_references_and_complete_raw_metadata() {
-        let model = model();
-        let bytes = envelope(&model);
-        let output = render(&model, &bytes, &AsciiResourcePolicy::default(), usize::MAX).unwrap();
-        for text in [
-            r#"ZenUML title="  Zen \"title\"\n  ""#,
-            r#"ZenUML starter=[P1,P2] (ambiguous) name="A""#,
-            r#"P1 [participant] name="A" label="  Actor \"A\"\n  " participantType="actor" explicit=true isStarter=true group=[G1,G2] (ambiguous) id="dup""#,
-            r#"group=[] (unresolved) id="absent-group""#,
-            r#"G1 [group] id="dup" participants=[[P1,P2] (ambiguous) name="A"; [P3] name="B"; [] (unresolved) name="absent"; [P1,P2] (ambiguous) name="A"]"#,
-            "G3 [group] id=null participants=[]",
-            r#"from=[P1,P2] (ambiguous) name="A" to=[P3] name="B" style=asynchronous assignment="""#,
-            r#"to=[] (unresolved) name="missing" assignment="instance""#,
-            "from=null to=null style=synchronous assignment=null",
-            r#"participants=[[P1,P2] (ambiguous) name="A"; [] (unresolved) name="missing"; [P1,P2] (ambiguous) name="A"]"#,
-            r#"label="  call(\"x\")\nnext\t\u{1B}  ""#,
-            r#"S7 [divider] id="divider" parent=null section=null label="  Phase\nnext  ""#,
-        ] {
-            assert!(output.contains(text), "missing {text}:\n{output}");
-        }
-        assert_eq!(output.matches("identity diagnostic: duplicate").count(), 2);
-        assert!(!output.contains('\u{1b}'));
-        let compact = output.split_whitespace().collect::<String>();
-        for text in [
-            r#"widthSource:"00120.50""#,
-            r#"stereotype:"controller""#,
-            r#"declarationSpan:{"start":7,"end":19}"#,
-            r#"occurrences:[{"start":7,"end":19},{"start":7,"end":19}]"#,
-            r#"participantNames:["A","B","absent","A"]"#,
-            r#"explicit_from:"authored-sender""#,
-            r#"explicit_to:"authored-caller""#,
-            r#"body_comment:"closingcall\n""#,
-            r#"constructor:"Widget""#,
-            r#"parameters:"(a,\"b\")""#,
-            r#"fragment_kind:"alternative""#,
-            r#"S2section1details:{bodyComment:"emptysection",span:{"start":42,"end":43}}"#,
-            r#"sourceConfig:{"zenuml":{"theme":"dark","empty":[],"flags":[true,false,null]},"opaque":"\ud800","number":1e+09}"#,
-            r#"sourceTitle:"Source\"title\"\n""#,
-            r#"futureRoot:{"opaque":"\ud800","number":1e+09}"#,
-        ] {
-            assert!(compact.contains(text), "missing {text}:\n{output}");
-        }
-        let narrow = render(&model, &bytes, &AsciiResourcePolicy::default(), 23).unwrap();
-        assert!(narrow.lines().all(|line| {
-            crate::text::display_width_with_profile(line, TerminalWidthProfile::Unicode) <= 23
-        }));
-        assert_eq!(narrow.split_whitespace().collect::<String>(), compact);
-    }
-
-    #[test]
-    fn traversal_storage_depends_on_depth_instead_of_sibling_count() {
-        let mut model = model();
-        let leaf = model.statements[2].clone();
-        model.statements = vec![leaf; 4_096];
-        let resources = ResourceContext::new(AsciiResourcePolicy::unbounded());
-        let control = ProjectionControl::new(&resources);
-        let mut traversal = Traversal::new(&model.statements, &control).unwrap();
-        for ordinal in 1..=4_096 {
-            assert_eq!(traversal.frames.len(), 1);
-            assert_eq!(traversal.next().unwrap().unwrap().ordinal, ordinal);
-            assert_eq!(traversal.frames.len(), 1);
-        }
-        assert!(traversal.next().unwrap().is_none());
-        assert!(traversal.frames.is_empty());
-    }
-
-    #[test]
-    fn deep_message_bodies_serialize_as_shallow_records() {
-        let mut model = ZenumlDiagramModel {
-            title: None,
-            starter: None,
-            participants: Vec::new(),
-            groups: Vec::new(),
-            statements: vec![ZenumlStatement {
-                id: "leaf".into(),
+        for depth in 0..300 {
+            statement = ZenumlStatement {
+                id: format!("m{depth}"),
                 comment: None,
                 span: SourceSpan::new(0, 0),
-                kind: ZenumlStatementKind::Divider { label: "".into() },
-            }],
-        };
-        for index in 0..192 {
-            let body = std::mem::take(&mut model.statements);
-            model.statements.push(ZenumlStatement {
-                id: format!("call-{index}"),
-                comment: None,
-                span: SourceSpan::new(index, index + 1),
                 kind: ZenumlStatementKind::Message {
                     explicit_from: None,
                     resolved_from: None,
                     resolved_to: None,
-                    label: String::new(),
+                    label: "call".into(),
                     assignment: None,
                     style: ZenumlMessageStyle::Synchronous,
-                    body,
+                    body: vec![statement],
                     body_comment: None,
                 },
-            });
+            };
         }
-        let projection = projected(&model);
-        assert_eq!(projection["statements"].as_array().unwrap().len(), 193);
-        assert_eq!(projection["statements"][192]["id"], "leaf");
-        assert_eq!(projection["statements"][192]["parent"], 192);
+        let deep = ZenumlDiagramModel {
+            title: None,
+            starter: None,
+            participants: Vec::new(),
+            groups: Vec::new(),
+            statements: vec![statement],
+        };
+        let policy = AsciiResourcePolicy::unbounded()
+            .with_limit(AsciiResourceLimitId::MaxNestingDepth, 256)
+            .unwrap();
+        let resources = ResourceContext::new(policy);
+        assert!(matches!(
+            complexity(&deep, &resources),
+            Err(AsciiError::ResourceLimitExceeded(details))
+                if details.limit == AsciiResourceLimitId::MaxNestingDepth
+        ));
     }
 
     #[test]
-    fn streaming_projection_observes_output_budget_and_cancellation() {
-        let mut model = model();
-        model.title = None;
-        model.starter = None;
-        model.participants.clear();
-        model.groups.clear();
-        let policy = AsciiResourcePolicy::unbounded()
-            .with_limit(AsciiResourceLimitId::MaxOutputBytes, 128)
-            .unwrap();
-        let execution = AsciiExecution::for_test(&policy);
-        assert!(matches!(
-            serialize_bounded_json(&Projection(&model), execution),
-            Err(SemanticFallbackError::Resource(AsciiError::ResourceLimitExceeded(details)))
-                if details.limit == AsciiResourceLimitId::MaxOutputBytes
-        ));
+    fn complete_zenuml_records_preserve_order_sections_and_diagnostics() {
+        let model = model();
+        let config = MermaidConfig::from_value(serde_json::json!({
+            "zenuml": {"theme": "dark", "empty": [], "flags": [true, false, null]}
+        }));
+        let output = render(
+            &model,
+            &config,
+            Some("  Source \"title\"\n  "),
+            &AsciiResourcePolicy::unbounded(),
+            usize::MAX,
+        )
+        .unwrap();
+        for expected in [
+            r#"ZenUML title="  Zen \"title\"\n  ""#,
+            r#"ZenUML starter=[P1,P2] (ambiguous) name="A""#,
+            "ZenUML participants=3 groups=3 rootStatements=5 statements=9",
+            r#"P1 [participant] name="A" label="  Actor \"A\"\n  " participantType="actor" explicit=true isStarter=true group=[G1,G2] (ambiguous) id="dup""#,
+            r#"P1 identity diagnostic: duplicate name [P1,P2] (ambiguous) name="A""#,
+            r#"G1 identity diagnostic: duplicate id [G1,G2] (ambiguous) id="dup""#,
+            r#"S1 [message] id="repeated-id" parent=null section=null from=[P1,P2] (ambiguous) name="A" to=[P3] name="B" style=asynchronous assignment="" label="  call(\"x\")\nnext\t\u{1B}  " bodyCount=1"#,
+            r#"S2 [fragment] id="fragment" parent=S1 section=null fragment=alt label=null sections=3"#,
+            r#"S2 section 1 [fragment section] label="" statementCount=0"#,
+            r#"S3 [creation] id="create" parent=S2 section=2 from=[P3] name="B" to=[] (unresolved) name="missing" assignment="instance" label="new Widget" bodyCount=1"#,
+            r#"S4 [message] id="empty-call" parent=S3 section=null"#,
+            r#"S5 [return] id="return" parent=S2 section=3"#,
+            r#"S6 [reference] id="repeated-id" parent=null section=null"#,
+            r#"S7 [divider] id="divider" parent=null section=null"#,
+            r#"S8 [creation] id="empty-creation" parent=null section=null"#,
+            r#"S9 [fragment] id="empty-fragment" parent=null section=null fragment=opt label="" sections=0"#,
+            r#"zenuml details: {sourceConfig:{"zenuml":{"empty":[],"flags":[true,false,null],"theme":"dark"}},sourceTitle:"  Source \"title\"\n  ",type:"zenuml"}"#,
+        ] {
+            assert!(output.contains(expected), "missing {expected}:\n{output}");
+        }
+    }
+
+    #[test]
+    fn output_budget_and_cancellation_remain_terminal() {
+        let model = model();
+        let config = MermaidConfig::empty_object();
+        let length = render(&model, &config, None, &AsciiResourcePolicy::unbounded(), 40)
+            .unwrap()
+            .len();
+        for limit in [length, length - 1] {
+            let policy = AsciiResourcePolicy::unbounded()
+                .with_limit(AsciiResourceLimitId::MaxOutputBytes, limit)
+                .unwrap();
+            let result = render(&model, &config, None, &policy, 40);
+            if limit == length {
+                assert_eq!(result.unwrap().len(), length);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(AsciiError::ResourceLimitExceeded(details))
+                        if details.limit == AsciiResourceLimitId::MaxOutputBytes
+                ));
+            }
+        }
         let control = OperationControl::new();
-        control.cancel_after_checkpoints(64);
+        control.cancel_after_checkpoints(0);
         let policy = AsciiResourcePolicy::unbounded();
         let execution = AsciiExecution::new(&control, &policy);
+        let source = AsciiSourceContext {
+            diagram_type: "zenuml",
+            config: &config,
+            semantic_config: &config,
+            title: None,
+        };
+        let mut lines = SemanticRecordWriter::new(execution, 40, TerminalWidthProfile::Unicode);
         assert!(matches!(
-            serialize_bounded_json(&Projection(&model), execution),
-            Err(SemanticFallbackError::Cancelled(cancelled))
-                if cancelled.phase == OperationPhase::Semantic
+            write_if_zenuml(&AsciiDiagram::Zenuml(&model), source, &mut lines),
+            Err(AsciiError::Cancelled(cancelled)) if cancelled.phase == OperationPhase::Semantic
         ));
     }
 }
