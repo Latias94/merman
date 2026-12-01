@@ -530,9 +530,10 @@ fn prepare_node(
     let kind = StateNodeKind::from_node(node);
     let surface = compatibility.node_shape_surface(node, kind);
     let composite = kind == StateNodeKind::Composite;
-    let shoal_composite =
-        backend == GraphLayoutBackend::Shoal && composite && node.shape != "divider";
-    let shoal_composite_fill = shoal_composite && compatibility.is_hand_drawn();
+    let native_composite = (native.is_some() || backend == GraphLayoutBackend::Shoal)
+        && composite
+        && node.shape != "divider";
+    let native_composite_fill = native_composite && compatibility.is_hand_drawn();
     let classic_body =
         kind == StateNodeKind::Ordinary && node.shape == "rect" && compatibility.is_classic();
     let mut shape = IndexMap::new();
@@ -572,7 +573,7 @@ fn prepare_node(
                 origin,
                 SourceStyle::AssignedClass | SourceStyle::AssignedText
             )
-            && !(shoal_composite && origin == SourceStyle::Inline)
+            && !(native_composite && origin == SourceStyle::Inline)
         {
             return;
         }
@@ -602,7 +603,7 @@ fn prepare_node(
         } else if origin.can_style_shape(property, compatibility)
             && surface.is_none_or(|surface| {
                 compatibility.source_shape_property_reaches(surface, property)
-                    || shoal_composite_fill
+                    || native_composite_fill
                         && matches!(property, "fill" | "opacity" | "fill-opacity")
             })
             && ((classic_body && source_compositing_property(property) == "filter")
@@ -669,7 +670,7 @@ fn prepare_node(
     let div_style_prefix = div_style_prefix(&label);
     let shape_style_attr = compact_style_attr(&shape);
     let fill_opacity = node_fill_opacity(&shape);
-    let composite_opacity_style_attr = if shoal_composite {
+    let composite_opacity_style_attr = if native_composite {
         compact_filtered_style_attr(&shape, |property| {
             ["opacity", "-webkit-opacity", "fill-opacity"]
                 .iter()
@@ -678,7 +679,7 @@ fn prepare_node(
     } else {
         String::new()
     };
-    if shoal_composite_fill && compatibility.html_labels() {
+    if native_composite_fill && compatibility.html_labels() {
         // The group owns opacity for both rough paths in HTML mode.
         shape.shift_remove("opacity");
     }

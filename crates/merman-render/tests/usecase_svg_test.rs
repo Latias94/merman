@@ -2805,6 +2805,69 @@ fn usecase_shoal_hand_drawn_paints_shells_glyphs_and_relationships() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
+#[test]
+fn usecase_native_dagre_hand_draws_the_same_surfaces_as_shoal() {
+    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Paper, None)
+        .unwrap();
+    let config = json!({"layout": "dagre", "look": "handDrawn", "handDrawnSeed": 17,
+        "htmlLabels": false, "usecase": {"diagramPadding": 0}});
+    let render = || {
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap();
+        render_config_with_session(SOURCE, config.clone(), session).1
+    };
+    let svg = render();
+    assert_eq!(svg, render());
+    assert!(
+        !render_config(SOURCE, config)
+            .1
+            .contains("usecase-sketch-shape")
+    );
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    for class in [
+        "boundary-body",
+        "boundary-tab",
+        "usecase-actor-hollow-head",
+        "usecase-business-ellipse",
+        "usecase-json-border",
+    ] {
+        let sketch = document
+            .descendants()
+            .find(|node| {
+                node.attribute("class").is_some_and(|classes| {
+                    classes.split_whitespace().any(|name| name == class)
+                        && classes
+                            .split_whitespace()
+                            .any(|name| name == "usecase-sketch-shape")
+                })
+            })
+            .unwrap_or_else(|| panic!("missing sketch for {class}"));
+        assert!(
+            sketch
+                .last_element_child()
+                .unwrap()
+                .attribute("d")
+                .unwrap()
+                .contains('C')
+        );
+    }
+    let edges = document
+        .descendants()
+        .filter(|node| node.attribute("data-et") == Some("edge"))
+        .collect::<Vec<_>>();
+    assert!(!edges.is_empty());
+    assert!(
+        edges
+            .iter()
+            .all(|node| node.attribute("d").unwrap().matches('M').count() > 1)
+    );
+}
+
 #[cfg(any(feature = "layout-dagre", feature = "layout-shoal"))]
 #[test]
 fn usecase_svg_accepts_exact_output_byte_limit() {

@@ -173,6 +173,7 @@ struct StateRenderCtx<'a> {
     edges: &'a [StateSvgEdge],
     include_edges: bool,
     include_nodes: bool,
+    native_theme: bool,
     has_node_shadows: bool,
     native_elevation: Option<&'a Elevation>,
     measurer: &'a dyn TextMeasurer,
@@ -182,6 +183,10 @@ struct StateRenderCtx<'a> {
 }
 
 impl StateRenderCtx<'_> {
+    fn uses_native_paint(&self) -> bool {
+        self.native_theme || self.uses_canonical_routes()
+    }
+
     fn uses_flat_routes(&self) -> bool {
         self.uses_grid() || self.uses_layered()
     }

@@ -7,9 +7,7 @@ use super::{
     package_tab_geometry, sanitize_source_label, shoal_html_labels,
 };
 use base64::Engine as _;
-#[cfg(feature = "layout-shoal")]
-use kurbo::Vec2;
-use kurbo::{BezPath, Ellipse, ParamCurve, PathSeg, Rect, Shape};
+use kurbo::{BezPath, Ellipse, ParamCurve, PathSeg, Rect, Shape, Vec2};
 use merman_model::families::usecase::{
     UsecaseActorType, UsecaseAnimation, UsecaseDiagramModel, UsecaseLabelType, UsecaseNodeKind,
     UsecaseRelationshipType,
@@ -62,7 +60,6 @@ mod layered;
 #[cfg(feature = "layout-shoal")]
 mod paint;
 mod shapes;
-#[cfg(feature = "layout-shoal")]
 mod sketch;
 #[cfg(all(test, feature = "layout-shoal"))]
 mod tests;
@@ -961,9 +958,8 @@ pub fn render_usecase_diagram_svg_model(
             depth.push((index, silhouette, (node.x, node.y)));
         }
     }
-    #[cfg(feature = "layout-shoal")]
-    let sketch_shapes =
-        (uses_canonical && css_binding.look == "handDrawn").then(|| sketch::UsecaseSketch {
+    let sketch_shapes = ((uses_canonical || native.is_some()) && css_binding.look == "handDrawn")
+        .then(|| sketch::UsecaseSketch {
             work_meter: options.work_meter,
             randomness: operation_randomness(
                 options.operation,
@@ -1110,6 +1106,7 @@ pub fn render_usecase_diagram_svg_model(
         config,
         uses_canonical,
         uses_grid && native.is_none(),
+        sketch_shapes.is_some(),
     )?;
     // Mermaid emits marker wrappers that are observable in strict SVG DOM parity.
     out.push_str("<g>");
@@ -1240,11 +1237,9 @@ pub fn render_usecase_diagram_svg_model(
                     (tab_left, top),
                     (tab_width, tab_height),
                     &plan.source_style,
-                    #[cfg(feature = "layout-shoal")]
                     sketch_shapes
                         .as_ref()
                         .map(|sketch| (sketch, node.id.as_str())),
-                    #[cfg(feature = "layout-shoal")]
                     Vec2::ZERO,
                 )?;
             }
@@ -1260,11 +1255,9 @@ pub fn render_usecase_diagram_svg_model(
             (left, top + body_inset),
             (node.width, height - body_inset),
             &plan.source_style,
-            #[cfg(feature = "layout-shoal")]
             sketch_shapes
                 .as_ref()
                 .map(|sketch| (sketch, node.id.as_str())),
-            #[cfg(feature = "layout-shoal")]
             Vec2::ZERO,
         )?;
         if uses_canonical {
@@ -1350,7 +1343,8 @@ pub fn render_usecase_diagram_svg_model(
     let elk = prepared.elk;
     let sketch = (!uses_canonical
         && !uses_layered
-        && (css_binding.sketches_edges() || (uses_grid && css_binding.edge_look == "handDrawn")))
+        && (css_binding.sketches_edges()
+            || ((uses_grid || native.is_some()) && css_binding.edge_look == "handDrawn")))
         .then(|| {
             operation_randomness(
                 options.operation,
@@ -2081,7 +2075,6 @@ pub fn render_usecase_diagram_svg_model(
                 canonical: uses_canonical,
                 #[cfg(feature = "layout-shoal")]
                 actor_caption,
-                #[cfg(feature = "layout-shoal")]
                 sketch: sketch_shapes.as_ref(),
             },
         )?;
@@ -2104,7 +2097,6 @@ pub fn render_usecase_diagram_svg_model(
         look.defs.write_gradient(&mut out, diagram_id)?;
     }
     let document = if let Some(mut solver) = scene_viewport {
-        #[cfg(feature = "layout-shoal")]
         if let Some(rough) = sketch_shapes
             .as_ref()
             .and_then(|sketch| sketch.bounds.get())

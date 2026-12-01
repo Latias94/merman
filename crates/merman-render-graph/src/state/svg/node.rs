@@ -884,7 +884,7 @@ pub(super) fn render_state_node_svg(
             let label_html_start = timing.start();
             let label_span_style = (!text_style_attr.is_empty()).then_some(text_style_attr);
             let (title_dom, desc_dom) = if ctx.html_labels {
-                let html_style = label_span_style.filter(|_| ctx.uses_canonical_routes());
+                let html_style = label_span_style.filter(|_| ctx.uses_native_paint());
                 (
                     crate::state::label_svg::state_node_label_plain_html_with_style(
                         &title, html_style,

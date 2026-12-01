@@ -473,6 +473,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
         edges: &model.edges,
         include_edges: options.include_edges,
         include_nodes: options.include_nodes,
+        native_theme: native.is_some(),
         has_node_shadows: options.include_nodes && native_elevation.is_some(),
         native_elevation,
         measurer,
@@ -635,7 +636,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     } else if !ctx.uses_flat_routes() {
         ctx.nested_roots = compute_state_nested_roots(&ctx);
     }
-    if native.is_some() || ctx.uses_canonical_routes() {
+    if ctx.uses_native_paint() {
         ctx.composite_paints = composite_paint::prepare_composite_paints(&ctx)?;
     }
     #[cfg(feature = "layout-shoal")]
@@ -1636,7 +1637,7 @@ fn render_state_cluster(
             paint.write_header_fill(out, ctx.diagram_id, ordinal, y, inner_y)
         })
     };
-    let authored_header = composite_paint::uses_authored_header_fill(ctx);
+    let authored_header = ctx.uses_native_paint();
     let fill_override = node_style.and_then(crate::state::StateNodeStylePlan::fill_override);
     let (outer_shape, inner_shape) = if pass == StateRenderPass::Foreground {
         (String::new(), String::new())
@@ -1828,7 +1829,7 @@ fn render_state_cluster(
             escape_attr(&label_div_style),
             crate::state::label_svg::state_node_label_plain_html_with_style(
                 &title,
-                (!title_style.is_empty() && uses_canonical_routes).then_some(title_style),
+                (!title_style.is_empty() && authored_header).then_some(title_style),
             ),
         );
     } else {

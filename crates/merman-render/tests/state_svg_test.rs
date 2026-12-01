@@ -420,6 +420,62 @@ fn shoal_composite_state_html_title_keeps_its_inline_paint() {
     assert!(title.attribute("style").unwrap().contains("color:#f8fafc"));
 }
 
+#[cfg(feature = "layout-dagre")]
+#[test]
+fn state_native_dagre_resolves_ink_on_authored_composites_and_leaves() {
+    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Paper, Some(Appearance::Light))
+        .unwrap();
+    for html in [true, false] {
+        let source = format!(
+            "---\nconfig:\n  layout: dagre\n  htmlLabels: {html}\n  themeVariables:\n    edgeLabelBackground: '#DDD'\n---\nstateDiagram-v2\n\
+             state Active {{\n[*] --> Working\n}}\nOutside --> Done\n\
+             style Active fill:#161d2e\nstyle Working fill:#161d2e\n\
+             style Done fill:#161d2e,color:#fde047\n"
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap();
+        let rendered = family::prepare(
+            parsed.presentation(),
+            &LayoutOptions::headless_svg_defaults(),
+            session,
+        )
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+        let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+        for (label, ink) in [
+            ("Active", "#FFFFFF"),
+            ("Working", "#FFFFFF"),
+            ("Done", "#fde047"),
+        ] {
+            let paint = document.descendants().find(|node| {
+                (node.has_tag_name("text")
+                    || node.attribute("class").is_some_and(|classes| {
+                        classes.split_whitespace().any(|c| c == "nodeLabel")
+                    }))
+                    && node
+                        .descendants()
+                        .any(|text| text.is_text() && text.text() == Some(label))
+                    && node
+                        .attribute("style")
+                        .is_some_and(|style| style.contains(ink))
+            });
+            assert!(
+                paint.is_some(),
+                "missing {ink} ink for {label} with htmlLabels: {html}"
+            );
+        }
+    }
+}
+
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_state_centers_plain_leaf_text_in_classic_and_hand_drawn_looks() {

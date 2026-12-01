@@ -50,22 +50,13 @@ pub(super) fn authored_label_ink(
     foreground: &str,
 ) -> Option<&'static str> {
     let style = style?;
-    if !ctx.uses_canonical_routes() || style.has_label_ink() || style.fill_opacity()? != 1.0 {
+    if !ctx.uses_native_paint() || style.has_label_ink() || style.fill_opacity()? != 1.0 {
         return None;
     }
     adaptive_text_ink(
         literal_fill(style.fill_override()?)?,
         literal_fill(foreground)?,
     )
-}
-
-pub(super) fn uses_authored_header_fill(ctx: &StateRenderCtx<'_>) -> bool {
-    ctx.uses_canonical_routes()
-        || ctx
-            .style_plan
-            .compatibility()
-            .native_edge_label_paint
-            .is_some()
 }
 
 pub(super) fn composite_body_geometry(
@@ -96,7 +87,8 @@ pub(super) fn prepare_composite_paints<'a>(
     ctx.work_meter.charge_emit_work(ctx.node_order.len())?;
     let compatibility = ctx.style_plan.compatibility();
     let canonical = ctx.uses_canonical_routes();
-    let default_title_ink = if canonical {
+    let authored_header_fill = ctx.uses_native_paint();
+    let default_title_ink = if authored_header_fill {
         literal_fill(
             compatibility
                 .composite_title_foreground
@@ -152,13 +144,12 @@ pub(super) fn prepare_composite_paints<'a>(
         // In SVG text mode Mermaid's assigned class also targets the outer rect. In HTML mode
         // under native themes, apply an authored fill override to the header band too so dark
         // or tinted composite classes never paint light title ink onto a default white header.
-        let header_css = if uses_authored_header_fill(ctx)
-            || !ctx.html_labels && !compatibility.is_hand_drawn()
-        {
-            fill_override.unwrap_or(&header_css)
-        } else {
-            &header_css
-        };
+        let header_css =
+            if authored_header_fill || !ctx.html_labels && !compatibility.is_hand_drawn() {
+                fill_override.unwrap_or(&header_css)
+            } else {
+                &header_css
+            };
         let header = literal_fill(header_css).and_then(fill);
         let adaptive_title_ink =
             if fill_override.is_some() && !style.is_some_and(StateNodeStylePlan::has_label_ink) {
