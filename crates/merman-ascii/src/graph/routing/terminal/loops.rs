@@ -108,12 +108,12 @@ pub(in crate::graph::routing) fn plan_self_loop_candidates(
                     },
                     end.berth,
                 ];
-                let groups = CompoundRouteGeometry {
-                    layout: request.graph_layout,
-                    from: request.from,
-                    to: request.to,
-                    attachments: Some(attachments),
-                };
+                let groups = CompoundRouteGeometry::new(
+                    request.graph_layout,
+                    request.from,
+                    request.to,
+                    Some(attachments),
+                );
                 let mut clear = true;
                 for (from, to) in std::iter::once((start.attachment.contact, start.berth))
                     .chain(points.windows(2).map(|pair| (pair[0], pair[1])))
@@ -152,7 +152,6 @@ pub(in crate::graph::routing) fn plan_self_loop_candidates(
                     host.anchor = LabelAnchor::Segment {
                         start: points[3],
                         end: points[2],
-                        route_segment: None,
                     };
                     Some(host)
                 } else {

@@ -342,8 +342,10 @@ impl AsciiRenderer {
         } = request;
         viewport.validate()?;
         let render_ledger = resource::ResourceContext::new(resources);
-        let graph_planning =
-            operation::GraphPlanningBudget::for_presentation(self.options.graph_presentation);
+        let graph_planning = operation::GraphPlanningBudget::for_presentation_and_policy(
+            self.options.graph_presentation,
+            resources,
+        );
         let execution = operation::AsciiExecution::new(control, &resources)
             .with_viewport(viewport)
             .with_render_ledger(&render_ledger)

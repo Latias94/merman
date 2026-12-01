@@ -460,7 +460,7 @@ impl Serialize for AsciiDiagram<'_> {
                 Projection { model, display }.serialize(serializer)
             }
             #[cfg(feature = "diagram-zenuml")]
-            Self::Zenuml(model) => crate::output::zenuml::Projection(model).serialize(serializer),
+            Self::Zenuml(model) => model.serialize(serializer),
             Self::Unsupported(kind) => {
                 let _ = serializer;
                 Err(serde::ser::Error::custom(format_args!(

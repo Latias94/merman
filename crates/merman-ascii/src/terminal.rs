@@ -55,45 +55,45 @@ pub(crate) enum Ansi16Color {
 }
 
 impl Ansi16Color {
-    pub(crate) const fn foreground_start(self) -> &'static str {
+    pub(crate) const fn fg_code(self) -> &'static str {
         match self {
-            Self::Black => "\u{1b}[30m",
-            Self::Red => "\u{1b}[31m",
-            Self::Green => "\u{1b}[32m",
-            Self::Yellow => "\u{1b}[33m",
-            Self::Blue => "\u{1b}[34m",
-            Self::Magenta => "\u{1b}[35m",
-            Self::Cyan => "\u{1b}[36m",
-            Self::White => "\u{1b}[37m",
-            Self::BrightBlack => "\u{1b}[90m",
-            Self::BrightRed => "\u{1b}[91m",
-            Self::BrightGreen => "\u{1b}[92m",
-            Self::BrightYellow => "\u{1b}[93m",
-            Self::BrightBlue => "\u{1b}[94m",
-            Self::BrightMagenta => "\u{1b}[95m",
-            Self::BrightCyan => "\u{1b}[96m",
-            Self::BrightWhite => "\u{1b}[97m",
+            Self::Black => "30",
+            Self::Red => "31",
+            Self::Green => "32",
+            Self::Yellow => "33",
+            Self::Blue => "34",
+            Self::Magenta => "35",
+            Self::Cyan => "36",
+            Self::White => "37",
+            Self::BrightBlack => "90",
+            Self::BrightRed => "91",
+            Self::BrightGreen => "92",
+            Self::BrightYellow => "93",
+            Self::BrightBlue => "94",
+            Self::BrightMagenta => "95",
+            Self::BrightCyan => "96",
+            Self::BrightWhite => "97",
         }
     }
 
-    pub(crate) const fn background_start(self) -> &'static str {
+    pub(crate) const fn bg_code(self) -> &'static str {
         match self {
-            Self::Black => "\u{1b}[40m",
-            Self::Red => "\u{1b}[41m",
-            Self::Green => "\u{1b}[42m",
-            Self::Yellow => "\u{1b}[43m",
-            Self::Blue => "\u{1b}[44m",
-            Self::Magenta => "\u{1b}[45m",
-            Self::Cyan => "\u{1b}[46m",
-            Self::White => "\u{1b}[47m",
-            Self::BrightBlack => "\u{1b}[100m",
-            Self::BrightRed => "\u{1b}[101m",
-            Self::BrightGreen => "\u{1b}[102m",
-            Self::BrightYellow => "\u{1b}[103m",
-            Self::BrightBlue => "\u{1b}[104m",
-            Self::BrightMagenta => "\u{1b}[105m",
-            Self::BrightCyan => "\u{1b}[106m",
-            Self::BrightWhite => "\u{1b}[107m",
+            Self::Black => "40",
+            Self::Red => "41",
+            Self::Green => "42",
+            Self::Yellow => "43",
+            Self::Blue => "44",
+            Self::Magenta => "45",
+            Self::Cyan => "46",
+            Self::White => "47",
+            Self::BrightBlack => "100",
+            Self::BrightRed => "101",
+            Self::BrightGreen => "102",
+            Self::BrightYellow => "103",
+            Self::BrightBlue => "104",
+            Self::BrightMagenta => "105",
+            Self::BrightCyan => "106",
+            Self::BrightWhite => "107",
         }
     }
 }
@@ -150,23 +150,86 @@ where
     }
 }
 
+// LCM(8, 6) = 24 preserves exact modulo behavior for both `AsciiColorTheme` (mod 8) and
+// `Ansi16Color` series accents (mod 6) inside a single byte.
+const COMPACT_CHART_SERIES_MOD: usize = 24;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CompactColorRole(u8);
+
+impl CompactColorRole {
+    const CHART_SERIES_BASE: u8 = 17;
+
+    pub(crate) const fn from_role(role: AsciiColorRole) -> Self {
+        match role {
+            AsciiColorRole::Surface => Self(0),
+            AsciiColorRole::Text => Self(1),
+            AsciiColorRole::MutedText => Self(2),
+            AsciiColorRole::Title => Self(3),
+            AsciiColorRole::Section => Self(4),
+            AsciiColorRole::Diagnostic => Self(5),
+            AsciiColorRole::StatusEmphasis => Self(6),
+            AsciiColorRole::NodeBorder => Self(7),
+            AsciiColorRole::GroupBorder => Self(8),
+            AsciiColorRole::EdgeLine => Self(9),
+            AsciiColorRole::EdgeArrow => Self(10),
+            AsciiColorRole::EdgeLabel => Self(11),
+            AsciiColorRole::Junction => Self(12),
+            AsciiColorRole::SequenceLifeline => Self(13),
+            AsciiColorRole::SequenceActivation => Self(14),
+            AsciiColorRole::SequenceFrame => Self(15),
+            AsciiColorRole::ChartAxis => Self(16),
+            AsciiColorRole::ChartSeries(index) => {
+                Self(Self::CHART_SERIES_BASE + (index % COMPACT_CHART_SERIES_MOD) as u8)
+            }
+        }
+    }
+
+    pub(crate) const fn to_role(self) -> AsciiColorRole {
+        match self.0 {
+            0 => AsciiColorRole::Surface,
+            1 => AsciiColorRole::Text,
+            2 => AsciiColorRole::MutedText,
+            3 => AsciiColorRole::Title,
+            4 => AsciiColorRole::Section,
+            5 => AsciiColorRole::Diagnostic,
+            6 => AsciiColorRole::StatusEmphasis,
+            7 => AsciiColorRole::NodeBorder,
+            8 => AsciiColorRole::GroupBorder,
+            9 => AsciiColorRole::EdgeLine,
+            10 => AsciiColorRole::EdgeArrow,
+            11 => AsciiColorRole::EdgeLabel,
+            12 => AsciiColorRole::Junction,
+            13 => AsciiColorRole::SequenceLifeline,
+            14 => AsciiColorRole::SequenceActivation,
+            15 => AsciiColorRole::SequenceFrame,
+            16 => AsciiColorRole::ChartAxis,
+            code => AsciiColorRole::ChartSeries((code - Self::CHART_SERIES_BASE) as usize),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CanvasColor {
-    Role(AsciiColorRole),
+    Role(CompactColorRole),
     Direct(AsciiRgb),
 }
 
 impl CanvasColor {
+    pub(crate) const fn role(role: AsciiColorRole) -> Self {
+        Self::Role(CompactColorRole::from_role(role))
+    }
+
     pub(crate) fn resolve(self, theme: AsciiColorTheme) -> AsciiRgb {
         match self {
-            Self::Role(role) => theme.color_for(role),
+            Self::Role(role) => theme.color_for(role.to_role()),
             Self::Direct(color) => color,
         }
     }
 
     pub(crate) fn resolve_ansi16(self) -> Option<Ansi16Color> {
         match self {
-            Self::Role(role) => match role {
+            Self::Role(role) => match role.to_role() {
                 AsciiColorRole::Surface
                 | AsciiColorRole::Text
                 | AsciiColorRole::MutedText
@@ -200,6 +263,9 @@ impl CanvasColor {
         }
     }
 }
+
+const _: () = assert!(std::mem::size_of::<CanvasColor>() <= 4);
+const _: () = assert!(std::mem::size_of::<Option<CanvasColor>>() <= 4);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CanvasStyle {
@@ -302,26 +368,6 @@ impl GlyphSlice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct GlyphId(u32);
 
-/// Identifies one borrowed terminal-text token retained by a render-scoped resolver.
-///
-/// Unlike [`GlyphId`], this id never addresses bytes owned by a terminal surface. It may be
-/// copied across lines and canvases without importing an arena entry; the final document encoder
-/// resolves it only after the complete output-byte count has been admitted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct DeferredTextId(u32);
-
-impl DeferredTextId {
-    pub(crate) fn try_from_index(index: usize) -> Result<Self> {
-        u32::try_from(index)
-            .map(Self)
-            .map_err(|_| document_allocation_failed())
-    }
-
-    pub(crate) const fn index(self) -> usize {
-        self.0 as usize
-    }
-}
-
 /// Append-only UTF-8 storage for complex grapheme clusters owned by one terminal surface.
 ///
 /// Scalar graphemes stay entirely inside the cell token. Clones share the UTF-8 backing until a
@@ -329,21 +375,51 @@ impl DeferredTextId {
 /// remap ids explicitly. Retained UTF-8 bytes are charged to `max_ascii_output_bytes`; overwrite
 /// paths compact live cells and retry before reporting that aggregate limit.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct GlyphArena {
+struct GlyphArenaStorage {
     text: Option<Arc<String>>,
     entries: Vec<GlyphSlice>,
     stale_entries_since_compaction: usize,
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct GlyphArena {
+    storage: Option<Box<GlyphArenaStorage>>,
+}
+
+const _: () = assert!(std::mem::size_of::<GlyphArena>() <= 8);
+
 impl PartialEq for GlyphArena {
     fn eq(&self, other: &Self) -> bool {
-        self.text == other.text && self.entries == other.entries
+        self.backing_text() == other.backing_text() && self.entries() == other.entries()
     }
 }
 
 impl Eq for GlyphArena {}
 
 impl GlyphArena {
+    fn entries(&self) -> &[GlyphSlice] {
+        self.storage
+            .as_deref()
+            .map_or(&[], |storage| storage.entries.as_slice())
+    }
+
+    fn entries_len(&self) -> usize {
+        self.storage
+            .as_deref()
+            .map_or(0, |storage| storage.entries.len())
+    }
+
+    fn ensure_storage(&mut self) -> &mut GlyphArenaStorage {
+        self.storage
+            .get_or_insert_with(|| Box::new(GlyphArenaStorage::default()))
+    }
+
+    fn set_stale_entries(&mut self, count: usize) {
+        if let Some(storage) = self.storage.as_deref_mut() {
+            storage.stale_entries_since_compaction = count;
+        }
+    }
+
     #[cfg(test)]
     fn try_import_referenced_cells_where(
         &mut self,
@@ -388,7 +464,7 @@ impl GlyphArena {
         admit_import: impl FnOnce(usize) -> Result<()>,
         mut checkpoint: impl FnMut() -> Result<()>,
     ) -> Result<HashMap<GlyphId, GlyphId>> {
-        let capacity = cells.len().min(source.entries.len());
+        let capacity = cells.len().min(source.entries_len());
         let mut source_to_target = HashMap::new();
         source_to_target
             .try_reserve(capacity)
@@ -397,7 +473,7 @@ impl GlyphArena {
         referenced
             .try_reserve_exact(capacity)
             .map_err(|_| glyph_allocation_failed())?;
-        let target_base = self.entries.len();
+        let target_base = self.entries_len();
         let mut referenced_bytes = 0usize;
 
         let mut cells_until_checkpoint = 0usize;
@@ -439,7 +515,12 @@ impl GlyphArena {
         u32::try_from(final_byte_len).map_err(|_| glyph_allocation_failed())?;
         admit_import(referenced.len())?;
 
-        self.entries
+        if referenced.is_empty() {
+            return Ok(source_to_target);
+        }
+
+        self.ensure_storage()
+            .entries
             .try_reserve(referenced.len())
             .map_err(|_| glyph_allocation_failed())?;
         self.try_prepare_text_append(referenced_bytes)?;
@@ -688,13 +769,13 @@ impl GlyphArena {
         check_retained_glyph_bytes(policy, final_byte_len)?;
         u32::try_from(final_byte_len).map_err(|_| glyph_allocation_failed())?;
         let final_entry_count = self
-            .entries
-            .len()
+            .entries_len()
             .checked_add(1)
             .ok_or_else(glyph_allocation_failed)?;
         u32::try_from(final_entry_count).map_err(|_| glyph_allocation_failed())?;
 
-        self.entries
+        self.ensure_storage()
+            .entries
             .try_reserve(1)
             .map_err(|_| glyph_allocation_failed())?;
         self.try_prepare_text_append(grapheme.len())?;
@@ -706,9 +787,11 @@ impl GlyphArena {
         let start =
             u32::try_from(self.backing_text().len()).map_err(|_| glyph_allocation_failed())?;
         let len = u32::try_from(grapheme.len()).map_err(|_| glyph_allocation_failed())?;
-        let id = GlyphId(u32::try_from(self.entries.len()).map_err(|_| glyph_allocation_failed())?);
+        let id = GlyphId(u32::try_from(self.entries_len()).map_err(|_| glyph_allocation_failed())?);
         self.text_mut_prepared()?.push_str(grapheme);
-        self.entries.push(GlyphSlice { start, len });
+        self.ensure_storage()
+            .entries
+            .push(GlyphSlice { start, len });
         Ok(id)
     }
 
@@ -717,7 +800,8 @@ impl GlyphArena {
             return Ok(());
         }
 
-        if let Some(text) = self.text.as_mut()
+        let storage = self.ensure_storage();
+        if let Some(text) = storage.text.as_mut()
             && let Some(text) = Arc::get_mut(text)
         {
             text.try_reserve(additional)
@@ -725,7 +809,7 @@ impl GlyphArena {
             return Ok(());
         }
 
-        let existing = self.backing_text();
+        let existing = storage.text.as_deref().map(String::as_str).unwrap_or("");
         let capacity = existing
             .len()
             .checked_add(additional)
@@ -735,34 +819,46 @@ impl GlyphArena {
             .try_reserve_exact(capacity)
             .map_err(|_| glyph_allocation_failed())?;
         replacement.push_str(existing);
-        self.text = Some(Arc::new(replacement));
+        storage.text = Some(Arc::new(replacement));
         Ok(())
     }
 
     fn text_mut_prepared(&mut self) -> Result<&mut String> {
-        self.text
-            .as_mut()
+        self.storage
+            .as_deref_mut()
+            .and_then(|storage| storage.text.as_mut())
             .and_then(Arc::get_mut)
             .ok_or_else(glyph_allocation_failed)
     }
 
     fn get(&self, id: GlyphId) -> Option<&str> {
-        self.entries
+        let storage = self.storage.as_deref()?;
+        let backing = storage.text.as_deref().map(String::as_str).unwrap_or("");
+        storage
+            .entries
             .get(id.0 as usize)
-            .and_then(|entry| entry.text(self.backing_text()))
+            .and_then(|entry| entry.text(backing))
     }
 
     fn backing_text(&self) -> &str {
-        self.text.as_deref().map(String::as_str).unwrap_or("")
+        self.storage
+            .as_deref()
+            .and_then(|storage| storage.text.as_deref())
+            .map(String::as_str)
+            .unwrap_or("")
     }
 
     fn stale_entries_after_overwrite(&self, count: usize) -> Option<usize> {
-        self.stale_entries_since_compaction.checked_add(count)
+        let current = self
+            .storage
+            .as_deref()
+            .map_or(0, |storage| storage.stale_entries_since_compaction);
+        current.checked_add(count)
     }
 
     #[cfg(test)]
     pub(crate) fn entry_count(&self) -> usize {
-        self.entries.len()
+        self.entries_len()
     }
 
     #[cfg(test)]
@@ -775,7 +871,6 @@ impl GlyphArena {
 pub(crate) enum TerminalGlyph {
     Scalar(char, u8),
     Arena(GlyphId, u8),
-    Deferred(DeferredTextId),
     Continuation(u32),
 }
 
@@ -791,7 +886,6 @@ impl TerminalGlyph {
             Self::Arena(id, _) => u8::try_from(width)
                 .map(|width| Self::Arena(id, width))
                 .map_err(|_| document_allocation_failed()),
-            Self::Deferred(id) => Ok(Self::Deferred(id)),
             Self::Continuation(_) => Err(document_allocation_failed()),
         }
     }
@@ -799,7 +893,7 @@ impl TerminalGlyph {
     const fn primary_width(self) -> Option<usize> {
         match self {
             Self::Scalar(_, width) | Self::Arena(_, width) => Some(width as usize),
-            Self::Deferred(_) | Self::Continuation(_) => None,
+            Self::Continuation(_) => None,
         }
     }
 
@@ -824,6 +918,10 @@ pub(crate) struct TerminalCell {
     style: CanvasStyle,
 }
 
+const _: () = assert!(std::mem::size_of::<CanvasStyle>() <= 8);
+const _: () = assert!(std::mem::size_of::<TerminalGlyph>() <= 8);
+const _: () = assert!(std::mem::size_of::<TerminalCell>() <= 16);
+
 impl TerminalCell {
     pub(crate) fn blank() -> Self {
         Self::with_style(' ', CanvasStyle::default())
@@ -834,6 +932,11 @@ impl TerminalCell {
             glyph: TerminalGlyph::Scalar(ch, 1),
             style,
         }
+    }
+
+    #[inline]
+    pub(crate) const fn is_single_scalar(self) -> bool {
+        matches!(self.glyph, TerminalGlyph::Scalar(_, 1))
     }
 
     fn try_with_glyph_width_style(
@@ -857,9 +960,7 @@ impl TerminalCell {
     pub(crate) fn output_char(self) -> Option<char> {
         match self.glyph {
             TerminalGlyph::Scalar(ch, _) => Some(ch),
-            TerminalGlyph::Arena(_, _)
-            | TerminalGlyph::Deferred(_)
-            | TerminalGlyph::Continuation(_) => None,
+            TerminalGlyph::Arena(_, _) | TerminalGlyph::Continuation(_) => None,
         }
     }
 
@@ -879,17 +980,7 @@ impl TerminalCell {
                 .map(TerminalCellText::Grapheme)
                 .map(Some)
                 .ok_or_else(glyph_allocation_failed),
-            TerminalGlyph::Deferred(_) => Err(deferred_text_requires_resolver()),
             TerminalGlyph::Continuation(_) => Ok(None),
-        }
-    }
-
-    pub(crate) const fn deferred_text_id(self) -> Option<DeferredTextId> {
-        match self.glyph {
-            TerminalGlyph::Deferred(id) => Some(id),
-            TerminalGlyph::Scalar(_, _)
-            | TerminalGlyph::Arena(_, _)
-            | TerminalGlyph::Continuation(_) => None,
         }
     }
 
@@ -926,9 +1017,7 @@ impl TerminalCell {
     pub(crate) fn owner_back(self) -> Option<usize> {
         match self.glyph {
             TerminalGlyph::Continuation(owner_back) => Some(owner_back as usize),
-            TerminalGlyph::Scalar(_, _)
-            | TerminalGlyph::Arena(_, _)
-            | TerminalGlyph::Deferred(_) => None,
+            TerminalGlyph::Scalar(_, _) | TerminalGlyph::Arena(_, _) => None,
         }
     }
 
@@ -1039,83 +1128,6 @@ pub(crate) fn try_push_primary_grapheme_style_with_resources_and_checkpoint(
     };
     push_terminal_glyph_prepared(cells, glyph, width, style)?;
     Ok(())
-}
-
-#[cfg(test)]
-pub(crate) fn try_push_primary_deferred_style_with_policy(
-    cells: &mut Vec<TerminalCell>,
-    id: DeferredTextId,
-    width: usize,
-    style: CanvasStyle,
-    policy: AsciiResourcePolicy,
-) -> Result<()> {
-    if width == 0 {
-        return Ok(());
-    }
-    let final_len = cells
-        .len()
-        .checked_add(width)
-        .ok_or_else(document_allocation_failed)?;
-    check_document_cell_extent(policy, final_len)?;
-    check_primary_cell_extent(policy, final_len)?;
-    validate_continuation_width(width)?;
-    cells
-        .try_reserve(width)
-        .map_err(|_| document_allocation_failed())?;
-    push_terminal_glyph_prepared(cells, TerminalGlyph::Deferred(id), width, style)
-}
-
-pub(crate) fn try_push_primary_deferred_style_with_resources_and_checkpoints(
-    cells: &mut Vec<TerminalCell>,
-    id: DeferredTextId,
-    width: usize,
-    style: CanvasStyle,
-    resources: &ResourceContext,
-    checkpoints: &mut SurfaceCellCheckpoints<impl FnMut() -> Result<()>>,
-) -> Result<()> {
-    if width == 0 {
-        return Ok(());
-    }
-    checkpoints.force()?;
-    let final_len = cells
-        .len()
-        .checked_add(width)
-        .ok_or_else(document_allocation_failed)?;
-    check_document_cell_extent(resources.policy(), final_len)?;
-    check_primary_cell_extent(resources.policy(), final_len)?;
-    validate_continuation_width(width)?;
-    cells
-        .try_reserve(width)
-        .map_err(|_| document_allocation_failed())?;
-    cells.push(TerminalCell::try_with_glyph_width_style(
-        TerminalGlyph::Deferred(id),
-        width,
-        style,
-    )?);
-    for owner_back in 1..width {
-        checkpoints.checkpoint_cell()?;
-        cells.push(TerminalCell::try_continuation_with_owner_back(owner_back)?);
-    }
-    Ok(())
-}
-
-pub(crate) fn try_write_primary_deferred_style_with_resources_and_checkpoints(
-    cells: &mut [TerminalCell],
-    index: usize,
-    id: DeferredTextId,
-    width: usize,
-    style: CanvasStyle,
-    checkpoints: &mut SurfaceCellCheckpoints<impl FnMut() -> Result<()>>,
-) -> Result<bool> {
-    checkpoints.force()?;
-    write_terminal_glyph_with_checkpoints(
-        cells,
-        index,
-        TerminalGlyph::Deferred(id),
-        width,
-        style,
-        checkpoints,
-    )
 }
 
 pub(crate) fn try_append_cells_from_surface_with_checkpoint(
@@ -1234,9 +1246,69 @@ pub(crate) fn try_write_primary_grapheme_style_with_policy(
     };
     let wrote = write_terminal_glyph(cells, index, glyph, width, style)?;
     if wrote {
-        arena.stale_entries_since_compaction = stale_entries_after_write;
+        arena.set_stale_entries(stale_entries_after_write);
     }
     Ok(wrote)
+}
+
+pub(crate) fn try_write_primary_scalar_style_with_resources(
+    cells: &mut [TerminalCell],
+    arena: &mut GlyphArena,
+    index: usize,
+    ch: char,
+    style: CanvasStyle,
+    resources: &ResourceContext,
+) -> Result<()> {
+    if index >= cells.len() {
+        return Ok(());
+    }
+    // Fast path for overwriting an existing 1-cell scalar: zero arena traffic and zero UTF-8
+    // roundtrip.
+    if cells[index].is_single_scalar() {
+        cells[index] = TerminalCell::with_style(ch, style);
+        return Ok(());
+    }
+
+    let mut checkpoints = SurfaceCellCheckpoints::cadenced(|| resources.checkpoint());
+    let stale_entries =
+        overwritten_arena_entries_with_checkpoints(cells, index, 1, &mut checkpoints)?;
+    if stale_entries == 0 {
+        clear_owner_at(cells, index);
+        cells[index] = TerminalCell::with_style(ch, style);
+        return Ok(());
+    }
+    let Some(stale_entries_after_write) = arena.stale_entries_after_overwrite(stale_entries) else {
+        let mut buffer = [0u8; 4];
+        try_write_grapheme_after_compaction_with_resources(
+            cells,
+            arena,
+            index,
+            ch.encode_utf8(&mut buffer),
+            1,
+            style,
+            resources,
+            &mut checkpoints,
+        )?;
+        return Ok(());
+    };
+    if stale_entries_after_write >= STALE_GLYPH_COMPACTION_THRESHOLD {
+        let mut buffer = [0u8; 4];
+        try_write_grapheme_after_compaction_with_resources(
+            cells,
+            arena,
+            index,
+            ch.encode_utf8(&mut buffer),
+            1,
+            style,
+            resources,
+            &mut checkpoints,
+        )?;
+        return Ok(());
+    }
+    clear_owner_at(cells, index);
+    cells[index] = TerminalCell::with_style(ch, style);
+    arena.set_stale_entries(stale_entries_after_write);
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1300,7 +1372,7 @@ pub(crate) fn try_write_primary_grapheme_style_with_resources_and_checkpoint(
     let wrote =
         write_terminal_glyph_with_checkpoints(cells, index, glyph, width, style, checkpoints)?;
     if wrote {
-        arena.stale_entries_since_compaction = stale_entries_after_write;
+        arena.set_stale_entries(stale_entries_after_write);
     }
     Ok(wrote)
 }
@@ -1572,9 +1644,7 @@ fn try_remap_cell(
             .copied()
             .map(|target_id| cell.with_arena_id(target_id))
             .ok_or_else(glyph_allocation_failed),
-        TerminalGlyph::Scalar(_, _)
-        | TerminalGlyph::Deferred(_)
-        | TerminalGlyph::Continuation(_) => Ok(cell),
+        TerminalGlyph::Scalar(_, _) | TerminalGlyph::Continuation(_) => Ok(cell),
     }
 }
 
@@ -1590,15 +1660,6 @@ pub(crate) fn try_write_primary_cell_from_surface(
 ) -> Result<bool> {
     if source_cell.is_continuation() {
         return Ok(false);
-    }
-    if let Some(id) = source_cell.deferred_text_id() {
-        return write_terminal_glyph(
-            cells,
-            index,
-            TerminalGlyph::Deferred(id),
-            width,
-            source_cell.raw_style(),
-        );
     }
     let Some(text) = source_cell.try_output_text(source_arena)? else {
         return Ok(false);
@@ -1641,16 +1702,6 @@ pub(crate) fn try_write_primary_cell_from_surface_with_resources_and_checkpoint(
 ) -> Result<bool> {
     if source_cell.is_continuation() {
         return Ok(false);
-    }
-    if let Some(id) = source_cell.deferred_text_id() {
-        return write_terminal_glyph_with_checkpoints(
-            cells,
-            index,
-            TerminalGlyph::Deferred(id),
-            width,
-            source_cell.raw_style(),
-            checkpoints,
-        );
     }
     let Some(text) = source_cell.try_output_text(source_arena)? else {
         return Ok(false);
@@ -1699,26 +1750,13 @@ pub(crate) fn primary_width_with_checkpoints(
 fn primary_width_with_checkpoint(
     cells: &[TerminalCell],
     index: usize,
-    mut checkpoint: impl FnMut() -> Result<()>,
+    _checkpoint: impl FnMut() -> Result<()>,
 ) -> Result<usize> {
     let Some(cell) = cells.get(index).copied() else {
         return Ok(0);
     };
-    let width = match cell.primary_width_hint() {
-        Some(width) => width,
-        None if cell.deferred_text_id().is_some() => {
-            let mut width = 1usize;
-            while index
-                .checked_add(width)
-                .and_then(|position| cells.get(position))
-                .is_some_and(|cell| cell.owner_back() == Some(width))
-            {
-                checkpoint()?;
-                width += 1;
-            }
-            width
-        }
-        None => return Ok(0),
+    let Some(width) = cell.primary_width_hint() else {
+        return Ok(0);
     };
     debug_assert!(
         width == 1
@@ -2022,13 +2060,6 @@ fn document_allocation_failed() -> AsciiError {
     }
 }
 
-fn deferred_text_requires_resolver() -> AsciiError {
-    AsciiError::UnsupportedFeature {
-        diagram_type: "terminal_text",
-        feature: "deferred terminal text requires a document resolver",
-    }
-}
-
 #[cfg(test)]
 fn unbounded_test_policy() -> AsciiResourcePolicy {
     AsciiResourcePolicy::for_profile(
@@ -2040,28 +2071,27 @@ fn unbounded_test_policy() -> AsciiResourcePolicy {
 mod tests {
     use super::*;
     use crate::resource::AsciiResourceLimitExceeded;
-    use merman_model::{CancelReason, OperationControl, OperationPhase};
     use std::mem::size_of;
 
     #[test]
     fn ansi16_semantic_roles_use_reset_and_sparse_named_accents() {
         assert_eq!(
-            CanvasStyle::foreground(CanvasColor::Role(AsciiColorRole::Text)).resolve_ansi16(),
+            CanvasStyle::foreground(CanvasColor::role(AsciiColorRole::Text)).resolve_ansi16(),
             Ansi16Style::default()
         );
         assert_eq!(
-            CanvasStyle::foreground(CanvasColor::Role(AsciiColorRole::Surface)).resolve_ansi16(),
+            CanvasStyle::foreground(CanvasColor::role(AsciiColorRole::Surface)).resolve_ansi16(),
             Ansi16Style::default()
         );
         assert_eq!(
-            CanvasStyle::foreground(CanvasColor::Role(AsciiColorRole::EdgeArrow)).resolve_ansi16(),
+            CanvasStyle::foreground(CanvasColor::role(AsciiColorRole::EdgeArrow)).resolve_ansi16(),
             Ansi16Style {
                 foreground: Some(Ansi16Color::Cyan),
                 background: None,
             }
         );
         assert_eq!(
-            CanvasStyle::foreground(CanvasColor::Role(AsciiColorRole::Diagnostic)).resolve_ansi16(),
+            CanvasStyle::foreground(CanvasColor::role(AsciiColorRole::Diagnostic)).resolve_ansi16(),
             Ansi16Style {
                 foreground: Some(Ansi16Color::Yellow),
                 background: None,
@@ -2082,114 +2112,14 @@ mod tests {
     }
 
     #[test]
-    fn typed_glyph_keeps_the_complete_cell_at_the_prototype_gate_size() {
+    fn typed_glyph_keeps_the_complete_cell_compact() {
+        assert_eq!(size_of::<CanvasColor>(), 4);
+        assert_eq!(size_of::<Option<CanvasColor>>(), 4);
+        assert_eq!(size_of::<CanvasStyle>(), 8);
         assert_eq!(size_of::<TerminalGlyph>(), 8);
-        assert_eq!(size_of::<TerminalCell>(), 40);
-    }
-
-    #[test]
-    fn deferred_glyph_preserves_width_beyond_the_inline_u8_range() {
-        const WIDTH: usize = 300;
-
-        let id = DeferredTextId::try_from_index(0).expect("test deferred id should fit");
-        let mut source = Vec::new();
-        try_push_primary_deferred_style_with_policy(
-            &mut source,
-            id,
-            WIDTH,
-            CanvasStyle::default(),
-            unbounded_test_policy(),
-        )
-        .expect("wide deferred text should fit the trusted-input policy");
-
-        assert_eq!(source.len(), WIDTH);
-        assert_eq!(primary_width(&source, 0), WIDTH);
-        assert_eq!(source[0].primary_width_hint(), None);
-        assert_eq!(source[WIDTH - 1].owner_back(), Some(WIDTH - 1));
-
-        let mut target = vec![TerminalCell::blank(); WIDTH];
-        assert!(
-            try_write_primary_cell_from_surface(
-                &mut target,
-                &mut GlyphArena::default(),
-                0,
-                source[0],
-                WIDTH,
-                &GlyphArena::default(),
-                unbounded_test_policy(),
-            )
-            .expect("wide deferred surface copy should remain fallible")
-        );
-        assert_eq!(primary_width(&target, 0), WIDTH);
-        assert_eq!(target[0].deferred_text_id(), Some(id));
-    }
-
-    #[test]
-    fn wide_deferred_push_checks_cancellation_inside_continuation_cells() {
-        const WIDTH: usize = SURFACE_CHECKPOINT_PRIMARY_CELLS * 4;
-
-        let control = OperationControl::new();
-        control.cancel_after_checkpoints(1);
-        let resources =
-            ResourceContext::new(unbounded_test_policy()).controlled(control, OperationPhase::Emit);
-        let mut checkpoints = SurfaceCellCheckpoints::cadenced(|| resources.checkpoint());
-        let mut cells = Vec::new();
-        let id = DeferredTextId::try_from_index(0).expect("test deferred id should fit");
-
-        let error = try_push_primary_deferred_style_with_resources_and_checkpoints(
-            &mut cells,
-            id,
-            WIDTH,
-            CanvasStyle::default(),
-            &resources,
-            &mut checkpoints,
-        )
-        .expect_err("wide continuation appends must observe cancellation");
-
-        assert!(matches!(
-            error,
-            AsciiError::Cancelled(details)
-                if details.phase == OperationPhase::Emit
-                    && details.reason == CancelReason::Requested
-        ));
-        assert!(
-            !cells.is_empty() && cells.len() < WIDTH,
-            "cancellation should retain only the bounded partial append"
-        );
-    }
-
-    #[test]
-    fn wide_deferred_write_checks_cancellation_inside_continuation_cells() {
-        const WIDTH: usize = SURFACE_CHECKPOINT_PRIMARY_CELLS * 4;
-
-        let control = OperationControl::new();
-        control.cancel_after_checkpoints(1);
-        let resources =
-            ResourceContext::new(unbounded_test_policy()).controlled(control, OperationPhase::Emit);
-        let mut checkpoints = SurfaceCellCheckpoints::cadenced(|| resources.checkpoint());
-        let mut cells = vec![TerminalCell::blank(); WIDTH];
-        let id = DeferredTextId::try_from_index(0).expect("test deferred id should fit");
-
-        let error = try_write_primary_deferred_style_with_resources_and_checkpoints(
-            &mut cells,
-            0,
-            id,
-            WIDTH,
-            CanvasStyle::default(),
-            &mut checkpoints,
-        )
-        .expect_err("wide continuation writes must observe cancellation");
-
-        assert!(matches!(
-            error,
-            AsciiError::Cancelled(details)
-                if details.phase == OperationPhase::Emit
-                    && details.reason == CancelReason::Requested
-        ));
-        assert!(
-            cells.iter().any(|cell| *cell == TerminalCell::blank()),
-            "cancellation should occur before the complete wide glyph is written"
-        );
+        assert_eq!(size_of::<TerminalCell>(), 16);
+        assert_eq!(size_of::<GlyphArena>(), 8);
+        assert!(size_of::<ResourceContext>() <= 16);
     }
 
     #[test]

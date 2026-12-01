@@ -14,7 +14,7 @@ use crate::relation_graph::{
     RelationGraphLabelPlan, RelationGraphLine,
 };
 use crate::resource::{AsciiResourceLimitId, ResourceContext};
-use crate::safe_text::DeferredTextRegistry;
+use crate::safe_text::SafeTextLine;
 use crate::{AsciiError, Result};
 use merman_model::families::er::{ErDiagramModel, ErEntity, ErSubgraph};
 use std::collections::{HashMap, HashSet};
@@ -351,9 +351,7 @@ pub(super) fn render_grouped_er_diagram(
     let plan = GroupPlan::new(model, direction, &resources)?;
     let mut resources =
         execution.resource_context(&resources, merman_model::OperationPhase::Layout);
-    let mut deferred = DeferredTextRegistry::new();
-    let labels =
-        prepare_er_relation_labels(&model.relationships, options, &mut deferred, &resources)?;
+    let labels = prepare_er_relation_labels(&model.relationships, options, &resources)?;
     let renderer = GroupRenderer {
         plan,
         options,
@@ -364,23 +362,17 @@ pub(super) fn render_grouped_er_diagram(
     let mut rendered = filled(model.subgraphs.len(), None)?;
     for index in renderer.plan.postorder.iter().copied() {
         resources.checkpoint()?;
-        let contents = renderer.scope_lines(index, &mut rendered, &mut deferred, &mut resources)?;
+        let contents = renderer.scope_lines(index, &mut rendered, &mut resources)?;
         rendered[index] = Some(render_group_frame(
             &model.subgraphs[index],
             contents,
             options,
             renderer.charset,
-            &mut deferred,
             &mut resources,
         )?);
     }
-    let lines = renderer.scope_lines(
-        renderer.plan.root(),
-        &mut rendered,
-        &mut deferred,
-        &mut resources,
-    )?;
-    render_er_document_lines(lines, options, &mut resources, &deferred, execution)
+    let lines = renderer.scope_lines(renderer.plan.root(), &mut rendered, &mut resources)?;
+    render_er_document_lines(lines, options, &mut resources, execution)
 }
 
 struct GroupRenderer<'model, 'render> {
@@ -396,7 +388,6 @@ impl<'model> GroupRenderer<'model, '_> {
         &self,
         scope: usize,
         rendered: &mut [Option<RelationGraphBox>],
-        deferred: &mut DeferredTextRegistry<'model>,
         resources: &mut ResourceContext,
     ) -> Result<Vec<RelationGraphLine>> {
         let scope_plan = &self.plan.scopes[scope];
@@ -409,14 +400,7 @@ impl<'model> GroupRenderer<'model, '_> {
             boxes.push(match *endpoint {
                 Endpoint::Entity(index) => {
                     let (authored, entity) = self.plan.entities[index];
-                    render_entity_box(
-                        authored,
-                        entity,
-                        self.options,
-                        self.charset,
-                        deferred,
-                        resources,
-                    )?
+                    render_entity_box(authored, entity, self.options, self.charset, resources)?
                 }
                 Endpoint::Group(index) => rendered[index]
                     .take()
@@ -457,10 +441,9 @@ impl<'model> GroupRenderer<'model, '_> {
                     self.charset,
                     self.options.terminal_width_profile,
                     resources,
-                    deferred,
                 )?);
             } else {
-                self.disclose_facades(&mut layout, endpoints, routes, deferred, resources)?;
+                self.disclose_facades(&mut layout, endpoints, routes, resources)?;
                 layouts.push(layout);
             }
         }
@@ -499,7 +482,6 @@ impl<'model> GroupRenderer<'model, '_> {
                 &context,
                 &adapter,
                 resources,
-                deferred,
                 self.execution,
             )?
         } else {
@@ -509,7 +491,6 @@ impl<'model> GroupRenderer<'model, '_> {
                 self.options,
                 resources,
                 &adapter,
-                deferred,
                 self.execution,
             )?
         };
@@ -545,7 +526,6 @@ impl<'model> GroupRenderer<'model, '_> {
         layout: &mut ErRelationLayout<'model>,
         endpoints: [Endpoint; 2],
         routes: [Endpoint; 2],
-        deferred: &mut DeferredTextRegistry<'model>,
         resources: &ResourceContext,
     ) -> Result<()> {
         if endpoints == routes {
@@ -557,7 +537,7 @@ impl<'model> GroupRenderer<'model, '_> {
             .map_err(|_| layout_allocation_failed())?;
         if !layout.relationship.role_a.is_empty() {
             // Quote the authored role so it cannot impersonate the terminal disclosure records.
-            lines.push(deferred.try_register_framed_value(
+            lines.push(SafeTextLine::try_framed_value(
                 "role(bytes=",
                 &layout.relationship.role_a,
                 self.options.terminal_width_profile,
@@ -568,13 +548,13 @@ impl<'model> GroupRenderer<'model, '_> {
             if endpoints[index] == routes[index] {
                 continue;
             }
-            lines.push(deferred.try_register_framed_value(
+            lines.push(SafeTextLine::try_framed_value(
                 endpoints[index].kind().terminal_prefix(index == 0),
                 self.plan.identity(endpoints[index]),
                 self.options.terminal_width_profile,
                 resources,
             )?);
-            lines.push(deferred.try_register_framed_value(
+            lines.push(SafeTextLine::try_framed_value(
                 if index == 0 {
                     "source-via-group(bytes="
                 } else {
@@ -594,20 +574,17 @@ impl<'model> GroupRenderer<'model, '_> {
     }
 }
 
-fn render_group_frame<'a>(
-    group: &'a ErSubgraph,
+fn render_group_frame(
+    group: &ErSubgraph,
     contents: Vec<RelationGraphLine>,
     options: &AsciiRenderOptions,
     charset: ErCharset,
-    deferred: &mut DeferredTextRegistry<'a>,
     resources: &mut ResourceContext,
 ) -> Result<RelationGraphBox> {
     let profile = options.terminal_width_profile;
-    let title =
-        RelationGraphLabelPlan::try_new_present(&group.title, profile, deferred, resources)?
-            .materialize(deferred, resources)?;
-    let identity =
-        deferred.try_register_framed_value("group(bytes=", &group.id, profile, resources)?;
+    let title = RelationGraphLabelPlan::try_new_present(&group.title, profile, resources)?
+        .materialize(resources)?;
+    let identity = SafeTextLine::try_framed_value("group(bytes=", &group.id, profile, resources)?;
     let inner_width = contents
         .iter()
         .map(RelationGraphLine::width)
@@ -650,7 +627,7 @@ fn render_group_frame<'a>(
     )?);
     for header in title.lines().iter().chain(std::iter::once(&identity)) {
         resources.checkpoint()?;
-        lines.push(RelationGraphLine::deferred_box_content(
+        lines.push(RelationGraphLine::safe_box_content(
             header,
             content_width,
             padding,

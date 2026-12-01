@@ -455,6 +455,7 @@ pub fn css_font_size_value_override(value: &str) -> Option<CssFontSizeOverride> 
         .flatten()
 }
 
+#[inline(always)]
 pub fn visit_parsed_style_declarations<'a>(
     declaration_list: &'a str,
     mut visit: impl FnMut(ParsedStyleDeclaration<'a>),
@@ -472,9 +473,10 @@ pub fn visit_parsed_style_declarations<'a>(
 /// stop immediately after the first over-limit declaration without maintaining another CSS scanner.
 /// Untrusted callers must enforce a byte ceiling before entry; checkpoints occur at declaration
 /// boundaries because `cssparser` does not expose token-progress callbacks.
+#[inline(always)]
 pub fn visit_style_declaration_boundaries_with_checkpoints<'a, E>(
     declaration_list: &'a str,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
+    checkpoint: &mut (impl FnMut() -> Result<(), E> + ?Sized),
     visit: impl FnMut(StyleDeclarationBoundary<'a>) -> Result<bool, E>,
 ) -> Result<(), E> {
     visit_declaration_boundaries(declaration_list, Delimiter::Semicolon, checkpoint, visit)
@@ -482,9 +484,10 @@ pub fn visit_style_declaration_boundaries_with_checkpoints<'a, E>(
 
 /// Mermaid directives allow top-level commas between CSS declarations. Commas inside CSS
 /// functions, strings, and escaped tokens still belong to the declaration value.
+#[inline(always)]
 pub fn visit_comma_separated_style_declarations<'a, E>(
     declaration_list: &'a str,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
+    checkpoint: &mut (impl FnMut() -> Result<(), E> + ?Sized),
     visit: impl FnMut(StyleDeclarationBoundary<'a>) -> Result<bool, E>,
 ) -> Result<(), E> {
     visit_declaration_boundaries(
@@ -495,10 +498,11 @@ pub fn visit_comma_separated_style_declarations<'a, E>(
     )
 }
 
+#[inline(always)]
 fn visit_declaration_boundaries<'a, E>(
     declaration_list: &'a str,
     delimiters: Delimiters,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
+    checkpoint: &mut (impl FnMut() -> Result<(), E> + ?Sized),
     mut visit: impl FnMut(StyleDeclarationBoundary<'a>) -> Result<bool, E>,
 ) -> Result<(), E> {
     let error: std::cell::Cell<Option<E>> = std::cell::Cell::new(None);
@@ -810,18 +814,21 @@ pub fn is_static_css_font_family_list(value: &str) -> bool {
     parse_css_font_family_value_inner(value, true).is_some()
 }
 
+#[inline(always)]
 pub fn visit_style_declaration_boundaries<'a>(
     declaration_list: &'a str,
     mut visit: impl FnMut(StyleDeclarationBoundary<'a>),
 ) {
-    let mut checkpoint = || Ok::<(), std::convert::Infallible>(());
-    let _ = visit_style_declaration_boundaries_with_checkpoints(
+    let mut noop_checkpoint = || Ok(());
+    let mut dyn_visit = |boundary: StyleDeclarationBoundary<'a>| -> Result<bool, ()> {
+        visit(boundary);
+        Ok(true)
+    };
+    let _ = visit_declaration_boundaries_dyn(
         declaration_list,
-        &mut checkpoint,
-        |boundary| {
-            visit(boundary);
-            Ok(true)
-        },
+        Delimiter::Semicolon,
+        &mut noop_checkpoint,
+        &mut dyn_visit,
     );
 }
 

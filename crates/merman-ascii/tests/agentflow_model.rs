@@ -1000,7 +1000,7 @@ fn output_byte_work_limits_and_cancellation_remain_terminal_for_both_primaries()
                 &OperationControl::new(),
                 resources,
             );
-            if limit == length && baseline.projection == AsciiProjection::Diagrammatic {
+            if limit == length {
                 assert_eq!(result.unwrap().text, baseline.text);
             } else {
                 assert!(

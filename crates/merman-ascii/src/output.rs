@@ -34,23 +34,6 @@ mod graph;
 mod packet;
 #[cfg(feature = "diagram-pie")]
 mod pie;
-#[cfg(any(
-    feature = "diagram-flowchart",
-    feature = "diagram-state",
-    feature = "diagram-swimlane",
-    feature = "diagram-class",
-    feature = "diagram-er",
-    feature = "diagram-usecase",
-    feature = "diagram-agentflow",
-    feature = "diagram-architecture",
-    feature = "diagram-pie",
-    feature = "diagram-requirement",
-    feature = "diagram-block",
-    feature = "diagram-c4",
-    feature = "diagram-gantt",
-    feature = "diagram-git-graph",
-    feature = "diagram-zenuml"
-))]
 mod record;
 #[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
 mod relation;
@@ -71,6 +54,8 @@ mod retained;
 mod usecase;
 #[cfg(feature = "diagram-zenuml")]
 pub(crate) mod zenuml;
+
+use record::SemanticRecordWriter;
 
 pub const ASCII_OUTPUT_SCHEMA_VERSION: u16 = 4;
 const EXTENT_CHECKPOINT_INTERVAL: usize = 64;
@@ -1014,129 +999,30 @@ fn build_semantic_document(
         });
     }
     preflight_semantic_model(model, metadata, execution)?;
-    let projection =
-        semantic_fallback_projection(model, metadata, execution).map_err(|error| match error {
-            SemanticFallbackError::Cancelled(cancelled) => AsciiError::Cancelled(cancelled),
-            SemanticFallbackError::Resource(error) => error,
-            SemanticFallbackError::Unavailable => match primary_extent {
-                Some(extent) => AsciiError::FallbackUnavailable {
-                    diagram_type: family.to_string(),
-                    max_width,
-                    actual_width: extent.width,
-                },
-                None => AsciiError::UnsupportedFeature {
-                    diagram_type: "graph",
-                    feature: "invalid serialized semantic projection",
+    let mut fallback = SemanticRecordWriter::new(execution, max_width, profile);
+    fallback.push(format!("family: {family}"))?;
+    let handled = try_write_typed_semantic_document(model, metadata, &mut fallback)?;
+    if !handled {
+        let projection = semantic_fallback_projection(model, metadata, execution).map_err(
+            |error| match error {
+                SemanticFallbackError::Cancelled(cancelled) => AsciiError::Cancelled(cancelled),
+                SemanticFallbackError::Resource(error) => error,
+                SemanticFallbackError::Unavailable => match primary_extent {
+                    Some(extent) => AsciiError::FallbackUnavailable {
+                        diagram_type: family.to_string(),
+                        max_width,
+                        actual_width: extent.width,
+                    },
+                    None => AsciiError::UnsupportedFeature {
+                        diagram_type: "graph",
+                        feature: "invalid serialized semantic projection",
+                    },
                 },
             },
-        })?;
-    let mut fallback = SemanticFallbackWriter::new(execution, max_width, profile);
-    let retains_projection = match model {
-        #[cfg(feature = "diagram-agentflow")]
-        AsciiDiagram::Agentflow(_) => true,
-        #[cfg(feature = "diagram-architecture")]
-        AsciiDiagram::Architecture(_) => true,
-        #[cfg(feature = "diagram-requirement")]
-        AsciiDiagram::Requirement(_) => true,
-        #[cfg(feature = "diagram-c4")]
-        AsciiDiagram::C4(_) => true,
-        #[cfg(feature = "diagram-pie")]
-        AsciiDiagram::Pie(_) => true,
-        #[cfg(feature = "diagram-zenuml")]
-        AsciiDiagram::Zenuml(_) => true,
-        #[cfg(feature = "diagram-gantt")]
-        AsciiDiagram::Gantt(_) => true,
-        #[cfg(feature = "diagram-git-graph")]
-        AsciiDiagram::GitGraph(_) => true,
-        _ => false,
-    };
-    if retains_projection {
-        fallback.candidate_resources = fallback
-            .candidate_resources
-            .clone()
-            .with_additional_retained_output(projection.len())?;
-    }
-    fallback.push(format!("family: {family}"))?;
-    #[cfg(any(
-        feature = "diagram-flowchart",
-        feature = "diagram-state",
-        feature = "diagram-swimlane"
-    ))]
-    let graph_document = graph::write_if_graph(model, &projection, &mut fallback)?;
-    #[cfg(not(any(
-        feature = "diagram-flowchart",
-        feature = "diagram-state",
-        feature = "diagram-swimlane"
-    )))]
-    let graph_document = false;
-    #[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
-    let relation_document = relation::write_if_relation(model, &projection, &mut fallback)?;
-    #[cfg(not(any(feature = "diagram-class", feature = "diagram-er")))]
-    let relation_document = false;
-    #[cfg(feature = "diagram-packet")]
-    let packet_document = packet::write_if_packet(model, &projection, &mut fallback)?;
-    #[cfg(not(feature = "diagram-packet"))]
-    let packet_document = false;
-    #[cfg(feature = "diagram-pie")]
-    let pie_document = pie::write_if_pie(model, &projection, &mut fallback)?;
-    #[cfg(not(feature = "diagram-pie"))]
-    let pie_document = false;
-    #[cfg(feature = "diagram-usecase")]
-    let usecase_document = usecase::write_if_usecase(model, &projection, &mut fallback)?;
-    #[cfg(not(feature = "diagram-usecase"))]
-    let usecase_document = false;
-    #[cfg(feature = "diagram-block")]
-    let block_document = block::write_if_block(model, &projection, &mut fallback)?;
-    #[cfg(not(feature = "diagram-block"))]
-    let block_document = false;
-    #[cfg(feature = "diagram-agentflow")]
-    let agentflow_document = agentflow::write_if_agentflow(model, &projection, &mut fallback)?;
-    #[cfg(not(feature = "diagram-agentflow"))]
-    let agentflow_document = false;
-    #[cfg(feature = "diagram-architecture")]
-    let architecture_document =
-        architecture::write_if_architecture(model, &projection, &mut fallback)?;
-    #[cfg(not(feature = "diagram-architecture"))]
-    let architecture_document = false;
-    #[cfg(feature = "diagram-requirement")]
-    let requirement_document =
-        requirement::write_if_requirement(model, &projection, &mut fallback)?;
-    #[cfg(not(feature = "diagram-requirement"))]
-    let requirement_document = false;
-    #[cfg(feature = "diagram-c4")]
-    let c4_document = c4::write_if_c4(model, &projection, &mut fallback)?;
-    #[cfg(not(feature = "diagram-c4"))]
-    let c4_document = false;
-    #[cfg(feature = "diagram-zenuml")]
-    let zenuml_document = zenuml::write_if_zenuml(model, &projection, &mut fallback)?;
-    #[cfg(not(feature = "diagram-zenuml"))]
-    let zenuml_document = false;
-    #[cfg(feature = "diagram-gantt")]
-    let gantt_document = gantt::write_if_gantt(model, &projection, &mut fallback)?;
-    #[cfg(not(feature = "diagram-gantt"))]
-    let gantt_document = false;
-    #[cfg(feature = "diagram-git-graph")]
-    let git_graph_document = git_graph::write_if_git_graph(model, &projection, &mut fallback)?;
-    #[cfg(not(feature = "diagram-git-graph"))]
-    let git_graph_document = false;
-    if !graph_document
-        && !relation_document
-        && !packet_document
-        && !pie_document
-        && !usecase_document
-        && !block_document
-        && !agentflow_document
-        && !architecture_document
-        && !requirement_document
-        && !c4_document
-        && !zenuml_document
-        && !gantt_document
-        && !git_graph_document
-    {
+        )?;
         flatten_serialized_json("model", &projection, &mut fallback)?;
     }
     let candidate = fallback.finish();
-    drop(projection);
     // Semantic records have no trailing canvas padding. Row suffixes can contain authored
     // whitespace in a wrapped field, so trimming them would make the projection lossy.
     let context = OutputBuildContext {
@@ -1153,6 +1039,78 @@ fn build_semantic_document(
     )
 }
 
+#[allow(
+    unused_variables,
+    reason = "Minimal feature builds without specialized diagram adapters fall through directly"
+)]
+#[allow(
+    clippy::needless_bool,
+    reason = "single-diagram slim feature sets leave only one active cfg branch before Ok(false)"
+)]
+fn try_write_typed_semantic_document(
+    model: &AsciiDiagram<'_>,
+    source: AsciiSourceContext<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
+) -> Result<bool> {
+    #[cfg(any(
+        feature = "diagram-flowchart",
+        feature = "diagram-state",
+        feature = "diagram-swimlane"
+    ))]
+    if graph::write_if_graph(model, source, lines)? {
+        return Ok(true);
+    }
+    #[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
+    if relation::write_if_relation(model, source, lines)? {
+        return Ok(true);
+    }
+    #[cfg(feature = "diagram-packet")]
+    if packet::write_if_packet(model, source, lines)? {
+        return Ok(true);
+    }
+    #[cfg(feature = "diagram-pie")]
+    if pie::write_if_pie(model, source, lines)? {
+        return Ok(true);
+    }
+    #[cfg(feature = "diagram-usecase")]
+    if usecase::write_if_usecase(model, source, lines)? {
+        return Ok(true);
+    }
+    #[cfg(feature = "diagram-block")]
+    if block::write_if_block(model, source, lines)? {
+        return Ok(true);
+    }
+    #[cfg(feature = "diagram-agentflow")]
+    if agentflow::write_if_agentflow(model, source, lines)? {
+        return Ok(true);
+    }
+    #[cfg(feature = "diagram-architecture")]
+    if architecture::write_if_architecture(model, source, lines)? {
+        return Ok(true);
+    }
+    #[cfg(feature = "diagram-requirement")]
+    if requirement::write_if_requirement(model, source, lines)? {
+        return Ok(true);
+    }
+    #[cfg(feature = "diagram-c4")]
+    if c4::write_if_c4(model, source, lines)? {
+        return Ok(true);
+    }
+    #[cfg(feature = "diagram-zenuml")]
+    if zenuml::write_if_zenuml(model, source, lines)? {
+        return Ok(true);
+    }
+    #[cfg(feature = "diagram-gantt")]
+    if gantt::write_if_gantt(model, source, lines)? {
+        return Ok(true);
+    }
+    #[cfg(feature = "diagram-git-graph")]
+    if git_graph::write_if_git_graph(model, source, lines)? {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// Composes complete family-owned records and an optional indivisible spatial overview.
 #[cfg(any(
     feature = "diagram-agentflow",
@@ -1167,6 +1125,12 @@ fn build_semantic_document(
 pub(crate) use retained::render_primary as render_reading_primary;
 #[cfg(any(feature = "diagram-agentflow", feature = "diagram-requirement"))]
 pub(crate) use retained::render_primary_encoded_topology as render_reading_primary_encoded_topology;
+#[cfg(any(
+    feature = "diagram-gantt",
+    feature = "diagram-git-graph",
+    feature = "diagram-zenuml"
+))]
+pub(crate) use retained::render_primary_preflighted as render_reading_primary_preflighted;
 
 /// Admits authored model and source-config depth before streaming their borrowed fields.
 pub(crate) fn preflight_semantic_model(
@@ -1223,35 +1187,6 @@ fn semantic_fallback_projection(
     metadata: AsciiSourceContext<'_>,
     execution: AsciiExecution<'_>,
 ) -> std::result::Result<Vec<u8>, SemanticFallbackError> {
-    #[cfg(feature = "diagram-zenuml")]
-    if let AsciiDiagram::Zenuml(model) = model {
-        #[derive(Serialize)]
-        struct Envelope<'a, 'model> {
-            #[serde(flatten)]
-            model: &'a zenuml::ControlledProjection<'model, 'a>,
-            #[serde(rename = "type")]
-            diagram_type: &'a str,
-            #[serde(rename = "sourceConfig")]
-            source_config: &'a Value,
-            #[serde(rename = "sourceTitle")]
-            source_title: Option<&'a str>,
-        }
-        let resources = execution.new_resource_context(OperationPhase::Semantic);
-        let projection = zenuml::ControlledProjection::new(model, &resources);
-        let result = serialize_bounded_json(
-            &Envelope {
-                model: &projection,
-                diagram_type: metadata.diagram_type,
-                source_config: metadata.config.as_value(),
-                source_title: metadata.title,
-            },
-            execution,
-        );
-        if let Some(error) = projection.take_error() {
-            return Err(map_semantic_fallback_error(error));
-        }
-        return result;
-    }
     let tag = match model {
         #[cfg(feature = "diagram-class")]
         AsciiDiagram::Class(_) => None,
@@ -1361,218 +1296,6 @@ fn map_semantic_fallback_error(error: AsciiError) -> SemanticFallbackError {
     }
 }
 
-struct SemanticFallbackWriter<'a> {
-    output: String,
-    semantic_resources: ResourceContext,
-    emit_resources: ResourceContext,
-    candidate_resources: ResourceContext,
-    execution: AsciiExecution<'a>,
-    max_width: usize,
-    profile: TerminalWidthProfile,
-    output_bytes: usize,
-    document_cells: usize,
-    max_line_width: usize,
-    max_grapheme_bytes: usize,
-    work: usize,
-    line_count: usize,
-}
-
-impl<'a> SemanticFallbackWriter<'a> {
-    fn new(execution: AsciiExecution<'a>, max_width: usize, profile: TerminalWidthProfile) -> Self {
-        Self {
-            output: String::new(),
-            semantic_resources: execution.new_resource_context(OperationPhase::Semantic),
-            emit_resources: execution.new_resource_context(OperationPhase::Emit),
-            candidate_resources: execution.detached_resource_context(OperationPhase::Emit),
-            execution,
-            max_width,
-            profile,
-            output_bytes: 0,
-            document_cells: 0,
-            max_line_width: 0,
-            max_grapheme_bytes: 0,
-            work: 0,
-            line_count: 0,
-        }
-    }
-
-    fn push(&mut self, line: impl AsRef<str>) -> Result<()> {
-        let (mut width, mut has_content) = self.begin_line()?;
-        let mut emit_resources = self.emit_resources.clone();
-        crate::safe_text::visit_safe_line_fragments(
-            &mut emit_resources,
-            line.as_ref(),
-            self.profile,
-            |fragment, fragment_width, fragment_grapheme_bytes| {
-                self.push_wrapped_fragment(
-                    fragment,
-                    fragment_width,
-                    fragment_grapheme_bytes,
-                    &mut width,
-                    &mut has_content,
-                )
-            },
-        )?;
-        self.finish_line()
-    }
-
-    fn push_path_parts(&mut self, parts: &[&str]) -> Result<()> {
-        let (mut width, mut has_content) = self.begin_line()?;
-        let mut emit_resources = self.emit_resources.clone();
-        for part in parts {
-            crate::safe_text::visit_safe_line_fragments(
-                &mut emit_resources,
-                part,
-                self.profile,
-                |fragment, fragment_width, fragment_grapheme_bytes| {
-                    self.push_wrapped_fragment(
-                        fragment,
-                        fragment_width,
-                        fragment_grapheme_bytes,
-                        &mut width,
-                        &mut has_content,
-                    )
-                },
-            )?;
-        }
-        self.finish_line()
-    }
-
-    fn push_quoted(&mut self, path: &str, value: &str) -> Result<()> {
-        let (mut width, mut has_content) = self.begin_line()?;
-        let mut prefix_resources = self.emit_resources.clone();
-        for part in [path, ": "] {
-            crate::safe_text::visit_safe_line_fragments(
-                &mut prefix_resources,
-                part,
-                self.profile,
-                |fragment, fragment_width, fragment_grapheme_bytes| {
-                    self.push_wrapped_fragment(
-                        fragment,
-                        fragment_width,
-                        fragment_grapheme_bytes,
-                        &mut width,
-                        &mut has_content,
-                    )
-                },
-            )?;
-        }
-
-        let quoted_resources = self.emit_resources.clone();
-        crate::safe_text::visit_quoted_terminal_text(value, &quoted_resources, |fragment| {
-            let mut grapheme_count = 0usize;
-            let mut fragment_grapheme_bytes = 0usize;
-            for grapheme in fragment.graphemes(true) {
-                grapheme_count = grapheme_count.saturating_add(1);
-                fragment_grapheme_bytes = fragment_grapheme_bytes.max(grapheme.len());
-            }
-            quoted_resources.charge_layout_work(grapheme_count)?;
-            self.push_wrapped_fragment(
-                fragment,
-                display_width_with_profile(fragment, self.profile),
-                fragment_grapheme_bytes,
-                &mut width,
-                &mut has_content,
-            )
-        })?;
-        self.finish_line()
-    }
-
-    fn begin_line(&mut self) -> Result<(usize, bool)> {
-        self.execution.checkpoint(OperationPhase::Semantic)?;
-        if self.line_count > 0 {
-            self.push_fragment("\n", 1)?;
-        }
-        Ok((0, false))
-    }
-
-    fn push_wrapped_fragment(
-        &mut self,
-        fragment: &str,
-        fragment_width: usize,
-        fragment_grapheme_bytes: usize,
-        width: &mut usize,
-        has_content: &mut bool,
-    ) -> Result<()> {
-        self.execution
-            .checkpoint_loop(OperationPhase::Emit, self.work)?;
-        self.work = self.work.saturating_add(1);
-        if *has_content
-            && self
-                .candidate_resources
-                .checked_grid_add(*width, fragment_width)?
-                > self.max_width
-        {
-            self.push_fragment("\n", 1)?;
-            *width = 0;
-        }
-        let next_width = self
-            .candidate_resources
-            .checked_grid_add(*width, fragment_width)?;
-        let next_document_cells = self
-            .candidate_resources
-            .checked_grid_add(self.document_cells, fragment_width)?;
-        self.candidate_resources
-            .check(AsciiResourceLimitId::MaxDocumentCells, next_document_cells)?;
-        self.push_fragment(fragment, fragment_grapheme_bytes)?;
-        *width = next_width;
-        self.max_line_width = self.max_line_width.max(*width);
-        self.max_grapheme_bytes = self.max_grapheme_bytes.max(fragment_grapheme_bytes);
-        self.document_cells = next_document_cells;
-        *has_content = true;
-        Ok(())
-    }
-
-    fn finish_line(&mut self) -> Result<()> {
-        self.line_count = self
-            .candidate_resources
-            .checked_grid_add(self.line_count, 1)?;
-        Ok(())
-    }
-
-    fn admit_node(&self, depth: usize) -> Result<()> {
-        self.semantic_resources.charge_layout_work(1)?;
-        self.semantic_resources.check_nesting_depth(depth)
-    }
-
-    fn push_fragment(&mut self, fragment: &str, grapheme_bytes: usize) -> Result<()> {
-        self.candidate_resources
-            .check(AsciiResourceLimitId::MaxGraphemeBytes, grapheme_bytes)?;
-        let output_bytes = self
-            .output_bytes
-            .checked_add(fragment.len())
-            .ok_or_else(|| {
-                self.candidate_resources
-                    .overflow(AsciiResourceLimitId::MaxOutputBytes)
-            })?;
-        self.candidate_resources
-            .check(AsciiResourceLimitId::MaxOutputBytes, output_bytes)?;
-        self.output
-            .try_reserve(fragment.len())
-            .map_err(|_| AsciiError::allocation_failed("ascii_semantic_fallback"))?;
-        self.output.push_str(fragment);
-        self.output_bytes = output_bytes;
-        Ok(())
-    }
-
-    fn finish(self) -> MeasuredOutput {
-        let height = if self.output.is_empty() {
-            0
-        } else {
-            self.output.bytes().filter(|byte| *byte == b'\n').count() + 1
-        };
-        MeasuredOutput::from_plain_metrics(
-            self.output,
-            OutputMetrics {
-                extent: AsciiExtent::new(self.max_line_width, height),
-                document_cells: self.document_cells,
-                grapheme_bytes: self.max_grapheme_bytes,
-                encoded_bytes: self.output_bytes,
-            },
-        )
-    }
-}
-
 struct BoundedPathBuffer {
     buffer: String,
 }
@@ -1596,16 +1319,18 @@ impl BoundedPathBuffer {
         self.buffer.truncate(saved_len);
     }
 
-    fn reserve_additional(&mut self, additional: usize, resources: &ResourceContext) -> Result<()> {
+    fn push_str(&mut self, chunk: &str, resources: &ResourceContext) -> Result<()> {
         let next_len = self
             .buffer
             .len()
-            .checked_add(additional)
+            .checked_add(chunk.len())
             .ok_or_else(|| resources.overflow(AsciiResourceLimitId::MaxOutputBytes))?;
         resources.check(AsciiResourceLimitId::MaxOutputBytes, next_len)?;
         self.buffer
-            .try_reserve(additional)
-            .map_err(|_| AsciiError::allocation_failed("ascii_semantic_fallback"))
+            .try_reserve(chunk.len())
+            .map_err(|_| AsciiError::allocation_failed("ascii_semantic_fallback"))?;
+        self.buffer.push_str(chunk);
+        Ok(())
     }
 
     fn push_key(&mut self, key: &str, resources: &ResourceContext) -> Result<usize> {
@@ -1617,72 +1342,35 @@ impl BoundedPathBuffer {
                     || matches!(character, '.' | '[' | ']' | ':' | '\\' | '"')
             })
         {
-            use std::fmt::Write;
-            let additional = formatted_byte_len(format_args!("[{key:?}]"))?;
-            self.reserve_additional(additional, resources)?;
-            let _ = write!(&mut self.buffer, "[{key:?}]");
+            crate::safe_text::try_write_fmt(format_args!("[{key:?}]"), |chunk| {
+                self.push_str(chunk, resources)
+            })?;
         } else {
-            let additional = key
-                .len()
-                .checked_add(1)
-                .ok_or_else(|| resources.overflow(AsciiResourceLimitId::MaxOutputBytes))?;
-            self.reserve_additional(additional, resources)?;
-            self.buffer.push('.');
-            self.buffer.push_str(key);
+            self.push_str(".", resources)?;
+            self.push_str(key, resources)?;
         }
         Ok(saved_len)
     }
 
     fn push_index(&mut self, index: usize, resources: &ResourceContext) -> Result<usize> {
-        use std::fmt::Write;
         let saved_len = self.buffer.len();
-        let additional = formatted_byte_len(format_args!("[{index}]"))?;
-        self.reserve_additional(additional, resources)?;
-        let _ = write!(&mut self.buffer, "[{index}]");
+        crate::safe_text::try_write_fmt(format_args!("[{index}]"), |chunk| {
+            self.push_str(chunk, resources)
+        })?;
         Ok(saved_len)
     }
 }
 
-fn formatted_byte_len(args: std::fmt::Arguments<'_>) -> Result<usize> {
-    struct ByteCounter {
-        len: usize,
-        overflowed: bool,
-    }
-    impl std::fmt::Write for ByteCounter {
-        fn write_str(&mut self, s: &str) -> std::fmt::Result {
-            match self.len.checked_add(s.len()) {
-                Some(next) => {
-                    self.len = next;
-                    Ok(())
-                }
-                None => {
-                    self.overflowed = true;
-                    Err(std::fmt::Error)
-                }
-            }
-        }
-    }
-    let mut counter = ByteCounter {
-        len: 0,
-        overflowed: false,
-    };
-    let _ = std::fmt::Write::write_fmt(&mut counter, args);
-    if counter.overflowed {
-        return Err(AsciiError::allocation_failed("ascii_semantic_fallback"));
-    }
-    Ok(counter.len)
-}
-
-#[cfg(test)]
+#[cfg(any(test, feature = "diagram-packet"))]
 fn flatten_json_value(
     path: &str,
     value: &Value,
-    lines: &mut SemanticFallbackWriter<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
 ) -> Result<()> {
     fn visit(
         path: &mut BoundedPathBuffer,
         value: &Value,
-        lines: &mut SemanticFallbackWriter<'_>,
+        lines: &mut SemanticRecordWriter<'_>,
         depth: usize,
     ) -> Result<()> {
         lines.admit_node(depth)?;
@@ -1735,7 +1423,7 @@ fn flatten_json_value(
 fn flatten_serialized_json(
     path: &str,
     bytes: &[u8],
-    lines: &mut SemanticFallbackWriter<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
 ) -> Result<()> {
     let raw =
         serde_json::from_slice::<&RawValue>(bytes).map_err(|_| AsciiError::UnsupportedFeature {
@@ -1746,7 +1434,7 @@ fn flatten_serialized_json(
     fn visit(
         path: &mut BoundedPathBuffer,
         raw: &RawValue,
-        lines: &mut SemanticFallbackWriter<'_>,
+        lines: &mut SemanticRecordWriter<'_>,
         depth: usize,
     ) -> Result<()> {
         lines.admit_node(depth)?;
@@ -1884,52 +1572,13 @@ fn reflow_lines<'a, I>(
 where
     I: IntoIterator<Item = &'a str>,
 {
-    let mut output = String::new();
-    let resources = execution.new_resource_context(OperationPhase::Emit);
-    let candidate_resources = execution.detached_resource_context(OperationPhase::Emit);
-    let mut output_bytes = 0usize;
-    let mut document_cells = 0usize;
-    let mut append_fragment = |fragment: &str, display_width: usize| -> Result<()> {
-        candidate_resources.check(AsciiResourceLimitId::MaxGraphemeBytes, fragment.len())?;
-        let next_output_bytes =
-            candidate_resources.checked_grid_add(output_bytes, fragment.len())?;
-        candidate_resources.check(AsciiResourceLimitId::MaxOutputBytes, next_output_bytes)?;
-        let next_document_cells =
-            candidate_resources.checked_grid_add(document_cells, display_width)?;
-        candidate_resources.check(AsciiResourceLimitId::MaxDocumentCells, next_document_cells)?;
-        output
-            .try_reserve(fragment.len())
-            .map_err(|_| AsciiError::allocation_failed("ascii_structured_fallback"))?;
-        output.push_str(fragment);
-        output_bytes = next_output_bytes;
-        document_cells = next_document_cells;
-        Ok(())
-    };
-    let mut work = 0usize;
+    let mut writer = SemanticRecordWriter::new(execution, max_width, profile);
     // `split('\n')` deliberately retains trailing empty rows so authored hard breaks and a final
     // newline survive the bounded projection. `str::lines()` would silently erase both.
-    for (line_index, line) in lines.into_iter().enumerate() {
-        execution.checkpoint(OperationPhase::Emit)?;
-        if line_index > 0 {
-            append_fragment("\n", 0)?;
-        }
-        let mut width = 0usize;
-        let mut has_content = false;
-        for grapheme in line.graphemes(true) {
-            resources.charge_layout_work(1)?;
-            execution.checkpoint_loop(OperationPhase::Emit, work)?;
-            work = work.saturating_add(1);
-            let grapheme_width = display_width_with_profile(grapheme, profile);
-            if has_content && resources.checked_grid_add(width, grapheme_width)? > max_width {
-                append_fragment("\n", 0)?;
-                width = 0;
-            }
-            append_fragment(grapheme, grapheme_width)?;
-            width = resources.checked_grid_add(width, grapheme_width)?;
-            has_content = true;
-        }
+    for line in lines {
+        writer.push_reflowed_line(line)?;
     }
-    Ok(output)
+    Ok(writer.finish().into_text())
 }
 
 fn strip_encoding(text: &str, color_mode: AsciiColorMode) -> Result<String> {
@@ -2083,7 +1732,7 @@ mod tests {
         )
     }
 
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-sequence"))]
+    #[cfg(feature = "diagram-sequence")]
     fn semantic_fallback_projection(
         model: &merman_model::presentation::RenderSemanticModel,
         metadata: &merman_model::presentation::PresentationMetadata,
@@ -2355,8 +2004,7 @@ mod tests {
     fn serialized_semantic_projection_flattens_sorted_fields_without_value_materialization() {
         let resources = crate::AsciiResourcePolicy::unbounded();
         let execution = crate::operation::AsciiExecution::for_test(&resources);
-        let mut fallback =
-            SemanticFallbackWriter::new(execution, 80, TerminalWidthProfile::Unicode);
+        let mut fallback = SemanticRecordWriter::new(execution, 80, TerminalWidthProfile::Unicode);
 
         flatten_serialized_json(
             "model",
@@ -2375,8 +2023,7 @@ mod tests {
     fn value_semantic_projection_preserves_empty_containers() {
         let resources = crate::AsciiResourcePolicy::unbounded();
         let execution = crate::operation::AsciiExecution::for_test(&resources);
-        let mut fallback =
-            SemanticFallbackWriter::new(execution, 80, TerminalWidthProfile::Unicode);
+        let mut fallback = SemanticRecordWriter::new(execution, 80, TerminalWidthProfile::Unicode);
 
         flatten_json_value(
             "model",
@@ -2400,7 +2047,7 @@ mod tests {
             .expect("positive output-byte limit");
         let exact_execution = crate::operation::AsciiExecution::for_test(&exact_resources);
         let mut exact =
-            SemanticFallbackWriter::new(exact_execution, 80, TerminalWidthProfile::Unicode);
+            SemanticRecordWriter::new(exact_execution, 80, TerminalWidthProfile::Unicode);
 
         exact
             .push(authored)
@@ -2412,7 +2059,7 @@ mod tests {
             .expect("positive output-byte limit");
         let below_execution = crate::operation::AsciiExecution::for_test(&below_resources);
         let mut below =
-            SemanticFallbackWriter::new(below_execution, 80, TerminalWidthProfile::Unicode);
+            SemanticRecordWriter::new(below_execution, 80, TerminalWidthProfile::Unicode);
 
         let error = below
             .push(authored)
@@ -2430,7 +2077,7 @@ mod tests {
     fn semantic_fallback_writer_keeps_visible_escapes_atomic_when_they_fit() {
         let resources = crate::AsciiResourcePolicy::unbounded();
         let execution = crate::operation::AsciiExecution::for_test(&resources);
-        let mut fallback = SemanticFallbackWriter::new(execution, 8, TerminalWidthProfile::Unicode);
+        let mut fallback = SemanticRecordWriter::new(execution, 8, TerminalWidthProfile::Unicode);
 
         fallback
             .push("a\u{202e}b")
@@ -2502,10 +2149,7 @@ mod tests {
             },
         )
         .expect("unbounded flowchart fallback should render");
-        let serialized_len = semantic_fallback_projection(&model, &metadata, unbounded_execution)
-            .unwrap_or_else(|_| panic!("flowchart projection should serialize"))
-            .len();
-        let exact_bytes = serialized_len.max(unbounded.text.len());
+        let exact_bytes = unbounded.text.len();
 
         let exact_resources = crate::AsciiResourcePolicy::default()
             .with_limit(AsciiResourceLimitId::MaxOutputBytes, exact_bytes)
@@ -2646,8 +2290,7 @@ mod tests {
         control.cancel_after_checkpoints(0);
         let resources = crate::AsciiResourcePolicy::default();
         let execution = crate::operation::AsciiExecution::new(&control, &resources);
-        let mut fallback =
-            SemanticFallbackWriter::new(execution, 80, TerminalWidthProfile::Unicode);
+        let mut fallback = SemanticRecordWriter::new(execution, 80, TerminalWidthProfile::Unicode);
 
         let result = flatten_serialized_json("model", br#"{"value":"first"}"#, &mut fallback);
         assert!(matches!(

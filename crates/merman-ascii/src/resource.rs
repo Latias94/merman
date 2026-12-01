@@ -165,8 +165,6 @@ const PROFILE_VALUES: [[Option<usize>; 4]; ASCII_RESOURCE_LIMIT_COUNT] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AsciiResourcePolicy {
     profile: ResourceProfile,
-    base_values: [Option<usize>; ASCII_RESOURCE_LIMIT_COUNT],
-    effective_values: [Option<usize>; ASCII_RESOURCE_LIMIT_COUNT],
     explicit_overrides: [Option<usize>; ASCII_RESOURCE_LIMIT_COUNT],
 }
 
@@ -183,16 +181,8 @@ impl AsciiResourcePolicy {
     }
 
     pub const fn for_profile(profile: ResourceProfile) -> Self {
-        let mut values = [None; ASCII_RESOURCE_LIMIT_COUNT];
-        let mut index = 0;
-        while index < ASCII_RESOURCE_LIMIT_COUNT {
-            values[index] = PROFILE_VALUES[index][profile as usize];
-            index += 1;
-        }
         Self {
             profile,
-            base_values: values,
-            effective_values: values,
             explicit_overrides: [None; ASCII_RESOURCE_LIMIT_COUNT],
         }
     }
@@ -201,12 +191,17 @@ impl AsciiResourcePolicy {
         self.profile
     }
 
+    #[inline]
     pub const fn value(self, id: AsciiResourceLimitId) -> Option<usize> {
-        self.effective_values[id.index()]
+        match self.explicit_overrides[id.index()] {
+            Some(value) => Some(value),
+            None => self.base_value(id),
+        }
     }
 
+    #[inline]
     pub const fn base_value(self, id: AsciiResourceLimitId) -> Option<usize> {
-        self.base_values[id.index()]
+        PROFILE_VALUES[id.index()][self.profile as usize]
     }
 
     pub const fn explicit_override(self, id: AsciiResourceLimitId) -> Option<usize> {
@@ -221,12 +216,10 @@ impl AsciiResourcePolicy {
 
     #[must_use]
     pub fn with_profile(self, profile: ResourceProfile) -> Self {
-        let mut rebased = Self::for_profile(profile);
-        for (id, value) in self.explicit_overrides() {
-            rebased.effective_values[id.index()] = Some(value);
-            rebased.explicit_overrides[id.index()] = Some(value);
+        Self {
+            profile,
+            explicit_overrides: self.explicit_overrides,
         }
-        rebased
     }
 
     pub fn apply_override(
@@ -250,7 +243,6 @@ impl AsciiResourcePolicy {
                 minimum: id.descriptor().minimum_value,
             });
         }
-        self.effective_values[id.index()] = Some(value);
         self.explicit_overrides[id.index()] = Some(value);
         Ok(())
     }
@@ -264,8 +256,13 @@ impl AsciiResourcePolicy {
         Ok(self)
     }
 
-    pub(crate) fn check(self, id: AsciiResourceLimitId, actual: usize) -> Result<()> {
-        if let Some(max) = self.value(id)
+    #[inline]
+    pub(crate) fn check(&self, id: AsciiResourceLimitId, actual: usize) -> Result<()> {
+        let max = match self.explicit_overrides[id.index()] {
+            Some(value) => Some(value),
+            None => PROFILE_VALUES[id.index()][self.profile as usize],
+        };
+        if let Some(max) = max
             && actual > max
         {
             return Err(AsciiResourceLimitExceeded {
@@ -388,16 +385,48 @@ impl LogicalExtent {
     }
 }
 
+#[derive(Debug)]
+struct ResourceLedger {
+    layout_work_used: Cell<usize>,
+    default_document_cells_used: Cell<usize>,
+}
+
 #[derive(Debug, Clone)]
-pub(crate) struct ResourceContext {
+enum DocumentCellsSlot {
+    SharedWithLedger,
+    Scoped(Rc<Cell<usize>>),
+}
+
+#[derive(Debug, Clone)]
+struct ResourceContextInner {
     policy: AsciiResourcePolicy,
-    layout_work_used: Rc<Cell<usize>>,
-    document_cells_used: Rc<Cell<usize>>,
+    ledger: Rc<ResourceLedger>,
+    document_cells: DocumentCellsSlot,
     operation: Option<ResourceOperation>,
     retained_output_bytes: usize,
     retained_document_cells: usize,
     planning_work_end: Option<usize>,
 }
+
+impl ResourceContextInner {
+    fn layout_work_cell(&self) -> &Cell<usize> {
+        &self.ledger.layout_work_used
+    }
+
+    fn document_cells_cell(&self) -> &Cell<usize> {
+        match &self.document_cells {
+            DocumentCellsSlot::SharedWithLedger => &self.ledger.default_document_cells_used,
+            DocumentCellsSlot::Scoped(cell) => cell,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ResourceContext {
+    inner: Rc<ResourceContextInner>,
+}
+
+const _: () = assert!(std::mem::size_of::<ResourceContext>() <= 16);
 
 #[derive(Debug, Clone)]
 struct ResourceOperation {
@@ -408,59 +437,65 @@ struct ResourceOperation {
 impl ResourceContext {
     pub(crate) fn new(policy: AsciiResourcePolicy) -> Self {
         Self {
-            policy,
-            layout_work_used: Rc::new(Cell::new(0)),
-            document_cells_used: Rc::new(Cell::new(0)),
-            operation: None,
-            retained_output_bytes: 0,
-            retained_document_cells: 0,
-            planning_work_end: None,
+            inner: Rc::new(ResourceContextInner {
+                policy,
+                ledger: Rc::new(ResourceLedger {
+                    layout_work_used: Cell::new(0),
+                    default_document_cells_used: Cell::new(0),
+                }),
+                document_cells: DocumentCellsSlot::SharedWithLedger,
+                operation: None,
+                retained_output_bytes: 0,
+                retained_document_cells: 0,
+                planning_work_end: None,
+            }),
         }
     }
 
     /// Reserves the retained first candidate while another candidate is materialized.
     /// Work remains shared; the reservation affects only simultaneous text storage.
     pub(crate) fn with_retained_output(mut self, bytes: usize, cells: usize) -> Self {
-        self.retained_output_bytes = bytes;
-        self.retained_document_cells = cells;
+        let inner = Rc::make_mut(&mut self.inner);
+        inner.retained_output_bytes = bytes;
+        inner.retained_document_cells = cells;
         self
     }
 
     /// Adds already retained text buffers to a nested materializer's output admission.
     pub(crate) fn with_additional_retained_output(mut self, bytes: usize) -> Result<Self> {
         self.checkpoint()?;
-        self.retained_output_bytes = self
+        let next = self
+            .inner
             .retained_output_bytes
             .checked_add(bytes)
             .ok_or_else(|| self.overflow_after_checkpoint(AsciiResourceLimitId::MaxOutputBytes))?;
+        Rc::make_mut(&mut self.inner).retained_output_bytes = next;
         self.check(AsciiResourceLimitId::MaxOutputBytes, 0)?;
         Ok(self)
     }
 
     pub(crate) fn with_planning_work_allowance(mut self, remaining: usize) -> Self {
         let end = self.layout_work_used().saturating_add(remaining);
-        self.planning_work_end = Some(
-            self.planning_work_end
-                .map_or(end, |current| current.min(end)),
-        );
+        let next = self
+            .inner
+            .planning_work_end
+            .map_or(end, |current| current.min(end));
+        Rc::make_mut(&mut self.inner).planning_work_end = Some(next);
         self
     }
 
     pub(crate) fn remaining_planning_work(&self) -> Option<usize> {
-        self.planning_work_end
+        self.inner
+            .planning_work_end
             .map(|end| end.saturating_sub(self.layout_work_used()))
     }
 
     /// Creates a ledger-sharing view whose resource admissions observe operation cancellation.
     pub(crate) fn controlled(&self, control: OperationControl, phase: OperationPhase) -> Self {
+        let mut inner = (*self.inner).clone();
+        inner.operation = Some(ResourceOperation { control, phase });
         Self {
-            policy: self.policy,
-            layout_work_used: Rc::clone(&self.layout_work_used),
-            document_cells_used: Rc::clone(&self.document_cells_used),
-            operation: Some(ResourceOperation { control, phase }),
-            retained_output_bytes: self.retained_output_bytes,
-            retained_document_cells: self.retained_document_cells,
-            planning_work_end: self.planning_work_end,
+            inner: Rc::new(inner),
         }
     }
 
@@ -471,36 +506,43 @@ impl ResourceContext {
     /// and deadlines retain priority over resource admission during the replay.
     pub(crate) fn detached(&self) -> Self {
         Self {
-            policy: self.policy,
-            layout_work_used: Rc::new(Cell::new(0)),
-            document_cells_used: Rc::new(Cell::new(0)),
-            operation: self.operation.clone(),
-            retained_output_bytes: self.retained_output_bytes,
-            retained_document_cells: self.retained_document_cells,
-            planning_work_end: None,
+            inner: Rc::new(ResourceContextInner {
+                policy: self.inner.policy,
+                ledger: Rc::new(ResourceLedger {
+                    layout_work_used: Cell::new(0),
+                    default_document_cells_used: Cell::new(0),
+                }),
+                document_cells: DocumentCellsSlot::SharedWithLedger,
+                operation: self.inner.operation.clone(),
+                retained_output_bytes: self.inner.retained_output_bytes,
+                retained_document_cells: self.inner.retained_document_cells,
+                planning_work_end: None,
+            }),
         }
     }
 
     /// Rebinds an existing controlled ledger view to a different operation phase.
     pub(crate) fn with_operation_phase(&self, phase: OperationPhase) -> Self {
-        let mut scoped = self.clone();
-        scoped.operation = self.operation.as_ref().map(|operation| ResourceOperation {
-            control: operation.control.clone(),
-            phase,
-        });
-        scoped
+        let mut inner = (*self.inner).clone();
+        inner.operation = self
+            .inner
+            .operation
+            .as_ref()
+            .map(|operation| ResourceOperation {
+                control: operation.control.clone(),
+                phase,
+            });
+        Self {
+            inner: Rc::new(inner),
+        }
     }
 
     /// Starts a new document/grid scope while preserving the render-wide work ledger.
     pub(crate) fn scoped(&self) -> Self {
+        let mut inner = (*self.inner).clone();
+        inner.document_cells = DocumentCellsSlot::Scoped(Rc::new(Cell::new(0)));
         Self {
-            policy: self.policy,
-            layout_work_used: Rc::clone(&self.layout_work_used),
-            document_cells_used: Rc::new(Cell::new(0)),
-            operation: self.operation.clone(),
-            retained_output_bytes: self.retained_output_bytes,
-            retained_document_cells: self.retained_document_cells,
-            planning_work_end: self.planning_work_end,
+            inner: Rc::new(inner),
         }
     }
 
@@ -517,46 +559,67 @@ impl ResourceContext {
         // Final text was already admitted including any retained candidate. Temporary padded
         // rows need their full local allowance without subtracting that reservation twice.
         let temporary_total = materialized_cells
-            .checked_add(self.retained_document_cells)
+            .checked_add(self.inner.retained_document_cells)
             .ok_or_else(|| self.overflow(AsciiResourceLimitId::MaxDocumentCells))?;
-        let policy = match self.policy.value(AsciiResourceLimitId::MaxDocumentCells) {
+        let policy = match self
+            .inner
+            .policy
+            .value(AsciiResourceLimitId::MaxDocumentCells)
+        {
             Some(current) if current < temporary_total => self
+                .inner
                 .policy
                 .with_limit(
                     AsciiResourceLimitId::MaxDocumentCells,
                     temporary_total.max(1),
                 )
                 .map_err(|_| self.overflow(AsciiResourceLimitId::MaxDocumentCells))?,
-            _ => self.policy,
+            _ => self.inner.policy,
         };
-        let mut scoped = self.scoped();
-        scoped.policy = policy;
-        Ok(scoped)
+        let mut inner = (*self.inner).clone();
+        inner.document_cells = DocumentCellsSlot::Scoped(Rc::new(Cell::new(0)));
+        inner.policy = policy;
+        Ok(Self {
+            inner: Rc::new(inner),
+        })
     }
 
-    pub(crate) const fn policy(&self) -> AsciiResourcePolicy {
-        self.policy
+    pub(crate) fn policy(&self) -> AsciiResourcePolicy {
+        self.inner.policy
     }
 
+    pub(crate) fn remaining_output_bytes_ceiling(&self) -> Option<usize> {
+        self.inner
+            .policy
+            .value(AsciiResourceLimitId::MaxOutputBytes)
+            .map(|max| max.saturating_sub(self.inner.retained_output_bytes))
+    }
+
+    #[inline]
     pub(crate) fn check(&self, id: AsciiResourceLimitId, actual: usize) -> Result<()> {
         self.resource_checkpoint()?;
         self.check_after_checkpoint(id, actual)
     }
 
+    #[cold]
+    #[inline(never)]
     pub(crate) fn overflow(&self, id: AsciiResourceLimitId) -> AsciiError {
         self.resource_checkpoint()
             .err()
             .unwrap_or_else(|| self.overflow_after_checkpoint(id))
     }
 
+    #[inline]
     pub(crate) fn layout_work_used(&self) -> usize {
-        self.layout_work_used.get()
+        self.inner.layout_work_cell().get()
     }
 
+    #[cfg(test)]
     pub(crate) fn document_cells_used(&self) -> usize {
-        self.document_cells_used.get()
+        self.inner.document_cells_cell().get()
     }
 
+    #[inline]
     pub(crate) fn grid_extent(&self, width: usize, height: usize) -> Result<LogicalExtent> {
         self.resource_checkpoint()?;
         let cells = width
@@ -570,41 +633,47 @@ impl ResourceContext {
         })
     }
 
+    #[inline]
     pub(crate) fn checked_grid_add(&self, left: usize, right: usize) -> Result<usize> {
         self.resource_checkpoint()?;
         left.checked_add(right)
             .ok_or_else(|| self.overflow_after_checkpoint(AsciiResourceLimitId::MaxGridCells))
     }
 
+    #[inline]
     pub(crate) fn checked_grid_mul(&self, left: usize, right: usize) -> Result<usize> {
         self.resource_checkpoint()?;
         left.checked_mul(right)
             .ok_or_else(|| self.overflow_after_checkpoint(AsciiResourceLimitId::MaxGridCells))
     }
 
+    #[inline]
     pub(crate) fn checked_work_add(&self, left: usize, right: usize) -> Result<usize> {
         self.resource_checkpoint()?;
         left.checked_add(right)
             .ok_or_else(|| self.overflow_after_checkpoint(AsciiResourceLimitId::MaxLayoutWorkUnits))
     }
 
+    #[inline]
     pub(crate) fn checked_work_mul(&self, left: usize, right: usize) -> Result<usize> {
         self.resource_checkpoint()?;
         left.checked_mul(right)
             .ok_or_else(|| self.overflow_after_checkpoint(AsciiResourceLimitId::MaxLayoutWorkUnits))
     }
 
+    #[inline]
     pub(crate) fn charge_layout_work(&self, delta: usize) -> Result<()> {
         self.resource_checkpoint()?;
         let actual = self.checked_total(
             AsciiResourceLimitId::MaxLayoutWorkUnits,
-            self.layout_work_used.get(),
+            self.inner.layout_work_cell().get(),
             delta,
         )?;
-        self.layout_work_used.set(actual);
+        self.inner.layout_work_cell().set(actual);
         Ok(())
     }
 
+    #[inline]
     pub(crate) fn charge_layout_work_product(&self, left: usize, right: usize) -> Result<()> {
         self.resource_checkpoint()?;
         let work = left.checked_mul(right).ok_or_else(|| {
@@ -612,25 +681,27 @@ impl ResourceContext {
         })?;
         let actual = self.checked_total(
             AsciiResourceLimitId::MaxLayoutWorkUnits,
-            self.layout_work_used.get(),
+            self.inner.layout_work_cell().get(),
             work,
         )?;
-        self.layout_work_used.set(actual);
+        self.inner.layout_work_cell().set(actual);
         Ok(())
     }
 
+    #[inline]
     pub(crate) fn charge_document_cells(&self, delta: usize) -> Result<()> {
         self.resource_checkpoint()?;
         let actual = self.checked_total(
             AsciiResourceLimitId::MaxDocumentCells,
-            self.document_cells_used.get(),
+            self.inner.document_cells_cell().get(),
             delta,
         )?;
-        self.document_cells_used.set(actual);
+        self.inner.document_cells_cell().set(actual);
         Ok(())
     }
 
     /// Checks one compound work/document admission without mutating either shared ledger.
+    #[inline]
     pub(crate) fn check_usage(
         &self,
         layout_work_delta: usize,
@@ -639,12 +710,12 @@ impl ResourceContext {
         self.resource_checkpoint()?;
         let layout_work_used = self.checked_public_total(
             AsciiResourceLimitId::MaxLayoutWorkUnits,
-            self.layout_work_used.get(),
+            self.inner.layout_work_cell().get(),
             layout_work_delta,
         )?;
         self.checked_public_total(
             AsciiResourceLimitId::MaxDocumentCells,
-            self.document_cells_used.get(),
+            self.inner.document_cells_cell().get(),
             document_cells_delta,
         )?;
         self.check_planning_work(layout_work_used)?;
@@ -655,6 +726,7 @@ impl ResourceContext {
     ///
     /// Keeping the writes together prevents a document failure from leaving work debited, or a
     /// work failure from leaving document cells debited, when a caller materializes from a plan.
+    #[inline]
     pub(crate) fn charge_usage(
         &self,
         layout_work_delta: usize,
@@ -663,17 +735,17 @@ impl ResourceContext {
         self.resource_checkpoint()?;
         let layout_work_used = self.checked_public_total(
             AsciiResourceLimitId::MaxLayoutWorkUnits,
-            self.layout_work_used.get(),
+            self.inner.layout_work_cell().get(),
             layout_work_delta,
         )?;
         let document_cells_used = self.checked_public_total(
             AsciiResourceLimitId::MaxDocumentCells,
-            self.document_cells_used.get(),
+            self.inner.document_cells_cell().get(),
             document_cells_delta,
         )?;
         self.check_planning_work(layout_work_used)?;
-        self.layout_work_used.set(layout_work_used);
-        self.document_cells_used.set(document_cells_used);
+        self.inner.layout_work_cell().set(layout_work_used);
+        self.inner.document_cells_cell().set(document_cells_used);
         Ok(())
     }
 
@@ -689,15 +761,17 @@ impl ResourceContext {
         &self,
         operation: impl FnOnce(&Self) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
-        let layout_work_checkpoint = self.layout_work_used.get();
-        let document_cells_checkpoint = self.document_cells_used.get();
+        let layout_work_checkpoint = self.inner.layout_work_cell().get();
+        let document_cells_checkpoint = self.inner.document_cells_cell().get();
         match operation(self) {
             Ok(value) => Ok(value),
             Err(error) => {
-                if self.planning_work_end.is_none() {
-                    self.layout_work_used.set(layout_work_checkpoint);
+                if self.inner.planning_work_end.is_none() {
+                    self.inner.layout_work_cell().set(layout_work_checkpoint);
                 }
-                self.document_cells_used.set(document_cells_checkpoint);
+                self.inner
+                    .document_cells_cell()
+                    .set(document_cells_checkpoint);
                 Err(error)
             }
         }
@@ -713,11 +787,13 @@ impl ResourceContext {
         &self,
         operation: impl FnOnce(&Self) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
-        let document_cells_checkpoint = self.document_cells_used.get();
+        let document_cells_checkpoint = self.inner.document_cells_cell().get();
         match operation(self) {
             Ok(value) => Ok(value),
             Err(error) => {
-                self.document_cells_used.set(document_cells_checkpoint);
+                self.inner
+                    .document_cells_cell()
+                    .set(document_cells_checkpoint);
                 Err(error)
             }
         }
@@ -743,8 +819,9 @@ impl ResourceContext {
         self.overflow(AsciiResourceLimitId::MaxNestingDepth)
     }
 
+    #[inline]
     pub(crate) fn checkpoint(&self) -> Result<()> {
-        self.operation.as_ref().map_or(Ok(()), |operation| {
+        self.inner.operation.as_ref().map_or(Ok(()), |operation| {
             operation
                 .control
                 .terminal_checkpoint_at(operation.phase)
@@ -752,30 +829,37 @@ impl ResourceContext {
         })
     }
 
+    #[inline]
     fn resource_checkpoint(&self) -> Result<()> {
         self.checkpoint()
     }
 
+    #[inline]
     fn check_after_checkpoint(&self, id: AsciiResourceLimitId, actual: usize) -> Result<()> {
         let retained = match id {
-            AsciiResourceLimitId::MaxOutputBytes => self.retained_output_bytes,
-            AsciiResourceLimitId::MaxDocumentCells => self.retained_document_cells,
+            AsciiResourceLimitId::MaxOutputBytes => self.inner.retained_output_bytes,
+            AsciiResourceLimitId::MaxDocumentCells => self.inner.retained_document_cells,
             _ => 0,
         };
         let actual = actual
             .checked_add(retained)
             .ok_or_else(|| self.overflow_after_checkpoint(id))?;
-        self.policy
+        self.inner
+            .policy
             .check(id, actual)
             .map_err(|error| self.terminate_resource_error(error))
     }
 
+    #[cold]
+    #[inline(never)]
     fn overflow_after_checkpoint(&self, id: AsciiResourceLimitId) -> AsciiError {
-        self.terminate_resource_error(self.policy.overflow(id))
+        self.terminate_resource_error(self.inner.policy.overflow(id))
     }
 
+    #[cold]
+    #[inline(never)]
     fn terminate_resource_error(&self, error: AsciiError) -> AsciiError {
-        let Some(operation) = self.operation.as_ref() else {
+        let Some(operation) = self.inner.operation.as_ref() else {
             return error;
         };
         let AsciiError::ResourceLimitExceeded(details) = error else {
@@ -784,7 +868,8 @@ impl ResourceContext {
         let provenance = OperationResourceProvenance::new(
             OperationResourceDomain::Ascii,
             Some(details.profile),
-            self.policy
+            self.inner
+                .policy
                 .explicit_overrides()
                 .map(|(id, value)| OperationResourceOverride {
                     id: id.as_str(),
@@ -819,10 +904,13 @@ impl ResourceContext {
         self.operation_error(terminal)
     }
 
+    #[cold]
+    #[inline(never)]
     fn operation_error(&self, error: OperationLedgerError) -> AsciiError {
         operation_terminal_error(error)
     }
 
+    #[inline]
     fn checked_total(
         &self,
         id: AsciiResourceLimitId,
@@ -836,6 +924,7 @@ impl ResourceContext {
         Ok(actual)
     }
 
+    #[inline]
     fn checked_public_total(
         &self,
         id: AsciiResourceLimitId,
@@ -849,8 +938,9 @@ impl ResourceContext {
         Ok(actual)
     }
 
+    #[inline]
     fn check_planning_work(&self, actual: usize) -> Result<()> {
-        if self.planning_work_end.is_some_and(|end| actual > end) {
+        if self.inner.planning_work_end.is_some_and(|end| actual > end) {
             return Err(AsciiError::PlanningWorkAllowanceExhausted);
         }
         Ok(())
@@ -953,6 +1043,7 @@ fn validate_ascii_overrides(provenance: &OperationResourceProvenance) -> Option<
 pub(crate) struct CheckedOutput {
     resources: ResourceContext,
     expected_len: Option<usize>,
+    remaining_ceiling: Option<usize>,
     admit_each_append: bool,
     output: String,
 }
@@ -962,9 +1053,36 @@ impl CheckedOutput {
         Self {
             resources: resources.clone(),
             expected_len: None,
+            remaining_ceiling: resources.remaining_output_bytes_ceiling(),
             admit_each_append: true,
             output: String::new(),
         }
+    }
+
+    /// Creates a streaming output buffer pre-sized conservatively without exceeding any output
+    /// ceiling. Enforces `MaxOutputBytes` incrementally on writes while skipping redundant
+    /// per-character cancellation checks when still under the ceiling (callers checkpoint at
+    /// bounded row/cell cadence).
+    pub(crate) fn try_streaming(resources: &ResourceContext, capacity_hint: usize) -> Result<Self> {
+        let remaining_ceiling = resources.remaining_output_bytes_ceiling();
+        let reserve = capacity_hint
+            .min(remaining_ceiling.unwrap_or(usize::MAX))
+            .min(64 * KIB);
+        let mut output = String::new();
+        if reserve > 0 {
+            output
+                .try_reserve(reserve)
+                .map_err(|_| AsciiError::AllocationFailed {
+                    phase: AsciiResourceLimitPhase::Output.as_str(),
+                })?;
+        }
+        Ok(Self {
+            resources: resources.clone(),
+            expected_len: None,
+            remaining_ceiling,
+            admit_each_append: false,
+            output,
+        })
     }
 
     /// Creates an output buffer for a policy without an encoded-output ceiling.
@@ -982,6 +1100,7 @@ impl CheckedOutput {
         Self {
             resources: resources.clone(),
             expected_len: None,
+            remaining_ceiling: None,
             admit_each_append: false,
             output: String::new(),
         }
@@ -1001,6 +1120,7 @@ impl CheckedOutput {
         Ok(Self {
             resources: resources.clone(),
             expected_len: Some(expected_len),
+            remaining_ceiling: None,
             admit_each_append: false,
             output,
         })
@@ -1024,7 +1144,14 @@ impl CheckedOutput {
         if self.admit_each_append {
             self.resources
                 .check(AsciiResourceLimitId::MaxOutputBytes, actual)?;
-        } else if self.expected_len.is_none() && actual > self.output.capacity() {
+        } else if let Some(ceiling) = self.remaining_ceiling {
+            if actual > ceiling {
+                self.resources
+                    .check(AsciiResourceLimitId::MaxOutputBytes, actual)?;
+            } else if actual > self.output.capacity() {
+                self.resources.checkpoint()?;
+            }
+        } else if actual > self.output.capacity() {
             self.resources.checkpoint()?;
         }
         self.output
@@ -1036,40 +1163,25 @@ impl CheckedOutput {
         Ok(())
     }
 
+    #[inline]
     pub(crate) fn push_char(&mut self, value: char) -> Result<()> {
+        if value.is_ascii()
+            && self.expected_len.is_none()
+            && !self.admit_each_append
+            && self.output.len() < self.output.capacity()
+            && self
+                .remaining_ceiling
+                .is_none_or(|ceiling| self.output.len() < ceiling)
+        {
+            self.output.push(value);
+            return Ok(());
+        }
         let mut encoded = [0; 4];
         self.push_str(value.encode_utf8(&mut encoded))
     }
 
     pub(crate) fn write_fmt(&mut self, arguments: fmt::Arguments<'_>) -> Result<()> {
-        struct Adapter<'a> {
-            output: &'a mut CheckedOutput,
-            error: Option<AsciiError>,
-        }
-
-        impl fmt::Write for Adapter<'_> {
-            fn write_str(&mut self, value: &str) -> fmt::Result {
-                match self.output.push_str(value) {
-                    Ok(()) => Ok(()),
-                    Err(error) => {
-                        self.error = Some(error);
-                        Err(fmt::Error)
-                    }
-                }
-            }
-        }
-
-        let mut adapter = Adapter {
-            output: self,
-            error: None,
-        };
-        if fmt::write(&mut adapter, arguments).is_err() {
-            return Err(adapter.error.unwrap_or(AsciiError::InvalidOption {
-                field: "output",
-                message: "formatting failed",
-            }));
-        }
-        Ok(())
+        crate::safe_text::try_write_fmt(arguments, |value| self.push_str(value))
     }
 
     pub(crate) fn finish(self) -> String {

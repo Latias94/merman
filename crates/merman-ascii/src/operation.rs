@@ -73,11 +73,46 @@ impl Default for GraphPlanningBudget {
     }
 }
 
+const INTERACTIVE_LAYOUT_WORK_BASELINE: usize = 2_000_000;
+
+fn scale_planning_work(base_work: usize, max_layout_work: Option<usize>) -> usize {
+    let Some(limit) = max_layout_work else {
+        return base_work;
+    };
+    if limit >= INTERACTIVE_LAYOUT_WORK_BASELINE {
+        return base_work;
+    }
+    let scaled = (base_work as u128).saturating_mul(limit as u128)
+        / (INTERACTIVE_LAYOUT_WORK_BASELINE as u128);
+    usize::try_from(scaled).unwrap_or(base_work).max(1)
+}
+
 impl GraphPlanningBudget {
+    #[cfg(test)]
     pub(crate) fn for_presentation(presentation: AsciiGraphPresentation) -> Self {
-        let mut budget = Self::default();
+        Self::for_presentation_and_policy(presentation, AsciiResourcePolicy::default())
+    }
+
+    pub(crate) fn for_presentation_and_policy(
+        presentation: AsciiGraphPresentation,
+        policy: AsciiResourcePolicy,
+    ) -> Self {
+        let max_work = policy.value(crate::resource::AsciiResourceLimitId::MaxLayoutWorkUnits);
+        let mut budget = Self {
+            feasibility: SearchAllowance::new(usize::MAX, usize::MAX),
+            allocation: SearchAllowance::new(4_096, scale_planning_work(500_000, max_work)),
+            replacement: SearchAllowance::new(8_192, scale_planning_work(1_000_000, max_work)),
+            quality: SearchAllowance::new(8_192, scale_planning_work(1_000_000, max_work)),
+            quality_improvement: SearchAllowance::new(
+                4_096,
+                scale_planning_work(500_000, max_work),
+            ),
+            repair_attempts: Cell::new(4),
+            reflow_work: Cell::new(scale_planning_work(1_000_000, max_work)),
+        };
         if presentation == AsciiGraphPresentation::Adaptive {
-            budget.feasibility = SearchAllowance::new(65_536, 3_000_000);
+            budget.feasibility =
+                SearchAllowance::new(65_536, scale_planning_work(3_000_000, max_work));
         }
         budget
     }
@@ -293,5 +328,43 @@ impl<'a> AsciiExecution<'a> {
             self.checkpoint(phase)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resource::AsciiResourceLimitId;
+    use merman_model::resources::ResourceProfile;
+
+    #[test]
+    fn graph_planning_budget_scales_downward_with_max_layout_work_units() {
+        let interactive = AsciiResourcePolicy::for_profile(ResourceProfile::Interactive);
+        let default_budget = GraphPlanningBudget::for_presentation_and_policy(
+            AsciiGraphPresentation::Strict,
+            interactive,
+        );
+        assert_eq!(default_budget.allocation.remaining().1, 500_000);
+        assert_eq!(default_budget.replacement.remaining().1, 1_000_000);
+        assert_eq!(default_budget.reflow_work.get(), 1_000_000);
+
+        let tight = interactive
+            .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, 200_000)
+            .unwrap();
+        let tight_budget =
+            GraphPlanningBudget::for_presentation_and_policy(AsciiGraphPresentation::Strict, tight);
+        assert_eq!(tight_budget.allocation.remaining().1, 50_000);
+        assert_eq!(tight_budget.replacement.remaining().1, 100_000);
+        assert_eq!(tight_budget.quality.remaining().1, 100_000);
+        assert_eq!(tight_budget.quality_improvement.remaining().1, 50_000);
+        assert_eq!(tight_budget.reflow_work.get(), 100_000);
+
+        let trusted = AsciiResourcePolicy::for_profile(ResourceProfile::TrustedNative);
+        let trusted_budget = GraphPlanningBudget::for_presentation_and_policy(
+            AsciiGraphPresentation::Strict,
+            trusted,
+        );
+        assert_eq!(trusted_budget.allocation.remaining().1, 500_000);
+        assert_eq!(trusted_budget.replacement.remaining().1, 1_000_000);
     }
 }

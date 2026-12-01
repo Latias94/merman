@@ -6,17 +6,18 @@ use super::allocation::AllocatedBranch;
 use super::cell::{DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_UP, route_char_directions};
 use super::geometry::{CompoundRouteGeometry, FrameSegment};
 use super::occupancy::{
-    MarkerCandidateDisposition, OccupiedRect, SceneOccupancy, label_anchor_contains,
-    label_reservation,
+    LabelRegionCache, MarkerCandidateDisposition, OccupiedRect, ProtectedScene, SceneOccupancy,
+    label_anchor_contains, label_reservation,
 };
 use super::path::StepDirection;
 use super::plan::{
     EdgeRouteRequest, EndpointGeometry, LabelAnchor, MarkerCandidate, MarkerEndpoint,
     NodeAttachment, NodeAttachments, PlannedCellId, PlannedRouteCell, PlannedRouteCellKind,
-    PlannedRouteLabel, PlannedRouteSegment,
+    PlannedRouteLabel,
 };
 use super::{
-    PreparedRoute, group_endpoint_layout, layout_allocation_failed, route_boundary_group_indices,
+    EndpointIndexTable, PreparedRoute, group_endpoint_layout, layout_allocation_failed,
+    route_boundary_group_indices,
 };
 use crate::error::{AsciiError, Result};
 use crate::graph::charset::GraphCharset;
@@ -27,13 +28,21 @@ use crate::operation::AsciiExecution;
 use crate::resource::ResourceContext;
 use merman_model::OperationPhase;
 use rustc_hash::FxHashMap as HashMap;
+use std::rc::Rc;
 
 type CellIndex = HashMap<CanvasCoord, PlannedCellId>;
 type PresentationIndex = HashMap<CanvasCoord, PresentationCell>;
 
+pub(super) struct ValidationContext<'a, 'layout> {
+    pub(super) endpoints: Option<&'a EndpointIndexTable<'layout>>,
+    pub(super) topology: Option<&'a GraphGroupTopology<'a>>,
+    pub(super) protected: &'a Rc<ProtectedScene<'layout>>,
+    pub(super) label_regions: &'a Rc<LabelRegionCache<'layout>>,
+}
+
 #[derive(Default)]
 struct PresentationCell {
-    route: Option<(usize, PlannedRouteSegment)>,
+    route: Option<usize>,
     multiple_routes: bool,
     marker: Option<usize>,
     label: Option<(usize, usize)>,
@@ -73,6 +82,7 @@ pub(super) fn first_invalid_edge(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn first_invalid_routes(
     graph: &AsciiGraph,
@@ -85,35 +95,73 @@ pub(super) fn first_invalid_routes(
     execution: AsciiExecution<'_>,
 ) -> Result<Option<usize>> {
     validate_routes(
-        graph, layout, edges, routes, labels, charset, true, resources, execution,
+        graph, layout, edges, routes, labels, charset, true, None, resources, execution,
     )
 }
 
+#[cfg(debug_assertions)]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn first_invalid_retained_route(
+pub(super) fn first_invalid_routes_with_context<'layout>(
     graph: &AsciiGraph,
-    layout: &GraphLayout,
+    layout: &'layout GraphLayout,
     edges: &[AsciiGraphEdge],
     routes: &[PreparedRoute],
     labels: &super::label::RoutedLabelCatalogPlan<'_>,
     charset: &GraphCharset,
+    context: ValidationContext<'_, 'layout>,
     resources: &mut ResourceContext,
     execution: AsciiExecution<'_>,
 ) -> Result<Option<usize>> {
     validate_routes(
-        graph, layout, edges, routes, labels, charset, false, resources, execution,
+        graph,
+        layout,
+        edges,
+        routes,
+        labels,
+        charset,
+        true,
+        Some(context),
+        resources,
+        execution,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn validate_routes(
+pub(super) fn first_invalid_retained_route_with_context<'layout>(
     graph: &AsciiGraph,
-    layout: &GraphLayout,
+    layout: &'layout GraphLayout,
+    edges: &[AsciiGraphEdge],
+    routes: &[PreparedRoute],
+    labels: &super::label::RoutedLabelCatalogPlan<'_>,
+    charset: &GraphCharset,
+    context: ValidationContext<'_, 'layout>,
+    resources: &mut ResourceContext,
+    execution: AsciiExecution<'_>,
+) -> Result<Option<usize>> {
+    validate_routes(
+        graph,
+        layout,
+        edges,
+        routes,
+        labels,
+        charset,
+        false,
+        Some(context),
+        resources,
+        execution,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_routes<'layout>(
+    graph: &AsciiGraph,
+    layout: &'layout GraphLayout,
     edges: &[AsciiGraphEdge],
     routes: &[PreparedRoute],
     labels: &super::label::RoutedLabelCatalogPlan<'_>,
     charset: &GraphCharset,
     complete: bool,
+    context: Option<ValidationContext<'_, 'layout>>,
     resources: &mut ResourceContext,
     execution: AsciiExecution<'_>,
 ) -> Result<Option<usize>> {
@@ -179,37 +227,44 @@ fn validate_routes(
         return Ok(duplicate);
     }
 
-    // Admit all temporary endpoint/protected-geometry storage before its reservation.
+    let borrowed_endpoints = context.as_ref().and_then(|ctx| ctx.endpoints);
     let mut group_nodes = Vec::new();
-    resources.charge_layout_work(layout.groups.len())?;
-    group_nodes
-        .try_reserve_exact(layout.groups.len())
-        .map_err(|_| layout_allocation_failed())?;
-    let endpoint_count = resources.checked_work_add(layout.nodes.len(), layout.groups.len())?;
-    resources.charge_layout_work(endpoint_count)?;
-    let mut endpoints = HashMap::default();
-    endpoints
-        .try_reserve(endpoint_count)
-        .map_err(|_| layout_allocation_failed())?;
-    for group in &layout.groups {
-        resources.charge_layout_work(resources.checked_work_add(group.id.len(), 4)?)?;
-        if !valid_extent(group.x, group.y, group.width, group.height, resources)? {
+    let mut owned_endpoints = HashMap::default();
+    if let Some(endpoints) = borrowed_endpoints {
+        if !endpoints.all_extents_valid() {
             return Ok(Some(0));
         }
-        for line in group.title.lines() {
-            resources.charge_layout_work(resources.checked_work_add(line.len(), 1)?)?;
+    } else {
+        // Admit all temporary endpoint/protected-geometry storage before its reservation.
+        resources.charge_layout_work(layout.groups.len())?;
+        group_nodes
+            .try_reserve_exact(layout.groups.len())
+            .map_err(|_| layout_allocation_failed())?;
+        let endpoint_count = resources.checked_work_add(layout.nodes.len(), layout.groups.len())?;
+        resources.charge_layout_work(endpoint_count)?;
+        owned_endpoints
+            .try_reserve(endpoint_count)
+            .map_err(|_| layout_allocation_failed())?;
+        for group in &layout.groups {
+            resources.charge_layout_work(resources.checked_work_add(group.id.len(), 4)?)?;
+            if !valid_extent(group.x, group.y, group.width, group.height, resources)? {
+                return Ok(Some(0));
+            }
+            for line in group.title.lines() {
+                resources.charge_layout_work(resources.checked_work_add(line.len(), 1)?)?;
+            }
+            group_nodes.push(group_endpoint_layout(group, charset));
         }
-        group_nodes.push(group_endpoint_layout(group, charset));
-    }
-    for node in layout.nodes.iter().chain(&group_nodes) {
-        resources.charge_layout_work(resources.checked_work_add(node.id.len(), 1)?)?;
-        if !valid_extent(node.x, node.y, node.width, node.height, resources)? {
-            return Ok(Some(0));
+        for node in layout.nodes.iter().chain(&group_nodes) {
+            resources.charge_layout_work(resources.checked_work_add(node.id.len(), 1)?)?;
+            if !valid_extent(node.x, node.y, node.width, node.height, resources)? {
+                return Ok(Some(0));
+            }
+            owned_endpoints.insert(node.id.as_str(), node);
         }
-        endpoints.insert(node.id.as_str(), node);
     }
 
-    let topology = if graph.groups.is_empty() {
+    let owned_topology = if context.is_some() || graph.groups.is_empty() {
         None
     } else {
         // The topology primitive owns membership and nesting semantics. Its constructor
@@ -228,11 +283,23 @@ fn validate_routes(
         }
         Some(GraphGroupTopology::try_new(graph, resources)?)
     };
+    let topology = context
+        .as_ref()
+        .map_or(owned_topology.as_ref(), |ctx| ctx.topology);
     // Static geometry and a single retained presentation index are sufficient; no route
     // replays or pairwise scene scans are needed. The unlimited lane radius admits the
     // already chosen label lane and performs no lane search.
-    let obstacles =
-        SceneOccupancy::try_new_for_routes(layout, 0, usize::MAX, resources, execution)?;
+    let obstacles = match context.as_ref() {
+        Some(ctx) => SceneOccupancy::try_new_with_protection(
+            Rc::clone(ctx.label_regions),
+            0,
+            usize::MAX,
+            Rc::clone(ctx.protected),
+            resources,
+            execution,
+        )?,
+        None => SceneOccupancy::try_new_for_routes(layout, 0, usize::MAX, resources, execution)?,
+    };
     let presentation = presentation_index(routes, resources)?;
 
     for (index, edge) in edges.iter().enumerate() {
@@ -271,14 +338,18 @@ fn validate_routes(
             return Ok(Some(index));
         }
         resources.charge_layout_work_product(graph.groups.len(), 4)?;
-        let boundaries = route_boundary_group_indices(graph, topology.as_ref(), edge, resources)?;
+        let boundaries = route_boundary_group_indices(graph, topology, edge, resources)?;
         resources.charge_layout_work(route.owner.boundary_group_indices.len())?;
         if route.owner.boundary_group_indices != boundaries {
             return Ok(Some(index));
         }
-        let (Some(&from), Some(&to)) = (
-            endpoints.get(edge.from.as_str()),
-            endpoints.get(edge.to.as_str()),
+        let lookup_endpoint = |id: &str| match borrowed_endpoints {
+            Some(endpoints) => endpoints.get(id),
+            None => owned_endpoints.get(id).copied(),
+        };
+        let (Some(from), Some(to)) = (
+            lookup_endpoint(edge.from.as_str()),
+            lookup_endpoint(edge.to.as_str()),
         ) else {
             return Ok(Some(index));
         };
@@ -349,10 +420,10 @@ fn presentation_index(
                 .try_reserve(1)
                 .map_err(|_| layout_allocation_failed())?;
             let retained = presentation.entry(cell.coord).or_default();
-            if let Some((previous, _)) = retained.route {
+            if let Some(previous) = retained.route {
                 retained.multiple_routes |= previous != owner;
             } else {
-                retained.route = Some((owner, cell.segment));
+                retained.route = Some(owner);
             }
             if cell.kind == PlannedRouteCellKind::EdgeArrow {
                 retained.marker = Some(owner);
@@ -465,12 +536,12 @@ fn route_geometry_is_valid(
     {
         return Ok(false);
     }
-    let geometry = CompoundRouteGeometry {
-        layout: request.graph_layout,
-        from: request.from,
-        to: request.to,
-        attachments: Some(attachments),
-    };
+    let geometry = CompoundRouteGeometry::new(
+        request.graph_layout,
+        request.from,
+        request.to,
+        Some(attachments),
+    );
     for (index, cell) in plan.cells.iter().enumerate() {
         resources.charge_layout_work(1)?;
         if plan.is_cell_suppressed(PlannedCellId::new(index)) {
@@ -558,12 +629,7 @@ fn route_geometry_is_valid(
     };
     for (index, label) in plan.labels.iter().enumerate() {
         resources.charge_layout_work(1)?;
-        let LabelAnchor::Segment {
-            start,
-            end,
-            route_segment,
-        } = label.anchor
-        else {
+        let LabelAnchor::Segment { start, end } = label.anchor else {
             return Ok(false);
         };
         if start.x != end.x && start.y != end.y {
@@ -571,10 +637,7 @@ fn route_geometry_is_valid(
         }
         for coord in [start, end] {
             resources.charge_layout_work(1)?;
-            let Some(id) = cells.get(&coord) else {
-                return Ok(false);
-            };
-            if route_segment.is_some_and(|segment| plan.cells[id.index()].segment != segment) {
+            if !cells.contains_key(&coord) {
                 return Ok(false);
             }
         }
@@ -631,8 +694,8 @@ fn label_presentation_is_valid(
                 || retained.multiple_labels
                 || retained.label != Some((owner, label_index))
                 || retained.multiple_routes
-                || retained.route.is_some_and(|(route_owner, segment)| {
-                    route_owner != owner || !label_anchor_contains(label.anchor, coord, segment)
+                || retained.route.is_some_and(|route_owner| {
+                    route_owner != owner || !label_anchor_contains(label.anchor, coord)
                 })
             {
                 return Ok(false);
@@ -1476,7 +1539,6 @@ mod tests {
                     labels[0].anchor = LabelAnchor::Segment {
                         start: CanvasCoord { x: 1000, y: 1000 },
                         end: CanvasCoord { x: 1001, y: 1000 },
-                        route_segment: None,
                     }
                 }
             }

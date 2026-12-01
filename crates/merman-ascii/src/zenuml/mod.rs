@@ -40,7 +40,7 @@ pub(crate) fn render(
     } else {
         AsciiProjection::StructuredText
     };
-    crate::output::render_reading_primary(
+    crate::output::render_reading_primary_preflighted(
         &AsciiDiagram::Zenuml(model),
         source,
         options,
