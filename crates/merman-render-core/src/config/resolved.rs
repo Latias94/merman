@@ -437,7 +437,8 @@ pub struct ResolvedRootConfig {
     dark_mode: Option<bool>,
     html_labels: HtmlLabelsConfig,
     markdown_auto_wrap: bool,
-    theme_css: Option<Box<str>>,
+    has_theme_css: bool,
+    has_non_blank_theme_css: bool,
     theme_background: Option<Box<str>>,
     max_edges: Option<u64>,
     max_text_size: Option<u64>,
@@ -487,11 +488,12 @@ impl ResolvedRootConfig {
         let dark_mode = config_bool(cfg, &["darkMode"]);
         let html_labels = HtmlLabelsConfig::from_config(cfg);
         let markdown_auto_wrap = config_bool(cfg, &["markdownAutoWrap"]).unwrap_or(true);
-        let theme_css = cfg
+        let theme_css_raw = cfg
             .get("themeCSS")
             .and_then(Value::as_str)
-            .filter(|css| !css.is_empty())
-            .map(Box::<str>::from);
+            .filter(|css| !css.is_empty());
+        let has_theme_css = theme_css_raw.is_some();
+        let has_non_blank_theme_css = theme_css_raw.is_some_and(|css| !css.trim().is_empty());
         let theme_background = value_at(cfg, &["themeVariables", "background"])
             .and_then(Value::as_str)
             .map(Box::<str>::from);
@@ -510,7 +512,8 @@ impl ResolvedRootConfig {
             dark_mode,
             html_labels,
             markdown_auto_wrap,
-            theme_css,
+            has_theme_css,
+            has_non_blank_theme_css,
             theme_background,
             max_edges,
             max_text_size,
@@ -572,18 +575,12 @@ impl ResolvedRootConfig {
         self.markdown_auto_wrap
     }
 
-    pub fn theme_css(&self) -> &str {
-        self.theme_css.as_deref().unwrap_or("")
+    pub const fn has_theme_css(&self) -> bool {
+        self.has_theme_css
     }
 
-    pub fn has_theme_css(&self) -> bool {
-        self.theme_css.is_some()
-    }
-
-    pub fn has_non_blank_theme_css(&self) -> bool {
-        self.theme_css
-            .as_deref()
-            .is_some_and(|css| !css.trim().is_empty())
+    pub const fn has_non_blank_theme_css(&self) -> bool {
+        self.has_non_blank_theme_css
     }
 
     pub fn theme_background(&self) -> Option<&str> {
@@ -900,10 +897,13 @@ mod tests {
         assert!(!resolved.markdown_auto_wrap());
         assert!(resolved.has_theme_css());
         assert!(resolved.has_non_blank_theme_css());
-        assert_eq!(resolved.theme_css(), ".node { fill: red; }");
         assert_eq!(resolved.theme_background(), Some("#123456"));
         assert_eq!(resolved.max_edges(), Some(750));
         assert_eq!(resolved.max_text_size(), Some(80_000));
+
+        let blank_css = ResolvedRootConfig::from_config(&json!({"themeCSS": "   \n\t "}));
+        assert!(blank_css.has_theme_css());
+        assert!(!blank_css.has_non_blank_theme_css());
     }
 
     #[test]

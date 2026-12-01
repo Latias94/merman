@@ -830,7 +830,7 @@ fn prepare_sequence_compact<'a>(
     let compat = prepared.typography().compat_binding();
     let native = prepared.native();
     let root = ResolvedRootConfig::from_presentation(config);
-    if root.has_theme_css() && has_authored_css(root.theme_css(), meter)? {
+    if has_authored_css(config.get_str("themeCSS").unwrap_or(""), meter)? {
         if !policy.allows_trusted_theme_css {
             return Err(Error::UntrustedThemeCss.into());
         }

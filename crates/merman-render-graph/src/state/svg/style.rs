@@ -377,12 +377,11 @@ where
     let base_text_style = style_plan.base_text_style();
     let uses_structured_typography = style_plan.uses_structured_typography();
     let ff: std::borrow::Cow<'_, str> = if uses_structured_typography {
-        match base_text_style.font_family.as_deref() {
-            Some(family) if family != theme.font_family_css.as_str() => {
-                std::borrow::Cow::Owned(normalize_css_font_family(family))
-            }
-            _ => std::borrow::Cow::Borrowed(theme.font_family_css.as_str()),
-        }
+        let raw = base_text_style
+            .font_family
+            .as_deref()
+            .unwrap_or(theme.font_family_css.as_str());
+        std::borrow::Cow::Owned(normalize_css_font_family(raw))
     } else {
         std::borrow::Cow::Borrowed(theme.font_family_css.as_str())
     };
@@ -791,10 +790,8 @@ where
     let title_text_style = style_plan.title_text_style();
     if uses_structured_typography {
         let title_ff: std::borrow::Cow<'_, str> = match title_text_style.font_family.as_deref() {
-            Some(family) if family != ff.as_ref() => {
-                std::borrow::Cow::Owned(normalize_css_font_family(family))
-            }
-            _ => std::borrow::Cow::Borrowed(ff.as_ref()),
+            Some(family) => std::borrow::Cow::Owned(normalize_css_font_family(family)),
+            None => std::borrow::Cow::Borrowed(ff.as_ref()),
         };
         let title_weight_decl = title_text_style
             .font_weight

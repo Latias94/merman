@@ -204,12 +204,19 @@ impl<'a, Config: ConfigLookup + ?Sized> ClassConfigView<'a, Config> {
     }
 
     pub(super) fn layout_font_family_css(&self) -> String {
-        self.root
+        if let Some((font, _)) = self
+            .root
             .font_family_source(FontFamilyPolicy::RootThenTheme)
-            .map_or_else(
-                || DEFAULT_CLASS_FONT_FAMILY.to_string(),
-                |(font, _)| font.to_owned(),
-            )
+        {
+            return font.to_owned();
+        }
+        if config_string(self.effective_config, &["fontFamily"]).is_some()
+            || self.theme_string("fontFamily").is_some()
+        {
+            DEFAULT_CLASS_FONT_FAMILY.to_string()
+        } else {
+            merman_render_core::config::MERMAID_DEFAULT_FONT_FAMILY_CSS.to_string()
+        }
     }
 }
 
@@ -688,6 +695,10 @@ mod tests {
 
     #[test]
     fn class_layout_font_family_rejects_empty_or_unsafe_config_values() {
+        assert_eq!(
+            ClassConfigView::new(&json!({})).layout_font_family_css(),
+            merman_render_core::config::MERMAID_DEFAULT_FONT_FAMILY_CSS
+        );
         for font_family in ["", " ; ", "url(javascript:alert(1))"] {
             let cfg = json!({ "fontFamily": font_family });
             assert_eq!(

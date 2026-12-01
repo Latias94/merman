@@ -9,11 +9,12 @@ use merman_render_core::{
 use super::{
     FlowchartBaseTypographyPlan, FlowchartBaseTypographyStyles, FlowchartConfigView, density_scales,
 };
-use crate::theme::{FlowchartCompatibilityBinding, FlowchartNativeStyle, default_curve_with_root};
+use crate::theme::{
+    FlowchartCompatibilityBinding, FlowchartNativeStyle, default_curve, default_curve_with_root,
+};
 
 #[derive(Debug)]
 pub struct FlowchartRenderConfig {
-    pub root: ResolvedRootConfig,
     pub font_family: String,
     pub font_size: f64,
     pub wrapping_width: f64,
@@ -44,13 +45,30 @@ impl FlowchartRenderConfig {
         &mut self,
         native: &FlowchartNativeStyle,
         model: &FlowchartModel,
-        _config: &PresentationConfig,
+        config: &PresentationConfig,
+        uses_elk: bool,
+    ) {
+        self.node_padding *= density_scales(native.form.density).0;
+        self.cluster_fill_color = native.container.to_string();
+        if !uses_elk && let Some(curve) = default_curve(native.form.edge_style, model, config) {
+            self.default_edge_interpolate = curve.to_owned();
+        }
+        if native.form.radius > 0.0 {
+            self.edge_corner_radius = native.form.radius.clamp(6.0, 12.0);
+        }
+    }
+
+    pub(crate) fn apply_native_with_root(
+        &mut self,
+        native: &FlowchartNativeStyle,
+        model: &FlowchartModel,
+        root: &ResolvedRootConfig,
         uses_elk: bool,
     ) {
         self.node_padding *= density_scales(native.form.density).0;
         self.cluster_fill_color = native.container.to_string();
         if !uses_elk
-            && let Some(curve) = default_curve_with_root(native.form.edge_style, model, &self.root)
+            && let Some(curve) = default_curve_with_root(native.form.edge_style, model, root)
         {
             self.default_edge_interpolate = curve.to_owned();
         }
@@ -71,7 +89,7 @@ pub fn prepare_flowchart_render_config(
     prepare_flowchart_render_config_with_root(
         model,
         effective_config,
-        root,
+        &root,
         compatibility,
         is_elk_layout,
         base_typography,
@@ -81,12 +99,12 @@ pub fn prepare_flowchart_render_config(
 pub(crate) fn prepare_flowchart_render_config_with_root(
     model: &FlowchartModel,
     effective_config: &PresentationConfig,
-    root: ResolvedRootConfig,
+    root: &ResolvedRootConfig,
     compatibility: &FlowchartCompatibilityBinding,
     is_elk_layout: bool,
     base_typography: Option<&FlowchartBaseTypographyPlan>,
 ) -> FlowchartRenderConfig {
-    let config = FlowchartConfigView::with_root(effective_config, &root);
+    let config = FlowchartConfigView::with_root(effective_config, root);
     let typography = base_typography.map_or_else(
         || {
             let font_family = config.font_family();
@@ -100,7 +118,7 @@ pub(crate) fn prepare_flowchart_render_config_with_root(
                 html_label_text_style,
             }
         },
-        |plan| plan.render_styles_with_root(effective_config, &root),
+        |plan| plan.render_styles_with_root(effective_config, root),
     );
     let FlowchartBaseTypographyStyles {
         font_family,
@@ -147,7 +165,6 @@ pub(crate) fn prepare_flowchart_render_config_with_root(
     let edge_corner_radius = 5.0;
 
     FlowchartRenderConfig {
-        root,
         font_family,
         font_size,
         wrapping_width,

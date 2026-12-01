@@ -160,13 +160,13 @@ impl FlowchartPreparation<'_> {
         let mut render_config = prepare_flowchart_render_config_with_root(
             model,
             effective_config,
-            root,
+            &root,
             &theme.compatibility,
             uses_elk,
             svg_label_sidecar.base_typography(),
         );
         if let Some(native) = &theme.native {
-            render_config.apply_native(native, model, effective_config, uses_elk);
+            render_config.apply_native_with_root(native, model, &root, uses_elk);
         }
         let terminal_base = if grid && render_config.node_html_labels {
             &render_config.html_label_text_style

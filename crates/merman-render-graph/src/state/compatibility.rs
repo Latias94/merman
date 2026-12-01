@@ -461,11 +461,18 @@ impl StateCompatibilityPlan {
             if let Some(font) = resolver.owned_font_family() {
                 (
                     font,
-                    merman_render_core::config::config_root_font_family_css(config),
+                    resolver
+                        .root
+                        .font_family_css(
+                            merman_render_core::config::FontFamilyPolicy::RootOnlyCssProperty,
+                        )
+                        .to_owned(),
                 )
             } else {
-                let font = merman_render_core::mermaid_style::font_family_css(
-                    typography.stack(typography.body_family),
+                let font = merman_render_core::config::normalize_css_font_family(
+                    &merman_render_core::mermaid_style::font_family_css(
+                        typography.stack(typography.body_family),
+                    ),
                 );
                 (font.clone(), font)
             };
