@@ -1,7 +1,9 @@
 use crate::error::CliError;
 use crate::runtime::SharedWriter;
 use serde::Serialize;
-use std::io::Write;
+use std::io::{BufWriter, Write};
+
+const JSON_STDOUT_BUFFER_BYTES: usize = 32 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct DiagnosticSink {
@@ -48,14 +50,16 @@ fn write_semantic_json_to(
     value: &merman::model::ManagedJson,
     pretty: bool,
 ) -> Result<(), CliError> {
+    let mut buffered = BufWriter::with_capacity(JSON_STDOUT_BUFFER_BYTES, writer);
     if pretty {
-        value.write_json_pretty(&mut *writer)
+        value.write_json_pretty(&mut buffered)
     } else {
-        value.write_json(&mut *writer)
+        value.write_json(&mut buffered)
     }
     .map_err(CliError::json_output)?;
-    writer
+    buffered
         .write_all(b"\n")
+        .and_then(|()| buffered.flush())
         .map_err(|source| CliError::stream("stdout", source))
 }
 
@@ -79,13 +83,15 @@ fn write_json_to(
     value: &impl Serialize,
     pretty: bool,
 ) -> Result<(), CliError> {
+    let mut buffered = BufWriter::with_capacity(JSON_STDOUT_BUFFER_BYTES, writer);
     if pretty {
-        serde_json::to_writer_pretty(&mut *writer, value).map_err(CliError::json_output)?;
+        serde_json::to_writer_pretty(&mut buffered, value).map_err(CliError::json_output)?;
     } else {
-        serde_json::to_writer(&mut *writer, value).map_err(CliError::json_output)?;
+        serde_json::to_writer(&mut buffered, value).map_err(CliError::json_output)?;
     }
-    writer
+    buffered
         .write_all(b"\n")
+        .and_then(|()| buffered.flush())
         .map_err(|source| CliError::stream("stdout", source))
 }
 
@@ -121,8 +127,8 @@ mod tests {
             where
                 S: serde::Serializer,
             {
-                let mut sequence = serializer.serialize_seq(Some(10_000))?;
-                for value in 0..10_000_u32 {
+                let mut sequence = serializer.serialize_seq(Some(100_000))?;
+                for value in 0..100_000_u32 {
                     self.0.set(self.0.get() + 1);
                     sequence.serialize_element(&value)?;
                 }
@@ -150,7 +156,7 @@ mod tests {
 
         let serialized = Cell::new(0);
         let error = write_json_to(
-            &mut ClosedWriter { writes_left: 8 },
+            &mut ClosedWriter { writes_left: 4 },
             &Probe(&serialized),
             false,
         )
@@ -158,7 +164,7 @@ mod tests {
 
         assert!(error.is_broken_stdout_pipe());
         assert!(
-            serialized.get() < 10_000,
+            serialized.get() < 100_000,
             "serialization must stop instead of materializing a complete second string"
         );
     }
