@@ -81,7 +81,7 @@ fn marked_loop_contacts_spread_monotonically_as_the_face_grows() {
     let loop_spec = super::super::Loop {
         edge: 0,
         node: 0,
-        right: true,
+        side: Side::Right,
         reach: 30.0,
     };
     let mut before = 0.0;
@@ -215,7 +215,7 @@ fn alternate_loops_keep_the_true_box_and_place_a_tall_label_in_its_reserved_band
         c.loops.push(super::super::Loop {
             edge: i as u32,
             node: 0,
-            right,
+            side: if right { Side::Right } else { Side::Left },
             reach,
         });
         if i != 1 {
@@ -641,6 +641,16 @@ fn interlocking_corridor_is_admitted_before_grid_allocation_and_clears_every_wal
         draw(&repeated, repeated_units - 1),
         Err(LayoutError::Work(WorkError::Interrupted))
     );
+
+    let mut distant = boxes.to_vec();
+    distant.extend((0..40).map(|index| {
+        let index = f64::from(index);
+        rect(100.0 + 5.0 * index, 100.0 + 9.0 * index, 2.0, 2.0)
+    }));
+    let (windowed, windowed_work) = draw(&distant, 10_000).unwrap();
+    assert_eq!(windowed, path);
+    // The far walls enter the cheap tests but supply no grid ordinates.
+    assert!(windowed_work < units + 2_000, "{windowed_work} vs {units}");
 }
 
 #[test]
@@ -660,7 +670,7 @@ fn an_anchored_loop_keeps_its_marker_clear_of_the_actual_face_corner() {
         &super::super::Loop {
             edge: 0,
             node: 0,
-            right: true,
+            side: Side::Right,
             reach: 40.0,
         },
         (0, 1, spec.end_marker.width / 2.0),
@@ -700,7 +710,7 @@ fn coincident_loop_anchors_still_enclose_area_and_markers_can_share_a_shaft() {
     c.loops.push(super::super::Loop {
         edge: 2,
         node: 0,
-        right: true,
+        side: Side::Right,
         reach: 22.,
     });
     solve(&mut d, &g, &c, &graph).unwrap();
@@ -777,7 +787,7 @@ fn point_node_loops_have_area_and_named_top_ports_carry_their_label() {
         c.loops.push(super::super::Loop {
             edge: 0,
             node: 0,
-            right: true,
+            side: Side::Right,
             reach: 42.,
         });
         graph.edges[0].label = Some(size(20., 18.));

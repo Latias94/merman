@@ -82,7 +82,7 @@ Independently versioned products (`distribution/typst/merman`, `tools/vscode-ext
 - [ ] Top sections are readable by non-developers (docs authors, architects, product users); Rust/SDK internals stay in dedicated developer and upgrading sections.
 - [ ] Every flagship story and breaking refactor explains **why** (old limitation -> mechanism -> user payoff), not just *what* changed.
 - [ ] Benchmark tables report exact before/after measurements with host, font inventory, and workload context — no universal `Nx faster` hype claims on machine-dependent I/O.
-- [ ] Zero internal development codenames (`Shoal v3`/`v4`, `Wave 3`, `Round 7`) and zero self-comparisons of brand-new unreleased features against their own earlier drafts.
+- [ ] Zero internal iteration numbers or development codenames and zero self-comparisons of brand-new unreleased features against their own earlier drafts.
 - [ ] Every embedded image proves a visual comparison (Before/After, Light/Dark/Custom override, or Engine A vs. B); zero lone decorative screenshots.
 - [ ] Breaking changes focus on real developer actions (short Before/After snippets + 1 compact integrator bullet linking `UNRELEASED_CONTRACT_VERSIONS.md`).
 - [ ] No raw commit dumps, internal helper refactors, or release-ops run IDs.

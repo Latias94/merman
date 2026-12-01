@@ -235,6 +235,55 @@ fn requirement_shoal_fit_width_wraps_text_and_preserves_same_named_cards() {
 }
 
 #[test]
+fn requirement_shoal_shares_rank_width_and_preserves_the_document_reference() {
+    let source = r#"---
+config:
+  layout: shoal
+---
+requirementDiagram
+  requirement R1 {
+    id: REQ-1
+    text: A top-level requirement with a long description that should wrap when its sibling shares the rank
+  }
+  functionalRequirement R2 {
+    id: REQ-2
+    text: Preserve the document reference
+  }
+  element E1 {
+    type: rust-crate
+    docref: crates/merman-layout-shoal/src/compound/solve/routes.rs
+  }
+  R1 - contains -> R2
+  E1 - satisfies -> R2
+"#;
+    for html in [true, false] {
+        let (_, natural) = render(source, html, LayoutAdaptation::None);
+        let (layout, fitted) = render(source, html, LayoutAdaptation::FitWidth);
+        let natural = Document::parse(&natural).unwrap();
+        let fitted = Document::parse(&fitted).unwrap();
+        assert!(view_box_width(&natural) > 450.0);
+        assert!(view_box_width(&fitted) <= 450.0, "html={html}");
+        assert_eq!(layout.edges.len(), 2);
+        let element = node_by_id(&fitted, "E1");
+        let doc = label(
+            element,
+            if html { "foreignObject" } else { "text" },
+            "Doc Ref:",
+        );
+        assert_eq!(
+            text(doc).replace([' ', '\u{200b}'], ""),
+            "DocRef:crates/merman-layout-shoal/src/compound/solve/routes.rs",
+        );
+        if html {
+            let kind = label(element, "foreignObject", "<<Element>>");
+            let name = label(element, "foreignObject", "E1");
+            assert!(html_label_y_bounds(kind).1 <= html_label_y_bounds(name).0 + 1e-9);
+            assert!(html_label_y_bounds(name).1 < html_label_y_bounds(doc).0);
+        }
+    }
+}
+
+#[test]
 fn requirement_shoal_does_not_expand_short_explicitly_broken_html_rows() {
     let source = r#"---
 config:
@@ -266,6 +315,22 @@ requirementDiagram
     assert!(
         html_label_y_bounds(body).1 <= html_label_y_bounds(label(card, "foreignObject", "Risk:")).0
     );
+}
+
+#[test]
+fn requirement_shoal_budgets_the_exterior_relationship_caption() {
+    let source = include_str!(
+        "../../../fixtures/_verification/shoal-stress/mmd/G13_req_all6types_all7rels_fit420.mmd"
+    );
+    for html in [true, false] {
+        let (layout, svg) = render(source, html, LayoutAdaptation::FitWidth);
+        let dom = Document::parse(&svg).unwrap();
+        let width = view_box_width(&dom);
+        assert!(width <= 420.0, "html={html}, viewBox width {width}");
+        assert_eq!(layout.nodes.len(), 7);
+        assert_eq!(layout.edges.len(), 7);
+        assert!(text(dom.root_element()).contains("verifies"));
+    }
 }
 
 #[test]

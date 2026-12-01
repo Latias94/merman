@@ -830,7 +830,7 @@ fn prepare_flowchart_node_root_schedule(
     Ok(FlowchartNodeRootSchedule::new(effective_parents, order))
 }
 
-fn flowchart_node_theme_ordinals<'a>(
+pub(crate) fn flowchart_node_theme_ordinals<'a>(
     nodes: &'a [FlowNode],
     subgraphs: &'a [FlowSubgraph],
     render_context: &FlowchartRenderContext,

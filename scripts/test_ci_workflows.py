@@ -415,37 +415,52 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
     def test_native_runtime_routes_preserve_each_selected_owner(self) -> None:
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         runtime = workflow_job(ci, "native-runtime-owner")
-        self.assertIn("needs.ci-plan.outputs.cli == 'true' || needs.ci-plan.outputs.vscode == 'true'", runtime)
+        full_platforms = "github.event_name != 'pull_request' && github.event_name != 'merge_group'"
+        self.assertIn(
+            "needs.ci-plan.outputs.vscode == 'true' ||\n"
+            f"          (needs.ci-plan.outputs.cli == 'true' && {full_platforms})",
+            runtime,
+        )
         self.assertIn("source_sha: ${{ github.sha }}", runtime)
         self.assertIn("check_cli_profiles: ${{ needs.ci-plan.outputs.cli == 'true' }}", runtime)
         self.assertIn("package_vscode: ${{ needs.ci-plan.outputs.vscode == 'true' }}", runtime)
-        self.assertIn("all_platforms: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}", runtime)
+        self.assertIn(f"all_platforms: ${{{{ {full_platforms} }}}}", runtime)
         self.assertNotIn("  cli-artifact-profiles:", ci)
         self.assertNotIn("  vscode-owner:", ci)
         gate = workflow_job(ci, "pr-gate")
-        for owner in ("cli", "vscode"):
+        for owner, required in (("cli", f"${{{{ {full_platforms} }}}}"), ("vscode", "true")):
             self.assertIn(
-                f'"native-runtime-{owner}":{{"owner":"{owner}","required":true,"result":"${{{{ needs.native-runtime-owner.result }}}}"}}',
+                f'"native-runtime-{owner}":{{"owner":"{owner}","required":{required},"result":"${{{{ needs.native-runtime-owner.result }}}}"}}',
                 gate,
             )
+        self.assertIn('"cli-contracts":{"owner":"cli","required":true', gate)
 
-        for cli, vscode in ((False, False), (True, False), (False, True), (True, True)):
-            owners = {name: False for name in OWNER_NAMES}
-            owners.update(cli=cli, vscode=vscode)
-            selected = cli or vscode
-            jobs = {
-                f"native-runtime-{owner}": {"owner": owner, "required": True, "result": "success" if selected else "skipped"}
-                for owner in ("cli", "vscode")
-            }
-            with self.subTest(cli=cli, vscode=vscode):
-                result = evaluate_gate(owners, jobs)
-                self.assertEqual(result["selected"], [f"native-runtime-{owner}" for owner in ("cli", "vscode") if owners[owner]])
-                if selected:
-                    for failed_result in ("failure", "cancelled", "skipped", ""):
-                        for entry in jobs.values():
-                            entry["result"] = failed_result
-                        with self.assertRaises(GateError):
-                            evaluate_gate(owners, jobs)
+        for all_platforms in (False, True):
+            for cli, vscode in ((False, False), (True, False), (False, True), (True, True)):
+                with self.subTest(cli=cli, vscode=vscode, all_platforms=all_platforms):
+                    owners = {name: False for name in OWNER_NAMES}
+                    owners.update(cli=cli, vscode=vscode)
+                    calls_runtime = vscode or (cli and all_platforms)
+                    runtime_result = "success" if calls_runtime else "skipped"
+                    jobs = {
+                        "cli-contracts": {"owner": "cli", "required": True,
+                                          "result": "success" if cli else "skipped"},
+                        "native-runtime-cli": {"owner": "cli", "required": all_platforms,
+                                               "result": runtime_result},
+                        "native-runtime-vscode": {"owner": "vscode", "required": True,
+                                                  "result": runtime_result},
+                    }
+                    selected = [name for name, active in (
+                        ("cli-contracts", cli),
+                        ("native-runtime-cli", cli and all_platforms),
+                        ("native-runtime-vscode", vscode),
+                    ) if active]
+                    self.assertEqual(evaluate_gate(owners, jobs)["selected"], selected)
+                    for name in selected:
+                        for outcome in ("failure", "cancelled", "skipped", ""):
+                            failing = {**jobs, name: {**jobs[name], "result": outcome}}
+                            with self.assertRaises(GateError):
+                                evaluate_gate(owners, failing)
 
     def test_ordinary_host_runs_keep_focused_regressions_and_weekly_full_tests(self) -> None:
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

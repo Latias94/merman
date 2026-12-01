@@ -6,9 +6,9 @@ use merman_render_core::{
     svg_output::cutout,
     theme_svg::edge_label_background::{TransparentCanvasCaption, literal_fill},
 };
-use merman_theme_contract::v2::Color;
 #[cfg(feature = "layout-shoal")]
 use merman_theme_contract::v2::EdgeLabelBackground;
+use merman_theme_contract::v2::{Color, MarkerStyle};
 
 use super::{BlockCssThemeBinding, BlockNativeStyle};
 
@@ -19,11 +19,18 @@ pub struct BlockTypographyThemePlan {
     native: Option<BlockNativeStyle>,
     #[cfg(feature = "layout-shoal")]
     uses_default_compatibility_edge_background: bool,
-    padding: f64,
+    pub(super) padding: f64,
     text_style: TextStyle,
 }
 
 impl BlockTypographyThemePlan {
+    #[doc(hidden)]
+    pub fn shoal_marker_style(&self) -> MarkerStyle {
+        self.native
+            .as_ref()
+            .map_or(MarkerStyle::Classic, |style| style.form.marker_style)
+    }
+
     pub(crate) fn resolve(config: &PresentationConfig) -> merman_render_core::Result<Self> {
         let settings = super::config::BlockConfigView::new(config.as_value()).layout_settings();
         Ok(Self {

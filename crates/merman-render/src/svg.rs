@@ -17,8 +17,6 @@
 )]
 mod icon_registry;
 mod parity;
-#[cfg(all(feature = "diagram-block", feature = "layout-shoal"))]
-pub(crate) use merman_render_core::svg_edge_parity::markers::BaseEdgeMarkerKind;
 #[cfg(all(feature = "diagram-class", feature = "layout-shoal"))]
 pub(crate) use parity::class_canonical_marker;
 #[cfg(all(feature = "diagram-er", feature = "layout-shoal"))]

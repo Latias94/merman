@@ -8,7 +8,9 @@ use super::super::render_input::FlowchartRenderEdgeRef;
 use super::super::*;
 use super::cluster::render_flowchart_cluster_pass;
 use super::edge_label::render_swimlane_edge_label_node;
-use super::node::render_flowchart_node_depth;
+#[cfg(feature = "canonical-edge-paint")]
+use super::node::paint_bounds::NodePaintBounds;
+use super::node::{render_flowchart_node_depth, render_node_with_paint};
 use crate::markers::FlowchartMarkerEmissionPlan;
 use merman_render_core::svg_output::timing::RenderTiming;
 
@@ -29,6 +31,8 @@ pub(crate) struct FlowchartRootPaint<'a, 'data> {
     pub edge_labels: &'a mut FlowchartEdgeLabels,
     pub step_badges: &'a StepBadges<'a>,
     pub depth_filters: merman_render_core::theme_svg::elevation::DepthFilters,
+    #[cfg(feature = "canonical-edge-paint")]
+    pub(in crate::svg) node_paint: Option<NodePaintBounds>,
 }
 
 impl FlowchartRootPaint<'_, '_> {
@@ -156,19 +160,51 @@ impl FlowchartRootPaint<'_, '_> {
         (x, y): (f64, f64),
         depth: bool,
     ) -> Result<()> {
+        #[cfg(feature = "canonical-edge-paint")]
+        let root_translation = self.node_paint.as_ref().map(|_| {
+            let absolute_y = self
+                .hierarchy_plan
+                .effective_parent(id)
+                .and_then(|parent| self.hierarchy_plan.root_offsets(parent))
+                .map_or(0.0, |offset| offset.abs_top_transform);
+            // The nested group's emitted y transform can differ from its layout origin.
+            kurbo::Vec2::new(x, absolute_y)
+        });
         if depth {
-            render_flowchart_node_depth(out, self.ctx, id, x, y, &mut self.depth_filters)
-        } else {
-            render_flowchart_node(
+            #[cfg(feature = "canonical-edge-paint")]
+            let collect_paint = root_translation.is_some();
+            #[cfg(not(feature = "canonical-edge-paint"))]
+            let collect_paint = false;
+            let bounds = render_flowchart_node_depth(
                 out,
                 self.ctx,
                 id,
                 x,
                 y,
+                &mut self.depth_filters,
+                collect_paint,
+            )?;
+            #[cfg(feature = "canonical-edge-paint")]
+            if let (Some(paint), Some(translate), Some(bounds)) =
+                (&mut self.node_paint, root_translation, bounds)
+            {
+                paint.include(bounds + translate);
+            }
+            #[cfg(not(feature = "canonical-edge-paint"))]
+            let _ = bounds;
+        } else {
+            render_node_with_paint(
+                out,
+                self.ctx,
+                id,
+                (x, y),
                 self.timing,
                 self.details,
                 &mut self.node_label_div_style,
-            )
+                #[cfg(feature = "canonical-edge-paint")]
+                self.node_paint.as_mut().zip(root_translation),
+            )?;
         }
+        Ok(())
     }
 }

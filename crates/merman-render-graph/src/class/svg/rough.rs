@@ -94,14 +94,6 @@ fn roughjs46_diverge_point(options: &mut roughr::core::Options) -> f64 {
     0.2 + options.random() * 0.2
 }
 
-pub(super) fn class_rough_seed(
-    base_randomness: &roughr::core::RoughRandomness,
-    _diagram_id: &str,
-    _dom_id: &str,
-) -> roughr::core::RoughRandomness {
-    base_randomness.clone()
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn class_rough_hachure_rect_paths(
     rect: [f64; 4],

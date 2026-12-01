@@ -111,7 +111,7 @@ use merman_render_core::number_format::canonical_number as fmt;
 use merman_render_core::number_format::canonical_number as fmt_display;
 use path_bounds::{svg_path_bounds_from_d, svg_path_length_from_d};
 pub(crate) use render::FlowchartRootPaint;
-use render::{render_flowchart_edge_label, render_flowchart_edge_path, render_flowchart_node};
+use render::{render_flowchart_edge_label, render_flowchart_edge_path};
 pub(crate) use types::FlowchartEdgeDataPointsScratch;
 use types::*;
 
@@ -136,7 +136,12 @@ pub fn flowchart_marker_metrics(
     merman_render_core::route_types::Marker,
     merman_render_core::route_types::Marker,
 ) {
-    flowchart_marker_variant_metrics(edge, false, Default::default())
+    flowchart_marker_variant_metrics(
+        edge,
+        false,
+        Default::default(),
+        merman_theme_contract::v2::MarkerStyle::Classic,
+    )
 }
 
 #[cfg(any(feature = "canonical-edge-paint", test))]
@@ -144,6 +149,7 @@ fn flowchart_marker_variant_metrics(
     edge: &FlowEdge,
     margin: bool,
     point_width: crate::markers::FlowchartPointMarkerWidth,
+    style: merman_theme_contract::v2::MarkerStyle,
 ) -> (
     merman_render_core::route_types::Marker,
     merman_render_core::route_types::Marker,
@@ -155,12 +161,14 @@ fn flowchart_marker_variant_metrics(
             edge_path::marker_offset_for(start),
             margin,
             point_width,
+            style,
         ),
         defs::measure_marker(
             flowchart_edge_marker_end_base(edge),
             edge_path::marker_offset_for(end),
             margin,
             point_width,
+            style,
         ),
     )
 }
@@ -177,10 +185,30 @@ impl FlowchartEdgeStylePlan {
         merman_render_core::route_types::Marker,
         merman_render_core::route_types::Marker,
     )> {
+        self.themed_marker_metrics_for(
+            key,
+            edge,
+            neo,
+            merman_theme_contract::v2::MarkerStyle::Classic,
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn themed_marker_metrics_for(
+        &self,
+        key: FlowchartEdgeKey,
+        edge: &FlowEdge,
+        neo: bool,
+        marker_style: merman_theme_contract::v2::MarkerStyle,
+    ) -> Result<(
+        merman_render_core::route_types::Marker,
+        merman_render_core::route_types::Marker,
+    )> {
         Ok(flowchart_marker_variant_metrics(
             edge,
             self.marker_uses_margin_for(key, neo)?,
-            self.point_marker_width_for(key)?,
+            self.point_marker_width_for(key, edge)?,
+            marker_style,
         ))
     }
 

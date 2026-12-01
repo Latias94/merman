@@ -79,7 +79,7 @@ impl Goal {
         self.rays.iter().any(|ray| ray.min < ray.max)
     }
 
-    fn lower_bound(&self, from: Point, incoming: Option<Axis>) -> f64 {
+    pub(super) fn lower_bound(&self, from: Point, incoming: Option<Axis>) -> f64 {
         if from == self.end {
             return 0.0;
         }
@@ -116,14 +116,11 @@ impl Goal {
 
 pub(super) struct Quick {
     via: Option<RoutePoint>,
-    cost: f64,
+    pub(super) cost: f64,
+    pub(super) contested: bool,
 }
 
 impl Quick {
-    pub(super) fn reaches_lower_bound(&self, request: OrthoRequest, goal: &Goal) -> bool {
-        self.cost <= goal.lower_bound(at(request.start), request.start_side.map(Side::axis))
-    }
-
     pub(super) fn emit(&self, request: OrthoRequest) -> LayoutResult<Vec<RoutePoint>> {
         // Leave room for the physical contacts when the caller supplied marker leads.
         let mut points = reserved(4 + usize::from(self.via.is_some()))?;
@@ -167,16 +164,20 @@ pub(super) fn quick(
             + turn(request.start_side.map(Side::axis), Some(first_axis))
             + turn(Some(first_axis), Some(last_axis))
             + turn(Some(last_axis), request.end_side.map(Side::axis));
+        let mut contested = false;
         for (p, q) in [(a, first_end), (last_start, b)]
             .into_iter()
             .take(1 + usize::from(via.is_some()))
         {
             let leg = OrthoSegment::from_points(p, q).expect("nonzero orthogonal shortcut");
-            cost += trails.cost(leg, None, work)?;
+            let trail_cost = trails.cost(leg, None, work)?;
+            contested |= trail_cost > 0.0;
+            cost += trail_cost;
         }
         if cost.is_finite() && best.as_ref().is_none_or(|old| cost < old.cost) {
             best = Some(Quick {
                 cost,
+                contested,
                 via: via.map(|p| RoutePoint::new(p.x, p.y, first_axis)),
             });
         }
@@ -222,9 +223,9 @@ impl Search {
         request: OrthoRequest,
         goal: &Goal,
         trails: &Trails,
-        quick: Option<&Quick>,
+        (cutoff, mut remaining_expansions, separate): (f64, usize, bool),
         work: &mut Work<'_>,
-    ) -> LayoutResult<Option<Vec<RoutePoint>>> {
+    ) -> LayoutResult<Option<(Vec<RoutePoint>, f64)>> {
         let states = grid
             .len()
             .checked_mul(2)
@@ -237,8 +238,8 @@ impl Search {
         let start = grid.node(source).at;
         self.queue
             .reset(goal.lower_bound(start, first_axis).to_bits());
-        let cutoff = quick.map_or(f64::INFINITY, |path| path.cost);
         let mut incumbent = f64::INFINITY;
+        let mut target_state = None;
         for axis in AXES {
             if first_axis.is_none_or(|expected| axis == expected) {
                 let state = source * 2 + axis_id(axis);
@@ -265,8 +266,17 @@ impl Search {
             self.best[state_index].settled = true;
             let node = state / 2;
             if node == target {
-                return self.emit(state, grid, request, work).map(Some);
+                return Ok(Some((self.emit(state, grid, request, work)?, best.cost)));
             }
+            if remaining_expansions == 0 {
+                return target_state
+                    .map(|state| {
+                        self.emit(state, grid, request, work)
+                            .map(|path| (path, incumbent))
+                    })
+                    .transpose();
+            }
+            remaining_expansions -= 1;
             let incoming = AXES[state % 2];
             let current = grid.expand(node, work)?;
             let from = current.at;
@@ -311,13 +321,17 @@ impl Search {
                 // Sweep order numbers the left and top vertices first. Each
                 // vertex owns one undirected leg in each positive direction.
                 let leg_key = grid.node_index(node.min(next)) * 2 + axis_id(axis);
-                price += self.trail_lookup.cost(
+                let Some(trail_cost) = self.trail_lookup.cost(
                     trails,
                     leg,
                     (leg_key, [&current, &destination]),
-                    include,
+                    (include, separate),
                     work,
-                )?;
+                )?
+                else {
+                    continue;
+                };
+                price += trail_cost;
                 if price >= previous.cost {
                     continue;
                 }
@@ -326,6 +340,7 @@ impl Search {
                     // Keep ties in the queue to retain the established route order.
                     if next == target {
                         incumbent = price;
+                        target_state = Some(next_state);
                     }
                     self.best[next_index] = Best {
                         cost: price,

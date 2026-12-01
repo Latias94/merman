@@ -12,6 +12,43 @@ const SOURCE: &str = "classDiagram\nclass Job\nnote for Job \"Retry on failure\"
 
 const AUTHORED: &str = "#246801";
 
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_class_uses_contrasting_text_on_authored_surfaces() {
+    let source = "classDiagram\nclass Dark\nclass Custom\n\
+        style Dark fill:#161D2E\nstyle Custom fill:#161D2E,color:#34ABCD\n";
+    for html in [false, true] {
+        let mut options = config(html);
+        options["layout"] = json!("shoal");
+        let rendered = render(source, options).unwrap();
+        let svg = rendered.svg();
+        let document = roxmltree::Document::parse(svg).unwrap();
+        let tag = if html { "span" } else { "text" };
+        let property = if html { "color" } else { "fill" };
+        for (text, color) in [("Dark", "#FFFFFF"), ("Custom", "#34ABCD")] {
+            let uses_color = |node: roxmltree::Node<'_, '_>| {
+                node.descendants().any(|node| {
+                    node.attribute("style")
+                        .is_some_and(|style| style.contains(&format!("{property}:{color}")))
+                })
+            };
+            assert!(
+                document.descendants().any(|node| {
+                    node.has_tag_name(tag)
+                        && node
+                            .descendants()
+                            .filter(roxmltree::Node::is_text)
+                            .filter_map(|part| part.text())
+                            .collect::<String>()
+                            == text
+                        && uses_color(node)
+                }),
+                "{tag} {text}: {svg}"
+            );
+        }
+    }
+}
+
 fn config(html: bool) -> Value {
     json!({"htmlLabels": html, "class": {"htmlLabels": html}})
 }

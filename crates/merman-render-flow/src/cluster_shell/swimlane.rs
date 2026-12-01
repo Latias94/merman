@@ -121,7 +121,13 @@ pub fn write_swimlane_cluster(
         &input.lane.id,
         input.subgraph.is_none(),
     );
-    write_swimlane_cluster_with_label_ink(out, input, color_slot, None)
+    write_swimlane_cluster_with_label_ink(
+        out,
+        input,
+        color_slot,
+        None,
+        FlowchartClusterPass::Complete,
+    )
 }
 
 pub(crate) fn write_swimlane_cluster_with_label_ink(
@@ -129,6 +135,7 @@ pub(crate) fn write_swimlane_cluster_with_label_ink(
     input: SwimlaneClusterSvg<'_>,
     color_slot: Option<usize>,
     label_ink: Option<&str>,
+    pass: FlowchartClusterPass,
 ) -> Result<()> {
     let lane = input.lane;
     let model = input.model;
@@ -184,13 +191,14 @@ pub(crate) fn write_swimlane_cluster_with_label_ink(
         .ok_or_else(|| Error::InvalidModel {
             message: format!("missing prepared Swimlane DOM id for lane `{}`", lane.id),
         })?;
-    let _ = write!(
-        out,
-        r#"<g class="{}" id="{}" data-id="{}" data-et="cluster""#,
-        escape_attr_display(&classes),
-        lane_dom_id,
-        escape_attr_display(&lane.id),
-    );
+    let _ = write!(out, r#"<g class="{}""#, escape_attr_display(&classes));
+    if pass != FlowchartClusterPass::Label {
+        let _ = write!(
+            out,
+            r#" id="{lane_dom_id}" data-id="{}" data-et="cluster""#,
+            escape_attr_display(&lane.id)
+        );
+    }
     let data_look = input.look.as_str();
     let _ = write!(out, r#" data-look="{}""#, escape_attr_display(data_look));
     if let Some(color_slot) = color_slot {
@@ -198,17 +206,29 @@ pub(crate) fn write_swimlane_cluster_with_label_ink(
     }
     out.push('>');
 
-    write_swimlane_shell(
-        out,
-        [body, title],
-        input.translation,
-        input.group_origin,
-        is_pool,
-        input.shape.paint(),
-        input
-            .shape
-            .hand_drawn(input.look, canonical, color_slot.is_some()),
-    );
+    if pass != FlowchartClusterPass::Label {
+        write_swimlane_shell(
+            out,
+            [body, title],
+            input.translation,
+            input.group_origin,
+            is_pool,
+            input.shape.paint(),
+            input
+                .shape
+                .hand_drawn(input.look, canonical, color_slot.is_some()),
+        );
+    }
+    if pass == FlowchartClusterPass::Background {
+        out.push_str("</g>");
+        return out.checkpoint();
+    }
+    if pass == FlowchartClusterPass::Label {
+        let _ = write!(
+            out,
+            r#"<g data-merman-cluster-title-for="{lane_dom_id}" data-merman-title-struck="true">"#
+        );
+    }
 
     let label_left = -label_width / 2.0;
     let label_top = -label_height / 2.0;
@@ -366,6 +386,9 @@ pub(crate) fn write_swimlane_cluster_with_label_ink(
             write_flowchart_svg_text_markdown(out, render_title, true);
         }
         out.push_str("</g></g>");
+    }
+    if pass == FlowchartClusterPass::Label {
+        out.push_str("</g>");
     }
     out.push_str("</g>");
     Ok(())

@@ -180,6 +180,7 @@ pub(crate) struct Expanded {
     inline_labels: Vec<label_place::InlineLabel>,
     direct: Vec<bool>,
     has_parallel_links: bool,
+    has_local_parallel_links: bool,
     exterior_lanes: Vec<order::ExteriorLane>,
     separated_proxies: Vec<(u32, u32)>,
     pred: Csr,
@@ -196,7 +197,7 @@ pub(crate) struct Expanded {
 struct Loop {
     edge: u32,
     node: u32,
-    right: bool,
+    side: Side,
     /// Outer edge of this loop's reserved band, measured from the true node face.
     reach: f64,
 }
@@ -381,7 +382,7 @@ fn prepare_component(
     expanded: &mut Expanded,
 ) -> LayoutResult<(acyclic::Orientation, u64)> {
     let orientation = expand_component(c, graph, options, work, expanded)?;
-    let crossings = order_component(expanded, c, &orientation, graph, options, work)?;
+    let crossings = order_component(expanded, c, &orientation, graph, options, None, work)?;
     Ok((orientation, crossings))
 }
 
@@ -391,6 +392,7 @@ fn order_component(
     orientation: &acyclic::Orientation,
     graph: &Graph,
     options: &Options,
+    caption_retry: Option<&mut Option<order::CaptionOrder>>,
     work: &mut Work<'_>,
 ) -> LayoutResult<u64> {
     expanded.exterior_lanes.clear();
@@ -404,7 +406,15 @@ fn order_component(
     } else {
         order::reduce(expanded, &c.nodes, options, work)?
     };
-    order_exterior(expanded, c, orientation, options, crossings, work)
+    order_exterior(
+        expanded,
+        c,
+        orientation,
+        options,
+        crossings,
+        caption_retry,
+        work,
+    )
 }
 
 fn order_exterior(
@@ -413,6 +423,7 @@ fn order_exterior(
     orientation: &acyclic::Orientation,
     options: &Options,
     crossings: u64,
+    caption_retry: Option<&mut Option<order::CaptionOrder>>,
     work: &mut Work<'_>,
 ) -> LayoutResult<u64> {
     if options.cycle_policy == crate::CyclePolicy::HybridAdaptive
@@ -420,7 +431,14 @@ fn order_exterior(
         && !c.pinned
         && !c.group_proxies
     {
-        return order::reserve_exterior_lanes(expanded, c, orientation, crossings, work);
+        return order::reserve_exterior_lanes(
+            expanded,
+            c,
+            orientation,
+            crossings,
+            caption_retry,
+            work,
+        );
     }
     Ok(crossings)
 }
@@ -840,7 +858,6 @@ fn solve_component(
     (mode, retained): (SolveMode, Option<&mut Option<order::Prepared>>),
     work: &mut Work<'_>,
 ) -> LayoutResult<(component_cache::LocalLayout, bool)> {
-    let editor_choice = work.editor_choice;
     let mut restored_labels = Vec::new();
     let mut prior_order: Option<order::CaptionOrder> = None;
     let mut slot = retained;
@@ -854,6 +871,8 @@ fn solve_component(
         work.editor_choice |= chosen;
         Some((ranking, chosen))
     };
+    // Ranking survives a caption retry. Discard only the abandoned ordering and placement.
+    let editor_choice = work.editor_choice;
     loop {
         let positioned = prepared
             .as_mut()
@@ -864,19 +883,39 @@ fn solve_component(
         } else {
             &prepared.as_ref().unwrap().orientation
         };
+        let mut before_exterior = None;
+        let may_reuse_order = if restored_labels.is_empty()
+            && !g.inline_labels.is_empty()
+            && c.constraints.is_empty()
+        {
+            work.visit(c.nodes.len())?;
+            c.nodes
+                .iter()
+                .all(|node| node.effective_cross_key().is_none())
+        } else {
+            false
+        };
         let (crossings, order_choice) = if let Some(retained) = &prepared {
             (retained.crossings, retained.order_editor_choice)
         } else {
             work.capture_editor_choice(|work| {
-                let seeded = match prior_order.take() {
+                let seeded = match prior_order.take().filter(|_| !g.inline_labels.is_empty()) {
                     Some(prior) => prior.restore(g, c.nodes.len(), work)?,
                     None => None,
                 };
                 if let Some(seed) = seeded {
                     g.exterior_lanes.clear();
-                    order_exterior(g, c, orientation, &local, seed, work)
+                    order_exterior(g, c, orientation, &local, seed, None, work)
                 } else {
-                    order_component(g, c, orientation, graph, &local, work)
+                    order_component(
+                        g,
+                        c,
+                        orientation,
+                        graph,
+                        &local,
+                        may_reuse_order.then_some(&mut before_exterior),
+                        work,
+                    )
                 }
             })?
         };
@@ -940,7 +979,7 @@ fn solve_component(
             hub::spread_with_scratch(&mut drawing, c, graph, options, &mut g.hub_scratch, work)?;
         }
         let compress_shared =
-            folded_component || bus::bundle(&mut drawing, c, graph, options, work)?;
+            folded_component || bus::bundle(&mut drawing, c, graph, options, None, work)?;
         if !label_gaps.is_empty() {
             let placement = label_place::place(
                 &mut drawing,
@@ -953,23 +992,21 @@ fn solve_component(
             )?;
             match placement {
                 label_place::Placement::Placed => {}
-                label_place::Placement::Restore(gaps) if restored_labels.is_empty() => {
-                    work.visit(c.nodes.len())?;
-                    if c.constraints.is_empty()
-                        && c.nodes
-                            .iter()
-                            .all(|node| node.effective_order_hint().is_none())
+                retry => {
+                    if let label_place::Placement::Restore(gaps) = retry
+                        && restored_labels.is_empty()
                     {
-                        prior_order =
-                            order::CaptionOrder::capture(g, c.nodes.len(), crossings, work)?;
+                        if let Some(seed) = before_exterior {
+                            prior_order = Some(seed);
+                        } else if may_reuse_order && g.exterior_lanes.is_empty() {
+                            prior_order =
+                                order::CaptionOrder::capture(g, c.nodes.len(), crossings, work)?;
+                        }
+                        restored_labels = gaps;
+                    } else {
+                        // A full fallback must order the same graph as inline_labels: false.
+                        local.inline_labels = false;
                     }
-                    restored_labels = gaps;
-                    work.editor_choice = editor_choice;
-                    continue;
-                }
-                // A second failed placement restores every label obstacle and its routes.
-                label_place::Placement::Restore(_) | label_place::Placement::Legacy => {
-                    local.inline_labels = false;
                     work.editor_choice = editor_choice;
                     continue;
                 }

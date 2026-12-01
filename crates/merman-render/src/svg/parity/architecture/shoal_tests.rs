@@ -347,17 +347,22 @@ fn architecture_shoal_fit_width_reserves_theme_canvas_padding_for_title() {
 
 #[test]
 fn architecture_shoal_renders_a_title_without_services() {
-    for source in [
-        "---\nconfig: {layout: shoal}\n---\narchitecture-beta\ntitle Service < 2 & map\n",
-        "---\ntitle: 'Service < 2 & map'\nconfig: {layout: shoal}\n---\narchitecture-beta\n",
+    for (source, title) in [
+        (
+            "---\nconfig: {layout: shoal}\n---\narchitecture-beta\ntitle Service < 2 & map\n",
+            "Service < 2 & map",
+        ),
+        (
+            "---\ntitle: 'Service &lt; 2 &amp; map'\nconfig: {layout: shoal}\n---\narchitecture-beta\n",
+            "Service &lt; 2 &amp; map",
+        ),
     ] {
         let (_, svg) = render_configured(source, None);
         let doc = Document::parse(&svg).unwrap();
         let root = doc.root_element();
         assert!(
-            root.children().any(|node| {
-                node.has_tag_name("text") && node.text() == Some("Service < 2 & map")
-            }),
+            root.children()
+                .any(|node| { node.has_tag_name("text") && node.text() == Some(title) }),
             "missing title for {source:?}"
         );
         assert!(root.attribute("aria-labelledby").is_none());

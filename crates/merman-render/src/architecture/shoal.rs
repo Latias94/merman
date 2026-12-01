@@ -358,17 +358,14 @@ pub(crate) fn layout_architecture_shoal(
             )));
         }
     }
-    let parents = model
-        .nodes
-        .iter()
-        .map(|node| {
-            work.charge_adapter(node.in_group.as_deref().map_or(0, str::len))?;
-            group_id(&group_indices, node.in_group.as_deref())
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut parents = work.try_vec_with_capacity(n)?;
+    for node in &model.nodes {
+        work.charge_adapter(node.in_group.as_deref().map_or(0, str::len))?;
+        parents.push(group_id(&group_indices, node.in_group.as_deref())?);
+    }
 
-    let mut headers = Vec::with_capacity(g);
-    let mut groups = Vec::with_capacity(g);
+    let mut headers = work.try_vec_with_capacity(g)?;
+    let mut groups = work.try_vec_with_capacity(g)?;
     for (index, group) in model.groups.iter().enumerate() {
         work.charge_adapter(group.in_group.as_deref().map_or(0, str::len))?;
         let title = ArchitectureShoalText::start(
@@ -415,21 +412,24 @@ pub(crate) fn layout_architecture_shoal(
             work.charge_adapter(work.checked_add(member.len(), 1)?)?;
             let next = NodeId(node_index(&node_indices, member)?);
             if let Some(first) = previous {
+                alignments.try_reserve(1).map_err(|_| {
+                    work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+                })?;
                 alignments.push(grid::Alignment { first, next, axis });
             }
             previous = Some(next);
         }
     }
 
-    let mut edges = Vec::with_capacity(m);
+    let mut edges = work.try_vec_with_capacity(m)?;
     let mut group_ports = None;
-    let mut sides = Vec::with_capacity(m);
-    let mut edge_labels = Vec::with_capacity(m);
-    let mut bottom_degree = vec![0usize; n];
-    let mut has_top_port = vec![false; n];
-    let mut has_bottom_marker = vec![false; n];
+    let mut sides = work.try_vec_with_capacity(m)?;
+    let mut edge_labels = work.try_vec_with_capacity(m)?;
+    let mut bottom_degree = work.try_filled(n, 0usize)?;
+    let mut has_top_port = work.try_filled(n, false)?;
+    let mut has_bottom_marker = work.try_filled(n, false)?;
     let face_index = |side: Side| side as usize;
-    let mut junction_faces = vec![[(0usize, false); 4]; n];
+    let mut junction_faces = work.try_filled(n, [(0usize, false); 4])?;
     for edge in &model.edges {
         work.charge_adapter(work.checked_add(edge.lhs_id.len(), edge.rhs_id.len())?)?;
         let lhs = node_index(&node_indices, &edge.lhs_id)?;
@@ -448,7 +448,7 @@ pub(crate) fn layout_architecture_shoal(
         let anchors = [group_anchor(source, lhs), group_anchor(target, rhs)];
         if group_ports.is_none() && anchors.iter().any(Option::is_some) {
             work.charge_adapter(m)?;
-            let mut ports = Vec::with_capacity(m);
+            let mut ports = work.try_vec_with_capacity(m)?;
             ports.resize(edges.len(), [None; 2]);
             group_ports = Some(ports);
         }
@@ -509,24 +509,29 @@ pub(crate) fn layout_architecture_shoal(
         });
     }
 
-    let mut nodes = Vec::with_capacity(n);
-    let mut profiles = Vec::with_capacity(n);
-    let mut titles = Vec::with_capacity(n);
+    let mut nodes = work.try_vec_with_capacity(n)?;
+    let mut profiles = work.try_vec_with_capacity(n)?;
+    let mut titles = work.try_vec_with_capacity(n)?;
     let mut junctions = Vec::new();
-    let mut bottom_pitch = vec![None; n];
-    let mut bottom_ordinal = vec![0; n];
+    let mut bottom_pitch = work.try_filled(n, None)?;
+    let mut bottom_ordinal = work.try_filled(n, 0)?;
     let junction_pitch = merman_layout_shoal::Spacing::default()
         .port_pitch
         .max(marker_port_width);
-    let junction_shapes: Vec<_> = junction_faces
-        .iter()
-        .map(|faces| JunctionShape::measure(faces, arrow, junction_pitch))
-        .collect();
+    let mut junction_shapes = work.try_vec_with_capacity(n)?;
+    junction_shapes.extend(
+        junction_faces
+            .iter()
+            .map(|faces| JunctionShape::measure(faces, arrow, junction_pitch)),
+    );
     for (index, node) in model.nodes.iter().enumerate() {
         work.charge_adapter(1)?;
         let junction = node.node_type == ArchitectureNodeKind::Junction;
         let seq = sequence(index, &work)?;
         if junction {
+            junctions.try_reserve(1).map_err(|_| {
+                work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+            })?;
             junctions.push(NodeId(seq));
         }
         let radius = native.map_or_else(
@@ -612,7 +617,7 @@ pub(crate) fn layout_architecture_shoal(
             anchor_y: Some(h),
         });
     }
-    let mut ports = Vec::with_capacity(m);
+    let mut ports = work.try_vec_with_capacity(m)?;
     for (edge, (lhs, rhs)) in edges.iter().zip(sides) {
         let mut port = |endpoint, side| {
             if let Endpoint::Node(id) = endpoint {
@@ -710,13 +715,17 @@ pub(crate) fn layout_architecture_shoal(
             }
         }
     };
-    let painted_nodes: Vec<_> = solved
-        .nodes
-        .iter()
-        .zip(&titles)
-        .enumerate()
-        .map(|(index, (&body, title))| geometry::node_ink(body, title.as_ref(), body_size(index)))
-        .collect();
+    let mut painted_nodes = work.try_vec_with_capacity(solved.nodes.len())?;
+    painted_nodes.extend(
+        solved
+            .nodes
+            .iter()
+            .zip(&titles)
+            .enumerate()
+            .map(|(index, (&body, title))| {
+                geometry::node_ink(body, title.as_ref(), body_size(index))
+            }),
+    );
     let group_radius = native.map_or(0.0, |style| style.group_radius);
     geometry::flatten_top_corridors(
         &graph,
@@ -755,8 +764,8 @@ pub(crate) fn layout_architecture_shoal(
     )?;
 
     let mut layout = ArchitectureDiagramLayout {
-        nodes: Vec::with_capacity(n + g),
-        edges: Vec::with_capacity(m),
+        nodes: work.try_vec_with_capacity(work.checked_add(n, g)?)?,
+        edges: work.try_vec_with_capacity(m)?,
         cytoscape_service_bounds: Vec::new(),
         fcose_compound_bounds: Vec::new(),
         bounds: None,
@@ -789,7 +798,7 @@ pub(crate) fn layout_architecture_shoal(
         });
         extend_bounds(&mut layout.bounds, translate_bounds(rect));
     }
-    let mut groups = Vec::with_capacity(g);
+    let mut groups = work.try_vec_with_capacity(g)?;
     for ((model, header), solved) in model.groups.iter().zip(headers).zip(&solved.groups) {
         work.charge_adapter(model.id.len())?;
         let group = header.place(solved, label_clearance);
@@ -833,7 +842,8 @@ pub(crate) fn layout_architecture_shoal(
             Endpoint::Group(id) => Some(model.groups[id as usize].id.clone()),
             _ => None,
         };
-        let mut points = solved_edge.points.clone();
+        let mut points = work.try_vec_with_capacity(solved_edge.points.len())?;
+        points.extend_from_slice(&solved_edge.points);
         if let [start, .., end] = points.as_mut_slice() {
             for (point, endpoint, side) in [
                 (start, solved_edge.source, solved_edge.ports.0),
@@ -860,16 +870,15 @@ pub(crate) fn layout_architecture_shoal(
         edge_bounds.max_x += edge_stroke_outset;
         edge_bounds.max_y += edge_stroke_outset;
         extend_bounds(&mut layout.bounds, edge_bounds);
+        let mut layout_points = work.try_vec_with_capacity(points.len())?;
+        layout_points.extend(points.into_iter().map(|p| LayoutPoint { x: p.x, y: p.y }));
         layout.edges.push(LayoutEdge {
             id: format!("edge-{i}"),
             from: edge.lhs_id.clone(),
             to: edge.rhs_id.clone(),
             from_cluster: group_name(solved_edge.source),
             to_cluster: group_name(solved_edge.target),
-            points: points
-                .into_iter()
-                .map(|p| LayoutPoint { x: p.x, y: p.y })
-                .collect(),
+            points: layout_points,
             label: solved_edge.label.clone().map(|mut placed| {
                 if let Some(text) = label {
                     let size = text.size();
@@ -934,10 +943,8 @@ pub(crate) fn layout_architecture_shoal(
         retained,
         work.checked_mul(groups.capacity(), size_of::<ArchitectureShoalGroup>())?,
     )?;
-    let junction_diameters: Vec<_> = junction_shapes
-        .into_iter()
-        .map(|shape| 2.0 * shape.radius)
-        .collect();
+    let mut junction_diameters = work.try_vec_with_capacity(junction_shapes.len())?;
+    junction_diameters.extend(junction_shapes.into_iter().map(|shape| 2.0 * shape.radius));
     let retained = work.checked_add(
         retained,
         work.checked_mul(junction_diameters.capacity(), size_of::<f64>())?,

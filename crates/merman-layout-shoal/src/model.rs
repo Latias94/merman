@@ -339,10 +339,12 @@ pub struct NodeSpec {
     /// Used alongside a matching `order_hint` and explicit `order_hint_direction`.
     pub position_hint: Option<PositionHint>,
     pub(crate) current_incident_signature: Option<u64>,
-    pub(crate) internal_order_hint: Option<OrderHint>,
+    pub(crate) internal_cross_key: Option<f64>,
+    pub(crate) cross_only_order_hint: bool,
     pub(crate) boundary: Option<crate::flat::BoundaryRank>,
     pub(crate) pin: i8,
     pub(crate) group_proxy: bool,
+    pub(crate) compound_contact: bool,
 }
 
 impl NodeSpec {
@@ -361,10 +363,12 @@ impl NodeSpec {
             order_hint_direction: None,
             position_hint: None,
             current_incident_signature: None,
-            internal_order_hint: None,
+            internal_cross_key: None,
+            cross_only_order_hint: false,
             boundary: None,
             pin: 0,
             group_proxy: false,
+            compound_contact: false,
         }
     }
 
@@ -384,8 +388,20 @@ impl NodeSpec {
         self.current_incident_signature = signature;
     }
 
-    pub(crate) fn effective_order_hint(&self) -> Option<OrderHint> {
-        self.internal_order_hint.or(self.order_hint)
+    pub(crate) fn effective_cross_key(&self) -> Option<f64> {
+        self.internal_cross_key
+            .or(self.order_hint.map(|hint| hint.cross_key))
+    }
+
+    pub(crate) fn order_rank(&self) -> Option<i32> {
+        if self.cross_only_order_hint {
+            return None;
+        }
+        self.order_hint.map(|hint| hint.rank)
+    }
+
+    pub(crate) fn allows_local_routing(&self) -> bool {
+        !self.group_proxy && self.boundary.is_none() && !self.compound_contact
     }
 
     pub(crate) fn editor_order_hint(&self) -> Option<OrderHint> {
@@ -404,7 +420,8 @@ impl NodeSpec {
         let hint = self.position_hint?;
         if self.pin != 0
             || self.order_hint_direction != Some(direction)
-            || u32::try_from(self.editor_order_hint()?.rank).ok()? != rank
+            || self.editor_order_hint().is_none()
+            || u32::try_from(self.order_rank()?).ok()? != rank
             || !hint.center.x.is_finite()
             || !hint.center.y.is_finite()
             || !crate::validate::measured(hint.size)

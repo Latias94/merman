@@ -107,7 +107,8 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
     subgraph_title_y_shift: f64,
     effective_parent_for_id: &F,
     include_rect: &mut impl FnMut(f64, f64, f64, f64),
-) where
+) -> Result<()>
+where
     F: Fn(&str) -> Option<&'data str>,
 {
     let node_padding = ctx.node_padding;
@@ -167,6 +168,12 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
                     .get(n.id.as_str())
                     .and_then(|node| node.layout_shape.as_deref())
             {
+                let element = ctx.rough_shape_randomness(
+                    "flow.node",
+                    &n.id,
+                    merman_model::OperationPhase::Emit,
+                )?;
+                let randomness = element.as_ref().unwrap_or(&bounds_randomness);
                 if matches!(shape, "bang" | "cloud") {
                     let (label_width, label_height) = layout_node_label_size_or_zero(ctx, n);
                     let geometry = if shape == "bang" {
@@ -232,8 +239,7 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
 
                     let path_data =
                         merman_render_core::rough_svg::closed_path_d_from_points(&points);
-                    if let Some(pb) =
-                        rough_svg_path_bounds(&bounds_randomness, &path_data, ctx.work_meter)
+                    if let Some(pb) = rough_svg_path_bounds(randomness, &path_data, ctx.work_meter)
                     {
                         let y_shift = -wave_amplitude / 2.0;
                         left_hw = (-pb.min_x).max(0.0);
@@ -274,8 +280,7 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
 
                     let path_data =
                         merman_render_core::rough_svg::closed_path_d_from_points(&points);
-                    if let Some(pb) =
-                        rough_svg_path_bounds(&bounds_randomness, &path_data, ctx.work_meter)
+                    if let Some(pb) = rough_svg_path_bounds(randomness, &path_data, ctx.work_meter)
                     {
                         let y_shift = -wave_amplitude / 2.0;
                         left_hw = (-pb.min_x).max(0.0);
@@ -332,8 +337,8 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
                         merman_render_core::rough_svg::closed_path_d_from_points(&tag_points);
                     let mut bounds: Option<crate::svg::path_bounds::SvgPathBounds> = None;
                     for pb in [
-                        rough_svg_path_bounds(&bounds_randomness, &wave_path_data, ctx.work_meter),
-                        rough_svg_path_bounds(&bounds_randomness, &tag_path_data, ctx.work_meter),
+                        rough_svg_path_bounds(randomness, &wave_path_data, ctx.work_meter),
+                        rough_svg_path_bounds(randomness, &tag_path_data, ctx.work_meter),
                     ]
                     .into_iter()
                     .flatten()
@@ -387,7 +392,7 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
                     for path in geometry.paths {
                         let extent = match paint {
                             CurlyBracePaint::Mermaid => rough_stroke_svg_path_bounds(
-                                &bounds_randomness,
+                                randomness,
                                 &path.d,
                                 ctx.work_meter,
                             ),
@@ -400,7 +405,7 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
                                 .shoal_stroke_operations(
                                     merman_render_core::rough_svg::paths::RoughGeometryTarget::Query,
                                     ctx.work_meter,
-                                    &bounds_randomness,
+                                    randomness,
                                 )
                                 .as_ref()
                                 .map(merman_render_core::rough_svg::ops_to_compact_svg_path_d)
@@ -456,9 +461,7 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
                     );
                     let mut bounds: Option<crate::svg::path_bounds::SvgPathBounds> = None;
                     for path in [&outer, &inner] {
-                        if let Some(pb) =
-                            rough_svg_path_bounds(&bounds_randomness, path, ctx.work_meter)
-                        {
+                        if let Some(pb) = rough_svg_path_bounds(randomness, path, ctx.work_meter) {
                             bounds = Some(match bounds {
                                 Some(mut acc) => {
                                     acc.min_x = acc.min_x.min(pb.min_x);
@@ -498,8 +501,7 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
 
                     let path_data =
                         merman_render_core::rough_svg::closed_path_d_from_points(&points);
-                    if let Some(pb) =
-                        rough_svg_path_bounds(&bounds_randomness, &path_data, ctx.work_meter)
+                    if let Some(pb) = rough_svg_path_bounds(randomness, &path_data, ctx.work_meter)
                     {
                         left_hw = (-pb.min_x).max(0.0);
                         right_hw = pb.max_x.max(0.0);
@@ -525,8 +527,7 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
                     ];
                     let path_data =
                         merman_render_core::rough_svg::closed_path_d_from_points(&points);
-                    if let Some(pb) =
-                        rough_svg_path_bounds(&bounds_randomness, &path_data, ctx.work_meter)
+                    if let Some(pb) = rough_svg_path_bounds(randomness, &path_data, ctx.work_meter)
                     {
                         left_hw = (-pb.min_x).max(0.0);
                         right_hw = pb.max_x.max(0.0);
@@ -545,4 +546,5 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
             include_rect(n.x, n.y + y_off, n.x + n.width, n.y + y_off + n.height);
         }
     }
+    Ok(())
 }

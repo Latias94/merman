@@ -22,7 +22,7 @@ use super::label::{
 use super::rough::{
     class_rough_hachure_rect_paths, class_rough_hand_drawn_line_path,
     class_rough_line_double_path_and_bounds, class_rough_rect_stroke_path_and_bounds,
-    class_rough_seed, write_class_rough_backing, write_class_rough_hatch,
+    write_class_rough_backing, write_class_rough_hatch,
 };
 use super::{ClassSvgNode, Rect};
 use super::{SvgOutput, escape_attr_display, escape_xml_into, fmt, fmt_into};
@@ -62,7 +62,6 @@ pub(super) struct ClassNodeShellContext<'a> {
 
 pub(super) struct ClassNodeBasicContainerContext<'a> {
     pub work_meter: &'a merman_render_core::resources::OperationWorkMeter,
-    pub diagram_id: SvgDiagramId<'a>,
     pub node_fill_style_attr: &'a str,
     pub node_stroke_style_attr: &'a str,
     pub node_fill: &'a str,
@@ -297,7 +296,6 @@ pub(super) fn render_class_node_shell_open(
 
 pub(super) fn render_class_node_basic_container<O: SvgOutput>(
     state: ClassNodeRenderState<'_, O>,
-    node: ClassSvgNode<'_>,
     layout_node: &LayoutNode,
     position: ClassNodeRenderPosition,
     ctx: &ClassNodeBasicContainerContext<'_>,
@@ -310,11 +308,7 @@ pub(super) fn render_class_node_basic_container<O: SvgOutput>(
     let h = layout_node.height.max(1.0);
     let left = -w / 2.0;
     let top = -h / 2.0;
-    let rough_seed = class_rough_seed(
-        &ctx.hand_drawn_seed,
-        ctx.diagram_id.semantic_str(),
-        node.dom_id,
-    );
+    let rough_seed = ctx.hand_drawn_seed.clone();
     let hand_drawn = ctx.look == "handDrawn";
     out.push_str(r#"<g class="basic label-container outer-path">"#);
     if let Some(radius) = ctx.radius.filter(|_| !hand_drawn) {
@@ -795,7 +789,8 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
                 include_p: true,
                 extra_span_class: Some("markdown-node-label"),
                 span_style: Some(ctx.node_label_style_attr),
-                prepared_xhtml: annotation_prepared.map(|prepared| prepared.xhtml.as_str()),
+                prepared_xhtml: annotation_prepared
+                    .and_then(ClassPreparedHtmlLabel::prepared_xhtml),
                 mermaid_config: ctx.mermaid_config,
                 math_renderer: ctx.math_renderer,
             },
@@ -835,7 +830,7 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
             include_p: true,
             extra_span_class: Some("markdown-node-label"),
             span_style: Some(ctx.node_label_style_attr),
-            prepared_xhtml: prepared_html.map(|prepared| prepared.title.xhtml.as_str()),
+            prepared_xhtml: prepared_html.and_then(|prepared| prepared.title.prepared_xhtml()),
             mermaid_config: ctx.mermaid_config,
             math_renderer: ctx.math_renderer,
         },
@@ -1245,7 +1240,7 @@ pub(super) fn measure_class_html_node_rows<'a>(
             row_style: member.css_style.trim().to_string(),
             metrics,
             max_width_px,
-            prepared_xhtml: prepared.map(|prepared| prepared.xhtml.as_str()),
+            prepared_xhtml: prepared.and_then(ClassPreparedHtmlLabel::prepared_xhtml),
             y,
         });
     }

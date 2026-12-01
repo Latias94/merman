@@ -29,7 +29,7 @@ pub(super) fn has_member_paths(
                 return Ok(false);
             };
             let node = &graph.nodes[id.0 as usize];
-            if node.effective_order_hint().is_some() || node.position_hint.is_some() {
+            if node.effective_cross_key().is_some() || node.position_hint.is_some() {
                 return Ok(false);
             }
         }
@@ -219,7 +219,7 @@ fn forward_hints(
             // Check that every member participates on those same sides.
             if member.incoming != first.incoming
                 || member.targets.is_some() != first.targets.is_some()
-                || spec.effective_order_hint().is_some()
+                || spec.effective_cross_key().is_some()
                 || spec.boundary.is_some()
                 || spec.pin != 0
                 || spec.group_proxy
@@ -371,6 +371,10 @@ fn proxy_hints(
         groups.push(original.parent);
         let mut node = crate::NodeSpec {
             parent: None,
+            // This proxy has different ranks and component origins than its member levels.
+            order_hint: original.order_hint_in(graph.direction),
+            cross_only_order_hint: true,
+            position_hint: None,
             ..original
         };
         node.align_flow(graph.direction);

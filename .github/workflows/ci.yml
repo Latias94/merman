@@ -672,7 +672,7 @@ jobs:
           cargo nextest run --locked -p merman-render --no-default-features
           --features all-diagrams,layout-shoal
           --test flowchart_node_effects --test flowchart_shoal_rough_backings_test
-          --test block_edge_label_cutout_test --test flowchart_round3_render_test
+          --test block_edge_label_cutout_test --test flowchart_shoal_label_cutout_test
           --test agentflow_shoal_geometry_test --test state_edge_label_background_test
           -E 'test(shoal_paper_cut_) | test(shoal_hand_drawn_shapes_clip_) |
           test(shoal_block_s61_) | test(cutout_marker_carriers_) |
@@ -1776,7 +1776,9 @@ jobs:
   native-runtime-owner:
     name: native-runtime-owner
     needs: ci-plan
-    if: ${{ needs.ci-plan.outputs.cli == 'true' || needs.ci-plan.outputs.vscode == 'true' }}
+    if: >-
+      ${{ needs.ci-plan.outputs.vscode == 'true' ||
+          (needs.ci-plan.outputs.cli == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group') }}
     uses: ./.github/workflows/vscode-extension.yml
     with:
       source_sha: ${{ github.sha }}
@@ -1849,7 +1851,7 @@ jobs:
             "hygiene":{"owner":"hygiene","required":true,"result":"${{ needs.hygiene.result }}"},
             "cli-contracts":{"owner":"cli","required":true,"result":"${{ needs.cli-contracts.result }}"},
             "nix-cli-package":{"owner":"cli","required":true,"result":"${{ needs.nix-cli-package.result }}"},
-            "native-runtime-cli":{"owner":"cli","required":true,"result":"${{ needs.native-runtime-owner.result }}"},
+            "native-runtime-cli":{"owner":"cli","required":${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }},"result":"${{ needs.native-runtime-owner.result }}"},
             "cli-distribution":{"owner":"cli","required":true,"result":"${{ needs.cli-distribution.result }}"},
             "arch-package":{"owner":"arch","required":true,"result":"${{ needs.arch-package.result }}"},
             "build-test":{"owner":"core","required":true,"result":"${{ needs.build-test.result }}"},

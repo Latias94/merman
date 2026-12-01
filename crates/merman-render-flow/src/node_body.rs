@@ -5,9 +5,13 @@ use std::{borrow::Cow, time::Duration};
 use merman_render_core::{
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
-    rough_svg::paths::{
-        RoughGeometryTarget, RoughHachure, RoughPathPair, prepare_hachure_svg_path,
-        roughjs_paths_for_svg_path, roughjs_prepare_paths_for_svg_path,
+    rough_svg::{
+        ops_to_svg_path_d,
+        paths::{
+            RoughGeometryTarget, RoughHachure, RoughPathPair, prepare_hachure_svg_path,
+            roughjs_prepare_paths_for_svg_path,
+        },
+        roughjs_circle_operations,
     },
     svg_output::{SvgOutput, timing::RenderTiming},
     xml::{EscapeAttrDisplay, escape_attr_display},
@@ -58,8 +62,8 @@ pub struct NodeBodyGeometry<'a> {
     pub width: f64,
     pub height: f64,
     pub hand_drawn: bool,
-    #[cfg(feature = "layout-shoal")]
-    pub(crate) compact_rough: bool,
+    #[cfg(feature = "canonical-edge-paint")]
+    pub(crate) canonical_axis: bool,
     pub stroke_width: f32,
     pub stroke_dasharray: &'a str,
     pub randomness: &'a RoughRandomness,
@@ -67,9 +71,14 @@ pub struct NodeBodyGeometry<'a> {
 }
 
 impl NodeBodyGeometry<'_> {
+    #[cfg(feature = "layout-shoal")]
+    fn compact_rough(&self) -> bool {
+        self.canonical_axis && self.hand_drawn
+    }
+
     fn hachure(&self, weight: f32, gap: f32, roughness: f32) -> RoughHachure {
         #[cfg(feature = "layout-shoal")]
-        if self.compact_rough {
+        if self.compact_rough() {
             // Keep the texture legible over the solid backing.
             return RoughHachure::backed(weight, gap.max(2.8), roughness);
         }
@@ -80,11 +89,22 @@ impl NodeBodyGeometry<'_> {
         &self,
         paths: merman_render_core::rough_svg::paths::RoughPathPair,
     ) -> Option<(String, String)> {
-        #[cfg(feature = "layout-shoal")]
-        if self.compact_rough {
+        #[cfg(feature = "canonical-edge-paint")]
+        if self.canonical_axis {
             return paths.into_compact_svg_paths(self.work_meter);
         }
         paths.into_svg_paths(self.work_meter)
+    }
+
+    fn rough_circle_path(&self, diameter: f64) -> Option<String> {
+        let circle = roughjs_circle_operations(diameter, self.randomness)?;
+        #[cfg(feature = "canonical-edge-paint")]
+        if self.canonical_axis {
+            return Some(merman_render_core::rough_svg::ops_to_compact_svg_path_d(
+                &circle,
+            ));
+        }
+        Some(ops_to_svg_path_d(&circle))
     }
 
     fn rough_circle(
@@ -97,7 +117,7 @@ impl NodeBodyGeometry<'_> {
         use merman_render_core::rough_svg::paths::roughjs_prepare_paths_for_circle_with_roughness;
 
         #[cfg(feature = "layout-shoal")]
-        if self.compact_rough {
+        if self.compact_rough() {
             return merman_render_core::rough_svg::paths::prepare_backed_circle(
                 target,
                 diameter,
@@ -159,13 +179,15 @@ impl<'a> NodeBodySvg<'a> {
 
     fn solid_path_pair(&mut self, path: &str) -> Option<(String, String)> {
         self.timed_rough(|geometry| {
-            roughjs_paths_for_svg_path(
+            roughjs_prepare_paths_for_svg_path(
+                RoughGeometryTarget::Svg,
                 path,
                 geometry.stroke_width,
                 geometry.stroke_dasharray,
                 geometry.work_meter,
                 geometry.randomness,
             )
+            .and_then(|paths| geometry.write_rough_paths(paths))
         })
     }
 
@@ -266,7 +288,7 @@ pub(crate) fn prepare_node_path(
 ) -> Option<RoughPathPair> {
     if geometry.hand_drawn {
         #[cfg(feature = "layout-shoal")]
-        let hachure = RoughHachure::flowchart_path(geometry.compact_rough);
+        let hachure = RoughHachure::flowchart_path(geometry.compact_rough());
         #[cfg(not(feature = "layout-shoal"))]
         let hachure = RoughHachure::flowchart_path(false);
         prepare_hachure_svg_path(

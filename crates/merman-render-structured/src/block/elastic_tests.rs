@@ -52,6 +52,43 @@ fn assert_near(actual: f64, expected: f64) {
 }
 
 #[test]
+fn widening_an_automatic_grid_preserves_spanning_blocks_and_spaces() {
+    let (_, shoal) = layouts(
+        "block-beta\ncolumns 2\nblock:Region[\"Region\"]\ncolumns auto\nA:2 space:2 B\nend\nOutside[\"An intentionally wide sibling drives the overall column width of this layout\"]\n",
+        &DeterministicTextMeasurer::default(),
+    );
+    let region = node(&shoal, "Region");
+    let a = node(&shoal, "A");
+    let b = node(&shoal, "B");
+    let padding = 8.0;
+    assert_near(a.width, 2.0 * b.width + padding);
+    assert_near(col_gap(&shoal, "A", "B"), 2.0 * b.width + 3.0 * padding);
+    assert_near(
+        a.x - a.width / 2.0 - (region.x - region.width / 2.0),
+        padding,
+    );
+    assert_near(
+        region.x + region.width / 2.0 - (b.x + b.width / 2.0),
+        padding,
+    );
+}
+
+#[test]
+fn a_truncated_span_has_the_width_of_the_cells_it_occupies() {
+    let (_, shoal) = layouts(
+        "block-beta\nblock:Group\ncolumns 3\nA:2 B:3\nC:2 D\nend\n",
+        &DeterministicTextMeasurer::default(),
+    );
+    let b = node(&shoal, "B");
+    let d = node(&shoal, "D");
+    assert_near(b.width, d.width);
+    assert_near(b.x, d.x);
+    assert_near(node(&shoal, "A").width, 2.0 * d.width + 8.0);
+    assert_near(col_gap(&shoal, "A", "B"), 8.0);
+    assert_near(col_gap(&shoal, "C", "D"), 8.0);
+}
+
+#[test]
 fn tall_composites_do_not_set_the_height_of_leaf_only_rows() {
     let (legacy, shoal) = layouts(
         "block\ncolumns 2\nblock:Group\ncolumns 1\nOne Two Three\nend\nSide\nA B\nA --> B\n",
@@ -112,8 +149,7 @@ fn simultaneous_captions_add_their_room_without_growing_disjoint_runs() {
 
 #[test]
 fn nested_bidirectional_captions_grow_their_own_gap_and_only_the_containing_tracks() {
-    let (legacy, elastic) = layouts(
-        "block\n\
+    let source = "block\n\
          columns 4\n\
          block:Outer:2\n\
            columns 2\n\
@@ -124,11 +160,16 @@ fn nested_bidirectional_captions_grow_their_own_gap_and_only_the_containing_trac
            D E\n\
          end\n\
          F G\n\
-         H I J K\n\
-         A -- \"authorization response\" --> B\n\
+         H I J K\n";
+    let measurer = DeterministicTextMeasurer::default();
+    let (_, fixed) = layouts(source, &measurer);
+    let (legacy, elastic) = layouts(
+        &format!(
+            "{source}A -- \"authorization response\" --> B\n\
          B -- \"retry\" --> A\n\
-         D --> E\n",
-        &DeterministicTextMeasurer::default(),
+         D --> E\n"
+        ),
+        &measurer,
     );
     let label = elastic.edges[0].label.as_ref().unwrap();
     assert_near(col_gap(&legacy, "A", "B"), 8.0);
@@ -141,10 +182,10 @@ fn nested_bidirectional_captions_grow_their_own_gap_and_only_the_containing_trac
         ["J", "K"],
     ] {
         let [a, b] = pair;
-        assert_near(col_gap(&elastic, a, b), col_gap(&legacy, a, b));
+        assert_near(col_gap(&elastic, a, b), col_gap(&fixed, a, b));
     }
     for id in ["A", "B", "C", "F", "G", "J", "K"] {
-        assert_near(node(&elastic, id).width, node(&legacy, id).width);
+        assert_near(node(&elastic, id).width, node(&fixed, id).width);
     }
     let inner = node(&elastic, "Inner");
     let outer = node(&elastic, "Outer");

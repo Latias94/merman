@@ -1,8 +1,8 @@
-use super::*;
+use super::{fit::Fit, *};
 use crate::compound::{hierarchy, sides};
 use crate::{
     Direction, EdgeId, GroupId, GroupSpec, Insets, MarkerMetrics, NoopWorkControl, Options,
-    PackingPolicy, TitlePosition, WidthPolicy, layout,
+    OrderHint, PackingPolicy, TitlePosition, WidthPolicy, layout,
 };
 
 fn size(width: f64, height: f64) -> Size {
@@ -129,13 +129,8 @@ fn measured_parallel_ports_enter_flat_as_boundary_ranks_and_perpendicular_ports_
     );
     assert_eq!(local.nodes[0].pin, -1);
     assert_eq!(local.nodes[0].boundary, None);
-    assert_eq!(
-        local.nodes[0].effective_order_hint(),
-        Some(OrderHint {
-            rank: 6,
-            cross_key: 9.
-        })
-    );
+    assert_eq!(local.nodes[0].effective_cross_key(), Some(9.));
+    assert_eq!(local.nodes[0].order_rank(), Some(6));
     assert_eq!(local.nodes[0].order_hint, graph.nodes[0].order_hint);
     assert_eq!(
         (
@@ -150,8 +145,53 @@ fn measured_parallel_ports_enter_flat_as_boundary_ranks_and_perpendicular_ports_
         local.nodes[1..]
             .iter()
             .all(|node| node.size == Size::default()
-                && node.effective_order_hint().unwrap().cross_key == 17.)
+                && node.effective_cross_key() == Some(17.)
+                && node.order_rank().is_none())
     );
+}
+
+#[test]
+fn a_proxy_cross_key_does_not_change_the_feedback_edge_in_a_local_cycle() {
+    let mut graph = Graph {
+        groups: vec![group(0, None, Direction::Down)],
+        nodes: (0..3).map(|id| node(id, 48., 32., Some(0))).collect(),
+        edges: vec![
+            edge(NodeId(0), NodeId(1)),
+            edge(NodeId(1), NodeId(2)),
+            edge(NodeId(2), NodeId(0)),
+        ],
+        ..Graph::default()
+    };
+    graph.nodes[0].order_hint = Some(OrderHint {
+        rank: 1,
+        cross_key: 20.,
+    });
+    graph.nodes[1].order_hint = Some(OrderHint {
+        rank: 2,
+        cross_key: 40.,
+    });
+    let options = Options {
+        cycle_policy: crate::CyclePolicy::SccGreedyFas,
+        ..independent()
+    };
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let hierarchy = hierarchy::build(&graph, &options, &mut work).unwrap();
+    let pass = Pass {
+        graph: &graph,
+        hierarchy: &hierarchy,
+        options: &options,
+        sides: &[],
+        items: &[Some(1.), Some(2.), Some(0.), None],
+        ports: &[],
+        ordered_by_editor: false,
+        lane_order_cache: None,
+        leaf_order: None,
+    };
+    let (local, _) = measure(0, &pass, &[], &mut work).unwrap();
+    let layout = layout(&local, &options).unwrap();
+    let [a, b, c]: [_; 3] = layout.nodes.try_into().unwrap();
+    assert!(a.y < b.y && b.y < c.y);
 }
 
 #[test]
@@ -404,6 +444,73 @@ fn a_caption_on_an_ancestor_boundary_does_not_replace_the_nested_member_route() 
             })
         );
     }
+}
+
+#[test]
+fn a_captioned_border_budgets_both_markers_even_with_a_flat_boundary_vertex() {
+    let body = Rect {
+        x: 8.,
+        y: 0.,
+        width: 32.,
+        height: 24.,
+    };
+    let obstacle = Rect { y: 44., ..body };
+    let boundary_vertex = Rect {
+        x: 24.,
+        y: 68.,
+        ..Rect::default()
+    };
+    let group = GroupSpec::new(0);
+    let options = Options::default();
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let fit = |flat, work: &mut Work<'_>| {
+        let mut spec = edge(NodeId(0), GroupId(0));
+        spec.start_marker.length = 18.;
+        spec.end_marker.length = 24.;
+        spec.label = Some(size(38., 12.));
+        let wire = Wire {
+            ends: [
+                End::Item {
+                    slot: 0,
+                    hint: PortSideHint::Auto,
+                    child: None,
+                },
+                End::Border {
+                    slot: 0,
+                    side: Side::Bottom,
+                    flat,
+                    hint: PortSideHint::Auto,
+                },
+            ],
+            spec,
+            route: None,
+            contacts: [
+                Some(Contact {
+                    at: face(body, Side::Bottom, 24.),
+                    side: Side::Bottom,
+                }),
+                None,
+            ],
+        };
+        let nodes = [body, obstacle, boundary_vertex];
+        let len = if flat.is_some() { 3 } else { 2 };
+        Fit::new(
+            Some(&group),
+            size(48., 68.),
+            &nodes[..len],
+            &[wire],
+            0.,
+            &options,
+            work,
+        )
+        .unwrap()
+    };
+    let flat = fit(Some(NodeId(2)), &mut work);
+    let direct = fit(None, &mut work);
+    assert!(direct.corridor[Side::Bottom as usize] > 0.);
+    assert_eq!(flat.corridor, direct.corridor);
+    assert_eq!(flat.size, direct.size);
 }
 
 #[test]
@@ -1489,6 +1596,48 @@ fn fit_width_packs_an_inward_oversized_marker_clear_of_the_next_component() {
         layout(&graph, &options),
         Err(LayoutError::InvalidInput("port offset outside group face"))
     );
+}
+
+#[test]
+fn fit_width_folds_a_disconnected_fan_beside_a_compound_component() {
+    let graph = Graph {
+        groups: vec![group(0, None, Direction::Down)],
+        nodes: (0..7)
+            .map(|id| node(id, 150.0, 40.0, (id >= 5).then_some(0)))
+            .collect(),
+        edges: [
+            edge(NodeId(0), NodeId(1)),
+            edge(NodeId(0), NodeId(2)),
+            edge(NodeId(0), NodeId(3)),
+            edge(NodeId(0), NodeId(4)),
+            edge(NodeId(5), NodeId(6)),
+        ]
+        .into(),
+        ..Graph::default()
+    };
+    let options = Options {
+        width_policy: WidthPolicy::FitWidth {
+            max_width: 420.,
+            allow_turn: false,
+            turn_breakpoint: 640.,
+            fold_wide_ranks: true,
+        },
+        ..independent()
+    };
+    let drawing = layout(&graph, &options).unwrap();
+    assert!(drawing.bounds.width <= 420., "{:?}", drawing.bounds);
+    let enclosure = drawing.groups[0].rect;
+    assert!(inside(drawing.nodes[5].center(), enclosure));
+    assert!(inside(drawing.nodes[6].center(), enclosure));
+    for (index, route) in drawing.edges.iter().enumerate() {
+        let (Endpoint::Node(source), Endpoint::Node(target)) =
+            (graph.edges[index].source, graph.edges[index].target)
+        else {
+            panic!("fixture has node endpoints");
+        };
+        assert!(inside(tip(route, 0), drawing.nodes[source.0 as usize]));
+        assert!(inside(tip(route, 1), drawing.nodes[target.0 as usize]));
+    }
 }
 
 #[test]

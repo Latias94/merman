@@ -105,7 +105,7 @@ fn align_parallel(
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
     work.charge_adapter(work.checked_add(solved.nodes.len(), solved.edges.len())?)?;
-    let mut faces = vec![[Face::default(); 4]; solved.nodes.len()];
+    let mut faces = work.try_filled(solved.nodes.len(), [Face::default(); 4])?;
     for edge in &solved.edges {
         work.charge_adapter(0)?;
         for (endpoint, side, peer, peer_side) in [

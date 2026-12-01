@@ -207,10 +207,7 @@ impl RequirementLayoutSettings {
     /// Fits requirement descriptions inside the available card width in Shoal.
     #[cfg(feature = "layout-shoal")]
     pub fn with_shoal_text_fit_width(mut self, card_width: f64) -> Self {
-        let text_width = (card_width - super::REQUIREMENT_BOX_PADDING)
-            .floor()
-            .max(1.0);
-        self.text_wrap_width_px = Some(text_width as i64);
+        self.text_wrap_width_px = Some(super::card_text_width(card_width, self.font_size));
         self
     }
 }

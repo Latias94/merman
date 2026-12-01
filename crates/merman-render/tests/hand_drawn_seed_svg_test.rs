@@ -540,3 +540,147 @@ fn requirement_svg_hand_drawn_seed_controls_visible_rough_paths() {
         ],
     );
 }
+
+#[cfg(all(
+    feature = "layout-shoal",
+    feature = "diagram-block",
+    feature = "diagram-c4",
+    feature = "diagram-class",
+    feature = "diagram-flowchart",
+    feature = "diagram-state",
+    feature = "diagram-usecase",
+))]
+#[test]
+fn shoal_repeated_shapes_have_distinct_reproducible_rough_paths() {
+    let cases = [
+        (
+            "flowchart",
+            "flowchart LR\nAA[Same]\nBB[Same]\n",
+            "AA",
+            "BB",
+        ),
+        (
+            "state",
+            "stateDiagram-v2\nstate \"Same\" as AA\nstate \"Same\" as BB\n",
+            "AA",
+            "BB",
+        ),
+        (
+            "class",
+            "classDiagram\nclass AA[\"Same\"]\nclass BB[\"Same\"]\n",
+            "AA",
+            "BB",
+        ),
+        (
+            "c4",
+            "C4Context\nSystem(AA, \"Same\")\nSystem(BB, \"Same\")\n",
+            "AA",
+            "BB",
+        ),
+        (
+            "usecase",
+            "usecase-beta\nAA(\"Same\")\nBB(\"Same\")\n",
+            "AA",
+            "BB",
+        ),
+        (
+            "block",
+            "block-beta\ncolumns 2\nAA[\"Same\"] BB[\"Same\"]\n",
+            "AA",
+            "BB",
+        ),
+    ];
+    for (family, body, a, b) in cases {
+        let source = |seed| {
+            format!(
+                "---\nconfig: {{layout: shoal, look: handDrawn, handDrawnSeed: {seed}, htmlLabels: false}}\n---\n{body}"
+            )
+        };
+        let svg = render_svg(family, &source(73));
+        assert_eq!(
+            svg,
+            render_svg(family, &source(73)),
+            "{family} changed between renders"
+        );
+        let paths = |svg: &str, id: &str| {
+            let document = roxmltree::Document::parse(svg).unwrap();
+            let node = document
+                .descendants()
+                .find(|node| {
+                    node.has_tag_name("g")
+                        && (node.attribute("data-id") == Some(id)
+                            || node.attribute("data-usecase-id") == Some(id)
+                            || family == "class"
+                                && node.attribute("id").is_some_and(|value| {
+                                    value == format!("{family}-{id}")
+                                        || value.starts_with(&format!("{family}-classId-{id}-"))
+                                }))
+                })
+                .unwrap_or_else(|| panic!("{family} did not emit shape {id}: {svg}"));
+            let paths: Vec<_> = node
+                .descendants()
+                .filter(|n| n.has_tag_name("path"))
+                .filter_map(|n| n.attribute("d"))
+                .filter(|d| d.contains('C'))
+                .map(str::to_owned)
+                .collect();
+            assert!(
+                !paths.is_empty(),
+                "{family} did not emit rough geometry for {id}"
+            );
+            paths
+        };
+        assert_ne!(
+            paths(&svg, a),
+            paths(&svg, b),
+            "{family} reused one local path"
+        );
+        assert_ne!(
+            paths(&svg, a),
+            paths(&render_svg(family, &source(74)), a),
+            "{family} ignored the seed"
+        );
+    }
+}
+
+#[cfg(all(feature = "diagram-c4", feature = "layout-shoal"))]
+#[test]
+fn shoal_c4_equal_shafts_take_distinct_reproducible_rough_strokes() {
+    use kurbo::{BezPath, PathEl};
+
+    let source = r#"---
+config: {layout: shoal, look: handDrawn, handDrawnSeed: 73}
+---
+C4Context
+System(AA, "Same")
+System(BB, "Same")
+System(CC, "Same")
+System(DD, "Same")
+Rel(AA, BB, "")
+Rel(CC, DD, "")
+"#;
+    let svg = render_svg("c4-rough-shafts", source);
+    assert_eq!(svg, render_svg("c4-rough-shafts", source));
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let curves: Vec<_> = document
+        .descendants()
+        .filter(|node| node.attribute("data-et") == Some("edge"))
+        .map(|node| {
+            let path = BezPath::from_svg(node.attribute("d").unwrap()).unwrap();
+            let mut curves = path.elements().windows(2).filter_map(|pair| {
+                if let [PathEl::MoveTo(start), PathEl::CurveTo(a, b, end)] = pair {
+                    Some((end.x - start.x, [a.y - start.y, b.y - start.y]))
+                } else {
+                    None
+                }
+            });
+            assert_eq!(curves.clone().count(), 2);
+            curves.next().unwrap()
+        })
+        .collect();
+    let [(first_length, first), (second_length, second)] = curves.as_slice() else {
+        panic!("expected two C4 relation shafts");
+    };
+    assert!((first_length - second_length).abs() < 0.01);
+    assert!(first.iter().zip(second).any(|(a, b)| (a - b).abs() > 0.01));
+}

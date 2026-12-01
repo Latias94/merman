@@ -118,7 +118,7 @@ pub(crate) struct LanePlacement<'a> {
 // insets or coordinates are assigned. Compare them exactly before reusing an order.
 #[derive(PartialEq)]
 struct OrderInput {
-    nodes: Vec<(u32, Option<crate::OrderHint>, i8)>,
+    nodes: Vec<(u32, Option<f64>, i8)>,
     ranks: Vec<u32>,
     layer_count: usize,
     widths: Vec<f64>,
@@ -159,7 +159,7 @@ impl OrderInput {
         input.nodes.extend(
             c.nodes
                 .iter()
-                .map(|node| (node.seq, node.effective_order_hint(), node.pin)),
+                .map(|node| (node.seq, node.effective_cross_key(), node.pin)),
         );
         // Expansion inserts vertices in index order in each rank, including empty ranks.
         input.ranks.extend_from_slice(&g.rank);
@@ -544,7 +544,7 @@ pub(crate) fn run<T>(
     extras::finish(&mut drawing, g, &c, graph, options, work)?;
     hub::spread_with_scratch(&mut drawing, &c, graph, options, &mut g.hub_scratch, work)?;
     // Compound assembly measures crossings once the lane contacts and nested legs are stitched.
-    bus::bundle(&mut drawing, &c, graph, options, work)?;
+    bus::bundle(&mut drawing, &c, graph, options, Some(items), work)?;
     let stats = LayoutStats {
         components: 1,
         scc_cyclic_count: orientation.cyclic_sccs,

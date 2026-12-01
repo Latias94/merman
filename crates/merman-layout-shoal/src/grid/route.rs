@@ -885,9 +885,20 @@ impl Routing<'_> {
                     }
                 }
             }
-            let start = anchored_start.unwrap_or_else(|| {
-                (center - span * pitch / 2.0).clamp(lo, (hi - span * pitch).max(lo))
-            });
+            let start = if nest_horizontal
+                && next == cursor + 1
+                && first.offset.is_none()
+                && first.aligned_dist.is_some()
+                && (lo..=hi).contains(&first.preferred)
+            {
+                // A lone entry in this row can take the peer's contact height. The wall
+                // follows the seated card contact, so a center-to-center jog is unnecessary.
+                first.preferred
+            } else {
+                anchored_start.unwrap_or_else(|| {
+                    (center - span * pitch / 2.0).clamp(lo, (hi - span * pitch).max(lo))
+                })
+            };
             let mut group_slots = GroupSlots {
                 range: [lo, hi],
                 count,
@@ -1472,8 +1483,8 @@ pub(crate) fn draw(
 ) -> LayoutResult<Vec<JunctionWires>> {
     let card_grid = matches!(gutters, Gutters::CardGrid(_));
     let boundary_channels = card_grid && !graph.groups.is_empty();
-    let architecture_channels =
-        matches!(gutters, Gutters::Architecture(..)) && graph.groups.len() > 1;
+    let architecture_channels = matches!(gutters, Gutters::Architecture(..));
+    let track_channels = card_grid || architecture_channels;
     let mut plan = {
         let context = Routing {
             graph,
@@ -1554,6 +1565,7 @@ pub(crate) fn draw(
     };
     let mut scope_routers = Vec::new();
     if architecture_channels
+        && group_start < indices.len()
         && architecture::prefer_terminal_perimeter(
             &context,
             &mut plan,
@@ -1663,6 +1675,9 @@ pub(crate) fn draw(
                         work,
                     )?
                 {
+                    // The facing fan assigns each branch its own ordered turn. Moving
+                    // individual turns by the general track pitch can collapse that order.
+                    lane_checked |= architecture_channels;
                     Some(copy_points(&fan)?)
                 } else if !junction_wire
                     && options.routing == crate::RoutingStyle::Polyline
@@ -1707,15 +1722,13 @@ pub(crate) fn draw(
                 let ordinary = if shortcut.is_some() {
                     shortcut
                 } else {
-                    if card_grid {
-                        // Card channels consult LaneUse. Visibility trails are only needed
-                        // by the fallback, in the same order as the accepted routes.
-                        for points in &routes[recorded..] {
-                            work.visit(1)?;
-                            router.record_route(points, work)?;
-                        }
-                        recorded = routes.len();
+                    // Channel placement has its own track index. Feed visibility the
+                    // accepted routes, in order, only when a span needs a search.
+                    for points in &routes[recorded..] {
+                        work.visit(1)?;
+                        router.record_route(points, work)?;
                     }
+                    recorded = routes.len();
                     span(
                         &mut router,
                         gutter_span,
@@ -1779,7 +1792,7 @@ pub(crate) fn draw(
                         lane_checked = false;
                     }
                 }
-                if (card_grid || architecture_channels)
+                if track_channels
                     && !lane_checked
                     && let Some(path) = lanes.separate(
                         &middle,
@@ -1810,11 +1823,8 @@ pub(crate) fn draw(
                     add_point(&mut points, p);
                 }
                 add_point(&mut points, knot(to.at, end.1.axis()));
-                if card_grid || architecture_channels {
+                if track_channels {
                     lanes.record(&points, work)?;
-                }
-                if !card_grid {
-                    router.record_route(&points, work)?;
                 }
                 routes.push(points);
             }

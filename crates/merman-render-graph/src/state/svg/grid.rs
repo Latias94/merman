@@ -270,16 +270,17 @@ pub(super) fn write_labels(out: &mut impl SvgOutput, ctx: &StateRenderCtx<'_>) -
                 .unwrap_or(&compatibility.transition_label_color);
             let _ = write!(
                 out,
-                r#"<g class="merman-state-grid-transition-label" style="color:{}">"#,
+                r#"<g class="merman-state-grid-transition-label" color="{}">"#,
                 escape_attr_display(ink),
             );
             let bounds = Rect::from_center_size(center, (label.width, label.height));
             let _ = write_backplate(out, bounds, paint.mode, fill, paint.border);
             out.checkpoint()?;
         }
+        let scoped_id = format!("{}-{id}", ctx.diagram_id);
         prepared
             .terminal
-            .write(out, label, &id, (0.0, 0.0), false)?;
+            .write(out, label, &scoped_id, (0.0, 0.0), false)?;
         if compatibility.native_edge_label_paint.is_some() {
             out.push_str("</g>");
             out.checkpoint()?;
@@ -294,12 +295,10 @@ pub(super) fn write_native_label_css(
     id: CssSelectorDiagramId<SvgDiagramId<'_>>,
     style: &crate::state::StateStylePlan,
 ) {
-    let compatibility = style.compatibility();
-    if compatibility.native_edge_label_paint.is_some() {
-        let ink = &compatibility.transition_label_color;
+    if style.compatibility().native_edge_label_paint.is_some() {
         let _ = write!(
             out,
-            "#{id} .merman-state-grid-transition-label .edgeLabel .label text{{fill:var(--merman-state-transition-ink,{ink});}}#{id} .merman-state-grid-transition-label .edgeLabel .nodeLabel{{color:var(--merman-state-transition-ink,{ink});}}",
+            "#{id} .merman-state-grid-transition-label .edgeLabel .label text{{fill:currentColor;}}#{id} .merman-state-grid-transition-label .edgeLabel .nodeLabel{{color:inherit;}}",
         );
     }
 }

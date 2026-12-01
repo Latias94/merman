@@ -49,11 +49,11 @@ impl Columns {
         work: &mut OperationLayoutWorkControl,
     ) -> Result<Self> {
         work.charge_adapter(slots.len())?;
-        let parents: Vec<_> = slots
-            .iter()
-            .map(|&slot| parent(working.nodes[slot].parent_id.as_deref()))
-            .collect::<Result<_>>()?;
-        let mut on_grid = vec![false; slots.len()];
+        let mut parents = work.try_vec_with_capacity(slots.len())?;
+        for &slot in slots {
+            parents.push(parent(working.nodes[slot].parent_id.as_deref())?);
+        }
+        let mut on_grid = work.try_filled(slots.len(), false)?;
         for (id, &slot) in slots.iter().enumerate() {
             work.charge_adapter(1)?;
             let node = &working.nodes[slot];
@@ -68,18 +68,24 @@ impl Columns {
         }
 
         let root = slots.len();
-        let mut children = vec![Vec::new(); root + 1];
+        let mut children = work.try_filled(work.checked_add(root, 1)?, Vec::new())?;
         let mut count = 0;
         for (id, (&column, &parent)) in on_grid.iter().zip(&parents).enumerate() {
             work.charge_adapter(1)?;
             if column {
-                children[parent.map_or(root, |id| id as usize)].push(id);
+                let siblings = &mut children[parent.map_or(root, |id| id as usize)];
+                siblings.try_reserve(1).map_err(|_| {
+                    work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+                })?;
+                siblings.push(id);
                 count += 1;
             }
         }
 
-        let mut priority: Vec<_> = authored_order.into_iter().zip(0..root).collect();
-        let mut breadth_first = children[root].clone();
+        let mut priority = work.try_vec_with_capacity(authored_order.len().min(root))?;
+        priority.extend(authored_order.into_iter().zip(0..root));
+        let mut breadth_first = work.try_vec_with_capacity(count)?;
+        breadth_first.extend_from_slice(&children[root]);
         let mut cursor = 0;
         while let Some(&id) = breadth_first.get(cursor) {
             work.charge_adapter(children[id].len() + 1)?;
@@ -106,24 +112,25 @@ impl Columns {
 
         // Keep each shell's columns contiguous, with its own slot on the outside face.
         // An empty parent can keep that slot at zero width for authored edges to its face.
-        let mut stack: Vec<_> = children[root].iter().rev().copied().collect();
-        let mut order = Vec::with_capacity(count);
+        let mut stack = work.try_vec_with_capacity(count)?;
+        stack.extend(children[root].iter().rev().copied());
+        let mut order = work.try_vec_with_capacity(count)?;
         while let Some(id) = stack.pop() {
             work.charge_adapter(children[id].len() + 1)?;
             order.push(index(id, work)?);
             stack.extend(children[id].iter().rev().copied());
         }
-        let expanded = children[..root]
-            .iter()
-            .map(|children| !children.is_empty())
-            .collect();
+        let mut expanded = work.try_vec_with_capacity(root)?;
+        expanded.extend(children[..root].iter().map(|children| !children.is_empty()));
+        let mut headers = work.try_vec_with_capacity(root)?;
+        headers.resize_with(root, || None);
         Ok(Self {
             order,
             boundaries: Vec::new(),
             parents,
             on_grid,
             expanded,
-            headers: (0..root).map(|_| None).collect(),
+            headers,
             horizontal_header_width: 0.0,
             flow,
         })
@@ -155,7 +162,7 @@ impl Columns {
         }
         work.charge_adapter(graph.nodes.len())?;
         work.charge_adapter(graph.groups.len())?;
-        let mut has_content = vec![false; graph.groups.len()];
+        let mut has_content = work.try_filled(graph.groups.len(), false)?;
         for parent in graph
             .nodes
             .iter()
@@ -179,7 +186,7 @@ impl Columns {
                 }
             }
         };
-        let mut minima = vec![ColumnMinimum::default(); graph.groups.len()];
+        let mut minima = work.try_filled(graph.groups.len(), ColumnMinimum::default())?;
         for &id in self.order.iter().rev() {
             work.charge_adapter(1)?;
             let id = id as usize;
@@ -269,11 +276,14 @@ impl Columns {
             _ => PortSideHint::Auto,
         };
         work.charge_adapter(graph.edges.len())?;
-        Ok(graph
-            .edges
-            .iter()
-            .map(|edge| (port(edge.source), port(edge.target)))
-            .collect())
+        let mut ports = work.try_vec_with_capacity(graph.edges.len())?;
+        ports.extend(
+            graph
+                .edges
+                .iter()
+                .map(|edge| (port(edge.source), port(edge.target))),
+        );
+        Ok(ports)
     }
 
     pub(super) fn restore_shells(
@@ -285,7 +295,7 @@ impl Columns {
             return Ok(());
         }
         work.charge_adapter(solved.groups.len())?;
-        let mut children: Vec<Option<Rect>> = vec![None; solved.groups.len()];
+        let mut children: Vec<Option<Rect>> = work.try_filled(solved.groups.len(), None)?;
         for &id in self.order.iter().rev() {
             work.charge_adapter(1)?;
             let id = id as usize;

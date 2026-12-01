@@ -194,6 +194,7 @@ impl<'a> PreparedFlowSwimlane<'a> {
                 math_renderer: request.math_renderer,
                 svg_label_sidecar: request.svg_label_sidecar,
                 edge_style_plan: request.edge_style_plan,
+                canonical,
                 default_lane_id_policy: if canonical {
                     DefaultLaneIdPolicy::ReserveCollision
                 } else {

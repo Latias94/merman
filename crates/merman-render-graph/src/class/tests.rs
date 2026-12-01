@@ -116,6 +116,8 @@ fn class_html_plan_accounts_for_spare_xhtml_and_container_capacity() {
             },
             max_width_px: 100,
             xhtml,
+            math: None,
+            unprepared_math: false,
         }
     };
     let mut labels = super::ClassPreparedHtmlNodeLabels {
@@ -694,9 +696,12 @@ fn class_html_row_relative_fonts_are_applied_once() {
         ..default_style()
     };
     let context = super::ClassBoxMeasureCtx {
+        source_css_cascade: false,
         measurer: &FontSizeMeasurer,
         mermaid_config: &config,
         math_renderer: None,
+        work: None,
+        label_ink: "#333",
         text_style: &style,
         code_text_style: &style,
         native_title_style: None,
@@ -707,7 +712,7 @@ fn class_html_row_relative_fonts_are_applied_once() {
         hide_empty_members_box: false,
         capture_row_metrics: true,
     };
-    let (_, _, plan, _) = super::class_box_dimensions(&node, &context);
+    let (_, _, plan, _) = super::class_box_dimensions(&node, &node.id, &context).unwrap();
     let Some(super::ClassNodeLabelPlan::PreparedHtml(labels)) = plan else {
         panic!("expected prepared HTML labels");
     };
@@ -805,9 +810,12 @@ fn class_svg_math_title_keeps_math_renderer_width_in_box_geometry() {
     let config = merman_model::presentation::PresentationConfig::default();
     let text_style = default_style();
     let context = super::ClassBoxMeasureCtx {
+        source_css_cascade: false,
         measurer: &ClassMathGeometryMeasurer,
         mermaid_config: &config,
         math_renderer: Some(&ClassMathGeometryRenderer),
+        work: None,
+        label_ink: "#333",
         text_style: &text_style,
         code_text_style: &text_style,
         native_title_style: None,
@@ -819,7 +827,7 @@ fn class_svg_math_title_keeps_math_renderer_width_in_box_geometry() {
         capture_row_metrics: false,
     };
 
-    let (width, _, _, _) = super::class_box_dimensions(&node, &context);
+    let (width, _, _, _) = super::class_box_dimensions(&node, &node.id, &context).unwrap();
 
     assert_eq!(width, 139.0);
 }

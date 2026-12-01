@@ -40,7 +40,8 @@ pub(super) fn stretch(
         work.checked_mul(level_count, 4)?,
         work.checked_add(solved.nodes.len(), solved.edges.len())?,
     )?)?;
-    let mut levels: Vec<_> = (0..level_count).map(|_| Level::default()).collect();
+    let mut levels = work.try_vec_with_capacity(level_count)?;
+    levels.resize_with(level_count, Level::default);
     for (node, measured) in input.graph.nodes.iter().enumerate() {
         levels[owner(measured.parent)]
             .children
@@ -55,8 +56,8 @@ pub(super) fn stretch(
 
     work.charge_adapter(solved.border_stitches.len())?;
     let mut stitches = solved.border_stitches.iter().peekable();
-    let mut attached = vec![[false; 4]; root];
-    let mut route_boxes = vec![Box2::ZERO; solved.edges.len()];
+    let mut attached = work.try_filled(root, [false; 4])?;
+    let mut route_boxes = work.try_filled(solved.edges.len(), Box2::ZERO)?;
     for (index, edge) in solved.edges.iter().enumerate() {
         work.charge_adapter(0)?;
         let terminals = [(edge.source, edge.ports.0), (edge.target, edge.ports.1)];

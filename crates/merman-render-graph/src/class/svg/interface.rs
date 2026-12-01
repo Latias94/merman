@@ -20,6 +20,7 @@ pub(super) struct ClassInterfaceRenderContext<'a> {
     pub look: &'a str,
     pub mermaid_config: Option<&'a merman_model::presentation::PresentationConfig>,
     pub math_renderer: Option<&'a (dyn merman_render_core::math::MathRenderer + Send + Sync)>,
+    pub prepared_math: Option<&'a str>,
     pub emit: ClassEmitCheckpoint<'a>,
 }
 
@@ -103,10 +104,6 @@ pub(super) fn render_class_interface_node<O: SvgOutput>(
         }),
         fmt(-fo_h / 2.0),
     );
-    let math_html = ctx
-        .use_html_labels
-        .then(|| class_math_html_label(label_text.as_ref(), ctx.mermaid_config, ctx.math_renderer))
-        .flatten();
     if ctx.use_html_labels {
         let _ = write!(
             out,
@@ -116,8 +113,12 @@ pub(super) fn render_class_interface_node<O: SvgOutput>(
             html_label_overflow_attr(ctx.uses_canonical_routes, fo_w, fo_h),
             class_html_div_style(fo_w, ctx.wrapping_width as i64),
         );
-        if let Some(math_html) = math_html.as_deref() {
-            out.push_str(math_html);
+        if let Some(math) = ctx.prepared_math {
+            out.push_str(math);
+        } else if let Some(math) =
+            class_math_html_label(label_text.as_ref(), ctx.mermaid_config, ctx.math_renderer)
+        {
+            out.push_str(&math);
         } else {
             out.push_str("<p>");
             for (idx, line) in label_text.split('\n').enumerate() {

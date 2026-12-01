@@ -26,6 +26,7 @@ mod typography;
 pub use css_binding::BlockCssThemeBinding;
 pub use edge_geometry::{
     BlockEdgeMarkerGeometry, BlockEdgePoints, BlockOrthogonalRoute, block_render_edge_points,
+    block_render_marked_edge_points,
 };
 #[cfg(feature = "layout-shoal")]
 pub use elastic::{BlockLoopFootprint, BlockLoopPorts};
@@ -57,6 +58,9 @@ pub const SHOAL_CAPTION_OUTSET: f64 = 2.0;
 
 // Prepared XHTML uses a document root independently of the diagram's font size.
 const HTML_DOCUMENT_ROOT_FONT_SIZE_PX: f64 = 16.0;
+
+// Shoal uses exact integer column boundaries for shared track and gap keys.
+const MAX_SHOAL_COLUMN: f64 = ((1_u64 << f64::MANTISSA_DIGITS) - 1) as f64;
 
 #[derive(Debug, Clone)]
 struct SizedBlock {
@@ -978,7 +982,7 @@ fn invalid_block_columns_error() -> Error {
     }
 }
 
-fn validate_block_columns(
+fn validate_block_columns<const ELASTIC: bool>(
     root: usize,
     records: &[BlockNode],
     work_meter: &OperationWorkMeter,
@@ -1019,12 +1023,16 @@ fn validate_block_columns(
             let child = records.get(child).ok_or_else(|| Error::InvalidModel {
                 message: format!("invalid Block child index {child}"),
             })?;
-            if child.width_in_columns.is_some_and(|span| {
-                span.is_nan() || span < 0.0 || (span.is_finite() && span.fract() != 0.0)
-            }) {
+            if let Some(span) = child.width_in_columns {
+                let message = if ELASTIC && !(1.0..=MAX_SHOAL_COLUMN).contains(&span) {
+                    "Block column span is outside the exact positive integer range for Shoal"
+                } else if span.is_nan() || span < 0.0 || (span.is_finite() && span.fract() != 0.0) {
+                    "Block column span must be a non-negative integer or Infinity"
+                } else {
+                    continue;
+                };
                 return Err(Error::InvalidModel {
-                    message: "Block column span must be a non-negative integer or Infinity"
-                        .to_string(),
+                    message: message.to_string(),
                 });
             }
         }
@@ -1214,6 +1222,9 @@ fn prepare_block_layout_with_spacing<const ELASTIC: bool>(
         }
         None => BlockTypographyThemePlan::resolve(config)?,
     };
+    if ELASTIC {
+        typography_theme.padding = typography_theme.padding.max(0.0);
+    }
     typography_theme.prepare_class_definitions(&model.class_defs);
     let (layout, prepared_labels) = layout_block_diagram_typed_with_text_style::<ELASTIC>(
         model,
@@ -1246,7 +1257,7 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
             message: "missing block root composite".to_string(),
         })?;
 
-    validate_block_columns(root, &model.blocks_flat, work_meter)?;
+    validate_block_columns::<ELASTIC>(root, &model.blocks_flat, work_meter)?;
 
     let shape_sources = resolve_block_node_sources(model);
     let prepared_labels = BlockPreparedLabels::prepare(
@@ -1277,7 +1288,7 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
         layout_blocks(root, &mut records, padding)?;
     }
 
-    let resolve_geometry = |node: &LayoutNode| {
+    let resolve_geometry = |node: &LayoutNode, span: Option<f64>| {
         let source = shape_sources
             .get(node.id.as_str())
             .ok_or_else(|| Error::InvalidModel {
@@ -1288,7 +1299,7 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
             source.block_type,
             source.directions,
             padding,
-            source.width_in_columns,
+            span.unwrap_or(source.width_in_columns),
             shape_settings,
         )
         .ok_or_else(|| Error::InvalidModel {
@@ -1345,8 +1356,9 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
                 edge_spacing,
                 typography.css_binding(),
                 shape_settings.native_radii,
+                typography.shoal_marker_style(),
             ),
-            |block| resolve_geometry(&block.layout_node()),
+            |block| resolve_geometry(&block.layout_node(), Some(block.width_in_columns)),
             work_meter,
         )?;
         Some(measured)
@@ -1354,12 +1366,15 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
         None
     };
     let nodes: Vec<_> = visible_indices
-        .into_iter()
-        .map(|index| records[index].layout_node())
+        .iter()
+        .map(|&index| records[index].layout_node())
         .collect();
     let shape_geometries = nodes
         .iter()
-        .map(resolve_geometry)
+        .zip(visible_indices)
+        .map(|(node, index)| {
+            resolve_geometry(node, ELASTIC.then_some(records[index].width_in_columns))
+        })
         .collect::<Result<Vec<_>>>()?;
 
     let mut bounds = Bounds {

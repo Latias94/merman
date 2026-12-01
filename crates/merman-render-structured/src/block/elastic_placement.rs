@@ -1,5 +1,7 @@
-use super::{Axis, BTreeMap, Gap, Grid, OperationWorkMeter, Result, SizedBlock, search_work};
-use crate::block::{geometry::composite_title_inset, set_block_sizes};
+use super::{
+    Axis, BTreeMap, Gap, Grid, OperationWorkMeter, Result, SizedBlock, search_work, spanned_width,
+};
+use crate::block::geometry::composite_title_inset;
 
 pub(super) fn place(
     root: usize,
@@ -10,11 +12,8 @@ pub(super) fn place(
 ) -> Result<()> {
     work.charge(records.len())?;
     let mut natural_heights: Vec<_> = records.iter().map(|block| block.height).collect();
-    set_block_sizes(root, records, padding);
     let title_inset = composite_title_inset(padding);
-    let mut grow_for_titles = false;
-    // Measure each row using the intrinsic heights of its own children. In particular, a
-    // multi-row composite can set the height of its row without inflating its neighbors.
+    // The same cell spans determine intrinsic grid width, allocation, and routing gaps.
     for &parent in grid.order.iter().rev() {
         let block = &records[parent];
         work.charge(1 + block.children.len())?;
@@ -28,26 +27,34 @@ pub(super) fn place(
         } else {
             padding
         };
-        if titled {
-            let extra = (block.label_width + 2.0 * title_inset - block.width).max(0.0);
-            grid.cells[parent].port_growth[Axis::Column as usize] = extra;
-            grow_for_titles |= extra > 0.0;
-        }
+        let title_width = if titled {
+            block.label_width + 2.0 * title_inset
+        } else {
+            0.0
+        };
         if block.children.is_empty() {
             if titled {
                 natural_heights[parent] = scope.top_inset;
+                records[parent].width = block.width.max(title_width);
             }
             continue;
         }
         let mut spacer_height: f64 = 0.0;
+        let mut column_width: f64 = 0.0;
         for &child in &block.children {
-            let kind = records[child].block_type.as_str();
+            let child_block = &records[child];
+            let cell = grid.cells[child];
+            let kind = child_block.block_type.as_str();
             if kind != "space" {
                 let height = natural_heights[child];
-                let row = &mut scope.rows[grid.cells[child].row];
+                let row = &mut scope.rows[cell.row];
                 row.height = row.height.max(height);
                 if kind != "composite" {
                     spacer_height = spacer_height.max(height);
+                }
+                let span = cell.columns[1] - cell.columns[0];
+                if span > 0.0 {
+                    column_width = column_width.max(child_block.width / span);
                 }
             }
         }
@@ -59,6 +66,10 @@ pub(super) fn place(
             height += row.height + padding;
         }
         natural_heights[parent] = height;
+        scope.column_width = column_width;
+        records[parent].width = (scope.column_end * (column_width + padding) + padding)
+            .max(title_width)
+            .max(block.width);
     }
 
     records[root].height = natural_heights[root];
@@ -75,33 +86,36 @@ pub(super) fn place(
             block.x - block.width / 2.0
         };
         let top = block.y - block.height / 2.0 + scope.top_inset;
+        let measured_width = scope.column_end * (scope.column_width + padding) + padding;
+        let unit = if scope.column_end > 0.0 && block.width > measured_width {
+            ((block.width - padding) / scope.column_end - padding).max(scope.column_width)
+        } else {
+            scope.column_width
+        };
         let mut offset = 0.0;
         for row in &mut scope.rows {
             row.top = top + offset;
             offset += row.height + padding;
         }
         scope.measure_row_room(padding);
-        let mut row_index = usize::MAX;
-        let mut x = left;
+        let mut active_row = usize::MAX;
+        let mut cursor = left;
         for child_index in 0..records[parent].children.len() {
             let index = records[parent].children[child_index];
             let cell = grid.cells[index];
             let row = &scope.rows[cell.row];
             let child = &mut records[index];
-            if cell.row != row_index {
-                row_index = cell.row;
-                x = left;
+            if cell.row != active_row {
+                active_row = cell.row;
+                cursor = left;
             }
+            let [first, end] = cell.columns;
+            child.width_in_columns = end - first;
+            child.width = spanned_width(child.width_in_columns, unit, padding);
             child.height = row.height;
-            child.x = x + padding + child.width / 2.0;
-            x = child.x + child.width / 2.0;
+            child.x = cursor + padding + child.width / 2.0;
+            cursor = child.x + child.width / 2.0;
             child.y = row.top + row.height / 2.0;
-        }
-    }
-    if grow_for_titles {
-        reflow(root, records, grid, BTreeMap::new(), work)?;
-        for cell in &mut grid.cells {
-            cell.port_growth[Axis::Column as usize] = 0.0;
         }
     }
     Ok(())

@@ -63,8 +63,8 @@ fn boundary_paint_order(
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Vec<(usize, usize)>> {
     work.charge_adapter(work.checked_mul(groups.len(), 3)?)?;
-    let mut children = vec![Vec::new(); groups.len()];
-    let mut order = Vec::with_capacity(groups.len());
+    let mut children = work.try_filled(groups.len(), Vec::new())?;
+    let mut order = work.try_vec_with_capacity(groups.len())?;
     for (index, group) in groups.iter().enumerate() {
         work.charge_adapter(0)?;
         if let Some(parent) = group.parent {
@@ -168,20 +168,25 @@ pub(super) fn layout(
         rank_spacing,
         component_spacing: node_spacing.max(rank_spacing),
         inherit_crossed_group_direction: false,
-        nodes: Vec::new(),
-        groups: Vec::with_capacity(model.boundaries.len()),
-        edges: Vec::new(),
+        nodes: work.try_vec_with_capacity(plans.len())?,
+        groups: work.try_vec_with_capacity(model.boundaries.len())?,
+        edges: work.try_vec_with_capacity(edge_plans.len())?,
     };
-    let mut endpoints = FxHashMap::with_capacity_and_hasher(plans.len(), Default::default());
-    let actors: HashMap<_, _> = model
+    let mut endpoints: FxHashMap<_, _> = work.try_hash_map(plans.len())?;
+    let mut actors = HashMap::new();
+    for node in model
         .nodes
         .iter()
         .filter(|node| node.kind == UsecaseNodeKind::Actor)
-        .map(|node| (node.id.as_str(), node.actor_type))
-        .collect();
-    let mut profiles = Vec::new();
-    let mut node_ids = Vec::with_capacity(plans.len().saturating_sub(model.boundaries.len()));
-    let mut boundary_plans = Vec::with_capacity(model.boundaries.len());
+    {
+        actors
+            .try_reserve(1)
+            .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+        actors.insert(node.id.as_str(), node.actor_type);
+    }
+    let mut profiles = work.try_vec_with_capacity(plans.len())?;
+    let mut node_ids = work.try_vec_with_capacity(plans.len())?;
+    let mut boundary_plans = work.try_vec_with_capacity(model.boundaries.len())?;
     let index = |len: usize, work: &OperationLayoutWorkControl| {
         u32::try_from(len).map_err(|_| Error::from(work.record_arithmetic_overflow()))
     };
@@ -306,7 +311,6 @@ pub(super) fn layout(
         }
     }
     work.charge_adapter(edge_plans.len())?;
-    graph.edges.reserve(edge_plans.len());
     for plan in edge_plans {
         work.charge_adapter(0)?;
         let marker = |start| {
@@ -341,8 +345,8 @@ pub(super) fn layout(
     let boundary_order = boundary_paint_order(&solved.groups, &boundary_plans, work)?;
     let panel_captions = panel_captions(&solved.groups, &solved.edges, work)?;
     work.charge_adapter(work.checked_add(plans.len(), edge_plans.len())?)?;
-    let mut nodes = Vec::with_capacity(plans.len());
-    let mut titles = HashMap::with_capacity(solved.groups.len());
+    let mut nodes = work.try_vec_with_capacity(plans.len())?;
+    let mut titles = work.try_hash_map(solved.groups.len())?;
     for plan in plans {
         work.charge_adapter(plan.id.len())?;
         let rect = match endpoint(&plan.id)? {
@@ -390,21 +394,20 @@ pub(super) fn layout(
         work,
     )?;
     routes.placement = placement;
-    let mut edges = Vec::with_capacity(edge_plans.len());
+    let mut edges = work.try_vec_with_capacity(edge_plans.len())?;
     for (plan, edge) in edge_plans.iter().zip(solved.edges) {
         let strings = work.checked_add(
             plan.id.len(),
             work.checked_add(plan.source.len(), plan.target.len())?,
         )?;
         work.charge_adapter(work.checked_add(strings, edge.points.len())?)?;
-        let mut projected = layout_edge(
-            plan,
+        let mut points = work.try_vec_with_capacity(edge.points.len())?;
+        points.extend(
             edge.points
                 .into_iter()
-                .map(|p| LayoutPoint { x: p.x, y: p.y })
-                .collect(),
-            edge.label,
+                .map(|p| LayoutPoint { x: p.x, y: p.y }),
         );
+        let mut projected = layout_edge(plan, points, edge.label);
         projected.from_cluster = group_index(endpoint(&plan.source)?).map(|_| plan.source.clone());
         projected.to_cluster = group_index(endpoint(&plan.target)?).map(|_| plan.target.clone());
         edges.push(projected);

@@ -24,6 +24,10 @@ use crate::class::model::{
     Bounds, ClassDiagramLayout, ClassRenderItem, ClassRenderRootId, LayoutEdge,
 };
 use merman_render_core::svg_output::timing::RenderTiming;
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::theme_svg::edge_label_background::{
+    adaptive_text_ink, literal_fill, literal_opacity, text_ink_style,
+};
 use merman_render_core::{Error, Result};
 use rustc_hash::FxHashMap;
 use std::collections::{HashMap, HashSet};
@@ -44,6 +48,7 @@ pub(super) struct ClassNodesRenderState<'a, O: SvgOutput> {
 pub(super) struct ClassNodesRenderContext<'a> {
     pub(super) layout: &'a ClassDiagramLayout,
     pub(super) namespace_ids: &'a HashMap<&'a str, String>,
+    pub(super) prepared_labels: &'a crate::class::ClassPreparedLabels,
     pub(super) prepared_svg_titles: &'a FxHashMap<String, crate::class::ClassPreparedSvgTitle>,
     pub(super) class_nodes_by_id: &'a FxHashMap<&'a str, ClassSvgNode<'a>>,
     pub(super) class_color_indices: &'a FxHashMap<&'a str, usize>,
@@ -158,6 +163,7 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                             .map(String::as_str)
                             .collect::<Vec<_>>(),
                         ClassNamespaceClusterGroupContext {
+                            prepared_labels: ctx.prepared_labels,
                             diagram_id: ctx.diagram_id,
                             namespace_ids: ctx.namespace_ids,
                             content_tx: ctx.content_tx,
@@ -193,6 +199,7 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                         content_bounds,
                         &clusters,
                         ClassNamespaceClusterGroupContext {
+                            prepared_labels: ctx.prepared_labels,
                             diagram_id: ctx.diagram_id,
                             namespace_ids: ctx.namespace_ids,
                             content_tx: ctx.content_tx,
@@ -342,6 +349,7 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
         content_bounds,
         paint_clusters,
         ClassNamespaceClusterGroupContext {
+            prepared_labels: ctx.prepared_labels,
             diagram_id: ctx.diagram_id,
             namespace_ids: ctx.namespace_ids,
             content_tx: ctx.content_tx,
@@ -616,6 +624,8 @@ fn render_class_split_edges_for_namespace<O: SvgOutput>(
         layered: None,
         #[cfg(feature = "layout-shoal")]
         canonical_routes: edge_ctx.canonical_routes,
+        #[cfg(feature = "layout-shoal")]
+        title_cutouts: edge_ctx.title_cutouts,
         diagram_marker_class: edge_ctx.diagram_marker_class,
         diagram_id: edge_ctx.diagram_id,
         content_tx: if in_namespace_root {
@@ -718,6 +728,11 @@ fn render_class_node_id<O: SvgOutput>(
                 mermaid_config: ctx.mermaid_config,
                 relation_theme: ctx.relation_theme,
                 math_renderer: ctx.math_renderer,
+                prepared_math: ctx
+                    .prepared_labels
+                    .note_math
+                    .get(&n.id)
+                    .map(|math| math.label.browser_xhtml()),
                 look: settings.look.as_str(),
                 hand_drawn_seed: ctx.hand_drawn_seed.clone(),
                 timing: ctx.timing,
@@ -732,6 +747,11 @@ fn render_class_node_id<O: SvgOutput>(
     }
 
     if let Some(iface) = ctx.iface_by_id.get(n.id.as_str()).copied() {
+        let prepared_math = ctx
+            .prepared_labels
+            .interface_math
+            .get(&n.id)
+            .map(|math| math.label.browser_xhtml());
         return render_class_interface_node(
             ClassInterfaceRenderState {
                 out,
@@ -744,12 +764,13 @@ fn render_class_node_id<O: SvgOutput>(
                 diagram_id: ctx.diagram_id,
                 measurer: ctx.measurer,
                 text_style: settings.text_style(),
-                use_html_labels: settings.diagram_use_html_labels,
+                use_html_labels: settings.diagram_use_html_labels || prepared_math.is_some(),
                 uses_canonical_routes: ctx.uses_canonical_routes,
                 wrapping_width: settings.interface_wrapping_width,
                 look: settings.look.as_str(),
                 mermaid_config: Some(ctx.mermaid_config),
                 math_renderer: ctx.math_renderer,
+                prepared_math,
                 emit: ctx.emit,
             },
         );
@@ -777,6 +798,22 @@ fn render_class_node_id<O: SvgOutput>(
     let guide_stroke = native.map_or(node_stroke, |style| binding.guide_stroke(&style.guide));
     let paint_heading =
         native.is_some() && !binding.has_fill_override() && settings.look != "handDrawn";
+    #[cfg(feature = "layout-shoal")]
+    let adaptive_ink = (ctx.uses_canonical_routes
+        && binding.has_fill_override()
+        && binding.svg_label_style.is_empty()
+        && binding.opacity_style.is_empty()
+        && binding
+            .fill_opacity
+            .as_deref()
+            .is_none_or(|opacity| literal_opacity(opacity) == Some(1.0)))
+    .then(|| {
+        adaptive_text_ink(
+            literal_fill(node_fill)?,
+            literal_fill(&defaults.class_text)?,
+        )
+    })
+    .flatten();
     // Neo's bounding-box gradient cannot paint a horizontal divider with zero height.
     let use_neo_line_class = settings.look == "neo"
         && (ctx.uses_canonical_routes || !defaults.look_defs.uses_gradient());
@@ -796,17 +833,25 @@ fn render_class_node_id<O: SvgOutput>(
             opacity_style: &binding.opacity_style,
         },
     )?;
+    let hand_drawn_seed = if ctx.uses_canonical_routes && settings.look == "handDrawn" {
+        ctx.emit.work_meter.charge_emit_work(node.id.len())?;
+        merman_render_core::rough_svg::element_randomness(
+            ctx.hand_drawn_seed,
+            "class.node",
+            &node.id,
+        )
+    } else {
+        ctx.hand_drawn_seed.clone()
+    };
     let basic_container = render_class_node_basic_container(
         ClassNodeRenderState {
             out,
             content_bounds,
         },
-        node,
         n,
         position,
         &ClassNodeBasicContainerContext {
             work_meter: ctx.emit.work_meter,
-            diagram_id: ctx.diagram_id,
             node_fill_style_attr: node_style,
             node_stroke_style_attr: node_style,
             node_fill,
@@ -819,7 +864,7 @@ fn render_class_node_id<O: SvgOutput>(
             compact_rough: ctx.uses_canonical_routes,
             look: settings.look.as_str(),
             radius: native.map(|style| style.radius),
-            hand_drawn_seed: ctx.hand_drawn_seed.clone(),
+            hand_drawn_seed,
             timing: ctx.timing,
         },
     );
@@ -828,6 +873,15 @@ fn render_class_node_id<O: SvgOutput>(
 
     let use_html_labels =
         settings.diagram_use_html_labels || crate::class::class_node_requires_math(node.node);
+    let node_label_style = if use_html_labels {
+        node_style
+    } else {
+        binding.svg_label_style.as_str()
+    };
+    #[cfg(feature = "layout-shoal")]
+    let adaptive_style = text_ink_style(node_label_style, adaptive_ink, use_html_labels);
+    #[cfg(feature = "layout-shoal")]
+    let node_label_style = adaptive_style.as_ref();
     if use_html_labels {
         let html_stats = render_class_html_node_body(
             ClassNodeRenderState {
@@ -847,7 +901,7 @@ fn render_class_node_id<O: SvgOutput>(
                 class_padding: settings.class_padding,
                 hide_empty_members_box: settings.hide_empty_members_box(),
                 node_stroke_style_attr: node_style,
-                node_label_style_attr: node_style,
+                node_label_style_attr: node_label_style,
                 node_stroke: guide_stroke,
                 node_stroke_width,
                 node_stroke_dasharray,
@@ -889,7 +943,7 @@ fn render_class_node_id<O: SvgOutput>(
                 class_padding: settings.class_padding,
                 hide_empty_members_box: settings.hide_empty_members_box(),
                 node_stroke_style_attr: node_style,
-                node_label_style_attr: binding.svg_label_style.as_str(),
+                node_label_style_attr: node_label_style,
                 font_family: font_family.as_deref(),
                 node_stroke: guide_stroke,
                 node_stroke_width,

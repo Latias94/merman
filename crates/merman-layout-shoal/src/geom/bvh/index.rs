@@ -102,20 +102,34 @@ impl BoundsIndex {
         &self,
         area: Bounds,
         work: &mut Work<'_>,
+        found: impl FnMut(Bounds, &mut Work<'_>) -> LayoutResult<bool>,
+    ) -> LayoutResult<bool> {
+        self.visit_overlaps_while(area, work, |work| work.visit(1).map(|()| true), found)
+    }
+
+    /// Returns true when a match or a declined visit stops the query before completion.
+    pub(crate) fn visit_overlaps_while(
+        &self,
+        area: Bounds,
+        work: &mut Work<'_>,
+        mut admit: impl FnMut(&mut Work<'_>) -> LayoutResult<bool>,
         mut found: impl FnMut(Bounds, &mut Work<'_>) -> LayoutResult<bool>,
     ) -> LayoutResult<bool> {
         for &bounds in &self.tail {
-            work.visit(1)?;
-            if area.overlaps(bounds) && found(bounds, work)? {
+            if !admit(work)? || (area.overlaps(bounds) && found(bounds, work)?) {
                 return Ok(true);
             }
         }
         for tree in self.levels.iter().rev() {
-            work.visit(1)?;
+            if !admit(work)? {
+                return Ok(true);
+            }
             if let Some(tree) = tree
                 && tree
                     .visit(|entry| -> LayoutResult<_> {
-                        work.visit(1)?;
+                        if !admit(work)? {
+                            return Ok(Break(()));
+                        }
                         Ok(match entry {
                             BvhEntry::Node(bounds) => Continue(area.overlaps(bounds)),
                             BvhEntry::Item(&bounds)

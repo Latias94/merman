@@ -14,6 +14,5 @@ pub(crate) use merman_render_structured::block::{
 };
 #[cfg(feature = "layout-shoal")]
 use merman_render_structured::block::{
-    block_label_is_effectively_empty, block_render_edge_points, decode_block_label_html,
-    resolve_block_node_sources,
+    block_label_is_effectively_empty, decode_block_label_html, resolve_block_node_sources,
 };

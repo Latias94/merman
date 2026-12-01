@@ -6,6 +6,12 @@ use merman_render_core::{
 
 use crate::shapes::{FlowchartShape, is_flowchart_process_shape};
 
+#[derive(Clone, Copy)]
+pub(crate) enum LabelMinimum {
+    Mermaid,
+    Canonical { natural_decision: bool },
+}
+
 /// The FlowDB minimum only reaches ordinary nodes that use `labelHelper`.
 /// Asset shapes set `node.width` before calling it; fixed-size symbols and label-derived
 /// circles opt out of it.
@@ -14,18 +20,27 @@ pub fn flowchart_node_label_min_width(
     layout_shape: Option<&str>,
     config: &PresentationConfig,
 ) -> f64 {
-    label_min_width(raw_label, layout_shape, config, false)
+    label_min_width(raw_label, layout_shape, config, LabelMinimum::Mermaid)
 }
 
 pub(crate) fn label_min_width(
     raw_label: &str,
     layout_shape: Option<&str>,
     config: &PresentationConfig,
-    natural_decision: bool,
+    minimum: LabelMinimum,
 ) -> f64 {
     let shape = FlowchartShape::resolve(layout_shape.unwrap_or("squareRect"));
+    let natural_outline = match minimum {
+        LabelMinimum::Mermaid => false,
+        LabelMinimum::Canonical { natural_decision } => {
+            matches!(
+                shape,
+                Some(FlowchartShape::Triangle | FlowchartShape::ManualFile)
+            ) || (natural_decision && shape == Some(FlowchartShape::Diamond))
+        }
+    };
     if raw_label.is_empty()
-        || (natural_decision && shape == Some(FlowchartShape::Diamond))
+        || natural_outline
         || matches!(
             shape,
             Some(

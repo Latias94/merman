@@ -3,6 +3,19 @@ use crate::Endpoint;
 use crate::validate;
 use crate::work::{push, reserved};
 
+#[derive(Clone, Copy, Default)]
+struct LoopFace {
+    count: usize,
+    width: f64,
+    reach: f64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct NodeLoops {
+    count: usize,
+    faces: [LoopFace; 4],
+}
+
 pub(super) fn rank_link_count(physical: usize, constraints: usize) -> LayoutResult<usize> {
     let count = physical
         .checked_add(constraints)
@@ -167,7 +180,8 @@ pub(super) fn partition(
             break;
         }
     }
-    let mut loop_count = filled(n, 0usize)?;
+    let mut bank_indices = Vec::new();
+    let mut loop_banks = Vec::<(usize, NodeLoops)>::new();
     let (edge_ends, rank_ends) = endpoints.split_at(m);
     for (e, &(a, b)) in edge_ends.iter().enumerate() {
         let c = &mut components[owner[a as usize] as usize];
@@ -187,19 +201,61 @@ pub(super) fn partition(
             )?;
             continue;
         }
-        let right = loop_count[a as usize].is_multiple_of(2);
-        loop_count[a as usize] += 1;
-        let margin = if right {
-            &mut c.margin_right
-        } else {
-            &mut c.margin_left
+        if bank_indices.is_empty() {
+            work.charge(n)?;
+            bank_indices = filled(n, usize::MAX)?;
+        }
+        let slot = &mut bank_indices[a as usize];
+        if *slot == usize::MAX {
+            *slot = loop_banks.len();
+            push(&mut loop_banks, (a as usize, NodeLoops::default()))?;
+        }
+        let bank = &mut loop_banks[*slot].1;
+        let even = bank.count.is_multiple_of(2);
+        let node_size = canonical_size(graph.direction, graph.nodes[a as usize].size);
+        let side = match [spec.source_port, spec.target_port]
+            .map(|port| to_canonical_port(graph.direction, port))
+        {
+            [PortSideHint::Side(a), PortSideHint::Side(b)] if a == b => a,
+            [PortSideHint::Auto, PortSideHint::Auto]
+                if node_size.height == 0.0 && node_size.width > 0.0 =>
+            {
+                if even {
+                    Side::Bottom
+                } else {
+                    Side::Top
+                }
+            }
+            _ => {
+                if even {
+                    Side::Right
+                } else {
+                    Side::Left
+                }
+            }
         };
+        bank.count += 1;
+        let face = &mut bank.faces[side as usize];
+        face.count += 1;
+        face.width = face
+            .width
+            .max(spec.start_marker.width)
+            .max(spec.end_marker.width);
         let label = canonical_size(graph.direction, spec.label.unwrap_or_default());
+        let label_span = match side.axis() {
+            Axis::Horizontal => label.width,
+            Axis::Vertical => label.height,
+        };
         let runway = spec.start_marker.length.max(spec.end_marker.length);
         let turn_room = s.port_pitch.max(8.0);
         let depth = s.port_pitch.max(s.edge).max(runway + turn_room);
-        margin[from as usize] += depth + label.width + s.loop_gap;
-        let reach = margin[from as usize];
+        face.reach += depth + label_span + s.loop_gap;
+        let reach = face.reach;
+        match side {
+            Side::Right => c.margin_right[from as usize] = reach,
+            Side::Left => c.margin_left[from as usize] = reach,
+            Side::Top | Side::Bottom => {}
+        }
         if !reach.is_finite() {
             return Err(LayoutError::InvalidInput(
                 "self-loop clearance exceeds finite coordinates",
@@ -210,10 +266,59 @@ pub(super) fn partition(
             Loop {
                 edge: e as u32,
                 node: from,
-                right,
+                side,
                 reach,
             },
         )?;
+    }
+    if !loop_banks.is_empty() {
+        work.charge(loop_banks.len())?;
+        for (id, bank) in loop_banks {
+            if bank.count < 2 {
+                continue;
+            }
+            let node = &mut components[owner[id] as usize].nodes[local[id] as usize];
+            if node.contour != crate::ShapeContourHint::Rectangle
+                || node.boundary.is_some()
+                || node.port_span.is_some()
+                || node.perpendicular_port_span.is_some()
+                || node.anchor_y.is_some()
+            {
+                continue;
+            }
+            let mut size = canonical_size(graph.direction, node.size);
+            for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
+                let face = bank.faces[side as usize];
+                if face.count == 0 {
+                    continue;
+                }
+                let pitch = if face.width > 0.0 {
+                    face.width.max(s.min_port_pitch)
+                } else {
+                    2.0
+                };
+                let half_slots = (face.count as f64 - 0.5) * pitch;
+                let runway = half_slots + face.width / 2.0;
+                // The corner inset is limited to one quarter of the face. Solve for the
+                // minimum span under that cap, then reserve the slots used by the loop painter.
+                let corner_span = (2.0 * (runway + s.corner_clearance)).min(4.0 * runway);
+                let slot_span = if face.count == 1 {
+                    4.0 * half_slots
+                } else {
+                    2.0 * (half_slots + 5.0)
+                };
+                let span = corner_span.max(slot_span);
+                if !span.is_finite() {
+                    return Err(WorkError::ArithmeticOverflow.into());
+                }
+                let length = match side.axis() {
+                    Axis::Horizontal => &mut size.height,
+                    Axis::Vertical => &mut size.width,
+                };
+                *length = length.max(span);
+            }
+            node.size = canonical_size(graph.direction, size);
+        }
     }
     for (&(a, b), constraint) in rank_ends.iter().zip(&graph.rank_constraints) {
         work.visit(1)?;

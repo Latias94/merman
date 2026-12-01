@@ -50,6 +50,12 @@ pub(crate) struct CanonicalRoutes {
     stitches: Vec<BorderStitch>,
     stitch_contacts: Vec<RoutePoint>,
     clearance: AxisClearance,
+    #[cfg(any(
+        feature = "diagram-class",
+        feature = "diagram-er",
+        feature = "diagram-state"
+    ))]
+    pub(crate) title_cutouts: Vec<kurbo::Rect>,
 }
 
 #[derive(Clone, Copy)]
@@ -181,9 +187,17 @@ impl CanonicalRoutes {
             ));
         }
         work.charge_adapter(work.checked_add(edge_ids.len(), solved.border_stitches.len())?)?;
-        let mut paths = FxHashMap::with_capacity_and_hasher(edge_ids.len(), Default::default());
-        let mut stitch_contacts = Vec::with_capacity(solved.border_stitches.len());
-        let mut obstacles = obstacle_inventory(solved, captions, work)?;
+        let mut paths = work.try_hash_map(edge_ids.len())?;
+        let mut stitch_contacts = work.try_vec_with_capacity(solved.border_stitches.len())?;
+        let ObstacleInventory {
+            mut obstacles,
+            #[cfg(any(
+                feature = "diagram-class",
+                feature = "diagram-er",
+                feature = "diagram-state"
+            ))]
+            title_cutouts,
+        } = obstacle_inventory(solved, captions, work)?;
         let contours = RouteContours { solved, profiles };
         let contact = |endpoint, side, point, neighbor| {
             contours.terminal(endpoint, side, point, neighbor, &group_corner_radius)
@@ -228,7 +242,11 @@ impl CanonicalRoutes {
                 markers: (measured.start_marker, measured.end_marker),
                 label_bounds: edge.label.as_ref().map(label_bounds),
                 has_terminal_labels: edge.start_label.is_some() || edge.end_label.is_some(),
-                knots: edge.points.iter().map(|p| (p.axis, p.kind)).collect(),
+                knots: {
+                    let mut knots = work.try_vec_with_capacity(edge.points.len())?;
+                    knots.extend(edge.points.iter().map(|p| (p.axis, p.kind)));
+                    knots
+                },
                 stitches: start_stitch..next_stitch,
                 corridor_clearance: if (from, to) == (*first, *last) {
                     edge.corridor_clearance
@@ -258,12 +276,20 @@ impl CanonicalRoutes {
             .checked_ilog2()
             .map_or(0, |levels| levels as usize + 1);
         work.charge_adapter(work.checked_mul(obstacles.len(), levels)?)?;
+        let mut stitches = work.try_vec_with_capacity(solved.border_stitches.len())?;
+        stitches.extend_from_slice(&solved.border_stitches);
         Ok(Self {
             placement: Default::default(),
             paths,
-            stitches: solved.border_stitches.clone(),
+            stitches,
             stitch_contacts,
             clearance: AxisClearance::new(obstacles),
+            #[cfg(any(
+                feature = "diagram-class",
+                feature = "diagram-er",
+                feature = "diagram-state"
+            ))]
+            title_cutouts,
         })
     }
 
@@ -346,11 +372,7 @@ impl CanonicalRoutes {
     }
 
     /// Paints an edge whose data points are consumed before the next edge is painted.
-    #[cfg(any(
-        feature = "diagram-architecture",
-        feature = "diagram-er",
-        feature = "diagram-state"
-    ))]
+    #[cfg(any(feature = "diagram-architecture", feature = "diagram-state"))]
     pub(crate) fn paint_with_borrowed_points<'points>(
         &self,
         edge: &crate::model::LayoutEdge,
@@ -360,6 +382,28 @@ impl CanonicalRoutes {
         work: &OperationWorkMeter,
         scratch: &'points mut CanonicalPaintScratch,
     ) -> Result<CanonicalPaintedEdge<&'points [LayoutPoint]>> {
+        let (painted, _) =
+            self.paint_into_scratch(edge, translation, stroke_outset, style, work, scratch)?;
+        Ok(painted)
+    }
+
+    #[cfg(any(
+        feature = "diagram-architecture",
+        feature = "diagram-er",
+        feature = "diagram-state"
+    ))]
+    pub(crate) fn paint_into_scratch<'points>(
+        &self,
+        edge: &crate::model::LayoutEdge,
+        translation: Vec2,
+        stroke_outset: f64,
+        style: RouteStyle,
+        work: &OperationWorkMeter,
+        scratch: &'points mut CanonicalPaintScratch,
+    ) -> Result<(
+        CanonicalPaintedEdge<&'points [LayoutPoint]>,
+        &'points mut route_paint::RoutePaintScratch,
+    )> {
         let route = self.fill_paint_points(
             &edge.id,
             edge.points.iter().map(|p| (p.x, p.y)),
@@ -377,7 +421,10 @@ impl CanonicalRoutes {
         )?;
         scratch.data_points.clear();
         scratch.data_points.extend(layout_points(&scratch.points));
-        Ok(painted.with_data_points(scratch.data_points.as_slice()))
+        Ok((
+            painted.with_data_points(scratch.data_points.as_slice()),
+            &mut scratch.route,
+        ))
     }
 
     // Specialize only point preparation for each source iterator.
@@ -498,13 +545,24 @@ fn label_bounds(label: &LayoutLabel) -> kurbo::Rect {
     kurbo::Rect::from_center_size((label.x, label.y), (label.width, label.height))
 }
 
+#[derive(Default)]
+struct ObstacleInventory {
+    obstacles: Vec<(kurbo::Rect, ObstacleOwner)>,
+    #[cfg(any(
+        feature = "diagram-class",
+        feature = "diagram-er",
+        feature = "diagram-state"
+    ))]
+    title_cutouts: Vec<kurbo::Rect>,
+}
+
 fn obstacle_inventory(
     solved: &SolvedGraph,
     captions: CaptionClearance<'_>,
     work: &mut OperationLayoutWorkControl,
-) -> Result<Vec<(kurbo::Rect, ObstacleOwner)>> {
+) -> Result<ObstacleInventory> {
     if solved.edges.is_empty() {
-        return Ok(Vec::new());
+        return Ok(ObstacleInventory::default());
     }
     let mut shapes = work.checked_add(solved.nodes.len(), solved.groups.len())?;
     if matches!(captions, CaptionClearance::AvoidWithPaintedNodes(_)) {
@@ -531,9 +589,28 @@ fn obstacle_inventory(
             entries.push((bounds(node), ObstacleOwner::Node(index as u32)));
         }
     }
+    #[cfg(any(
+        feature = "diagram-class",
+        feature = "diagram-er",
+        feature = "diagram-state"
+    ))]
+    let mut title_cutouts = Vec::new();
     for (index, group) in solved.groups.iter().enumerate() {
         if let Some(title) = &group.title {
             entries.push((label_bounds(title), ObstacleOwner::GroupTitle(index as u32)));
+            #[cfg(any(
+                feature = "diagram-class",
+                feature = "diagram-er",
+                feature = "diagram-state"
+            ))]
+            if let Some(footprint) = merman_render_core::svg_output::cutout::title_footprint(title)
+            {
+                work.charge_adapter(1)?;
+                title_cutouts
+                    .try_reserve(1)
+                    .map_err(|_| Error::LayoutAllocationFailed { backend: "shoal" })?;
+                title_cutouts.push(footprint);
+            }
         }
     }
     if captions.avoids_captions() {
@@ -546,7 +623,15 @@ fn obstacle_inventory(
             }
         }
     }
-    Ok(entries)
+    Ok(ObstacleInventory {
+        obstacles: entries,
+        #[cfg(any(
+            feature = "diagram-class",
+            feature = "diagram-er",
+            feature = "diagram-state"
+        ))]
+        title_cutouts,
+    })
 }
 
 #[cfg(test)]

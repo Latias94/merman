@@ -1,18 +1,27 @@
-use kurbo::{BezPath, Rect, Shape};
+use kurbo::{BezPath, PathSeg, Point, Rect, Shape, Vec2};
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::{LayoutPoint, resources::OperationWorkMeter};
 use merman_render_core::{
     Result, number_format::canonical_number as fmt, route_types::Marker, svg_css::SvgId,
     svg_output::SvgOutput, xml::escape_attr,
-};
-#[cfg(feature = "layout-shoal")]
-use {
-    kurbo::{Point, Vec2},
-    merman_render_core::LayoutPoint,
 };
 
 struct Cardinality {
     card: &'static str,
     name: &'static str,
     ends: [MarkerGlyph; 2],
+    canonical_ends: [MarkerGlyph; 2],
+}
+
+impl Cardinality {
+    fn glyph(&self, start: bool, canonical: bool) -> &MarkerGlyph {
+        let ends = if canonical {
+            &self.canonical_ends
+        } else {
+            &self.ends
+        };
+        &ends[usize::from(!start)]
+    }
 }
 
 struct MarkerGlyph {
@@ -109,8 +118,26 @@ impl MarkerGlyph {
             ink.inflate(0.5, 0.5).intersect(viewport)
         })
     }
+
+    #[cfg(feature = "layout-shoal")]
+    fn paint_bounds(&self, neo: bool, reference: Point, forward: Vec2) -> Rect {
+        let across = Vec2::new(-forward.y, forward.x);
+        let footprint = self.footprint(neo);
+        let mut bounds = Rect::from_points(reference, reference);
+        for x in [footprint.x0, footprint.x1] {
+            for y in [footprint.y0, footprint.y1] {
+                let point = reference
+                    + forward * (x - f64::from(self.ref_x))
+                    + across * (y - f64::from(self.ref_y));
+                bounds = bounds.union_pt(point);
+            }
+        }
+        bounds
+    }
 }
 
+// Canonical glyphs own the solid stem between the entity wall and the trimmed shaft.
+// For a zero-or-one glyph, the stem stops at the near rim so the circle stays hollow.
 static CARDINALITIES: [Cardinality; 4] = [
     Cardinality {
         card: "ONLY_ONE",
@@ -119,6 +146,10 @@ static CARDINALITIES: [Cardinality; 4] = [
             MarkerGlyph::new(0, 9, 18, 18, "M9,0 L9,18 M15,0 L15,18", None),
             MarkerGlyph::new(18, 9, 18, 18, "M3,0 L3,18 M9,0 L9,18", None),
         ],
+        canonical_ends: [
+            MarkerGlyph::new(15, 9, 18, 18, "M9,0 L9,18 M15,0 L15,18 M0,9 H15", None),
+            MarkerGlyph::new(3, 9, 18, 18, "M3,0 L3,18 M9,0 L9,18 M18,9 H3", None),
+        ],
     },
     Cardinality {
         card: "ZERO_OR_ONE",
@@ -126,6 +157,10 @@ static CARDINALITIES: [Cardinality; 4] = [
         ends: [
             MarkerGlyph::new(0, 9, 30, 18, "M9,0 L9,18", Some((21.0, 21.0))),
             MarkerGlyph::new(30, 9, 30, 18, "M21,0 L21,18", Some((9.0, 9.0))),
+        ],
+        canonical_ends: [
+            MarkerGlyph::new(15, 9, 30, 18, "M9,0 L9,18 M0,9 H15", Some((21.0, 21.0))),
+            MarkerGlyph::new(15, 9, 30, 18, "M21,0 L21,18 M30,9 H15", Some((9.0, 9.0))),
         ],
     },
     Cardinality {
@@ -149,40 +184,9 @@ static CARDINALITIES: [Cardinality; 4] = [
                 None,
             ),
         ],
-    },
-    Cardinality {
-        card: "ZERO_OR_MORE",
-        name: "zeroOrMore",
-        ends: [
-            MarkerGlyph::new(
-                18,
-                18,
-                57,
-                36,
-                "M0,18 Q18,0 36,18 Q18,36 0,18",
-                Some((48.0, 45.5)),
-            ),
-            MarkerGlyph::new(
-                39,
-                18,
-                57,
-                36,
-                "M21,18 Q39,0 57,18 Q39,36 21,18",
-                Some((9.0, 11.0)),
-            ),
-        ],
-    },
-];
-
-// Anchor the trimmed shaft at the fork's junction. The glyph owns all three solid prongs,
-// including the center line from the entity wall, even when the relationship is dashed.
-// Omit the wall-facing eighth of each prong. These quadratic subdivisions retain the
-// fork's junction and leave room for the entity stroke at the two nearly tangent tips.
-static CANONICAL_CROW_FOOT: [Cardinality; 2] = [
-    Cardinality {
-        card: "ONE_OR_MORE",
-        name: "oneOrMore",
-        ends: [
+        // The inset quadratics retain the fork's junction and leave room for the entity
+        // stroke where the two wall-facing prongs approach it almost tangentially.
+        canonical_ends: [
             MarkerGlyph::new(
                 18,
                 18,
@@ -214,6 +218,24 @@ static CANONICAL_CROW_FOOT: [Cardinality; 2] = [
             MarkerGlyph::new(
                 18,
                 18,
+                57,
+                36,
+                "M0,18 Q18,0 36,18 Q18,36 0,18",
+                Some((48.0, 45.5)),
+            ),
+            MarkerGlyph::new(
+                39,
+                18,
+                57,
+                36,
+                "M21,18 Q39,0 57,18 Q39,36 21,18",
+                Some((9.0, 11.0)),
+            ),
+        ],
+        canonical_ends: [
+            MarkerGlyph::new(
+                18,
+                18,
                 39,
                 36,
                 "M0,9 Q9,9 18,18 Q9,27 0,27 M0,18 H18",
@@ -235,13 +257,6 @@ static CANONICAL_CROW_FOOT: [Cardinality; 2] = [
 
 fn cardinality(card: &str) -> Option<&'static Cardinality> {
     CARDINALITIES.iter().find(|entry| entry.card == card)
-}
-
-fn canonical_cardinality(card: &str) -> Option<&'static Cardinality> {
-    CANONICAL_CROW_FOOT
-        .iter()
-        .find(|entry| entry.card == card)
-        .or_else(|| cardinality(card))
 }
 
 /// Projects a semantic cardinality to Mermaid's layout marker spelling.
@@ -287,12 +302,7 @@ pub(super) fn er_zero_marker_circle(
     neo: bool,
 ) -> Option<(f64, f64)> {
     let (card, start) = marker_suffix(upstream_marker.trim())?;
-    let entry = if canonical {
-        canonical_cardinality(card)
-    } else {
-        cardinality(card)
-    }?;
-    let glyph = &entry.ends[usize::from(!start)];
+    let glyph = cardinality(card)?.glyph(start, canonical);
     let (classic_x, neo_x) = glyph.circle_x?;
     let x = if neo { neo_x } else { classic_x };
     Some((x - f64::from(glyph.ref_x), f64::from(CIRCLE_RADIUS)))
@@ -300,7 +310,7 @@ pub(super) fn er_zero_marker_circle(
 
 #[cfg(feature = "layout-shoal")]
 pub fn er_canonical_marker(card: &str, start: bool, neo: bool) -> Marker {
-    marker_metrics(canonical_cardinality(card), start, neo)
+    marker_metrics(cardinality(card), start, true, neo)
 }
 
 pub(super) fn er_compatibility_sketch_marker(
@@ -311,7 +321,7 @@ pub(super) fn er_compatibility_sketch_marker(
     let Some((card, start)) = marker.and_then(marker_suffix) else {
         return Marker::default();
     };
-    let metrics = marker_metrics(cardinality(card), start, neo);
+    let metrics = marker_metrics(cardinality(card), start, false, neo);
     let scale = if neo { 1.0 } else { width };
     Marker {
         depth: metrics.depth * scale,
@@ -320,11 +330,11 @@ pub(super) fn er_compatibility_sketch_marker(
     }
 }
 
-fn marker_metrics(entry: Option<&Cardinality>, start: bool, neo: bool) -> Marker {
+fn marker_metrics(entry: Option<&Cardinality>, start: bool, canonical: bool, neo: bool) -> Marker {
     let Some(entry) = entry else {
         return Marker::default();
     };
-    let glyph = &entry.ends[usize::from(!start)];
+    let glyph = entry.glyph(start, canonical);
     let footprint = glyph.footprint(neo);
     let ref_x = f64::from(glyph.ref_x);
     let ref_y = f64::from(glyph.ref_y);
@@ -349,7 +359,7 @@ pub fn er_marker_paint_bounds(
     start: bool,
 ) -> Option<Rect> {
     let (card, glyph_at_start) = marker_suffix(upstream_marker.trim())?;
-    let glyph = &canonical_cardinality(card)?.ends[usize::from(!glyph_at_start)];
+    let glyph = cardinality(card)?.glyph(glyph_at_start, true);
     let reference = Point::new(reference.x, reference.y);
     let shoulder = Point::new(shoulder.x, shoulder.y);
     let forward = if start {
@@ -358,18 +368,53 @@ pub fn er_marker_paint_bounds(
         reference - shoulder
     }
     .normalize();
-    let across = Vec2::new(-forward.y, forward.x);
-    let footprint = glyph.footprint(neo);
-    let mut bounds = Rect::from_points(reference, reference);
-    for x in [footprint.x0, footprint.x1] {
-        for y in [footprint.y0, footprint.y1] {
-            let point = reference
-                + forward * (x - f64::from(glyph.ref_x))
-                + across * (y - f64::from(glyph.ref_y));
-            bounds = bounds.union_pt(point);
-        }
+    Some(glyph.paint_bounds(neo, reference, forward))
+}
+
+pub(super) fn marker_axis(segment: PathSeg) -> Option<(Point, Vec2)> {
+    let segment = segment.to_cubic();
+    let tangent = [segment.p1, segment.p2, segment.p3]
+        .into_iter()
+        .map(|point| point - segment.p0)
+        .find(|tangent| tangent.hypot2() > 0.0)?;
+    Some((segment.p0, tangent.normalize()))
+}
+
+#[cfg(feature = "layout-shoal")]
+pub(super) fn er_markers_overlap_cutouts(
+    d: &str,
+    markers: [Option<&str>; 2],
+    neo: bool,
+    holes: &[Rect],
+    work: &OperationWorkMeter,
+) -> Result<bool> {
+    let glyphs = markers.map(|marker| {
+        let (card, start) = marker.and_then(marker_suffix)?;
+        Some(cardinality(card)?.glyph(start, true))
+    });
+    if glyphs.iter().all(Option::is_none) {
+        return Ok(false);
     }
-    Some(bounds)
+    // Marker references are on the trimmed path, while data-points start at the entity wall.
+    work.charge_emit_work(d.len().div_ceil(16))?;
+    let Ok(path) = BezPath::from_svg(d) else {
+        return Ok(false);
+    };
+    let overlaps = |glyph: &MarkerGlyph, (reference, forward)| {
+        let bounds = glyph.paint_bounds(neo, reference, forward);
+        holes.iter().any(|hole| hole.overlaps(bounds))
+    };
+    let [start, end] = glyphs;
+    Ok(start.is_some_and(|glyph| {
+        path.segments()
+            .find_map(marker_axis)
+            .is_some_and(|axis| overlaps(glyph, axis))
+    }) || end.is_some_and(|glyph| {
+        path.segments()
+            .filter_map(|segment| marker_axis(segment.reverse()))
+            .last()
+            .is_some_and(|(reference, backward)| overlaps(glyph, (reference, -backward)))
+    }))
 }
 
 pub struct ErMarkerDefs<'a> {
@@ -421,13 +466,9 @@ pub(super) fn write_er_marker_definitions_with_inset(
     let neo_width = fmt(neo_stroke_width).to_string();
     let background = escape_attr(main_bkg);
     for entry in &CARDINALITIES {
-        let active = if canonical {
-            canonical_cardinality(entry.card).unwrap_or(entry)
-        } else {
-            entry
-        };
-        for (end, glyph) in ["Start", "End"].into_iter().zip(&active.ends) {
-            let name = active.name;
+        for (end, start) in [("Start", true), ("End", false)] {
+            let glyph = entry.glyph(start, canonical);
+            let name = entry.name;
             let id = format!("{diagram_id}_er-{name}{end}");
             write_marker_start(out, &id, name, glyph, neo || canonical);
             glyph.write_content(
@@ -517,5 +558,22 @@ mod tests {
                 .contains(r#"id="er_er-oneOrMoreStart" class="marker oneOrMore er" refX="18""#)
         );
         assert!(legacy_svg.contains(r#"id="er_er-oneOrMoreEnd" class="marker oneOrMore er" refX="27" refY="18" markerWidth="45""#));
+    }
+
+    #[test]
+    fn canonical_caption_cutouts_use_the_trimmed_marker_references() {
+        use merman_render_core::resources::RenderResourcePolicy;
+
+        let work = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let d = "M15,0 H85";
+        let markers = [Some("ONLY_ONE_START"), Some("ZERO_OR_ONE_END")];
+        for hole in [
+            Rect::new(14.75, -1.0, 16.0, 1.0),
+            Rect::new(84.0, -1.0, 86.0, 1.0),
+        ] {
+            assert!(er_markers_overlap_cutouts(d, markers, false, &[hole], &work).unwrap());
+        }
+        let middle = Rect::new(45.0, -1.0, 55.0, 1.0);
+        assert!(!er_markers_overlap_cutouts(d, markers, false, &[middle], &work).unwrap());
     }
 }

@@ -1,0 +1,22 @@
+---
+config:
+  layout: shoal
+---
+architecture-beta
+  group cloud(cloud)[Cloud Region]
+  group vpc(cloud)[Production VPC] in cloud
+  group data(database)[Data Tier] in vpc
+  service edge(internet)[Edge CDN] in cloud
+  service api(server)[API Gateway] in vpc
+  service auth(server)[Auth Service] in vpc
+  service worker(server)[Async Worker] in vpc
+  service db(database)[Primary Postgres] in data
+  service cache(disk)[Redis Cache] in data
+  junction hub in vpc
+
+  edge:R --> L:api
+  api:R -- L:hub
+  hub:T -- B:auth
+  hub:B -- T:worker
+  hub:R --> L:db
+  worker:R --> L:cache

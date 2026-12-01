@@ -144,6 +144,15 @@ pub fn state_canonical_marker(
         return Default::default();
     }
     let barb = StateBarb::for_look(compatibility.is_neo());
+    let (reference, trim) =
+        if compatibility.native_marker == merman_theme_contract::v2::MarkerStyle::Open {
+            let radius = compatibility
+                .terminal_stroke_width_value(crate::state::StateTerminalSurface::Transition)
+                / 2.0;
+            (STATE_BARB_TIP_X, radius)
+        } else {
+            (barb.ref_x, f64::from(STATE_BARB_TIP_X - barb.ref_x))
+        };
     let (rear, width) =
         if compatibility.native_marker == merman_theme_contract::v2::MarkerStyle::Classic {
             (f64::from(barb.rear_x), 2.0 * f64::from(barb.half_width))
@@ -154,8 +163,8 @@ pub fn state_canonical_marker(
             (9.0 - width / 2.0, 10.0 + width)
         };
     merman_render_core::route_types::Marker {
-        trim: f64::from(STATE_BARB_TIP_X - barb.ref_x),
-        depth: f64::from(barb.ref_x) - rear,
+        trim,
+        depth: f64::from(reference) - rear,
         width,
     }
 }
@@ -187,7 +196,13 @@ where
             std::borrow::Cow::Borrowed(""),
         )
     };
-    let ref_x = barb.ref_x;
+    let ref_x = if ctx.uses_canonical_routes()
+        && compatibility.native_marker == merman_theme_contract::v2::MarkerStyle::Open
+    {
+        STATE_BARB_TIP_X
+    } else {
+        barb.ref_x
+    };
     let viewport = if compatibility.native_marker == merman_theme_contract::v2::MarkerStyle::Classic
     {
         ""

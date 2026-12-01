@@ -1,4 +1,4 @@
-use crate::work::{LayoutResult, Work, push};
+use crate::work::{LayoutResult, Work, filled, push};
 
 const WORD: usize = u128::BITS as usize;
 const GROUPS: usize = 8;
@@ -13,26 +13,14 @@ struct Entry {
 }
 
 /// Pairing heaps partitioned by the primary priority key.
+#[derive(Default)]
 pub(super) struct PriorityQueue {
     entries: Vec<Entry>,
-    roots: [usize; BUCKETS],
+    roots: Vec<usize>,
     occupied: [u128; GROUPS],
     groups: u8,
     free: Option<usize>,
     base: u64,
-}
-
-impl Default for PriorityQueue {
-    fn default() -> Self {
-        Self {
-            entries: Vec::new(),
-            roots: [0; BUCKETS],
-            occupied: [0; GROUPS],
-            groups: 0,
-            free: None,
-            base: 0,
-        }
-    }
 }
 
 impl PriorityQueue {
@@ -44,6 +32,11 @@ impl PriorityQueue {
     }
 
     pub(super) fn push(&mut self, key: Priority, work: &mut Work<'_>) -> LayoutResult<()> {
+        // Routers used only for clearance or shortcuts never allocate search buckets.
+        if self.roots.is_empty() {
+            work.charge(BUCKETS)?;
+            self.roots = filled(BUCKETS, 0)?;
+        }
         work.visit(1)?;
         let entry = Entry {
             key,

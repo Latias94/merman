@@ -219,7 +219,7 @@ pub(super) fn parallel_ports(
         return Ok(Vec::new());
     }
     work.charge_adapter(graph.nodes.len())?;
-    let mut face_counts = vec![[0usize; 4]; graph.nodes.len()];
+    let mut face_counts = work.try_filled(graph.nodes.len(), [0usize; 4])?;
     let mut bundles: FxHashMap<_, Vec<ParallelMember>> = FxHashMap::default();
     for (index, (edge, spec)) in solved.edges.iter().zip(&graph.edges).enumerate() {
         work.charge_adapter(0)?;
@@ -253,14 +253,20 @@ pub(super) fn parallel_ports(
             Axis::Vertical => label.width,
         };
         bundles
+            .try_reserve(1)
+            .map_err(|_| work.map_shoal_error(LayoutError::AllocationLimit))?;
+        let members = bundles
             .entry((nodes, sides.map(|side| side as usize)))
-            .or_default()
-            .push(ParallelMember {
-                edge: index,
-                reversed,
-                ports,
-                ink_width: label_width.max(spec.start_marker.width.max(spec.end_marker.width)),
-            });
+            .or_default();
+        members
+            .try_reserve(1)
+            .map_err(|_| work.map_shoal_error(LayoutError::AllocationLimit))?;
+        members.push(ParallelMember {
+            edge: index,
+            reversed,
+            ports,
+            ink_width: label_width.max(spec.start_marker.width.max(spec.end_marker.width)),
+        });
     }
 
     let mut hints = Vec::new();

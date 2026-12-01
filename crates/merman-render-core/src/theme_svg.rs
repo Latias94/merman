@@ -6,6 +6,8 @@ use crate::number_format::canonical_number;
 
 pub mod canvas;
 #[cfg(feature = "theme-label-background")]
+pub mod contrast;
+#[cfg(feature = "theme-label-background")]
 pub mod edge_label_background;
 #[cfg(feature = "theme-elevation")]
 pub mod elevation;

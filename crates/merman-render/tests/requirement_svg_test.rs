@@ -156,6 +156,48 @@ fn requirement_source() -> &'static str {
 "#
 }
 
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_requirement_adapts_all_rows_on_authored_opaque_fills() {
+    let source = format!(
+        "{}\n  element Review {{\n    type: simulation\n  }}\n  style req1 fill:#141b25\n  style Review fill:#141b25,color:#ffba70\n",
+        requirement_source(),
+    );
+    for html in [false, true] {
+        let engine = MermaidEngine::new().with_site_config(
+            merman_core::presentation::SourcePresentationConfig::from_value(serde_json::json!({
+                "look": "classic",
+                "layout": "shoal",
+                "theme": "default",
+                "htmlLabels": html,
+            })),
+        );
+        let rendered =
+            render_requirement_with_config(&source, engine, RenderEnvironment::deterministic());
+        let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+        for (ordinal, ink) in [(0, "#FFFFFF !important"), (1, "#ffba70")] {
+            let id = format!("requirement-theme-requirement-node-{ordinal}");
+            let card = document
+                .descendants()
+                .find(|node| node.attribute("id") == Some(id.as_str()))
+                .unwrap();
+            let expected = format!("{}:{ink}", if html { "color" } else { "fill" });
+            let labels: Vec<_> = card
+                .descendants()
+                .filter(|label| label.has_tag_name(if html { "foreignObject" } else { "text" }))
+                .collect();
+            assert!(labels.len() > 2, "{id}");
+            assert!(
+                labels.iter().all(|label| label.descendants().any(|node| {
+                    node.attribute("style")
+                        .is_some_and(|style| style.contains(&expected))
+                })),
+                "{id} must paint each row with {expected}"
+            );
+        }
+    }
+}
+
 fn requirement_svg_label_source() -> &'static str {
     r#"requirementDiagram
   requirement req1 {

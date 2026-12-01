@@ -8,7 +8,9 @@ use crate::architecture::ArchitectureDiagramLayout;
 use crate::architecture::metrics::ARCHITECTURE_SHOAL_CAPTION_PADDING;
 use base64::Engine as _;
 use merman_render_core::resources::OperationWorkMeter;
-use merman_render_core::rough_svg::{RoughRandomness, constrained_rough_edge_path};
+use merman_render_core::rough_svg::{
+    RoughCenterlineAttribute, RoughRandomness, constrained_rough_edge_path,
+};
 use merman_render_core::svg_bounds::svg_path_bounds_from_d;
 use merman_render_core::svg_output::cutout;
 use merman_render_core::xml::escape_attr_into;
@@ -20,6 +22,7 @@ pub(super) struct Shaft<'a> {
     pub(super) edge: &'a LayoutEdge,
     pub(super) painted: ArchitectureCanonicalEdge<'a>,
     endpoints: [&'a str; 2],
+    centerline: Option<String>,
 }
 
 impl<'a> Shaft<'a> {
@@ -52,6 +55,7 @@ impl<'a> Shaft<'a> {
             edge,
             painted,
             endpoints,
+            centerline: None,
         })
     }
 
@@ -81,7 +85,7 @@ impl<'a> Shaft<'a> {
         let bounds = svg_path_bounds_from_d(&d).ok_or_else(|| Error::InvalidModel {
             message: format!("Architecture edge `{}` has no sketch bounds", self.edge.id),
         })?;
-        path.d = d;
+        self.centerline = Some(std::mem::replace(&mut path.d, d));
         path.bounds = Bounds {
             min_x: bounds.min_x,
             min_y: bounds.min_y,
@@ -128,6 +132,11 @@ impl<'a> Shaft<'a> {
             out.push('"');
         }
         let _ = write!(out, r#" data-points="{points_base64}""#);
+        let _ = write!(
+            out,
+            "{}",
+            RoughCenterlineAttribute(self.centerline.as_deref())
+        );
         if let Some(id) = clip_id {
             cutout::write_reference(out, id);
         }

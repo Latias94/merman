@@ -41,12 +41,19 @@ pub(super) struct ShaftWindow {
 pub(super) fn shaft_windows(
     edges: &[EdgeSpan],
     commands: &[ScenePathCommand],
-    marker_diameters: [Option<f64>; 2],
+    (cut_edge_captions, title_cutouts): (bool, &[Rect]),
     work: &OperationWorkMeter,
     elements: &mut usize,
 ) -> Result<Vec<ShaftWindow>> {
     work.charge_emit_work(edges.len())?;
-    let captions = CaptionCutouts::new(edges.iter().filter_map(|edge| edge.caption), work)?;
+    let caption_edges = if cut_edge_captions { edges } else { &[] };
+    let captions = CaptionCutouts::new(
+        title_cutouts
+            .iter()
+            .copied()
+            .chain(caption_edges.iter().filter_map(|edge| edge.caption)),
+        work,
+    )?;
     let mut windows = Vec::new();
     if captions.is_empty() {
         return Ok(windows);
@@ -60,21 +67,17 @@ pub(super) fn shaft_windows(
         let outset = canonicalize_number(edge.stroke_width) / 2.0;
         let holes = captions.path_holes(&path, outset, work)?;
         let separate_markers = !holes.is_empty()
-            && [
-                (commands.first(), edge.start_marker),
-                (commands.last(), edge.end_marker),
-            ]
-            .into_iter()
-            .zip(marker_diameters)
-            .any(|((command, enabled), diameter)| {
-                enabled
-                    && command
+            && [commands.first(), commands.last()]
+                .into_iter()
+                .zip(edge.marker_diameters)
+                .any(|(command, diameter)| {
+                    command
                         .and_then(command_endpoint)
                         .zip(diameter)
                         .is_some_and(|(end, diameter)| {
                             marker_overlaps(&holes, svg_point(end), diameter / 2.0 + outset)
                         })
-            });
+                });
         if !holes.is_empty() {
             *elements = elements
                 .checked_add(3 + usize::from(separate_markers))
@@ -162,8 +165,8 @@ fn crossing_shaft_uses_foreign_caption_windows_and_preserves_its_arrow() {
             tips: [None; 2],
             stroke_width: 2.0,
             dotted: false,
-            start_marker: false,
-            end_marker: true,
+            marker_width: Default::default(),
+            marker_diameters: [None, Some(12.0)],
             shaft: Rect::from_points(svg_point(ends[index].0), svg_point(ends[index].1)),
             caption,
         })
@@ -171,14 +174,19 @@ fn crossing_shaft_uses_foreign_caption_windows_and_preserves_its_arrow() {
     let work =
         OperationWorkMeter::new(merman_render_core::resources::RenderResourcePolicy::default());
     let mut elements = 3;
-    let windows =
-        shaft_windows(&edges, &commands, [None, Some(12.0)], &work, &mut elements).unwrap();
+    let windows = shaft_windows(&edges, &commands, (true, &[]), &work, &mut elements).unwrap();
     assert_eq!(windows[0].holes, [own, other]);
     assert!(!windows[0].separate_markers);
     assert!(windows[1].holes.is_empty());
     assert_eq!(windows[2].holes, [own, other]);
     assert!(windows[2].separate_markers);
     assert_eq!(elements, 10);
+    let title_only =
+        shaft_windows(&edges, &commands, (false, &[other]), &work, &mut elements).unwrap();
+    assert_eq!(title_only[0].holes, [other]);
+    assert_eq!(title_only[2].holes, [other]);
+    assert!(title_only[2].separate_markers);
+    assert_eq!(elements, 17);
 }
 
 struct Caption {

@@ -66,6 +66,7 @@ pub(super) struct TrailLookup {
 struct LegPrice {
     generation: usize,
     cost: f64,
+    overlaps: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -165,11 +166,11 @@ impl TrailLookup {
         trails: &Trails,
         leg: OrthoSegment,
         (key, [from, to]): (usize, [&Node; 2]),
-        include_start: bool,
+        (include_start, separate): (bool, bool),
         work: &mut Work<'_>,
-    ) -> LayoutResult<f64> {
+    ) -> LayoutResult<Option<f64>> {
         if trails.is_empty() {
-            return Ok(0.0);
+            return Ok(Some(0.0));
         }
         let axis = axis_id(leg.axis);
         let [first, end] = self.positions[from.runs[axis]].nearby;
@@ -184,18 +185,27 @@ impl TrailLookup {
         if !parallel.is_empty() || !interior.is_empty() {
             work.visit(1)?;
             let price = &mut self.prices[key];
-            if price.generation == self.generation {
-                cost = price.cost;
-            } else {
+            if price.generation != self.generation {
                 for line in parallel {
                     cost = line.add_overlap(leg, cost, work)?;
+                    if separate && cost > 0.0 {
+                        break;
+                    }
                 }
-                cost = add_crossings(leg, cost, interior, work)?;
+                let overlaps = cost > 0.0;
+                if !separate || !overlaps {
+                    cost = add_crossings(leg, cost, interior, work)?;
+                }
                 *price = LegPrice {
                     generation: self.generation,
                     cost,
+                    overlaps,
                 };
             }
+            if separate && price.overlaps {
+                return Ok(None);
+            }
+            cost = price.cost;
         }
         if include_start {
             // All crossing increments are identical. Count the continuing leg's
@@ -203,7 +213,7 @@ impl TrailLookup {
             let start = if forward { low } else { high };
             cost = add_crossings(leg, cost, &crossing[start.before..start.after], work)?;
         }
-        Ok(cost)
+        Ok(Some(cost))
     }
 }
 
@@ -294,14 +304,7 @@ impl Trails {
         work: &mut Work<'_>,
     ) -> LayoutResult<f64> {
         let axis = axis_id(leg.axis);
-        let parallel = &self.lines[axis];
-        work.visit(parallel.len().checked_ilog2().unwrap_or(0) as usize + 1)?;
-        let occupied = if self.spacing > 0.0 {
-            let first = parallel.partition_point(|line| line.fixed < leg.fixed - self.spacing);
-            &parallel[first..]
-        } else {
-            find(parallel, leg.fixed).map_or(&[][..], |row| &parallel[row..row + 1])
-        };
+        let occupied = self.parallel_candidates(leg, work)?;
         let crossing = &self.lines[1 - axis];
         work.visit(crossing.len().checked_ilog2().unwrap_or(0) as usize + 1)?;
         let include_min = include_start == Some(leg.min);
@@ -316,14 +319,45 @@ impl Trails {
             order.is_lt() || (order.is_eq() && include_max)
         });
         work.visit(crossing.len().checked_ilog2().unwrap_or(0) as usize + 1)?;
-        self.price(leg, occupied, &crossing[..end], work)
+        let parallel_cost = self.parallel_cost(leg, occupied, work)?;
+        add_crossings(leg, parallel_cost, &crossing[..end], work)
     }
 
-    fn price(
+    pub(in crate::ortho) fn overlaps_route(
+        &self,
+        path: &[RoutePoint],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        if self.is_empty() {
+            return Ok(false);
+        }
+        for pair in path.windows(2) {
+            work.visit(1)?;
+            let Some(leg) = OrthoSegment::between(pair[0], pair[1]) else {
+                continue;
+            };
+            if self.parallel_cost(leg, self.parallel_candidates(leg, work)?, work)? > 0.0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn parallel_candidates(&self, leg: OrthoSegment, work: &mut Work<'_>) -> LayoutResult<&[Line]> {
+        let lines = &self.lines[axis_id(leg.axis)];
+        work.visit(lines.len().checked_ilog2().unwrap_or(0) as usize + 1)?;
+        Ok(if self.spacing > 0.0 {
+            let first = lines.partition_point(|line| line.fixed < leg.fixed - self.spacing);
+            &lines[first..]
+        } else {
+            find(lines, leg.fixed).map_or(&[][..], |row| &lines[row..row + 1])
+        })
+    }
+
+    fn parallel_cost(
         &self,
         leg: OrthoSegment,
         parallel: &[Line],
-        crossing: &[Line],
         work: &mut Work<'_>,
     ) -> LayoutResult<f64> {
         let mut cost = 0.0;
@@ -337,7 +371,7 @@ impl Trails {
             }
             cost = line.add_overlap(leg, cost, work)?;
         }
-        add_crossings(leg, cost, crossing, work)
+        Ok(cost)
     }
 
     pub(in crate::ortho) fn is_empty(&self) -> bool {
@@ -353,6 +387,17 @@ mod tests {
 
     fn point(x: f64, y: f64) -> RoutePoint {
         RoutePoint::new(x, y, Axis::Horizontal)
+    }
+
+    #[test]
+    fn signed_zero_has_one_trail_ordinate() {
+        let segment = OrthoSegment::from_points(
+            crate::Point { x: -0.0, y: -0.0 },
+            crate::Point { x: 4.0, y: 0.0 },
+        )
+        .unwrap();
+        assert_eq!(segment.fixed.to_bits(), 0);
+        assert_eq!(segment.min.to_bits(), 0);
     }
 
     #[test]

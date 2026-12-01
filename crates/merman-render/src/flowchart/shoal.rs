@@ -202,6 +202,9 @@ fn measure(
         .and_then(|theme| super::native_theme::default_curve(theme.form.edge_style, &view, config))
         .unwrap_or_else(|| config_view.effective_edge_interpolation(&view, false));
     let look_is_neo = crate::config::mermaid_config_diagram_look(config).is_neo();
+    let marker_style = native.map_or(merman_theme_contract::v2::MarkerStyle::Classic, |theme| {
+        theme.form.marker_style
+    });
     let theme_radius = crate::config::config_f64(config, &["themeVariables", "radius"])
         .map(|r| (r.max(0.), r.max(0.)));
     let process_radius = (look_is_neo && config.explicit_config_owns_path("themeVariables.radius"))
@@ -215,24 +218,22 @@ fn measure(
         rank_spacing: measurement.settings.ranksep,
         component_spacing: measurement.settings.nodesep,
         inherit_crossed_group_direction: true,
-        nodes: Vec::with_capacity(view.nodes.len()),
+        nodes: work.try_vec_with_capacity(view.nodes.len())?,
         groups: Vec::new(),
         edges: Vec::new(),
     };
-    let mut endpoints = FxHashMap::with_capacity_and_hasher(
-        work.checked_add(view.nodes.len(), view.subgraphs.len())?,
-        Default::default(),
-    );
+    let mut endpoints =
+        work.try_hash_map(work.checked_add(view.nodes.len(), view.subgraphs.len())?)?;
     let groups = groups::measure(view, measurement, config, &mut graph, &mut endpoints, work)?;
     let mut bindings = FlowchartBindings {
-        nodes: Vec::with_capacity(view.nodes.len()),
-        profiles: Vec::with_capacity(view.nodes.len()),
+        nodes: work.try_vec_with_capacity(view.nodes.len())?,
+        profiles: work.try_vec_with_capacity(view.nodes.len())?,
         groups: groups.declarations,
         edge_keys: Vec::new(),
         rank_constraints: Vec::new(),
         flow_relative_nodes: Vec::new(),
     };
-    let mut parallel_faces = Vec::with_capacity(view.nodes.len());
+    let mut parallel_faces = work.try_vec_with_capacity(view.nodes.len())?;
     for (ordinal, node) in view.nodes.iter().enumerate() {
         if matches!(endpoints.get(node.id.as_str()), Some(Endpoint::Group(_)))
             || view.collapsed_replacement(&node.id).is_some()
@@ -382,7 +383,8 @@ fn measure(
             continue;
         }
         let label = measurement.edge_label(edge, key)?;
-        let markers = edge_styles.marker_metrics_for(key, edge, look_is_neo)?;
+        let markers =
+            edge_styles.themed_marker_metrics_for(key, edge, look_is_neo, marker_style)?;
         let (start_marker, end_marker) = edge_styles.reserve_marker_stroke(key, markers)?;
         graph.edges.push(MeasuredEdge {
             source,
@@ -447,7 +449,7 @@ impl FlowchartBindings {
                     if faces[index].as_ref().is_some_and(|face| face.stadium) {
                         if stadium_ports.is_empty() {
                             work.charge_adapter(faces.len())?;
-                            stadium_ports.resize(faces.len(), [(0usize, 0.0_f64); 2]);
+                            stadium_ports = work.try_filled(faces.len(), [(0usize, 0.0_f64); 2])?;
                         }
                         let (degree, width) = &mut stadium_ports[index][role];
                         *degree += 1;
@@ -487,7 +489,7 @@ impl FlowchartBindings {
         let horizontal = matches!(graph.direction, Direction::Left | Direction::Right);
         let root_axes = [!horizontal || fit_width, horizontal];
         work.charge_adapter(faces.len())?;
-        let mut demand = vec![0.0_f64; faces.len()];
+        let mut demand = work.try_filled(faces.len(), 0.0_f64)?;
         for (ids, (count, widths)) in pairs {
             if count >= 3 {
                 for (i, width) in ids.into_iter().zip(widths) {
@@ -667,19 +669,25 @@ impl FlowchartBindings {
         let (clusters, struck_group_titles) =
             groups::project(&self.groups, solved.groups, model, &measurement.settings);
         work.charge_adapter(model.edges.len())?;
-        let mut routes = vec![None; model.edges.len()];
+        let mut routes = work.try_filled(model.edges.len(), None)?;
         work.charge_adapter(edge_count)?;
-        let mut svg_edges = prepare_for_svg.then(|| Vec::with_capacity(edge_count));
-        let mut edges = Vec::with_capacity(if prepare_for_svg { 0 } else { edge_count });
+        let mut svg_edges = prepare_for_svg
+            .then(|| work.try_vec_with_capacity(edge_count))
+            .transpose()?;
+        let mut edges = work.try_vec_with_capacity(if prepare_for_svg { 0 } else { edge_count })?;
         let mut label_count = 0;
         for (&key, route) in self.edge_keys.iter().zip(solved.edges) {
             work.charge_adapter(route.points.len())?;
             label_count += usize::from(route.label.is_some());
-            let (points, knots) = route
-                .points
-                .into_iter()
-                .map(|p| (LayoutPoint { x: p.x, y: p.y }, (p.axis, p.kind)))
-                .unzip();
+            let mut points = work.try_vec_with_capacity(route.points.len())?;
+            let mut knots = work.try_vec_with_capacity(route.points.len())?;
+            for point in route.points {
+                points.push(LayoutPoint {
+                    x: point.x,
+                    y: point.y,
+                });
+                knots.push((point.axis, point.kind));
+            }
             let index = key.semantic_index();
             routes[index] = Some(RouteTopology {
                 endpoints: (route.source, route.target),

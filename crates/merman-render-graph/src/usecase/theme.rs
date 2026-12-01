@@ -1,5 +1,6 @@
 //! Operation-owned Usecase visual values from Mermaid 12 styles.ts.
 
+use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
     config::{config_f64, config_string},
     svg_css::{PreparedCommonNeoCss, PreparedLookDefs},
@@ -35,6 +36,11 @@ impl UsecaseCssPaint {
 
     pub(crate) fn css(&self) -> &str {
         &self.color
+    }
+
+    pub(crate) fn is_authored(&self, config: &PresentationConfig) -> bool {
+        self.variable
+            .is_some_and(|key| config.explicit_config_owns_path(&format!("themeVariables.{key}")))
     }
 }
 
@@ -86,20 +92,17 @@ pub(crate) struct UsecaseCssBinding {
     pub(crate) connector_width: f64,
     pub(crate) mermaid_look: Option<UsecaseMermaidLook>,
     pub(crate) native_title_font: Option<TextStyle>,
+    pub(super) source_css_cascade: bool,
     pub(crate) canvas_background: Option<Color>,
 }
 
 impl UsecaseCssBinding {
     pub(crate) fn actor_outline(
         &self,
-        config: &merman_model::presentation::PresentationConfig,
+        config: &PresentationConfig,
         canonical: bool,
     ) -> &UsecaseCssPaint {
-        let authored = self
-            .actor_border
-            .variable
-            .is_some_and(|key| config.explicit_config_owns_path(&format!("themeVariables.{key}")));
-        if canonical && self.mermaid_look.is_some() && !authored {
+        if canonical && self.mermaid_look.is_some() && !self.actor_border.is_authored(config) {
             let color = |paint: &str| {
                 let [r, g, b, a] = merman_model::css_color::parse(paint.trim())?
                     .rgba
@@ -121,6 +124,12 @@ impl UsecaseCssBinding {
             }
         }
         &self.actor_border
+    }
+
+    pub(crate) fn palette_background(&self, index: usize) -> Option<&str> {
+        let slot = index.checked_rem(self.palette.len())?;
+        let background = slot.checked_rem(self.backgrounds.len())?;
+        Some(self.backgrounds[background].as_str())
     }
 
     pub(crate) fn new(config: &Value) -> Self {
@@ -219,13 +228,14 @@ impl UsecaseCssBinding {
                 defs: PreparedLookDefs::new(config),
             }),
             native_title_font: None,
+            source_css_cascade: false,
             canvas_background: None,
         }
     }
 
     pub(super) fn apply_native(
         &mut self,
-        config: &merman_model::presentation::PresentationConfig,
+        config: &PresentationConfig,
         theme: &merman_theme_contract::v2::FamilyTheme,
         background: Option<Color>,
     ) {
@@ -238,9 +248,7 @@ impl UsecaseCssBinding {
         self.marker_style = theme.form.marker_style;
         self.connector_width = theme.form.connector_width;
         let paint = |binding: &mut UsecaseCssPaint, color: Color| {
-            if !binding.variable.is_some_and(|key| {
-                config.explicit_config_owns_path(&format!("themeVariables.{key}"))
-            }) {
+            if !binding.is_authored(config) {
                 *binding = UsecaseCssPaint::literal(&color.to_string());
             }
         };
@@ -301,6 +309,7 @@ impl UsecaseCssBinding {
         let title = merman_render_core::mermaid_style::font_family_css(
             typography.stack(typography.title_family),
         );
+        self.source_css_cascade = true;
         self.native_title_font = Some(TextStyle {
             font_family: Some(title),
             font_size: typography.base_size_px,

@@ -2303,6 +2303,45 @@ style Login fill:#abcdef
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn usecase_shoal_diagram_title_clears_the_body_with_zero_padding() {
+    let config = json!({
+        "theme": "dark",
+        "layout": "shoal",
+        "htmlLabels": false,
+        "usecase": {"diagramPadding": 0},
+        "themeVariables": {"titleColor": "#fef3c7"},
+    });
+    let body =
+        "usecase-beta\nsystemBoundary Panel(Operations)\nA[Start]\nB[Finish]\nend\nA --> B\n";
+    let viewport_top = |root: roxmltree::Node<'_, '_>| {
+        root.attribute("viewBox")
+            .unwrap()
+            .split_ascii_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+    };
+    let (_, svg) = render_config(body, config.clone());
+    let unadorned = roxmltree::Document::parse(&svg).unwrap();
+    let (_, titled_svg) = render_config(&format!("---\ntitle: Release scope\n---\n{body}"), config);
+    let document = roxmltree::Document::parse(&titled_svg).unwrap();
+    let title = document
+        .descendants()
+        .find(|node| node.attribute("class") == Some("usecaseDiagramTitleText"))
+        .unwrap();
+    let baseline = title.attribute("y").unwrap().parse::<f64>().unwrap();
+    assert!(baseline < viewport_top(unadorned.root_element()) - 4.0);
+    assert!(viewport_top(document.root_element()) < baseline);
+    assert_eq!(
+        theme::stylesheet_property(&document, "#usecase-test .usecaseDiagramTitleText", "fill")
+            .as_deref(),
+        Some("#fef3c7")
+    );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn usecase_shoal_centers_non_html_ellipse_note_and_json_titles() {
     let source = r#"usecase-beta
 A(Run Real-Time AML Screening)
@@ -2338,6 +2377,82 @@ json Config@{"rotationDays":30,"algorithm":"AES-256-GCM"}
             .find(|node| node.has_tag_name("text"))
             .unwrap();
         assert_eq!(text.attribute("text-anchor"), Some("middle"));
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn usecase_shoal_json_insets_follow_the_painted_stroke_width() {
+    let source = r#"usecase-beta
+json Data@{"key":"value"}
+classDef earlier stroke-width:16px !important
+classDef heavy stroke-width:8px !important
+class Data earlier,heavy
+"#;
+    let cases: [(&str, &[&str], f64); 8] = [
+        ("stroke-width:2px", &["8px"], 8.0),
+        ("all:initial,stroke-width:2px", &["8px"], 8.0),
+        ("all:initial !important,stroke-width:2px", &["1"], 1.0),
+        ("all:unset !important", &["inherit"], 1.0),
+        (
+            "all:initial !important,STROKE-WIDTH:9pt !important",
+            &["9pt"],
+            12.0,
+        ),
+        ("stroke-width:0 !important", &["0"], 0.0),
+        ("stroke-width:bogus !important", &["8px", "bogus"], 8.0),
+        (
+            "stroke-width:var(--width) !important",
+            &["8px", "var(--width)"],
+            1.0,
+        ),
+    ];
+    for (inline, painted, inset) in cases {
+        let (_, svg) = render_config(
+            &format!("{source}style Data {inline}\n"),
+            json!({"layout": "shoal", "look": "classic", "htmlLabels": false}),
+        );
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let rect = |class| {
+            doc.descendants()
+                .find(|node| {
+                    node.has_tag_name("rect")
+                        && node.attribute("class").is_some_and(|classes| {
+                            classes.split_ascii_whitespace().any(|name| name == class)
+                        })
+                })
+                .unwrap()
+        };
+        let border = rect("usecase-json-border");
+        let title = rect("usecase-json-title-cell");
+        let number = |node: roxmltree::Node<'_, '_>, attr| {
+            node.attribute(attr).unwrap().parse::<f64>().unwrap()
+        };
+        assert_eq!(number(title, "x") - number(border, "x"), inset, "{inline}");
+        assert_eq!(number(title, "y") - number(border, "y"), inset, "{inline}");
+        assert_eq!(
+            number(border, "width") - number(title, "width"),
+            2.0 * inset,
+            "{inline}"
+        );
+        for rect in [
+            border,
+            title,
+            rect("usecase-json-key-cell"),
+            rect("usecase-json-value-cell"),
+        ] {
+            let widths: Vec<_> = rect
+                .attribute("style")
+                .unwrap()
+                .split(';')
+                .filter_map(|declaration| {
+                    let (name, value) = declaration.split_once(':')?;
+                    name.eq_ignore_ascii_case("stroke-width")
+                        .then(|| value.strip_suffix(" !important").unwrap())
+                })
+                .collect();
+            assert_eq!(widths, painted, "{inline}");
+        }
     }
 }
 
@@ -3556,4 +3671,254 @@ fn shoal_usecase_cuts_panel_captions_on_an_opaque_canvas() {
             }));
         }
     }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn usecase_shoal_adapts_unowned_ellipse_and_boundary_text_to_the_painted_fill() {
+    use merman_render::theme::{BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+
+    let source = r#"usecase-beta
+systemBoundary Panel("Payment system")@{type:package}
+  DefaultInk("Default text")
+  AuthoredInk("Authored text")
+end
+systemBoundary Tint("Tinted system")
+  Member("Member")
+end
+Tinted("Tinted ellipse")
+style Panel fill:FILL
+style DefaultInk fill:FILL
+style AuthoredInk fill:FILL,color:#777777
+style Tint fill:#000000,fill-opacity:0.08
+style Tinted fill:#000000,fill-opacity:0.08
+"#;
+    for (preset, fill, canvas, expected, tint) in [
+        (
+            BuiltinPreset::Paper,
+            "#1a1a2e",
+            "#000000",
+            "#FFFFFF",
+            Some("#FFFFFF"),
+        ),
+        (BuiltinPreset::Paper, "#1a1a2e", "#FFFFFF", "#FFFFFF", None),
+        (
+            BuiltinPreset::Blueprint,
+            "#ffffff",
+            "#000000",
+            "#0F172A",
+            None,
+        ),
+    ] {
+        let theme = ThemeCompiler::new().compile_preset(preset, None).unwrap();
+        for html in [false, true] {
+            let session = RenderEnvironment::deterministic()
+                .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+                .unwrap()
+                .with_canvas_background(Color::parse(canvas).unwrap());
+            let (_, svg) = render_config_with_session(
+                &source.replace("FILL", fill),
+                json!({"layout":"shoal", "look":"classic", "htmlLabels":html}),
+                session,
+            );
+            let doc = roxmltree::Document::parse(&svg).unwrap();
+            let style = |id| {
+                doc.descendants()
+                    .find(|node| node.attribute("data-usecase-id") == Some(id))
+                    .unwrap()
+                    .descendants()
+                    .find(|node| node.has_tag_name(if html { "span" } else { "text" }))
+                    .unwrap()
+                    .attribute("style")
+                    .unwrap_or_default()
+            };
+            let property = if html { "color" } else { "fill" };
+            for (id, expected) in [
+                ("DefaultInk", Some(expected)),
+                ("Panel", Some(expected)),
+                ("AuthoredInk", Some("#777777")),
+                ("Tint", tint),
+                ("Tinted", tint),
+            ] {
+                let style = style(id);
+                if let Some(expected) = expected {
+                    assert!(
+                        style.contains(&format!("{property}:{expected} !important")),
+                        "{id}: {style}"
+                    );
+                } else {
+                    assert!(!style.contains(&format!("{property}:")), "{id}: {style}");
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn usecase_shoal_open_heads_anchor_the_tip_to_both_shaft_ends() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use kurbo::{BezPath, ParamCurve, Point};
+    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+
+    let source =
+        "usecase-beta\ndirection LR\nA forward@--> B\nC reverse@<-- D\nA ..> : include C\n";
+    for preset in [BuiltinPreset::Paper, BuiltinPreset::Blueprint] {
+        let theme = ThemeCompiler::new().compile_preset(preset, None).unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme))
+            .unwrap();
+        let (_, svg) = render_config_with_session(
+            source,
+            json!({"layout":"shoal", "htmlLabels":false}),
+            session,
+        );
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        for (id, start, dotted) in [
+            ("forward", false, false),
+            ("reverse", true, false),
+            ("edge-0", false, true),
+        ] {
+            let edge = doc
+                .descendants()
+                .find(|node| node.attribute("data-usecase-id") == Some(id))
+                .unwrap();
+            let marker_id = edge
+                .attribute(if start { "marker-start" } else { "marker-end" })
+                .unwrap()
+                .strip_prefix("url(#")
+                .unwrap()
+                .strip_suffix(')')
+                .unwrap();
+            let marker = doc
+                .descendants()
+                .find(|node| node.attribute("id") == Some(marker_id))
+                .unwrap();
+            let head = marker.first_element_child().unwrap();
+            let head_path = BezPath::from_svg(head.attribute("d").unwrap()).unwrap();
+            let tip = head_path.segments().next().unwrap().end();
+            let reference = Point::new(
+                marker.attribute("refX").unwrap().parse().unwrap(),
+                marker.attribute("refY").unwrap().parse().unwrap(),
+            );
+            assert_eq!(reference, tip, "{preset:?}, {id}");
+            assert_eq!(marker.attribute("overflow"), Some("visible"));
+
+            let shaft = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
+            let terminal = if start {
+                shaft.segments().next().unwrap().start()
+            } else {
+                shaft.segments().last().unwrap().end()
+            };
+            let points: Vec<merman_render::model::LayoutPoint> = serde_json::from_slice(
+                &STANDARD
+                    .decode(edge.attribute("data-points").unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+            let contact = if start {
+                &points[0]
+            } else {
+                points.last().unwrap()
+            };
+            let contact = Point::new(contact.x, contact.y);
+            assert!(
+                ((terminal - contact).hypot() - 0.5).abs() < 1e-6,
+                "{preset:?}, {id}"
+            );
+
+            if dotted {
+                let stem = head
+                    .next_sibling_element()
+                    .expect("solid stem across the final dash gap");
+                let stem_path = BezPath::from_svg(stem.attribute("d").unwrap()).unwrap();
+                let stem_line = stem_path.segments().next().unwrap();
+                assert_eq!(stem_line.start(), reference);
+                assert_eq!(stem_line.end(), reference - kurbo::Vec2::new(3.0, 0.0));
+            }
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn usecase_shoal_adapts_relationships_and_fills_generalizations_on_a_dark_panel() {
+    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+
+    let source = r#"usecase-beta
+direction LR
+systemBoundary Panel("Dark panel")
+  A("Member")
+  B("Peer")
+  C("Parent")
+end
+A local@--> B
+A general@--|> C
+B authored@--> C
+Outside crossing@--|> C
+Other external@--|> Outside
+style Panel fill:#1a1a2e
+style authored stroke:#e51765,stroke-width:3px
+"#;
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Paper, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let (_, svg) = render_config_with_session(
+        source,
+        json!({"layout":"shoal", "htmlLabels":false}),
+        session,
+    );
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let edge = |id| {
+        doc.descendants()
+            .find(|node| node.attribute("data-usecase-id") == Some(id))
+            .unwrap()
+    };
+    let head = |id| {
+        let marker_id = edge(id)
+            .attribute("marker-end")
+            .unwrap()
+            .strip_prefix("url(#")
+            .unwrap()
+            .strip_suffix(')')
+            .unwrap();
+        doc.descendants()
+            .find(|node| node.attribute("id") == Some(marker_id))
+            .unwrap()
+            .first_element_child()
+            .unwrap()
+    };
+    assert!(
+        edge("local")
+            .attribute("style")
+            .unwrap()
+            .contains("stroke:#FFFFFF !important")
+    );
+    assert_eq!(head("local").attribute("stroke"), Some("#FFFFFF"));
+    for id in ["general", "crossing"] {
+        assert_eq!(head(id).attribute("stroke"), Some("#FFFFFF"), "{id}");
+        assert!(
+            head(id)
+                .attribute("style")
+                .unwrap()
+                .contains("fill:#1A1A2E;"),
+            "{id}"
+        );
+    }
+    assert!(
+        head("external")
+            .attribute("style")
+            .unwrap()
+            .contains("fill:none;")
+    );
+    assert!(
+        edge("authored")
+            .attribute("style")
+            .unwrap()
+            .contains("stroke:#e51765 !important")
+    );
+    assert_eq!(head("authored").attribute("stroke"), Some("#e51765"));
 }

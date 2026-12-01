@@ -281,6 +281,48 @@ fn shoal_fork_join_elevation_matches_painted_bars_and_expands_the_viewbox() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_native_elevation_covers_the_exotic_closed_shapes() {
+    let source = r#"flowchart LR
+A@{ shape: hourglass } --> B@{ shape: bolt }
+C@{ shape: notch-rect, label: "Notch" } --> D@{ shape: curv-trap, label: "Display" }
+D --> E@{ shape: flag, label: "Flag" } --> F@{ shape: tri, label: "Tri" }
+F --> G@{ shape: flip-tri, label: "Flip" } --> H@{ shape: delay, label: "Delay" }
+H --> I@{ shape: doc, label: "Document" } --> J@{ shape: docs, label: "Stack" }
+J --> K@{ shape: odd, label: "Odd" } --> L@{ shape: cross-circ } --> M@{ shape: fr-circ }
+"#;
+    let svg = render(
+        source,
+        json!({"layout":"shoal", "look":"neo", "htmlLabels":false}),
+        Some(json!({"kind":"layered_stack", "layers":[{"dx":0,"dy":0,"color":"#445566"}]})),
+    );
+    let document = Document::parse(&svg).unwrap();
+    let shadows: Vec<_> = document
+        .descendants()
+        .filter(|element| element.attribute("data-merman-theme-depth") == Some("node"))
+        .collect();
+    for id in [
+        "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+    ] {
+        let center = node(&document, id).attribute("transform");
+        let path = shadows
+            .iter()
+            .find(|shadow| shadow.attribute("transform") == center)
+            .and_then(|shadow| shadow.first_element_child())
+            .and_then(|path| path.attribute("d"))
+            .unwrap_or_else(|| panic!("missing shadow for {id}"));
+        use kurbo::Shape;
+        assert!(
+            kurbo::BezPath::from_svg(path)
+                .unwrap()
+                .bounding_box()
+                .area()
+                > 0.0
+        );
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_paper_cut_elevation_follows_the_painted_shape_silhouettes() {
     use kurbo::{Affine, BezPath, PathEl, Point, Shape, Vec2};
     use merman_render::theme::Color;

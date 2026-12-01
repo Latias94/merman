@@ -45,23 +45,17 @@ pub(super) fn paint_edge<'points>(
     let style = native.map_or(RouteStyle::Curved, |theme| {
         RouteStyle::from_theme(theme.edge_style)
     });
-    let geometry = routes.paint_with_borrowed_points(
-        edge,
-        translation,
-        stroke_outset,
-        style,
-        work_meter,
-        scratch,
-    )?;
+    let (geometry, route_scratch) =
+        routes.paint_into_scratch(edge, translation, stroke_outset, style, work_meter, scratch)?;
     let path = geometry.path;
     let sketch = native.is_some_and(|theme| theme.edge_style == EdgeStyle::Sketch);
-    let (d, path_bounds) = if sketch || look == "handDrawn" {
+    let (d, path_bounds, centerline) = if sketch || look == "handDrawn" {
         work_meter.charge(path.d.len().max(1))?;
         let d = constrained_rough_edge_path(&path.d, geometry.markers, work_meter, randomness)?;
         let bounds = svg_path_bounds_from_d(&d).ok_or_else(|| Error::InvalidModel {
             message: format!("ER edge `{}` has no hand-drawn paint bounds", edge.id),
         })?;
-        (d, bounds)
+        (d, bounds, Some(path.d))
     } else {
         let bounds = path.bounds;
         (
@@ -72,6 +66,7 @@ pub(super) fn paint_edge<'points>(
                 max_x: bounds.max_x,
                 max_y: bounds.max_y,
             },
+            None,
         )
     };
     let outset = stroke_outset * std::f64::consts::SQRT_2;
@@ -98,6 +93,7 @@ pub(super) fn paint_edge<'points>(
             bounds = bounds.union(footprint);
         }
     }
+    route_scratch.store_rough_centerline(centerline);
     Ok(PaintedEdge {
         d,
         points: geometry.data_points,

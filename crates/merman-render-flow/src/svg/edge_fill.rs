@@ -408,11 +408,7 @@ mod shoal {
                 else {
                     continue;
                 };
-                let markers = ctx.edge_style_plan.marker_metrics_for(
-                    edge.key,
-                    edge.edge,
-                    ctx.compatibility.look.is_neo(),
-                )?;
+                let markers = ctx.marker_metrics(edge.key, edge.edge)?;
                 let ink = EdgeInk::from_tips(
                     &shaft,
                     markers,

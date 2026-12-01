@@ -302,20 +302,31 @@ fn marker_footprint(marker: Node<'_, '_>, end: End) -> (f64, PointMarker, Rect) 
     assert_eq!(marker.attribute("markerUnits"), Some("userSpaceOnUse"));
     let ref_x = svg_number(marker, "refX");
     let ref_y = svg_number(marker, "refY");
+    let viewport = Rect::new(
+        0.0,
+        0.0,
+        svg_number(marker, "markerWidth"),
+        svg_number(marker, "markerHeight"),
+    );
     let bounds = marker
         .children()
         .filter_map(|child| {
-            if let Some(path) = child.attribute("d") {
-                Some(BezPath::from_svg(path).unwrap().bounding_box())
+            let bounds = if let Some(path) = child.attribute("d") {
+                BezPath::from_svg(path).unwrap().bounding_box()
             } else if child.has_tag_name("circle") {
                 let radius = svg_number(child, "r");
-                Some(Rect::from_center_size(
+                Rect::from_center_size(
                     (svg_number(child, "cx"), svg_number(child, "cy")),
                     (2.0 * radius, 2.0 * radius),
-                ))
+                )
             } else {
-                None
-            }
+                return None;
+            };
+            let outset = child
+                .attribute("stroke-width")
+                .map_or(1.0, |value| value.parse::<f64>().unwrap())
+                / 2.0;
+            Some(bounds.inflate(outset, outset).intersect(viewport))
         })
         .reduce(|combined, next| combined.union(next))
         .unwrap();

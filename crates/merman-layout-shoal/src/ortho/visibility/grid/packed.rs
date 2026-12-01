@@ -1,7 +1,7 @@
 //! Reuse the scoped crossings as adjacency masks. Terminal rays contribute a
 //! separate, small set of runs so unchanged masks keep their original indices.
 
-use super::{EventKind, Grid, Node};
+use super::{CrossingCache, EventKind, Grid, GridBuild, Node};
 use crate::model::{Axis, Point};
 use crate::ortho::{OrthoSegment, reset};
 use crate::work::{LayoutError, LayoutResult, Work};
@@ -241,7 +241,7 @@ impl Grid {
         scoped_horizontal <= RUN_LIMIT && self.scoped_lines.len() - scoped_horizontal <= RUN_LIMIT
     }
 
-    fn pack_scope(&mut self, work: &mut Work<'_>) -> LayoutResult<()> {
+    fn pack_scope(&mut self, cap: usize, work: &mut Work<'_>) -> LayoutResult<()> {
         let graph = &mut self.packed;
         let horizontal = horizontal_runs(&self.scoped_lines);
         reset(
@@ -252,6 +252,7 @@ impl Grid {
         )?;
         let mut active = RunMask::default();
         let lines = &self.scoped_lines[..horizontal];
+        let mut crossings = 0;
         for event in &self.scoped_events {
             work.visit(1)?;
             if event.kind == EventKind::Vertical {
@@ -259,7 +260,16 @@ impl Grid {
                 work.visit(2 * search_steps(horizontal))?;
                 let first = lines.partition_point(|h| h.fixed < line.min);
                 let end = lines.partition_point(|h| h.fixed <= line.max);
-                graph.scoped[event.line] = active.between(first, end);
+                let column = active.between(first, end);
+                crossings += column.count();
+                if crossings > cap {
+                    // Terminal runs can add crossings to this scope. They cannot
+                    // remove a crossing between the already merged static runs.
+                    work.finish()?;
+                    self.crossing_cache = CrossingCache::ExceedsCap;
+                    return Ok(());
+                }
+                graph.scoped[event.line] = column;
             } else {
                 active.set(event.line, event.kind == EventKind::Start);
             }
@@ -291,9 +301,12 @@ impl Grid {
         anchors: [Point; 2],
         cap: usize,
         work: &mut Work<'_>,
-    ) -> LayoutResult<Option<[usize; 2]>> {
+    ) -> LayoutResult<GridBuild> {
         if self.packed.scoped_horizontal.is_none() {
-            self.pack_scope(work)?;
+            self.pack_scope(cap, work)?;
+            if self.crossing_cache == CrossingCache::ExceedsCap {
+                return Ok(GridBuild::ExceedsCap);
+            }
         }
         let graph = &mut self.packed;
         let scoped_horizontal = graph.scoped_horizontal.expect("prepared scoped runs");
@@ -386,7 +399,7 @@ impl Grid {
             count += run.scoped.count() + run.rays.count_ones() as usize;
         }
         if count > cap {
-            return Ok(None);
+            return Ok(GridBuild::ExceedsCap);
         }
         graph.count = count;
         graph.horizontal = horizontal;
@@ -413,7 +426,7 @@ impl Grid {
             }
         }
         graph.active = true;
-        Ok(terminals[0].zip(terminals[1]).map(|(a, b)| [a, b]))
+        Ok(GridBuild::from_terminals(terminals))
     }
 }
 
@@ -433,6 +446,13 @@ mod tests {
     use crate::ortho::visibility::{GridQuery, Obstacles};
     use crate::work::WorkError;
 
+    fn ordinals(result: GridBuild) -> GridBuild {
+        match result {
+            GridBuild::Ready(ids) => GridBuild::Ready(ids.map(PackedGrid::ordinal)),
+            other => other,
+        }
+    }
+
     fn run(axis: Axis, fixed: f64, [min, max]: [f64; 2]) -> OrthoSegment {
         OrthoSegment {
             axis,
@@ -446,7 +466,7 @@ mod tests {
     fn packed_intersections_keep_sweep_order_and_neighbors_after_ray_merges() {
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
-        let walls = Obstacles::new(&[], 0.0, &mut work).unwrap();
+        let walls = Obstacles::new(&[], &[], 0.0, &mut work).unwrap();
         let bounds = Bounds {
             x: [-4.0, 150.0],
             y: [-4.0, 150.0],
@@ -494,7 +514,7 @@ mod tests {
             let expected = swept
                 .build_swept(horizontal, query(&mut swept_rays), false, &mut work)
                 .unwrap();
-            assert_eq!(found.map(|ids| ids.map(PackedGrid::ordinal)), expected);
+            assert_eq!(ordinals(found), expected);
             assert_eq!(packed.len(), swept.nodes.len());
             let mut nodes = swept.nodes.iter().enumerate();
             let graph = &packed.packed;
@@ -535,7 +555,7 @@ mod tests {
         }
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
-        let walls = Obstacles::new(&[], 0.0, &mut work).unwrap();
+        let walls = Obstacles::new(&[], &[], 0.0, &mut work).unwrap();
         let bounds = Bounds {
             x: [0.0, 63.0],
             y: [0.0, 63.0],
@@ -560,8 +580,12 @@ mod tests {
         };
         let mut grid = Grid::default();
         let cap = 64 * 64;
-        assert_eq!(build(&mut grid, cap - 1, &mut work).unwrap(), None);
-        let expected = Some([0, cap - 1]);
+        assert_eq!(
+            build(&mut grid, cap - 1, &mut work).unwrap(),
+            GridBuild::ExceedsCap
+        );
+        assert!(grid.crossing_cache == CrossingCache::ExceedsCap);
+        let expected = GridBuild::Ready([0, cap - 1]);
         for stop in [0, 2, 4, 6] {
             let mut control = StopAt(stop);
             let mut grid = Grid::default();
@@ -570,7 +594,7 @@ mod tests {
                 Err(WorkError::Interrupted.into())
             );
             let terminals = build(&mut grid, cap, &mut work).unwrap();
-            assert_eq!(terminals.map(|ids| ids.map(PackedGrid::ordinal)), expected);
+            assert_eq!(ordinals(terminals), expected);
             assert_eq!(grid.len(), cap);
         }
     }

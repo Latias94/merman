@@ -130,9 +130,23 @@ pub(super) fn assign(
         }
         for (leg, span) in legs.zip(spans) {
             let (outgoing, incoming) = if span < 0 { (start, end) } else { (end, start) };
-            for (terminal, side) in [(leg.source, outgoing), (leg.target, incoming)] {
+            for (terminal, other, side) in [
+                (leg.source, leg.target, outgoing),
+                (leg.target, leg.source, incoming),
+            ] {
                 if let Terminal::Item(_, Some(port)) = terminal {
-                    sides[port] = side;
+                    // An orthogonal transit can keep the normal it acquired on entry to
+                    // the enclosing frame. Its local rank has no say over that outer face.
+                    let transit = if !options.group_policy.inherit_crossed_direction
+                        && !leg.main
+                        && let Terminal::Boundary(boundary) = other
+                        && sides[boundary].axis() != level.direction.axis()
+                    {
+                        Some(sides[boundary])
+                    } else {
+                        None
+                    };
+                    sides[port] = transit.unwrap_or(side);
                 }
             }
         }
@@ -183,6 +197,45 @@ fn serial_groups<'a>(
 mod tests {
     use super::*;
     use crate::{EdgeSpec, GroupId, GroupSpec, NodeId, NoopWorkControl};
+
+    #[test]
+    fn explicit_orthogonal_scope_keeps_the_transit_normal_into_its_child() {
+        for (root, outer, expected) in [
+            (Direction::Down, Direction::Right, Side::Top),
+            (Direction::Up, Direction::Left, Side::Bottom),
+            (Direction::Right, Direction::Down, Side::Left),
+            (Direction::Left, Direction::Up, Side::Right),
+        ] {
+            let mut frame = GroupSpec::new(0);
+            frame.direction = Some(outer);
+            let mut nested = GroupSpec::new(1);
+            nested.parent = Some(GroupId(0));
+            nested.direction = Some(root);
+            let source = NodeSpec::new(
+                Size {
+                    width: 20.0,
+                    height: 20.0,
+                },
+                0,
+            );
+            let mut target = NodeSpec::new(source.size, 1);
+            target.parent = Some(GroupId(1));
+            let graph = Graph {
+                direction: root,
+                nodes: vec![source, target],
+                groups: vec![frame, nested],
+                edges: vec![EdgeSpec::new(NodeId(0).into(), NodeId(1).into())],
+                ..Default::default()
+            };
+            let mut options = Options::default();
+            options.group_policy.inherit_crossed_direction = false;
+            let mut control = NoopWorkControl;
+            let mut work = Work::new(&mut control);
+            let hierarchy = super::super::hierarchy::build(&graph, &options, &mut work).unwrap();
+            let (sides, _) = assign(&graph, &hierarchy, &options, &mut work).unwrap();
+            assert_eq!(sides, [expected; 2], "{root:?} through {outer:?}");
+        }
+    }
 
     #[test]
     fn nested_seams_keep_the_measured_proxy_order() {

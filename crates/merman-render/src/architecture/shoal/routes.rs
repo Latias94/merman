@@ -37,8 +37,7 @@ impl ArchitectureRoutes {
         work: &mut OperationLayoutWorkControl,
     ) -> Result<Self> {
         work.charge_adapter(junction_wires.len())?;
-        let mut wires =
-            FxHashMap::with_capacity_and_hasher(junction_wires.len(), Default::default());
+        let mut wires = work.try_hash_map(junction_wires.len())?;
         for JunctionWires { edge, mut points } in junction_wires {
             let index = edge.0 as usize;
             let route = &contours.solved.edges[index];

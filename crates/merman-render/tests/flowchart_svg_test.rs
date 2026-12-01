@@ -2242,6 +2242,260 @@ A
     assert!(y + number("height") + 5.0 <= viewbox[1] + viewbox[3]);
 }
 
+#[cfg(feature = "layout-shoal")]
+fn shoal_zero_padding_node(look: &str, node: &str) -> String {
+    format!(
+        "---\nconfig:\n  layout: shoal\n  look: {look}\n  handDrawnSeed: 19\n  htmlLabels: false\n  flowchart:\n    diagramPadding: 0\n---\nflowchart TB\n{node}\n"
+    )
+}
+
+#[cfg(feature = "layout-shoal")]
+fn flowchart_svg_node_path_bounds(path: roxmltree::Node<'_, '_>) -> kurbo::Rect {
+    use kurbo::Shape;
+
+    kurbo::BezPath::from_svg(path.attribute("d").unwrap())
+        .unwrap()
+        .bounding_box()
+        + flowchart_svg_node_translation(path)
+}
+
+#[cfg(feature = "layout-shoal")]
+fn flowchart_svg_node_translation(node: roxmltree::Node<'_, '_>) -> kurbo::Vec2 {
+    node.ancestors()
+        .filter_map(|ancestor| ancestor.attribute("transform"))
+        .map(|transform| {
+            let [x, y] = svg_translate_values(transform);
+            kurbo::Vec2::new(x, y)
+        })
+        .fold(kurbo::Vec2::ZERO, |sum, translate| sum + translate)
+}
+
+#[cfg(feature = "layout-shoal")]
+fn assert_flowchart_viewbox_contains_paint(svg: &str, bounds: kurbo::Rect) {
+    let [x, y, width, height] = flowchart_svg_viewbox_values(svg);
+    let viewbox = kurbo::Rect::new(x, y, x + width, y + height);
+    let tolerance = 1e-7;
+    assert!(
+        viewbox.x0 <= bounds.x0 + tolerance
+            && viewbox.y0 <= bounds.y0 + tolerance
+            && viewbox.x1 >= bounds.x1 - tolerance
+            && viewbox.y1 >= bounds.y1 - tolerance,
+        "emitted paint {bounds:?} exceeds viewBox {viewbox:?}"
+    );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_zero_padding_rectangle_accounts_for_authored_stroke_and_shadow() {
+    for (stroke_width, half_stroke, filter, offset) in [
+        ("7px", 3.5, "", 4.0),
+        ("7px", 3.5, ",filter:none", 0.0),
+        ("12PX", 6.0, "", 4.0),
+    ] {
+        let source = format!("A[Process]\nstyle A stroke:#111,stroke-width:{stroke_width}{filter}");
+        let svg = render_flowchart_svg_from_text(&shoal_zero_padding_node("neo", &source));
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let rect = document
+            .descendants()
+            .find(|node| {
+                node.has_tag_name("rect")
+                    && node.attribute("class") == Some("basic label-container")
+            })
+            .unwrap();
+        let coord = |name| rect.attribute(name).unwrap().parse::<f64>().unwrap();
+        let outline = kurbo::Rect::from_origin_size(
+            (coord("x"), coord("y")),
+            (coord("width"), coord("height")),
+        )
+        .inflate(half_stroke, half_stroke)
+            + flowchart_svg_node_translation(rect);
+        let paint = outline.union(outline + kurbo::Vec2::new(offset, offset));
+        assert_flowchart_viewbox_contains_paint(&svg, paint);
+        let [x, y, width, height] = flowchart_svg_viewbox_values(&svg);
+        assert!((x + width - paint.x1).abs() < 1e-7);
+        assert!((y + height - paint.y1).abs() < 1e-7);
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_zero_padding_circle_accounts_for_absolute_stroke_width() {
+    let source = "A((Circle))\nstyle A stroke:#111,stroke-width:9pt";
+    let svg = render_flowchart_svg_from_text(&shoal_zero_padding_node("neo", source));
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let circle = document
+        .descendants()
+        .find(|node| {
+            node.has_tag_name("circle") && node.attribute("class") == Some("basic label-container")
+        })
+        .unwrap();
+    let coord = |name| circle.attribute(name).unwrap().parse::<f64>().unwrap();
+    let (cx, cy) = (coord("cx"), coord("cy"));
+    // At 96 CSS px per inch, a 9pt stroke extends 6 px on each side.
+    let radius = coord("r") + 6.0;
+    let outline = kurbo::Rect::new(cx - radius, cy - radius, cx + radius, cy + radius)
+        + flowchart_svg_node_translation(circle);
+    assert_flowchart_viewbox_contains_paint(
+        &svg,
+        outline.union(outline + kurbo::Vec2::new(4.0, 4.0)),
+    );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_zero_padding_contains_neo_polygon_and_outer_path_shadows() {
+    for (source, selector) in [
+        ("A{Decision}", r#"[data-look="neo"].node polygon"#),
+        (
+            r#"A@{shape: tri, label: "Decision"}"#,
+            r#"[data-look="neo"].node .outer-path"#,
+        ),
+    ] {
+        let svg = render_flowchart_svg_from_text(&shoal_zero_padding_node("neo", source));
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let node = document
+            .descendants()
+            .find(|node| node.attribute("data-id") == Some("A"))
+            .unwrap();
+        let shadow = document
+            .descendants()
+            .find(|node| node.has_tag_name("feDropShadow") && node.attribute("dx") == Some("4"))
+            .unwrap();
+        let filter = shadow.parent().unwrap().attribute("id").unwrap();
+        let stylesheet = document
+            .descendants()
+            .find(|node| node.has_tag_name("style"))
+            .unwrap()
+            .text()
+            .unwrap();
+        assert!(stylesheet.split('}').any(|rule| {
+            rule.contains(selector) && rule.contains(&format!("filter:url(#{filter})"))
+        }));
+        let offset = kurbo::Vec2::new(
+            shadow.attribute("dx").unwrap().parse().unwrap(),
+            shadow.attribute("dy").unwrap().parse().unwrap(),
+        );
+        let outline =
+            if let Some(polygon) = node.children().find(|child| child.has_tag_name("polygon")) {
+                let points = svgtypes::PointsParser::from(polygon.attribute("points").unwrap());
+                let bounds = points
+                    .map(|(x, y)| kurbo::Rect::new(x, y, x, y))
+                    .reduce(|bounds, point| bounds.union(point))
+                    .unwrap()
+                    + flowchart_svg_node_translation(polygon);
+                // The square diamond's right-angle miter has a sqrt(2) px outset at 2 px stroke width.
+                bounds.inflate(2.0_f64.sqrt(), 2.0_f64.sqrt())
+            } else {
+                let outer = node
+                    .children()
+                    .find(|child| child.attribute("class") == Some("outer-path"))
+                    .unwrap();
+                let stroke = outer
+                    .children()
+                    .find(|child| child.attribute("fill") == Some("none"))
+                    .unwrap();
+                flowchart_svg_node_path_bounds(stroke).inflate(1.0, 1.0)
+            };
+        assert_flowchart_viewbox_contains_paint(&svg, outline.union(outline + offset));
+
+        if selector.ends_with("polygon") {
+            let unfiltered = render_flowchart_svg_from_text(&shoal_zero_padding_node(
+                "neo",
+                &format!("{source}\nstyle A filter:none"),
+            ));
+            assert_flowchart_viewbox_contains_paint(&unfiltered, outline);
+            let [x, y, width, height] = flowchart_svg_viewbox_values(&unfiltered);
+            assert!((x + width - outline.x1).abs() < 1e-7);
+            assert!((y + height - outline.y1).abs() < 1e-7);
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_zero_padding_contains_rough_outlines_and_cyberpunk_depth() {
+    use merman_render::theme::BuiltinPreset;
+
+    let diamond = "A{Decision}";
+    for (source, cyberpunk, expected_paths) in [
+        (diamond, false, 1),
+        (diamond, true, 1),
+        (r#"A@{shape: person, label: "Decision"}"#, true, 2),
+    ] {
+        let source = shoal_zero_padding_node("handDrawn", source);
+        let svg = if cyberpunk {
+            let parsed = MermaidEngine::new()
+                .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+                .unwrap()
+                .unwrap();
+            let theme = ThemeCompiler::new()
+                .compile_preset(BuiltinPreset::Cyberpunk, None)
+                .unwrap();
+            let session = RenderEnvironment::deterministic()
+                .begin_session_with_native_theme(NativeTheme::new(theme))
+                .unwrap();
+            render_flowchart_artifact(
+                parsed.into_presentation(),
+                &LayoutOptions::default(),
+                session,
+                &SvgRenderOptions::default(),
+            )
+            .unwrap()
+        } else {
+            render_flowchart_svg_from_text(&source)
+        };
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let node = document
+            .descendants()
+            .find(|node| node.attribute("data-id") == Some("A"))
+            .unwrap();
+        let mut outlines = 0;
+        let mut overshot = false;
+        for stroke in node.descendants().filter(|child| {
+            child.has_tag_name("path")
+                && child.attribute("fill") == Some("none")
+                && child.attribute("clip-path").is_none()
+                && child.attribute("stroke-width").is_some()
+        }) {
+            outlines += 1;
+            let backing = stroke
+                .parent()
+                .unwrap()
+                .children()
+                .find(|child| child.attribute("class") == Some("merman-rough-backing"))
+                .unwrap();
+            let clean = flowchart_svg_node_path_bounds(backing);
+            let rough = flowchart_svg_node_path_bounds(stroke);
+            overshot |= rough != rough.intersect(clean);
+            let half_width = stroke
+                .attribute("stroke-width")
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+                / 2.0;
+            assert_flowchart_viewbox_contains_paint(&svg, rough.inflate(half_width, half_width));
+        }
+        assert_eq!(outlines, expected_paths);
+        assert!(overshot, "seeded outlines must extend beyond the backing");
+
+        if cyberpunk {
+            let mut colors = Vec::new();
+            for layer in document
+                .descendants()
+                .filter(|node| node.attribute("data-merman-theme-depth") == Some("node"))
+            {
+                let shadow = layer.first_element_child().unwrap();
+                colors.push(shadow.attribute("fill").unwrap());
+                assert_flowchart_viewbox_contains_paint(
+                    &svg,
+                    flowchart_svg_node_path_bounds(shadow),
+                );
+            }
+            assert_eq!(colors, ["#FF4564", "#29F3EC"]);
+        }
+    }
+}
+
 #[test]
 fn swimlane_small_diagram_padding_tracks_configured_inset() {
     let render = |padding: &str| {

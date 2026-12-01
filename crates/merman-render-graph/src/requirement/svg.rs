@@ -29,8 +29,9 @@ use merman_render_core::{
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::{
     LayoutEdge,
-    rough_svg::{controlled, ops_to_compact_svg_path_d},
+    rough_svg::{controlled, element_randomness, ops_to_compact_svg_path_d},
     svg_output::cutout,
+    theme_svg::edge_label_background::{adaptive_text_ink, literal_fill},
 };
 #[cfg(feature = "layout-layered")]
 use merman_render_core::{
@@ -57,6 +58,8 @@ pub struct RequirementCanonicalEdge {
 
 struct RequirementPaintedEdge {
     d: String,
+    #[cfg(feature = "layout-shoal")]
+    rough_centerline: Option<String>,
     label_position: Option<LayoutPoint>,
     canonical: Option<RequirementCanonicalEdge>,
 }
@@ -119,6 +122,15 @@ fn shoal_hand_drawn_box(
 pub type RequirementCanonicalEdgePainter<'a> =
     dyn Fn(&LayoutEdge, f64, Option<EdgeStyle>) -> Result<(String, RequirementCanonicalEdge)> + 'a;
 
+#[cfg(feature = "layout-shoal")]
+type RequirementCanonicalSketchPainter<'a> = dyn Fn(
+        &LayoutEdge,
+        f64,
+        Option<EdgeStyle>,
+        &mut Option<String>,
+    ) -> Result<(String, RequirementCanonicalEdge)>
+    + 'a;
+
 /// Supplies the composed viewport, ID projection and operation ledger to the balanced writer.
 pub struct RequirementSvgContext<'a> {
     diagram_id: SvgId<'a>,
@@ -127,6 +139,8 @@ pub struct RequirementSvgContext<'a> {
     rough_randomness: &'a RoughRandomness,
     #[cfg(feature = "layout-shoal")]
     canonical_routes: Option<&'a RequirementCanonicalEdgePainter<'a>>,
+    #[cfg(feature = "layout-shoal")]
+    canonical_sketch_routes: Option<&'a RequirementCanonicalSketchPainter<'a>>,
 }
 
 impl<'a> RequirementSvgContext<'a> {
@@ -143,6 +157,8 @@ impl<'a> RequirementSvgContext<'a> {
             rough_randomness,
             #[cfg(feature = "layout-shoal")]
             canonical_routes: None,
+            #[cfg(feature = "layout-shoal")]
+            canonical_sketch_routes: None,
         }
     }
 
@@ -152,6 +168,16 @@ impl<'a> RequirementSvgContext<'a> {
         painter: &'a RequirementCanonicalEdgePainter<'a>,
     ) -> Self {
         self.canonical_routes = Some(painter);
+        self
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    #[doc(hidden)]
+    pub fn with_canonical_sketch_routes(
+        mut self,
+        painter: &'a RequirementCanonicalSketchPainter<'a>,
+    ) -> Self {
+        self.canonical_sketch_routes = Some(painter);
         self
     }
 }
@@ -423,12 +449,8 @@ pub fn render_requirement_diagram_svg_model(
     #[cfg(not(feature = "layout-grid"))]
     let uses_grid = false;
     #[cfg(feature = "layout-shoal")]
-    let canonical_paint = options.canonical_routes.map(|paint| {
-        let width = binding.canonical_stroke_width(&requirement_config);
-        (paint, width / 2.0)
-    });
-    #[cfg(feature = "layout-shoal")]
-    let uses_canonical_routes = canonical_paint.is_some();
+    let uses_canonical_routes =
+        options.canonical_routes.is_some() || options.canonical_sketch_routes.is_some();
     #[cfg(feature = "layout-shoal")]
     let automatic_caption = native
         .filter(|_| uses_canonical_routes)
@@ -539,7 +561,14 @@ pub fn render_requirement_diagram_svg_model(
             })
         };
         #[cfg(feature = "layout-shoal")]
-        let (d, canonical) = if let Some((paint, stroke_outset)) = canonical_paint {
+        let mut rough_centerline = None;
+        #[cfg(feature = "layout-shoal")]
+        let stroke_outset = binding.canonical_stroke_width(&requirement_config) / 2.0;
+        #[cfg(feature = "layout-shoal")]
+        let (d, canonical) = if let Some(paint) = options.canonical_sketch_routes {
+            let (d, geometry) = paint(edge, stroke_outset, edge_style, &mut rough_centerline)?;
+            (d, Some(geometry))
+        } else if let Some(paint) = options.canonical_routes {
             let (d, geometry) = paint(edge, stroke_outset, edge_style)?;
             (d, Some(geometry))
         } else {
@@ -582,6 +611,8 @@ pub fn render_requirement_diagram_svg_model(
                 identity,
                 RequirementPaintedEdge {
                     d,
+                    #[cfg(feature = "layout-shoal")]
+                    rough_centerline,
                     label_position,
                     canonical,
                 },
@@ -1078,6 +1109,16 @@ pub fn render_requirement_diagram_svg_model(
             },
         );
         #[cfg(feature = "layout-shoal")]
+        if hopped_d.is_none() {
+            let _ = write!(
+                &mut out,
+                "{}",
+                merman_render_core::rough_svg::RoughCenterlineAttribute(
+                    painted.rough_centerline.as_deref()
+                )
+            );
+        }
+        #[cfg(feature = "layout-shoal")]
         if let Some(id) = caption_cutout {
             cutout::write_reference(&mut out, id);
         }
@@ -1350,6 +1391,11 @@ pub fn render_requirement_diagram_svg_model(
         let node_styles = &visual.node_styles;
         let source_text_color = &visual.source_text_color;
         let fill_color = visual.fill.as_str();
+        #[cfg(feature = "layout-shoal")]
+        let authored_surface =
+            (uses_canonical_routes && source_text_color.is_none() && visual.source_fill_is_opaque)
+                .then(|| literal_fill(fill_color))
+                .flatten();
         let stroke_color = visual.stroke.as_str();
         let stroke_width = visual.stroke_width;
         let fill_style_attr = &visual.fill_style_attr;
@@ -1365,11 +1411,16 @@ pub fn render_requirement_diagram_svg_model(
         let divider_y = rendered_node.divider_y_offset.map(|offset| y + offset);
         #[cfg(feature = "layout-shoal")]
         let drawn_box = if uses_canonical_routes && look == "handDrawn" {
+            let randomness = element_randomness(
+                hand_drawn_seed,
+                "requirement.node",
+                (source_ordinal as u64).to_le_bytes(),
+            );
             let (outline, divider) = shoal_hand_drawn_box(
                 [x, y, x + n.width, y + n.height],
                 divider_y,
                 options.work_meter,
-                hand_drawn_seed,
+                &randomness,
             )?;
             options.work_meter.charge_emit_work(outline.len())?;
             let bounds = svg_path_bounds_from_d(&outline).ok_or_else(|| Error::InvalidModel {
@@ -1530,13 +1581,28 @@ pub fn render_requirement_diagram_svg_model(
                     }
                     None
                 });
+            #[cfg(feature = "layout-shoal")]
+            let adapted_ink = authored_surface.and_then(|surface| {
+                adaptive_text_ink(
+                    surface,
+                    literal_fill(row_ink.unwrap_or(&binding.node_text_color))?,
+                )
+            });
+            #[cfg(not(feature = "layout-shoal"))]
+            let adapted_ink: Option<&str> = None;
+            let row_ink = adapted_ink.or(row_ink);
+            let important = if adapted_ink.is_some() {
+                " !important"
+            } else {
+                ""
+            };
             let mut style = if line.bold {
                 format!("{label_styles}; font-weight: bold;")
             } else {
                 label_styles.to_owned()
             };
             if let Some(ink) = row_ink {
-                let _ = write!(&mut style, ";color:{ink};");
+                let _ = write!(&mut style, ";color:{ink}{important};");
             }
             let span_style = if style.trim().is_empty() {
                 None
@@ -1552,7 +1618,7 @@ pub fn render_requirement_diagram_svg_model(
                     p.push_str("font-weight: bold; ");
                 }
                 if let Some(ink) = row_ink {
-                    let _ = write!(&mut p, "color:{ink}; ");
+                    let _ = write!(&mut p, "color:{ink}{important}; ");
                 }
                 if p.is_empty() { None } else { Some(p) }
             };
@@ -1610,7 +1676,7 @@ pub fn render_requirement_diagram_svg_model(
                     svg_text_styles.to_owned()
                 };
                 if let Some(ink) = row_ink {
-                    let _ = write!(&mut svg_style, ";fill:{ink};");
+                    let _ = write!(&mut svg_style, ";fill:{ink}{important};");
                 }
                 let base_style = TextStyle {
                     font_weight: line.measurement_bold.then(|| "bold".to_owned()),

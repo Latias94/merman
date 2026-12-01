@@ -1,0 +1,37 @@
+---
+config:
+  layout: shoal
+---
+classDiagram
+  direction RL
+  class EmptyBox
+  class Repository~T, ID~ {
+    <<interface>>
+    +findById(ID) Option~T~
+    +save(T) Result~Unit~
+    +delete(ID) bool
+  }
+  class OrderService {
+    <<service>>
+    -Map~String, List~Order~~ cache
+    +submit(Order) Receipt
+    +cancel(UUID) bool
+    +refund(UUID, Money) bool
+    +audit(UUID) AuditLog
+    +reconcile() BatchReport
+    +health() Status
+  }
+  class BaseService {
+    <<abstract>>
+    #Logger log
+  }
+  OrderService --|> BaseService : extends
+  OrderService ..|> Repository : implements
+  OrderService "1" *-- "1..*" LineItem : owns
+  OrderService "1" o-- "0..*" Tag : tags
+  OrderService "1" --> "0..1" EmptyBox : delegates
+  OrderService "1..*" <--> "0..1" AuditPeer : syncs
+  OrderService "1" ..> "0..*" Metrics : emits
+  OrderService "1" -- "1" Config : reads
+  OrderService "1" --> "0..*" OrderService : delegates_self
+  note for OrderService "Handles distributed sagas with idempotency"

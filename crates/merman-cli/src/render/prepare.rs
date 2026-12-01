@@ -662,8 +662,7 @@ pub(crate) fn prepare_graphical_output(
                 .preview_frame_in
                 .as_deref()
                 .map(|path| super::preview_frame::read(path, control))
-                .transpose()?
-                .flatten();
+                .transpose()?;
             if previous.is_some() || common.render.preview_frame_out.is_some() {
                 renderer.svg.layout = renderer.svg.layout.with_shoal_layout_frame(previous);
             }
@@ -864,19 +863,24 @@ fn native_font_error(
     use crate::cli::FontSource;
     use crate::error::FontBudgetActivity;
     use merman::svg::export::NativeFontError;
-    match error {
-        NativeFontError::Limit {
-            resource: "font-bytes",
+    if let Some(("native_font_bytes", actual, maximum)) = error.resource_limit() {
+        let path = match (&error, sources) {
+            (
+                NativeFontError::Limit {
+                    resource: "font-bytes",
+                    ..
+                },
+                [FontSource::File(path) | FontSource::Directory(path)],
+            ) => Some(path.clone()),
+            _ => None,
+        };
+        return CliError::NativeFontByteLimit {
+            activity: FontBudgetActivity::Load(path),
             actual,
-            limit,
-        } => CliError::NativeFontByteLimit {
-            activity: FontBudgetActivity::Load(match sources {
-                [FontSource::File(path) | FontSource::Directory(path)] => Some(path.clone()),
-                _ => None,
-            }),
-            actual: actual as u64,
-            maximum: limit as u64,
-        },
+            maximum,
+        };
+    }
+    match error {
         NativeFontError::Source { path, message } => CliError::Io(std::io::Error::other(format!(
             "font source {}: {}",
             crate::error::safe_path(path),
@@ -1018,6 +1022,37 @@ mod font_policy_tests {
     use super::{ResourceProfile, native_font_options};
     use crate::cli::{FontCliArgs, FontMeasurementKind, FontSystemKind, RenderFormat};
     use crate::invocation::{ResolvedFontContext, resolve_mermaid_font_context};
+
+    #[test]
+    fn system_and_explicit_font_loads_report_the_same_byte_quota() {
+        use crate::cli::FontSource;
+        use crate::error::{CliError, FontBudgetActivity};
+        use merman::svg::export::NativeFontError;
+        use std::path::PathBuf;
+
+        let font = PathBuf::from("example.ttf");
+        for (resource, expected) in [
+            ("font-bytes", Some(font.as_path())),
+            ("system-font-bytes", None),
+        ] {
+            let error = super::native_font_error(
+                NativeFontError::Limit {
+                    resource,
+                    actual: 129,
+                    limit: 128,
+                },
+                &[FontSource::File(font.clone())],
+            );
+            assert!(matches!(
+                error,
+                CliError::NativeFontByteLimit {
+                    activity: FontBudgetActivity::Load(path),
+                    actual: 129,
+                    maximum: 128,
+                } if path.as_deref() == expected
+            ));
+        }
+    }
 
     #[cfg(feature = "platform-system-font-query")]
     #[test]

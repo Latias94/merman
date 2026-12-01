@@ -1,0 +1,52 @@
+---
+config:
+  layout: shoal
+---
+requirementDiagram
+  requirement R1 {
+    id: REQ-1
+    text: Top level architecture requirement with long descriptive text that must wrap cleanly
+    risk: high
+    verifymethod: test
+  }
+  functionalRequirement R2 {
+    id: FREQ-2
+    text: Functional processing guarantee
+    risk: medium
+    verifymethod: demonstration
+  }
+  interfaceRequirement R3 {
+    id: IREQ-3
+    text: Public gRPC schema contract
+    risk: low
+    verifymethod: inspection
+  }
+  performanceRequirement R4 {
+    id: PREQ-4
+    text: P99 latency under 5 milliseconds
+    risk: high
+    verifymethod: analysis
+  }
+  physicalRequirement R5 {
+    id: PHY-5
+    text: Hardware enclave key storage
+    risk: medium
+    verifymethod: inspection
+  }
+  designConstraint R6 {
+    id: DC-6
+    text: Zero unsafe Rust code
+    risk: low
+    verifymethod: analysis
+  }
+  element E1 {
+    type: rust-crate
+    docref: crates/merman-layout-shoal/src/compound/solve/routes.rs
+  }
+  R1 - contains -> R2
+  R2 - derives -> R3
+  R3 - copies -> R4
+  R4 - refines -> R5
+  R5 - traces -> R6
+  E1 - satisfies -> R2
+  E1 - verifies -> R4

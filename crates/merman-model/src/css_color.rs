@@ -587,9 +587,11 @@ fn keyword_hex(keyword: &str) -> Option<&'static str> {
         "slategray" | "slategrey" => "#708090",
         "snow" => "#fffafa",
         "springgreen" => "#00ff7f",
+        "steelblue" => "#4682b4",
         "tan" => "#d2b48c",
         "teal" => "#008080",
         "thistle" => "#d8bfd8",
+        "tomato" => "#ff6347",
         "transparent" => "#00000000",
         "turquoise" => "#40e0d0",
         "violet" => "#ee82ee",
@@ -600,4 +602,21 @@ fn keyword_hex(keyword: &str) -> Option<&'static str> {
         "yellowgreen" => "#9acd32",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_steelblue_and_tomato_keywords_have_literal_channels() {
+        for (name, rgba) in [
+            ("steelblue", [70, 130, 180, 255]),
+            ("tomato", [255, 99, 71, 255]),
+        ] {
+            let color = parse(name).unwrap();
+            assert_eq!(color.source_format, ColorSourceFormat::Keyword);
+            assert_eq!(color.rgba.to_rgba8(), rgba);
+        }
+    }
 }

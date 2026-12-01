@@ -126,73 +126,65 @@ pub(crate) fn layout(
         work.checked_add(graph.nodes.len(), graph.groups.len())?,
         work.checked_add(graph.edges.len(), solved.groups.len())?,
     )?)?;
-    let nodes: Vec<_> = measured
-        .node_ids
-        .iter()
-        .copied()
-        .zip(solved.nodes)
-        .map(|(id, rect)| {
-            let center = rect.center();
-            let label = labels.node_label_metrics_by_id.get(id);
-            LayoutNode {
-                id: id.to_owned(),
-                x: center.x,
-                y: center.y,
-                width: rect.width,
-                height: rect.height,
-                is_cluster: false,
-                label_width: label.map(|metrics| metrics.0),
-                label_height: label.map(|metrics| metrics.1),
-            }
-        })
-        .collect();
-    let clusters: Vec<_> = measured
-        .group_ids
-        .iter()
-        .copied()
-        .zip(solved.groups)
-        .map(|(id, group)| {
-            let center = group.rect.center();
-            let title_label = group.title.unwrap_or(LayoutLabel {
-                x: center.x,
-                y: group.rect.y,
-                width: 0.0,
-                height: 0.0,
-            });
-            LayoutCluster {
-                id: id.to_owned(),
-                x: center.x,
-                y: center.y,
-                width: group.rect.width,
-                height: group.rect.height,
-                diff: 0.0,
-                offset_y: 0.0,
-                title: class_namespace_label(model, id).to_owned(),
-                title_margin_top: title_label.y - title_label.height / 2.0 - group.rect.y,
-                title_margin_bottom: settings.title_margin_bottom,
-                title_label,
-                effective_dir: measured.direction_name.clone(),
-                requested_dir: None,
-                padding: settings.namespace_padding,
-            }
-        })
-        .collect();
-    let mut edges = Vec::with_capacity(graph.edges.len());
+    let mut nodes = work.try_vec_with_capacity(measured.node_ids.len())?;
+    for (id, rect) in measured.node_ids.iter().copied().zip(solved.nodes) {
+        let center = rect.center();
+        let label = labels.node_label_metrics_by_id.get(id);
+        nodes.push(LayoutNode {
+            id: id.to_owned(),
+            x: center.x,
+            y: center.y,
+            width: rect.width,
+            height: rect.height,
+            is_cluster: false,
+            label_width: label.map(|metrics| metrics.0),
+            label_height: label.map(|metrics| metrics.1),
+        });
+    }
+    let mut clusters = work.try_vec_with_capacity(measured.group_ids.len())?;
+    for (id, group) in measured.group_ids.iter().copied().zip(solved.groups) {
+        let center = group.rect.center();
+        let title_label = group.title.unwrap_or(LayoutLabel {
+            x: center.x,
+            y: group.rect.y,
+            width: 0.0,
+            height: 0.0,
+        });
+        clusters.push(LayoutCluster {
+            id: id.to_owned(),
+            x: center.x,
+            y: center.y,
+            width: group.rect.width,
+            height: group.rect.height,
+            diff: 0.0,
+            offset_y: 0.0,
+            title: class_namespace_label(model, id).to_owned(),
+            title_margin_top: title_label.y - title_label.height / 2.0 - group.rect.y,
+            title_margin_bottom: settings.title_margin_bottom,
+            title_label,
+            effective_dir: measured.direction_name.clone(),
+            requested_dir: None,
+            padding: settings.namespace_padding,
+        });
+    }
+    let mut edges = work.try_vec_with_capacity(graph.edges.len())?;
     for ((id, relation), edge) in measured.edge_ids.iter().zip(&graph.edges).zip(solved.edges) {
         work.charge_adapter(edge.points.len())?;
         let from = measured.endpoint_id(relation.source);
         let to = measured.endpoint_id(relation.target);
+        let mut points = work.try_vec_with_capacity(edge.points.len())?;
+        points.extend(
+            edge.points
+                .into_iter()
+                .map(|p| LayoutPoint { x: p.x, y: p.y }),
+        );
         edges.push(LayoutEdge {
             id: id.to_string(),
             from: from.to_owned(),
             to: to.to_owned(),
             from_cluster: matches!(relation.source, Endpoint::Group(_)).then(|| from.to_owned()),
             to_cluster: matches!(relation.target, Endpoint::Group(_)).then(|| to.to_owned()),
-            points: edge
-                .points
-                .into_iter()
-                .map(|p| LayoutPoint { x: p.x, y: p.y })
-                .collect(),
+            points,
             label: edge.label,
             start_label_left: None,
             start_label_right: edge.start_label,
@@ -203,15 +195,22 @@ pub(crate) fn layout(
             stroke_dasharray: None,
         });
     }
+    let mut cluster_ids = work.try_vec_with_capacity(clusters.len())?;
+    cluster_ids.extend(clusters.iter().map(|group| group.id.clone()));
+    let mut edge_ids = work.try_vec_with_capacity(edges.len())?;
+    edge_ids.extend(edges.iter().map(|edge| edge.id.clone()));
+    let mut items = work.try_vec_with_capacity(nodes.len())?;
+    items.extend(
+        nodes
+            .iter()
+            .map(|node| ClassRenderItem::Node(node.id.clone())),
+    );
     let render_tree = ClassRenderTree {
         roots: vec![ClassRenderRoot {
             namespace_id: None,
-            cluster_ids: clusters.iter().map(|group| group.id.clone()).collect(),
-            edge_ids: edges.iter().map(|edge| edge.id.clone()).collect(),
-            items: nodes
-                .iter()
-                .map(|node| ClassRenderItem::Node(node.id.clone()))
-                .collect(),
+            cluster_ids,
+            edge_ids,
+            items,
         }],
         top: ClassRenderRootId(0),
     };

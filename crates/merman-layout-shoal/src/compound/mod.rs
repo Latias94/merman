@@ -2,6 +2,8 @@
 
 mod assemble;
 mod hierarchy;
+#[path = "solve/lanes/compact/width.rs"]
+mod lane_width;
 mod pre_order;
 mod refine;
 mod seam_relax;
@@ -23,7 +25,6 @@ use crate::{
 use hierarchy::Hierarchy;
 use solve::Frame;
 use std::cell::RefCell;
-use std::cmp::Ordering;
 use std::rc::Rc;
 
 struct Pass<'a> {
@@ -96,8 +97,9 @@ fn same_port_order(
         // read only the key's relative place there; geometry never reads its magnitude.
         let cmp = |a: usize, b: usize, pass: usize| {
             let (left, right) = (keys[a][pass], keys[b][pass]);
-            left.partial_cmp(&right)
-                .unwrap_or(Ordering::Equal)
+            let canonical_zero = |v: f64| if v == 0.0 { 0.0 } else { v };
+            canonical_zero(left)
+                .total_cmp(&canonical_zero(right))
                 .then(a.cmp(&b))
         };
         work.sort(&mut face, |&a, &b| cmp(a, b, 0))?;
@@ -677,8 +679,12 @@ impl Prepared {
                 }
                 let level = &hierarchy.levels[id];
                 let nodes = level.items.len() + level.ports.len();
-                work.visit(level.ports.len() + 1)?;
+                work.visit(level.ports.len() + level.items.len() + 1)?;
                 if level.direction == graph.direction
+                    && level
+                        .items
+                        .iter()
+                        .all(|item| matches!(item, Endpoint::Node(_)))
                     && level.ports.iter().any(|&p| topology.sides[p] == upstream)
                     && level.ports.iter().any(|&p| topology.sides[p] == downstream)
                 {
@@ -851,6 +857,11 @@ impl Prepared {
                 Ok(_) | Err(LayoutError::AllocationLimit | LayoutError::InvalidInput(_)) => {}
                 Err(error) => return Err(error),
             }
+        }
+        if let Some(lanes) = &topology.hierarchy.lanes
+            && lane_width::compact(graph, lanes, &mut drawing.output, options, work)?
+        {
+            drawing.exact_crossings = false;
         }
         work.editor_choice |= drawing.editor_choice;
         let mut solved = Solved {

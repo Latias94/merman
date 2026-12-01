@@ -54,6 +54,8 @@ pub(super) struct ClassEdgeGroupsRenderContext<'a> {
     pub layered: Option<super::layered::ClassLayeredSvg<'a>>,
     #[cfg(feature = "layout-shoal")]
     pub canonical_routes: Option<&'a ClassCanonicalRoutes<'a>>,
+    #[cfg(feature = "layout-shoal")]
+    pub title_cutouts: &'a [kurbo::Rect],
     pub diagram_marker_class: &'a str,
     pub diagram_id: SvgDiagramId<'a>,
     pub content_tx: f64,
@@ -195,57 +197,60 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
         };
         ctx.work_meter
             .charge_emit_work(ctx.edges.len().saturating_mul(5))?;
-        Some(cutout::CaptionCutouts::new(
-            ctx.edges.iter().flat_map(|edge| {
-                let mut gaps = [None; 5];
-                if let Some(relation) = ctx.relations_by_id.get(edge.id.as_str()) {
-                    if let Some(label) = edge.label.as_ref()
-                        && relation_has_caption(relation)
-                    {
-                        let bounds = label_rect(label);
-                        let center = bounds.center();
-                        gaps[0] = if let Some(plate) = plate {
-                            Some(plate.footprint(bounds))
-                        } else {
-                            ctx.edge_label_fill((center.x, center.y))
-                                .is_some_and(is_transparent)
-                                .then_some(bounds)
-                        };
-                    }
-                    for (slots, text, labels) in [
-                        (
-                            1..3,
-                            relation.relation_title_1.as_deref(),
-                            [&edge.start_label_left, &edge.start_label_right],
-                        ),
-                        (
-                            3..5,
-                            relation.relation_title_2.as_deref(),
-                            [&edge.end_label_left, &edge.end_label_right],
-                        ),
-                    ] {
-                        let text = text.unwrap_or_default();
-                        let visible = if ctx.edge_use_html_labels {
-                            !text.trim().is_empty()
-                        } else {
-                            !decode_entities_minimal_cow(text).trim().is_empty()
-                        };
-                        if visible {
-                            for (slot, label) in slots.zip(labels) {
-                                gaps[slot] = label.as_ref().and_then(|label| {
-                                    (label.width > 0.0 && label.height > 0.0).then(|| {
-                                        backplate_footprint(
-                                            label_rect(label),
-                                            EdgeLabelBackground::Auto,
-                                        )
-                                    })
-                                });
-                            }
+        let title_shift = kurbo::Vec2::new(ctx.content_tx, ctx.content_ty);
+        let titles = ctx.title_cutouts.iter().map(|&bounds| bounds + title_shift);
+        let labels = ctx.edges.iter().flat_map(|edge| {
+            let mut gaps = [None; 5];
+            if let Some(relation) = ctx.relations_by_id.get(edge.id.as_str()) {
+                if let Some(label) = edge.label.as_ref()
+                    && relation_has_caption(relation)
+                {
+                    let bounds = label_rect(label);
+                    let center = bounds.center();
+                    gaps[0] = if let Some(plate) = plate {
+                        Some(plate.footprint(bounds))
+                    } else {
+                        ctx.edge_label_fill((center.x, center.y))
+                            .is_some_and(is_transparent)
+                            .then_some(bounds)
+                    };
+                }
+                for (slots, text, labels) in [
+                    (
+                        1..3,
+                        relation.relation_title_1.as_deref(),
+                        [&edge.start_label_left, &edge.start_label_right],
+                    ),
+                    (
+                        3..5,
+                        relation.relation_title_2.as_deref(),
+                        [&edge.end_label_left, &edge.end_label_right],
+                    ),
+                ] {
+                    let text = text.unwrap_or_default();
+                    let visible = if ctx.edge_use_html_labels {
+                        !text.trim().is_empty()
+                    } else {
+                        !decode_entities_minimal_cow(text).trim().is_empty()
+                    };
+                    if visible {
+                        for (slot, label) in slots.zip(labels) {
+                            gaps[slot] = label.as_ref().and_then(|label| {
+                                (label.width > 0.0 && label.height > 0.0).then(|| {
+                                    backplate_footprint(
+                                        label_rect(label),
+                                        EdgeLabelBackground::Auto,
+                                    )
+                                })
+                            });
                         }
                     }
                 }
-                gaps.into_iter().flatten()
-            }),
+            }
+            gaps.into_iter().flatten()
+        });
+        Some(cutout::CaptionCutouts::new(
+            titles.chain(labels),
             ctx.work_meter,
         )?)
     } else {
@@ -481,11 +486,16 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             #[cfg(feature = "layout-shoal")]
             if let (Some(routes), Some(geometry)) = (ctx.canonical_routes, &canonical) {
                 ctx.work_meter.charge(d.len().max(1))?;
+                let randomness = merman_render_core::rough_svg::element_randomness(
+                    &ctx.hand_drawn_seed,
+                    "class.edge",
+                    (edge_index as u64).to_le_bytes(),
+                );
                 break 'rough Some((routes.rough_stroke)(
                     d,
                     geometry.markers,
                     ctx.work_meter,
-                    &ctx.hand_drawn_seed,
+                    &randomness,
                 )?);
             }
             if sketch {
@@ -745,6 +755,13 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
         };
 
         let _ = write!(out, r#"<path d="{}""#, escape_attr_display(render_d));
+        if uses_canonical_routes && rough_d.is_some() && hopped_d.is_none() {
+            let _ = write!(
+                out,
+                "{}",
+                merman_render_core::rough_svg::RoughCenterlineAttribute(Some(d))
+            );
+        }
         if let Some((suffix, ordinal)) = label_cutout {
             let id = ctx.diagram_id;
             cutout::write_reference(out, format_args!("{id}{suffix}{ordinal}"));
@@ -1206,6 +1223,12 @@ fn render_class_edge_terminals(
             [&edge.end_label_left, &edge.end_label_right],
         )
     };
+    let math = ctx
+        .prepared_labels
+        .terminal_math
+        .get(&edge.id)
+        .and_then(|labels| labels[usize::from(!is_start)].as_ref())
+        .map(|math| math.label.browser_xhtml());
     let text = if ctx.edge_use_html_labels {
         std::borrow::Cow::Borrowed(text)
     } else {
@@ -1217,9 +1240,11 @@ fn render_class_edge_terminals(
             .as_ref()
             .filter(|label| !text.is_empty() && label.width > 0.0 && label.height > 0.0)
         {
-            // setTerminalWidth retains the legacy CSS width floor, but never clips the
-            // measured text width or replaces its measured height with a fixed 12px box.
-            let visible_width = if ctx.edge_use_html_labels && !ctx.uses_canonical_routes() {
+            // Mermaid's setTerminalWidth applies the CSS floor to every HTML terminal.
+            let legacy_width = ctx.edge_use_html_labels
+                && !ctx.uses_canonical_routes()
+                && (math.is_none() || ctx.native_style.is_none());
+            let visible_width = if legacy_width {
                 label.width.max(text.encode_utf16().count() as f64 * 9.0)
             } else {
                 label.width
@@ -1243,6 +1268,7 @@ fn render_class_edge_terminals(
                 out,
                 label,
                 text,
+                math,
                 visible_width,
                 ctx,
                 #[cfg(feature = "layout-shoal")]
@@ -1258,6 +1284,7 @@ fn render_class_edge_terminal_group<O: SvgOutput>(
     out: &mut O,
     label: &LayoutLabel,
     text: &str,
+    math: Option<&str>,
     style_width: f64,
     ctx: &ClassEdgeGroupsRenderContext<'_>,
     #[cfg(feature = "layout-shoal")] plate: Option<TransparentCanvasCaption>,
@@ -1277,7 +1304,7 @@ fn render_class_edge_terminal_group<O: SvgOutput>(
             kurbo::Rect::from_center_size((0.0, 0.0), (label.width, label.height)),
         );
     }
-    if ctx.edge_use_html_labels {
+    if ctx.edge_use_html_labels || math.is_some() {
         let overflow = if ctx.uses_canonical_routes() {
             " overflow: visible;"
         } else {
@@ -1294,7 +1321,11 @@ fn render_class_edge_terminal_group<O: SvgOutput>(
             fmt(label.height)
         );
         out.push_str(r#"<span class="edgeLabel">"#);
-        render_class_terminal_label(out, text, ctx.mermaid_config, ctx.math_renderer);
+        if let Some(math) = math {
+            out.push_str(math);
+        } else {
+            render_class_terminal_label(out, text, ctx.mermaid_config, ctx.math_renderer);
+        }
         out.push_str("</span></div></foreignObject></g></g>");
     } else {
         let bbox_y = ctx

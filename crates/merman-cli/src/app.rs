@@ -1491,7 +1491,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let source = "flowchart LR\nA --> B\n";
         std::fs::write(dir.path().join("stale.json"), b"{old frame").unwrap();
-        let cold = native_render_from_stdin(
+        let malformed = native_render_from_stdin(
             dir.path(),
             source,
             &[
@@ -1501,6 +1501,12 @@ mod tests {
                 "next.json",
             ],
         );
+        assert_ne!(malformed.0, ExitCode::SUCCESS);
+        assert!(malformed.1.is_empty());
+        assert!(malformed.2.contains("invalid preview layout frame JSON"));
+        assert!(!dir.path().join("next.json").exists());
+        let cold =
+            native_render_from_stdin(dir.path(), source, &["--preview-frame-out", "next.json"]);
         assert_eq!(cold.0, ExitCode::SUCCESS, "{}", cold.2);
         assert!(cold.1.contains("<svg"));
         assert!(!dir.path().join("next.json").exists());

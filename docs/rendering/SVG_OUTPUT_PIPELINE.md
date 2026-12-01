@@ -190,6 +190,25 @@ Typical choices:
 | `SvgPipeline::readable()` | Adds best-effort SVG `<text>` overlays while retaining `<foreignObject>` labels. Consumers that render both representations may display duplicate text. |
 | `SvgPipeline::resvg_safe()` | Adds readable fallbacks, strips the original `<foreignObject>` elements, and removes common `usvg` / `resvg` hazards. Structural references are limited to same-document fragments; ordinary image resources require an approved inline PNG/JPEG/GIF/WebP data URL whose encoding is syntactically decodable; `feImage` accepts either form. `<a>` navigation links remain metadata outside the raster-resource contract. |
 
+When SVG IDs are rebased, fragment links and their CSS attribute selectors follow targets declared
+in the SVG. Navigation links to anchors in the embedding document keep the original fragment.
+Each output target still applies its own link admission policy.
+
+### Prepared math in native exports
+
+Use a typed render with the `math` capability and an active math renderer to project prepared
+formulas through `resvg_safe`. The render operation retains the renderer-owned SVG geometry and
+the evidence linking it to each label. The projection preserves formula paint and surrounding text.
+
+- Class supports prepared math in class titles, annotations, members, methods, notes, namespace
+  titles, interface labels, and relationship captions. Both terminal cardinalities support it
+  with HTML labels enabled or when using Shoal or Theme v2. On the Mermaid compatibility path,
+  `htmlLabels: false` renders cardinalities as literal SVG text. Its HTML terminals keep the
+  legacy CSS width floor alongside their measured width and height.
+- Mindmap supports prepared math in node labels when effective HTML labels are enabled. Pure
+  formulas and mixed text-and-formula labels can both project. SVG-only labels render the source
+  as literal text.
+
 ### Static marker selector compatibility
 
 `resvg_safe` lowers Mermaid's single top-level `[id$="..."]` marker selectors to exact
@@ -327,6 +346,8 @@ promote `aria-roledescription` or any other SVG text into the catalog-owned `Dia
 capability. Only the typed family render operation can retain that capability through
 postprocessing. A diagram-type string alone does not authorize a family-specific fallback, and
 `finalize_resvg_svg(svg, session)` deliberately performs only family-agnostic cleanup.
+When an existing SVG contains browser math markup, use a typed render from the original Mermaid
+source to supply the projection geometry and occurrence evidence.
 
 ## Host Postprocessors
 

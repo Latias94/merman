@@ -95,10 +95,14 @@ class StressMatrixTests(unittest.TestCase):
             "S111", "S112", "S114", "S115", "S116", "S117", "S118",
         }
         repros = {"R1", "R1b", "R1c", "R1d", "R2", "R2b", "R3", "R4c", "R5"}
-        self.assertEqual(cases.keys(), stress_cases | repros | {"P01", "P09", "P10", "c4_8b_64c"})
+        geometry_witnesses = {f"G{number:02}" for number in range(1, 15)} | {
+            "G15a", "G15b", "G15c", "G16_base", "G16_edit",
+        }
+        budgets = {"P01", "P09", "P09b", "P10", "c4_8b_64c"}
+        self.assertEqual(cases.keys(), stress_cases | repros | geometry_witnesses | budgets)
         self.assertEqual(
             set(manifest["constrained"]),
-            {"S43", "S64", "S65b", "S68", "S71", "S88", "S90", "S96", "S105", "P01", "P09", "c4_8b_64c"},
+            {"S43", "S64", "S65b", "S68", "S71", "S88", "S90", "S96", "S105"} | budgets,
         )
         self.assertTrue(all((matrix.CORPUS / case["input"]).is_file() for case in cases.values()))
         for first, second in (("S46", "S84"), ("S49a", "S49b"), ("R2", "R2b")):
@@ -111,6 +115,7 @@ class StressMatrixTests(unittest.TestCase):
         }
         self.assertEqual(hard_widths, {
             "S41": "420", "S42": "480", "S44": "420", "S92": "420", "S106": "500", "S117": "420",
+            "G05": "420", "G13": "420",
         })
 
     def test_corpus_requires_stadium_coverage_for_all_witnesses(self):
@@ -126,10 +131,13 @@ class StressMatrixTests(unittest.TestCase):
                          {"stadium_height": 1, "stadium_proportion": 1})
 
     def test_explicit_layout_work_ceiling_checks_equivalence_separately(self):
-        exit_code, report = self.run_matrix("--case", "P10", "--font-measurement", "deterministic")
+        exit_code, report = self.run_matrix(
+            "--case", "S118", "--font-measurement", "deterministic",
+            case_metadata={"S118": {"max_layout_work_units": 315000}},
+        )
         self.assertEqual(exit_code, 0)
         reference, bound = report["results"]
-        self.assertEqual(bound["output"], "layout-work/deterministic/P10.svg")
+        self.assertEqual(bound["output"], "layout-work/deterministic/S118.svg")
         self.assertEqual(bound["resource_profile"], "constrained")
         self.assertEqual(bound["sha256"], reference["sha256"])
         self.assertEqual(bound["command"][-2:], ["--resource-limit", f"max_layout_work_units={bound['max_layout_work_units']}"])

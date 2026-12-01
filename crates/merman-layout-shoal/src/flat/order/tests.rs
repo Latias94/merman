@@ -362,9 +362,29 @@ fn randomized_fenwick_swap_deltas_and_cached_transpose_match_full_pair_enumerati
                 order.swap(i, &ports);
             }
         }
+        let mut reference = Order::from_rows(&g, &ports, &mut work).unwrap();
+        let mut expected = before;
+        for _ in 0..8 {
+            let saved = expected;
+            for r in 0..reference.ranks() {
+                let row = reference.range(r);
+                for i in row.start..row.end.saturating_sub(1) {
+                    reference.swap(i, &ports);
+                    let next = brute_order(&g, &reference);
+                    if next < expected {
+                        expected = next;
+                    } else {
+                        reference.swap(i, &ports);
+                    }
+                }
+            }
+            if expected == saved || expected == 0 {
+                break;
+            }
+        }
         let got =
             transpose::<false>(&mut order, &ports, before, &Rules::default(), &mut work).unwrap();
-        assert_eq!(got, brute_order(&g, &order));
+        assert_eq!((got, &order.ids), (expected, &reference.ids));
         improved += usize::from(got < before);
         let final_count = reduce(&mut g, &nodes, &Options::default(), &mut work).unwrap();
         assert!(final_count <= initial);
@@ -486,10 +506,8 @@ fn crossing_cache_refreshes_both_gaps_of_a_changed_rank() {
     let mut work = Work::new(&mut control);
     let ports = ports(&graph, &mut work);
     let (mut order, _, _) = initial_order(&graph, &nodes, &ports, &mut work).unwrap();
-    let mut sweep = Sweep {
-        gap_crossings: vec![None; 3],
-        ..Default::default()
-    };
+    let mut sweep = Sweep::default();
+    sweep.reset_crossings(3, &mut work).unwrap();
     let mut tree = Fenwick::default();
     for rank in [0, 2, 3, 1] {
         let exact = crossings(&order, &ports, &mut tree, &mut work).unwrap();
@@ -523,6 +541,42 @@ fn crossing_cache_refreshes_both_gaps_of_a_changed_rank() {
 }
 
 #[test]
+fn a_losing_partial_crossing_score_survives_a_changed_rank() {
+    let (graph, _) = graph(
+        &[2, 2, 2, 2],
+        &[
+            (0, 3, 0.0, 0.0, 1.0),
+            (1, 2, 0.0, 0.0, 1.0),
+            (2, 5, 0.0, 0.0, 1.0),
+            (3, 4, 0.0, 0.0, 1.0),
+            (4, 7, 0.0, 0.0, 1.0),
+            (5, 6, 0.0, 0.0, 1.0),
+        ],
+    );
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let ports = ports(&graph, &mut work);
+    let mut order = Order::from_rows(&graph, &ports, &mut work).unwrap();
+    let mut sweep = Sweep::default();
+    sweep.reset_crossings(3, &mut work).unwrap();
+    let mut tree = Fenwick::default();
+    assert_eq!(
+        sweep.crossings_up_to(&order, &ports, &mut tree, 0, &mut work),
+        Ok(1)
+    );
+    assert_eq!(sweep.dirty_gaps.len(), 2);
+
+    order.swap(order.range(3).start, &ports);
+    sweep.invalidate_crossings(3);
+    assert_eq!(
+        sweep.crossings_up_to(&order, &ports, &mut tree, 1, &mut work),
+        Ok(2)
+    );
+    assert_eq!(sweep.crossings(&order, &ports, &mut tree, &mut work), Ok(2));
+    assert_eq!(sweep.gap_crossings, [Some(1), Some(1), Some(0)]);
+}
+
+#[test]
 fn internal_hints_keep_the_legacy_dfs_and_complete_rank_ordering() {
     let (g, mut nodes) = graph(
         &[2, 3],
@@ -535,10 +589,7 @@ fn internal_hints_keep_the_legacy_dfs_and_complete_rank_ordering() {
     let mut control = NoopWorkControl;
     let mut work = Work::new(&mut control);
     let ports = ports(&g, &mut work);
-    nodes[2].internal_order_hint = Some(OrderHint {
-        rank: 1,
-        cross_key: -9.,
-    });
+    nodes[2].internal_cross_key = Some(-9.);
     let (order, preference, has_editor_hint) =
         initial_order(&g, &nodes, &ports, &mut work).unwrap();
     assert!(!has_editor_hint);
@@ -554,10 +605,7 @@ fn internal_hints_keep_the_legacy_dfs_and_complete_rank_ordering() {
         .unwrap(),
         1
     );
-    nodes[3].internal_order_hint = Some(OrderHint {
-        rank: 1,
-        cross_key: -1.,
-    });
+    nodes[3].internal_cross_key = Some(-1.);
     let (order, preference, has_editor_hint) =
         initial_order(&g, &nodes, &ports, &mut work).unwrap();
     assert!(!has_editor_hint);
@@ -608,10 +656,7 @@ fn editor_tie_preserves_boundary_proxy_and_pin_slots() {
         cross_key: -5.,
     });
     nodes[4].group_proxy = true;
-    nodes[4].internal_order_hint = Some(OrderHint {
-        rank: 0,
-        cross_key: 4.,
-    });
+    nodes[4].internal_cross_key = Some(4.);
     nodes[1].pin = -1;
     nodes[2].pin = -1;
     let mut c = Component {
@@ -722,7 +767,7 @@ fn unchanged_sweeps_age_the_trial_without_recounting_fixed_port_crossings() {
         usize::MAX - meter.remaining
     };
     // Each of the four stale rounds visits a singleton rank and leaves its score intact.
-    assert_eq!(run(12) - run(0), 4 * (1 + 1));
+    assert_eq!(run(12) - run(0), 4);
 }
 
 #[test]

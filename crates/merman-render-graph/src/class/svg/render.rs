@@ -74,6 +74,31 @@ pub fn render_class_diagram_svg_model_with_config(
     measurer: &dyn TextMeasurer,
     options: ClassSvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
+    render_class_diagram_svg_with_title_cutouts(
+        layout,
+        model,
+        plan,
+        effective_config,
+        diagram_title,
+        measurer,
+        options,
+        #[cfg(feature = "layout-shoal")]
+        &[],
+    )
+}
+
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn render_class_diagram_svg_with_title_cutouts(
+    layout: &ClassDiagramLayout,
+    model: &ClassSvgModel,
+    plan: &ClassRenderPlan,
+    effective_config: &merman_model::presentation::PresentationConfig,
+    diagram_title: Option<&str>,
+    measurer: &dyn TextMeasurer,
+    options: ClassSvgContext<'_>,
+    #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
+) -> Result<root_svg::RootedSvg> {
     let ClassRenderPlan {
         labels: prepared_labels,
         relation_theme,
@@ -323,6 +348,8 @@ pub fn render_class_diagram_svg_model_with_config(
         layered,
         #[cfg(feature = "layout-shoal")]
         canonical_routes,
+        #[cfg(feature = "layout-shoal")]
+        title_cutouts,
         diagram_marker_class: aria_roledescription,
         diagram_id,
         content_tx,
@@ -371,6 +398,7 @@ pub fn render_class_diagram_svg_model_with_config(
     let nodes_ctx = ClassNodesRenderContext {
         layout,
         namespace_ids: &namespace_ids,
+        prepared_labels,
         prepared_svg_titles: &prepared_labels.titles_by_id,
         class_nodes_by_id: &class_nodes_by_id,
         class_color_indices: &class_color_indices,

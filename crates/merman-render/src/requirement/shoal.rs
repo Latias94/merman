@@ -2,7 +2,7 @@ use super::RequirementPreparedArtifact;
 use crate::graph_layout::canonical::{CanonicalRoutes, CaptionClearance, theme_routing_style};
 use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
 use crate::graph_layout::ir::{
-    Direction, Endpoint, Marker, MeasuredEdge, MeasuredGraph, MeasuredNode, Side, Size,
+    Direction, Endpoint, Marker, MeasuredEdge, MeasuredGraph, MeasuredNode, Side, Size, SolvedGraph,
 };
 use crate::graph_layout::placement::layered as placement;
 use crate::layout_work::OperationLayoutWorkControl;
@@ -18,7 +18,7 @@ use merman_render_graph::requirement::{
     measure_requirement, measure_requirement_relationship, missing_relationship_node,
     relationship_node_index, requirement_layout_node,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 pub(super) fn layout(
     model: &RequirementDiagramModel,
@@ -46,15 +46,29 @@ pub(super) fn layout(
     let settings = fit_settings.as_ref().unwrap_or(&css_binding.layout);
     let RequirementMeasurements {
         direction,
-        nodes,
+        mut nodes,
         styles,
         binding: measurement_binding,
     } = measure_requirement(model, config, text_measurer, settings, work_meter)?;
     u32::try_from(nodes.len()).map_err(|_| work.record_arithmetic_overflow())?;
 
-    let (face, perpendicular) = match direction {
-        Direction::Down | Direction::Up => (Side::Top, Side::Left),
-        Direction::Right | Direction::Left => (Side::Left, Side::Top),
+    let project_node = |index: usize, width, height| {
+        let size = Size { width, height };
+        let profile = ShapePortProfile::rectangle(width, height);
+        let (face, perpendicular) = match direction {
+            Direction::Down | Direction::Up => (Side::Top, Side::Left),
+            Direction::Right | Direction::Left => (Side::Left, Side::Top),
+        };
+        let node = MeasuredNode {
+            size,
+            contour: shoal_contour(&profile, size),
+            seq: index as u32,
+            parent: None,
+            port_span: Some(profile.port_span(face)),
+            perpendicular_port_span: Some(profile.port_span(perpendicular)),
+            anchor_y: None,
+        };
+        (node, profile)
     };
     let mut graph = MeasuredGraph {
         direction,
@@ -63,27 +77,15 @@ pub(super) fn layout(
         rank_spacing: settings.ranksep,
         component_spacing: settings.nodesep.max(settings.ranksep),
         inherit_crossed_group_direction: false,
-        nodes: Vec::with_capacity(nodes.len()),
+        nodes: work.try_vec_with_capacity(nodes.len())?,
         groups: Vec::new(),
-        edges: Vec::with_capacity(model.relationships.len()),
+        edges: work.try_vec_with_capacity(model.relationships.len())?,
     };
-    let mut profiles = Vec::with_capacity(nodes.len());
+    let mut profiles = work.try_vec_with_capacity(nodes.len())?;
     for (index, (id, measured)) in nodes.iter().enumerate() {
         work.charge_adapter(id.len())?;
-        let size = Size {
-            width: measured.width,
-            height: measured.height,
-        };
-        let profile = ShapePortProfile::rectangle(size.width, size.height);
-        graph.nodes.push(MeasuredNode {
-            size,
-            contour: shoal_contour(&profile, size),
-            seq: index as u32,
-            parent: None,
-            port_span: Some(profile.port_span(face)),
-            perpendicular_port_span: Some(profile.port_span(perpendicular)),
-            anchor_y: None,
-        });
+        let (node, profile) = project_node(index, measured.width, measured.height);
+        graph.nodes.push(node);
         profiles.push(profile);
     }
 
@@ -94,7 +96,7 @@ pub(super) fn layout(
             .map(|index| Endpoint::Node(index as u32))
             .ok_or_else(|| missing_relationship_node(terminal, id))
     };
-    let mut measured_edges = Vec::with_capacity(graph.edges.capacity());
+    let mut measured_edges = work.try_vec_with_capacity(graph.edges.capacity())?;
     for (index, relationship) in model.relationships.iter().enumerate() {
         work.charge_adapter(work.checked_add(
             relationship.rel_type.len(),
@@ -122,18 +124,54 @@ pub(super) fn layout(
         measured_edges.push(edge);
     }
 
-    let (solved, placement) = placement::solve(
+    let fit = (fit_execution.is_some(), viewport_x_outset);
+    let (mut solved, mut placement) = solve(
         &graph,
-        nodes.keys().map(|id| id.as_ref()),
-        std::iter::empty(),
+        nodes.keys().map(AsRef::as_ref),
         execution,
-        placement::Constraints {
-            allow_turn: true,
-            viewport_x_outset,
-            ..Default::default()
-        },
+        fit,
         &mut work,
     )?;
+    if let Some(execution) = fit_execution {
+        let width = (execution.container_width - 2.0 * viewport_x_outset).max(1.0);
+        // Reflow can move a caption farther outside the card span as its edge follows
+        // the narrower rank. Recheck the measured overhang within a bounded trial count.
+        for _ in 0..5 {
+            let caps = crowded_rank_widths(&solved, width, &mut work)?;
+            let mut trial = work.try_vec_with_capacity(caps.len())?;
+            for (index, cap) in caps {
+                if let Some(measured) =
+                    nodes[index].fit_shoal_width(cap, text_measurer, &styles, work_meter)?
+                {
+                    let (node, profile) = project_node(index, measured.width, measured.height);
+                    let old_node = std::mem::replace(&mut graph.nodes[index], node);
+                    trial.push((index, old_node, measured, profile));
+                }
+            }
+            if trial.is_empty() {
+                break;
+            }
+            let (candidate, fit_placement) = solve(
+                &graph,
+                nodes.keys().map(AsRef::as_ref),
+                Some(execution),
+                fit,
+                &mut work,
+            )?;
+            if candidate.bounds.width < solved.bounds.width {
+                for (index, _, node, profile) in trial {
+                    nodes[index] = node;
+                    profiles[index] = profile;
+                }
+                (solved, placement) = (candidate, fit_placement);
+            } else {
+                for (index, node, _, _) in trial {
+                    graph.nodes[index] = node;
+                }
+                break;
+            }
+        }
+    }
     let mut canonical_routes = CanonicalRoutes::from_solved(
         &graph,
         &solved,
@@ -144,16 +182,19 @@ pub(super) fn layout(
         &mut work,
     )?;
     canonical_routes.placement = placement;
-    let mut layout_nodes = Vec::with_capacity(nodes.len());
-    let mut prepared_nodes = HashMap::with_capacity(nodes.len());
+    let mut layout_nodes = work.try_vec_with_capacity(nodes.len())?;
+    let mut prepared_nodes = work.try_hash_map(nodes.len())?;
     for ((id, measured), rect) in nodes.into_iter().zip(solved.nodes) {
         work.charge_adapter(id.len())?;
         layout_nodes.push(requirement_layout_node(id.as_ref().to_owned(), rect));
         prepared_nodes.insert(id.into_owned(), measured.into_render_plan());
     }
 
-    let mut layout_edges = Vec::with_capacity(measured_edges.len());
-    let mut prepared_edges = RequirementEdgeLabels::with_capacity(measured_edges.len());
+    let mut layout_edges = work.try_vec_with_capacity(measured_edges.len())?;
+    let mut prepared_edges = RequirementEdgeLabels::new();
+    prepared_edges
+        .try_reserve(measured_edges.len())
+        .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
     for (measured, edge) in measured_edges.into_iter().zip(solved.edges) {
         let identity = measured.identity();
         work.charge_adapter(work.checked_add(edge.points.len(), identity.name.len())?)?;
@@ -163,18 +204,12 @@ pub(super) fn layout(
             label.height = measured.label_size.height;
             label
         });
-        layout_edges.push(
-            identity.layout_edge(
-                edge.points
-                    .into_iter()
-                    .map(|point| LayoutPoint {
-                        x: point.x,
-                        y: point.y,
-                    })
-                    .collect(),
-                label,
-            ),
-        );
+        let mut points = work.try_vec_with_capacity(edge.points.len())?;
+        points.extend(edge.points.into_iter().map(|point| LayoutPoint {
+            x: point.x,
+            y: point.y,
+        }));
+        layout_edges.push(identity.layout_edge(points, label));
         prepared_edges.insert(identity.into_owned(), measured.plan);
     }
 
@@ -197,4 +232,136 @@ pub(super) fn layout(
         ),
         canonical_routes: Some(Box::new(canonical_routes)),
     })
+}
+
+fn solve<'id>(
+    graph: &MeasuredGraph,
+    node_ids: impl ExactSizeIterator<Item = &'id str> + Clone,
+    execution: Option<&crate::LayoutExecution<'_>>,
+    (capture_ranks, viewport_x_outset): (bool, f64),
+    work: &mut OperationLayoutWorkControl,
+) -> Result<(SolvedGraph, crate::layout_frame::GraphPlacement)> {
+    placement::solve(
+        graph,
+        node_ids,
+        std::iter::empty(),
+        execution,
+        placement::Constraints {
+            allow_turn: true,
+            capture_ranks,
+            viewport_x_outset,
+            ..Default::default()
+        },
+        work,
+    )
+}
+
+/// Each rank shares the width left after its measured gaps. Narrow cards keep their full width.
+fn crowded_rank_widths(
+    solved: &SolvedGraph,
+    width: f64,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<Vec<(usize, f64)>> {
+    if solved.bounds.width <= width
+        || solved.nodes.is_empty()
+        || matches!(solved.direction, Direction::Left | Direction::Right)
+        || solved.node_ranks.len() != solved.nodes.len()
+    {
+        return Ok(Vec::new());
+    }
+    let count = solved.nodes.len();
+    work.charge_adapter(count)?;
+    let (left, right) = solved
+        .nodes
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(left, right), node| {
+            (left.min(node.x), right.max(node.x + node.width))
+        });
+    let overhang = left.max(0.0) + (solved.bounds.width - right).max(0.0);
+    let width = (width - overhang).max(1.0);
+    let comparisons = count
+        .checked_ilog2()
+        .map_or(0, |levels| levels as usize + 1);
+    work.charge_adapter(work.checked_mul(count, comparisons)?)?;
+    let mut cards = work.try_vec_with_capacity(count)?;
+    let mut caps = work.try_vec_with_capacity(count)?;
+    cards.extend(
+        solved
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, node)| (i, node.width)),
+    );
+    cards.sort_unstable_by(|&(i, a), &(j, b)| {
+        solved.node_ranks[i]
+            .cmp(&solved.node_ranks[j])
+            .then(a.total_cmp(&b))
+            .then(i.cmp(&j))
+    });
+    for rank in cards.chunk_by(|&(i, _), &(j, _)| solved.node_ranks[i] == solved.node_ranks[j]) {
+        work.charge_adapter(rank.len())?;
+        let (low, high, used) = rank.iter().fold(
+            (f64::INFINITY, f64::NEG_INFINITY, 0.0),
+            |(low, high, used), &(index, card_width)| {
+                let rect = solved.nodes[index];
+                (
+                    low.min(rect.x),
+                    high.max(rect.x + card_width),
+                    used + card_width,
+                )
+            },
+        );
+        let span = high - low;
+        if span <= width {
+            continue;
+        }
+        let mut available = width - (span - used).max(0.0);
+        for (small, &(index, card_width)) in rank.iter().enumerate() {
+            let cap = (available / (rank.len() - small) as f64).max(1.0);
+            if card_width > cap {
+                caps.push((index, cap));
+                available -= cap;
+            } else {
+                available -= card_width;
+            }
+        }
+    }
+    Ok(caps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_layout_shoal::Rect;
+
+    #[test]
+    fn a_one_sided_caption_consumes_its_actual_overhang_once() {
+        for x in [0.0, 200.0] {
+            let solved = SolvedGraph {
+                nodes: vec![Rect {
+                    x,
+                    y: 0.0,
+                    width: 300.0,
+                    height: 60.0,
+                }],
+                node_ranks: vec![0],
+                groups: Vec::new(),
+                edges: Vec::new(),
+                border_stitches: Vec::new(),
+                direction: Direction::Down,
+                bounds: Size {
+                    width: 500.0,
+                    height: 60.0,
+                },
+            };
+            let meter = Arc::new(OperationWorkMeter::new(
+                crate::resources::RenderResourcePolicy::unbounded_for_trusted_input(),
+            ));
+            let mut work = OperationLayoutWorkControl::new(meter);
+            assert_eq!(
+                crowded_rank_widths(&solved, 404.0, &mut work).unwrap(),
+                [(0, 204.0)]
+            );
+        }
+    }
 }

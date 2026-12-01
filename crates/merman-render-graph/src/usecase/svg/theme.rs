@@ -96,9 +96,9 @@ pub(super) fn write_css(
 #{id} .system-boundary rect.boundary-body,#{id} .system-boundary rect.boundary-tab,#{id} .system-boundary-package-tab{{fill:{boundary};stroke:{boundary_border};stroke-width:1px}}
 #{id} .system-boundary-title text,#{id} .system-boundary-title span{{fill:{title};color:{title}}}
 #{id} .relationship{{fill:none;stroke:{line};stroke-width:{connector_width}px}}
-#{id} .relationship-include{{stroke:{include};stroke-dasharray:3}}
-#{id} .relationship-extend{{stroke:{extend};stroke-dasharray:3}}
-#{id} .relationship-note{{stroke-dasharray:3}}
+#{id} .relationship-include{{stroke:{include};stroke-dasharray:{RELATIONSHIP_DASH}}}
+#{id} .relationship-extend{{stroke:{extend};stroke-dasharray:{RELATIONSHIP_DASH}}}
+#{id} .relationship-note{{stroke-dasharray:{RELATIONSHIP_DASH}}}
 #{id} .marker{{fill:{line};stroke:{line}}}#{id} .marker.extension{{fill:{main};stroke:{line}}}
 #{id} .usecase-note{{fill:{note};stroke:{note_border};color:{note_text}}}
 #{id} .usecase-note .nodeLabel,#{id} .usecase-note .noteLabel text{{color:{note_text};fill:{note_text};stroke:none}}
@@ -146,14 +146,9 @@ pub(super) fn write_css(
         look.css.write(&mut css, id)?;
     }
     for (index, color) in binding.palette.iter().enumerate() {
-        let fill = if binding.backgrounds.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "fill:{};",
-                binding.backgrounds[index % binding.backgrounds.len()]
-            )
-        };
+        let fill = binding
+            .palette_background(index)
+            .map_or_else(String::new, |fill| format!("fill:{fill};"));
         let slot = format!(r##"#{id} [data-look="{look}"][data-color-id="color-{index}"]"##);
         if hand_drawn_shapes {
             let _ = write!(
@@ -194,6 +189,8 @@ pub(super) fn write_css(
             fmt(font.font_size),
             font.font_weight.as_deref().unwrap_or("normal"),
         );
+    } else if canonical {
+        let _ = write!(css, "#{id} .usecaseDiagramTitleText{{fill:{title}}}");
     }
     css.checkpoint()?;
     out.push_str("</style>");

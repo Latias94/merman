@@ -1,0 +1,29 @@
+---
+config:
+  layout: shoal
+---
+flowchart TB
+  subgraph client["External Client & Mobile Portal"]
+    A[Submit Request]
+    B[Receive Receipt]
+  end
+  subgraph empty_lane["Compliance Standby (Empty)"]
+  end
+  subgraph api["Core API Gateway"]
+    subgraph auth_sub["Auth Sub-Pipeline"]
+      C[Verify Token] --> D{Allowed?}
+    end
+    E[Dispatch]
+  end
+  subgraph ledger["Settlement & Audit Ledger"]
+    F[(Write Entry)]
+    G[Emit Event]
+  end
+  A --> C
+  D -->|yes| E
+  D -->|no| B
+  E -->|primary| F
+  E -.->|shadow| G
+  F --> G
+  G -->|notify| B
+  G -->|reconcile| C

@@ -175,6 +175,7 @@ fn compact_flowchart_edge_strokes_and_double_points_keep_prepared_shafts() {
             (4, 4),
             "{backend}"
         );
+        let mut used_markers = std::collections::BTreeSet::new();
         for (index, (&actual, &expected)) in compact_edges.iter().zip(&parity_edges).enumerate() {
             let width = if index == 2 { "3.5" } else { normal_width };
             assert_eq!(actual.attribute("stroke-width"), Some(width), "{backend}");
@@ -204,24 +205,24 @@ fn compact_flowchart_edge_strokes_and_double_points_keep_prepared_shafts() {
                         );
                     }
                     let glyph = actual.first_element_child().unwrap();
-                    let (index, commands) = if attribute == "marker-start" {
-                        (1, "M0 5 L10 10 L10 0 Z")
+                    let commands = if attribute == "marker-start" {
+                        "M0 5 L10 10 L10 0 Z"
                     } else {
-                        (0, "M0 0 L10 5 L0 10 Z")
+                        "M0 0 L10 5 L0 10 Z"
                     };
-                    let id = format!("compact-flow-scene-marker-{index}");
-                    assert_eq!(actual.attribute("id"), Some(id.as_str()));
+                    used_markers.insert(actual.attribute("id").unwrap());
                     assert_eq!(glyph.attribute("d"), Some(commands));
                 }
             }
         }
-        assert_eq!(
-            compact
-                .descendants()
-                .filter(|node| node.has_tag_name("marker"))
-                .count(),
-            2
-        );
+        let definitions: Vec<_> = compact
+            .descendants()
+            .filter(|node| node.has_tag_name("marker"))
+            .map(|node| node.attribute("id").unwrap())
+            .collect();
+        assert_eq!(used_markers.len(), if backend == "Shoal" { 3 } else { 2 });
+        assert_eq!(definitions.len(), used_markers.len());
+        assert!(definitions.into_iter().all(|id| used_markers.contains(id)));
     }
 }
 

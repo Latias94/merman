@@ -13,6 +13,7 @@ use merman_render_core::svg_output::timing::RenderTiming;
 
 #[derive(Clone, Copy)]
 pub(super) struct ClassNamespaceClusterGroupContext<'a> {
+    pub prepared_labels: &'a crate::class::ClassPreparedLabels,
     pub diagram_id: SvgDiagramId<'a>,
     pub namespace_ids: &'a HashMap<&'a str, String>,
     pub content_tx: f64,
@@ -152,8 +153,12 @@ fn render_class_namespace_cluster_at(
         fmt(label_x),
         fmt(label_y),
     );
-    if ctx.use_html_labels {
-        let title_html = class_namespace_title_html(&cluster.title, ctx);
+    let math = ctx.prepared_labels.namespace_math.get(&cluster.id);
+    if ctx.use_html_labels || math.is_some() {
+        let title_html = math.map_or_else(
+            || std::borrow::Cow::Owned(class_namespace_title_html(&cluster.title, ctx)),
+            |math| std::borrow::Cow::Borrowed(math.label.browser_xhtml()),
+        );
         let _ = write!(
             out,
             r#"<foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: {}px; text-align: center;"><span class="nodeLabel">{title_html}</span></div></foreignObject>"#,

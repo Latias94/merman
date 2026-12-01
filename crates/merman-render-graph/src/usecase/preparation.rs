@@ -2,7 +2,7 @@
 
 #[cfg(feature = "layout-shoal")]
 use super::UsecaseDiagramLayout;
-use super::{UsecaseMeasured, UsecasePrepared, prepare_usecase_measurements};
+use super::{UsecaseMeasured, UsecasePrepared, prepare_usecase_measurements, resolve_css};
 use merman_model::{
     OperationPhase, families::usecase::UsecaseDiagramModel, presentation::PresentationConfig,
 };
@@ -152,11 +152,12 @@ impl UsecasePreparation<'_> {
         backend: GraphLayoutBackend,
     ) -> Result<(OperationLayoutWorkControl, UsecaseMeasured)> {
         let mut work = OperationLayoutWorkControl::new(self.work_meter);
+        let mut css = resolve_css(self.config, self.native_theme, self.canvas_background);
+        css.source_css_cascade |= backend == GraphLayoutBackend::Shoal;
         let measured = prepare_usecase_measurements(
             self.model,
             self.config,
-            self.native_theme,
-            self.canvas_background,
+            css,
             self.measurer,
             self.math_renderer,
             &mut work,

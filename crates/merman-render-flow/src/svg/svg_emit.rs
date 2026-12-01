@@ -1,3 +1,6 @@
+use super::render::node::collects_node_paint;
+#[cfg(feature = "canonical-edge-paint")]
+use super::render::node::paint_bounds::NodePaintBounds;
 use crate::document::{FlowchartSvgDocumentRequest, prepare_flowchart_svg_document};
 use crate::graph::FlowchartGraphTimings;
 use crate::stylesheet::FlowchartStylesheetRequest;
@@ -182,7 +185,8 @@ pub fn render_parity(
                 || diagram_type == "swimlane"
                     && (ctx.layout.route_contract.is_layered()
                         || ctx.layout.route_contract.layout_fallback().is_some());
-            let document = document.write(
+            let collect_node_paint = collects_node_paint(ctx);
+            let document = document.write_with_node_paint(
                 services.work_meter,
                 FlowchartStylesheetRequest {
                     diagram_id,
@@ -198,20 +202,23 @@ pub fn render_parity(
                     swimlane: swimlane_styles,
                     allow_deferred_palette: services.defer_palette_stylesheet,
                 },
+                collect_node_paint,
                 |out| {
                     edge_fills.write_clips(out, ctx)?;
-                    let label_cutouts = if cutout_labels {
-                        super::edge_label_cutout::write_definitions(
-                            out,
-                            ctx,
-                            &edge_path_cache,
-                            &edge_labels,
-                            kurbo::Rect::new(bbox_min_x, bbox_min_y, bbox_max_x, bbox_max_y)
-                                .inflate(diagram_padding, diagram_padding),
-                        )?
-                    } else {
-                        FxHashMap::default()
-                    };
+                    let label_cutouts =
+                        if cutout_labels || super::edge_label_cutout::protects_group_titles(ctx) {
+                            super::edge_label_cutout::write_definitions(
+                                out,
+                                ctx,
+                                &edge_path_cache,
+                                &edge_labels,
+                                kurbo::Rect::new(bbox_min_x, bbox_min_y, bbox_max_x, bbox_max_y)
+                                    .inflate(diagram_padding, diagram_padding),
+                                cutout_labels,
+                            )?
+                        } else {
+                            FxHashMap::default()
+                        };
                     let mut paint = render::FlowchartRootPaint {
                         ctx,
                         timing: render_timing,
@@ -225,9 +232,15 @@ pub fn render_parity(
                         edge_labels: &mut edge_labels,
                         step_badges: &step_badges,
                         depth_filters: Default::default(),
+                        #[cfg(feature = "canonical-edge-paint")]
+                        node_paint: collect_node_paint.then(|| NodePaintBounds::new(ctx)),
                     };
                     paint.write_graph(out, &mut graph_timings)?;
-                    Ok(ctx.steps.emitted())
+                    #[cfg(feature = "canonical-edge-paint")]
+                    let node_paint = paint.node_paint.and_then(NodePaintBounds::finish);
+                    #[cfg(not(feature = "canonical-edge-paint"))]
+                    let node_paint = None;
+                    Ok((ctx.steps.emitted(), node_paint))
                 },
             )?;
 

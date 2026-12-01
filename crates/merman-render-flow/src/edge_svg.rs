@@ -10,6 +10,7 @@ use merman_render_core::{
     config::DiagramLook,
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
+    rough_svg::RoughCenterlineAttribute,
     svg_edge_parity::path_numbers::json_stringify_points_into,
     svg_edge_parity::{
         edge_path::neo_marker_mask_offset, line_hops::rewrite_style_after_line_hop_with_phase,
@@ -119,6 +120,7 @@ struct FlowchartEdgeSvgEmission<'a> {
     edge_dom_id: FlowchartDocumentId<'a>,
     edge: &'a FlowEdge,
     d: &'a str,
+    centerline: RoughCenterlineAttribute<'a>,
     data_points_b64: &'a str,
     data_look: DiagramLook<'a>,
     hand_drawn: bool,
@@ -296,6 +298,7 @@ impl FlowchartEdgeSvgEmission<'_> {
             };
         let bytes = fixed_bytes
             .checked_add(self.d.len())
+            .and_then(|bytes| bytes.checked_add(self.centerline.serialized_len()))
             .and_then(|bytes| bytes.checked_add(self.edge_dom_id.serialized_len()))
             .and_then(|bytes| bytes.checked_add(self.class_attr.len()))
             .and_then(|bytes| bytes.checked_add(projected_style_bytes))
@@ -358,6 +361,7 @@ impl FlowchartEdgeSvgEmission<'_> {
         out.write_str(DATA_LOOK_ATTRIBUTE)?;
         write!(out, "{}", escape_attr_display(self.data_look.as_str()))?;
         out.write_str(ATTRIBUTE_END)?;
+        write!(out, "{}", self.centerline)?;
         out.write_str(self.marker_attrs)?;
         out.write_str(PATH_END)
     }
@@ -421,11 +425,19 @@ impl FlowchartNeoEdgeMaskPlan {
         path_length: f64,
         edge: &FlowEdge,
         line_hop_applied: bool,
+        anchor_open: bool,
         work_meter: &OperationWorkMeter,
     ) -> Result<Self> {
         let (arrow_type_start, arrow_type_end) = arrow_types_for_edge(edge.edge_type.as_deref());
-        let start_offset = neo_marker_mask_offset(arrow_type_start);
-        let end_offset = neo_marker_mask_offset(arrow_type_end);
+        let offset = |arrow| {
+            if anchor_open && arrow == Some("arrow_point") {
+                0.0
+            } else {
+                neo_marker_mask_offset(arrow)
+            }
+        };
+        let start_offset = offset(arrow_type_start);
+        let end_offset = offset(arrow_type_end);
         let middle_length = if line_hop_applied {
             (path_length - start_offset - end_offset).max(0.0)
         } else {
@@ -562,7 +574,7 @@ mod tests {
         line_hop_applied: bool,
     ) -> FlowchartNeoEdgeMaskPlan {
         let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
-        FlowchartNeoEdgeMaskPlan::prepare(path_length, edge, line_hop_applied, &meter)
+        FlowchartNeoEdgeMaskPlan::prepare(path_length, edge, line_hop_applied, false, &meter)
             .expect("prepare Neo edge mask")
     }
 
@@ -623,7 +635,7 @@ mod tests {
     fn neo_dotted_mask_projection_rejects_arithmetic_overflow_without_looping() {
         let edge = edge("arrow_open", "dotted");
         let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
-        let error = FlowchartNeoEdgeMaskPlan::prepare(f64::MAX, &edge, false, &meter)
+        let error = FlowchartNeoEdgeMaskPlan::prepare(f64::MAX, &edge, false, false, &meter)
             .expect_err("overflowing mask projection must fail in constant work");
         let Error::ResourceLimitExceeded(error) = error else {
             panic!("expected structured SVG arithmetic rejection");
@@ -675,6 +687,7 @@ mod tests {
             edge_dom_id: id_request.view(&document_ids).edge(key).unwrap(),
             edge: &edge,
             d: "M0,0L16,0",
+            centerline: RoughCenterlineAttribute(None),
             data_points_b64: "W3sieCI6MH1d",
             data_look: DiagramLook::from_raw(Some("neo")),
             hand_drawn: false,

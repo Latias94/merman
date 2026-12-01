@@ -1,4 +1,4 @@
-use super::{Face, Fenwick, Order, Ports, crossings, rank_crossings, snapshot};
+use super::{Face, Fenwick, Order, Ports, crossings, snapshot};
 use crate::flat::{Component, Expanded, Kind, acyclic::Orientation, to_canonical_port};
 use crate::work::{LayoutResult, Work, filled, reserved};
 use crate::{Graph, PortSideHint, Side, WorkError};
@@ -155,15 +155,21 @@ pub(in crate::flat) fn reserve_exterior_lanes(
     g: &mut Expanded,
     c: &Component,
     orientation: &Orientation,
-    count: u64,
+    base: u64,
+    caption_retry: Option<&mut Option<super::CaptionOrder>>,
     work: &mut Work<'_>,
 ) -> LayoutResult<u64> {
     if c.links.len() > MAX_EDGES || g.rank.len() > MAX_VERTICES || c.links.len() < c.nodes.len() {
-        return Ok(count);
+        return Ok(base);
     }
-    let Some((order, lanes, count)) = order_lanes(g, c, orientation, work)? else {
-        return Ok(count);
+    let Some((order, lanes, count)) = order_lanes(g, c, orientation, base, work)? else {
+        return Ok(base);
     };
+    // A caption tier can be inserted into the ordinary strand order. Exterior
+    // lanes must be reassigned after insertion because their spans can change.
+    if let Some(retry) = caption_retry {
+        *retry = super::CaptionOrder::capture(g, c.nodes.len(), base, work)?;
+    }
     work.charge(order.ids.len())?;
     for (rank, row) in g.layers.iter_mut().enumerate() {
         row.copy_from_slice(&order.ids[order.range(rank)]);
@@ -240,6 +246,7 @@ fn order_lanes(
     g: &Expanded,
     c: &Component,
     orientation: &Orientation,
+    mut count: u64,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<(Order, Vec<ExteriorLane>, u64)>> {
     work.charge(g.chains.len() + g.layers.len() + 1)?;
@@ -301,17 +308,8 @@ fn order_lanes(
     let mut trial = snapshot(&order.ids, work)?;
     work.charge(candidates.len())?;
     let mut lanes: Vec<ExteriorLane> = reserved(candidates.len())?;
-    let mut tree = Fenwick::default();
-    work.charge(5 * order.ranks())?;
-    let mut gap_crossings = filled(order.ranks(), 0u64)?;
-    let mut candidate_crossings = filled(order.ranks(), 0u64)?;
-    let mut best_crossings = filled(order.ranks(), 0u64)?;
-    let mut moved = filled(order.ranks(), false)?;
+    work.charge(order.ranks())?;
     let mut reservations = filled(order.ranks(), [0usize; 2])?;
-    for (rank, gap) in gap_crossings.iter_mut().enumerate().skip(1) {
-        *gap = rank_crossings(rank, &order, &ports, &mut tree, work)?;
-    }
-    let mut count = gap_crossings.iter().sum::<u64>();
     for edge in candidates {
         let chain = &g.chains[edge];
         let position = |id: u32| {
@@ -330,10 +328,6 @@ fn order_lanes(
         let (first, last) = ranks(g, edge);
         let rows = first + 1..last;
         let bends_range = order.start[rows.start]..order.start[rows.end];
-        // Only the crossed gaps can change. Both real endpoints retain their positions.
-        let gaps = rows.start..rows.end + 1;
-        work.visit(gaps.len())?;
-        let unaffected = count - gap_crossings[gaps.clone()].iter().sum::<u64>();
         if !orientation.reversed[edge] {
             let mut feedback = [0; 2];
             work.visit(lanes.len())?;
@@ -351,31 +345,19 @@ fn order_lanes(
         for (attempt, side) in [right, !right].into_iter().enumerate() {
             // Already accepted exterior lanes form contiguous prefixes and suffixes.
             // Insert the new lane on the inside of these reserved slots.
-            place_lane(
+            let trial_count = place_lane(
                 g,
                 &mut order,
                 &ports,
                 bends,
                 (&reservations, side),
-                &mut moved,
+                count,
                 work,
             )?;
-            let mut trial_count = unaffected;
-            for rank in gaps.clone() {
-                work.visit(1)?;
-                let gap = if rank > rows.start && moved[rank - 1] || rank < last && moved[rank] {
-                    rank_crossings(rank, &order, &ports, &mut tree, work)?
-                } else {
-                    gap_crossings[rank]
-                };
-                candidate_crossings[rank] = gap;
-                trial_count += gap;
-            }
             if trial_count <= count && best.is_none_or(|(score, _)| trial_count < score) {
                 best = Some((trial_count, side));
-                work.visit(bends_range.len() + gaps.len())?;
+                work.visit(bends_range.len())?;
                 trial[bends_range.clone()].copy_from_slice(&order.ids[bends_range.clone()]);
-                best_crossings[gaps.clone()].copy_from_slice(&candidate_crossings[gaps.clone()]);
             }
             if trial_count == 0 {
                 break;
@@ -386,9 +368,8 @@ fn order_lanes(
         }
         if let Some((trial_count, right)) = best {
             count = trial_count;
-            work.visit(bends_range.len() + gaps.len())?;
+            work.visit(bends_range.len())?;
             accepted[bends_range.clone()].copy_from_slice(&trial[bends_range]);
-            gap_crossings[gaps.clone()].copy_from_slice(&best_crossings[gaps]);
             work.visit(rows.len())?;
             for reserved in &mut reservations[rows.clone()] {
                 reserved[usize::from(right)] += 1;
@@ -414,9 +395,9 @@ fn place_lane(
     ports: &Ports<'_>,
     bends: &[u32],
     (reservations, right): (&[[usize; 2]], bool),
-    moved: &mut [bool],
+    mut crossings: u64,
     work: &mut Work<'_>,
-) -> LayoutResult<()> {
+) -> LayoutResult<u64> {
     for &v in bends {
         let rank = g.rank[v as usize] as usize;
         let range = order.range(rank);
@@ -428,20 +409,56 @@ fn place_lane(
         } else {
             reserved
         };
-        moved[rank] = at != target;
-        if at == target {
-            continue;
+        let moving_right = at < target;
+        for offset in 0..at.abs_diff(target) {
+            work.visit(1)?;
+            let slot = range.start
+                + if moving_right {
+                    at + offset
+                } else {
+                    at - offset - 1
+                };
+            let peer = order.ids[slot + usize::from(moving_right)];
+            // The moving vertex is an edge waypoint, with one segment on either face.
+            // Swapping adjacent vertices changes only the crossings between their
+            // incidences, even if the neighboring rank was moved earlier in the trial.
+            for (incoming, face, opposite) in [
+                (true, &ports.target, &ports.source),
+                (false, &ports.source, &ports.target),
+            ] {
+                let own = face.at(v);
+                debug_assert!(own.len() <= 1);
+                let [own] = own else { continue };
+                let others = face.at(peer);
+                work.visit(others.len())?;
+                let key = |edge: usize| {
+                    let position = order.place[face.peer[edge] as usize];
+                    let first = if incoming {
+                        position.source
+                    } else {
+                        position.target
+                    };
+                    first + opposite.local[edge] as usize
+                };
+                let own = key(*own);
+                let mut removed = 0;
+                let mut added = 0;
+                for &edge in others {
+                    let other = key(edge);
+                    let (before, after) = if moving_right {
+                        (own, other)
+                    } else {
+                        (other, own)
+                    };
+                    removed += u64::from(before > after);
+                    added += u64::from(before < after);
+                }
+                crossings = crossings - removed + added;
+            }
+            order.swap(slot, ports);
         }
-        work.visit(at.abs_diff(target) + 1)?;
-        let row = &mut order.ids[range];
-        if at < target {
-            row[at..=target].rotate_left(1);
-        } else {
-            row[target..=at].rotate_right(1);
-        }
-        order.reindex(rank, ports, work)?;
     }
-    Ok(())
+    Ok(crossings)
 }
 
 #[cfg(test)]
@@ -449,6 +466,72 @@ mod tests {
     use super::*;
     use crate::flat::{prepare_component, validate};
     use crate::{EdgeSpec, NodeId, NodeSpec, NoopWorkControl, Options, Size};
+
+    #[test]
+    fn moving_an_exterior_strand_matches_a_full_crossing_recount() {
+        let graph = Graph {
+            nodes: (0..6)
+                .map(|i| {
+                    NodeSpec::new(
+                        Size {
+                            width: 32.,
+                            height: 24.,
+                        },
+                        i,
+                    )
+                })
+                .collect(),
+            edges: [
+                (0, 1),
+                (1, 2),
+                (2, 3),
+                (3, 4),
+                (4, 5),
+                (0, 5),
+                (0, 4),
+                (1, 4),
+                (2, 5),
+                (5, 0),
+                (4, 1),
+            ]
+            .into_iter()
+            .map(|(a, b)| EdgeSpec::new(NodeId(a).into(), NodeId(b).into()))
+            .collect(),
+            ..Graph::default()
+        };
+        let options = Options::default();
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let components = validate::components(&graph, &options, &mut work).unwrap();
+        let mut g = Expanded::default();
+        crate::flat::expand_component(&components[0], &graph, &options, &mut work, &mut g).unwrap();
+        let ports = Ports {
+            source: Face::new(&g, false, &mut work).unwrap(),
+            target: Face::new(&g, true, &mut work).unwrap(),
+        };
+        let mut order = Order::from_rows(&g, &ports, &mut work).unwrap();
+        let mut tree = Fenwick::default();
+        let mut count = crossings(&order, &ports, &mut tree, &mut work).unwrap();
+        let reservations = vec![[0; 2]; order.ranks()];
+        for chain in g.chains.iter().filter(|chain| chain.len() > 2) {
+            for side in [true, false] {
+                count = place_lane(
+                    &g,
+                    &mut order,
+                    &ports,
+                    &chain[1..chain.len() - 1],
+                    (&reservations, side),
+                    count,
+                    &mut work,
+                )
+                .unwrap();
+                assert_eq!(
+                    count,
+                    crossings(&order, &ports, &mut tree, &mut work).unwrap()
+                );
+            }
+        }
+    }
 
     #[test]
     fn feedback_columns_survive_both_old_and_machine_word_size_boundaries() {

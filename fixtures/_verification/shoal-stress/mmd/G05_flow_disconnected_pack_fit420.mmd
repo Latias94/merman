@@ -1,0 +1,14 @@
+---
+config:
+  layout: shoal
+---
+flowchart LR
+  T1 --> T2 --> T3 --> T4 --> T5 --> T6
+  subgraph Tall["Tall"]
+    direction TB
+    V1 --> V2 --> V3 --> V4 --> V5
+  end
+  H0{Hub} --> H1 & H2 & H3 & H4
+  Iso1["Isolated Monitoring Agent Service"]
+  Iso2["Standalone Backup Daemon"]
+  Iso3["Cold Archive"]

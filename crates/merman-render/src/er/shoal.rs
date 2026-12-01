@@ -71,7 +71,8 @@ pub(super) fn layout(
     let levels = group_levels(&input.graph, &group_order, work)?;
     routes::reserve_caption_space(&mut input.graph, &levels, work)?;
     work.charge_adapter(input.graph.nodes.len())?;
-    let mut face_demands = vec![[MarkerDemand::default(); 4]; input.graph.nodes.len()];
+    let mut face_demands =
+        work.try_filled(input.graph.nodes.len(), [MarkerDemand::default(); 4])?;
     reserve_marker_faces(&mut input, &levels, None, &mut face_demands, radius, work)?;
     let (mut solved, placement) = loop {
         let (solved, placement) = placement::solve(
@@ -171,12 +172,13 @@ fn measure<'a>(
         rank_spacing: settings.rank_spacing,
         component_spacing: settings.node_spacing.max(settings.rank_spacing),
         inherit_crossed_group_direction: false,
-        nodes: Vec::with_capacity(entity_count),
-        groups: Vec::with_capacity(group_count),
-        edges: Vec::with_capacity(edge_count),
+        nodes: work.try_vec_with_capacity(entity_count)?,
+        groups: work.try_vec_with_capacity(group_count)?,
+        edges: work.try_vec_with_capacity(edge_count)?,
     };
-    let mut endpoints = FxHashMap::with_capacity_and_hasher(endpoint_count, Default::default());
-    let groups: Vec<_> = model.subgraphs.iter().rev().collect();
+    let mut endpoints: FxHashMap<_, _> = work.try_hash_map(endpoint_count)?;
+    let mut groups = work.try_vec_with_capacity(group_count)?;
+    groups.extend(model.subgraphs.iter().rev());
     for (ordinal, subgraph) in groups.iter().enumerate() {
         work.charge_adapter(subgraph.title.len())?;
         let seq = index(ordinal, work)?;
@@ -218,9 +220,9 @@ fn measure<'a>(
         });
     }
 
-    let mut entity_ids = Vec::with_capacity(entity_count);
-    let mut profiles = Vec::with_capacity(entity_count);
-    let mut entity_by_name = FxHashMap::with_capacity_and_hasher(entity_count, Default::default());
+    let mut entity_ids = work.try_vec_with_capacity(entity_count)?;
+    let mut profiles = work.try_vec_with_capacity(entity_count)?;
+    let mut entity_by_name: FxHashMap<_, _> = work.try_hash_map(entity_count)?;
     let (face, perpendicular) = match settings.direction {
         Direction::Down | Direction::Up => (Side::Top, Side::Left),
         Direction::Right | Direction::Left => (Side::Left, Side::Top),
@@ -278,7 +280,7 @@ fn measure<'a>(
         }
     }
 
-    let mut edge_ids = Vec::with_capacity(edge_count);
+    let mut edge_ids = work.try_vec_with_capacity(edge_count)?;
     let aliases = ErEndpointAliases::new(model, |units| work.charge_adapter(units))?;
     for (index, relationship) in model.relationships.iter().enumerate() {
         work.charge_adapter(0)?;
@@ -380,7 +382,7 @@ fn group_levels(
         direction: graph.direction,
         depth: 0,
     };
-    let mut levels = vec![root; graph.groups.len()];
+    let mut levels = work.try_filled(graph.groups.len(), root)?;
     for &index in group_order {
         work.charge_adapter(0)?;
         let group = &graph.groups[index];
@@ -413,7 +415,7 @@ fn reserve_marker_faces(
     let graph = &mut input.graph;
     let spacing = merman_layout_shoal::Spacing::default();
     work.charge_adapter(graph.nodes.len())?;
-    let mut demands = vec![[MarkerDemand::default(); 4]; graph.nodes.len()];
+    let mut demands = work.try_filled(graph.nodes.len(), [MarkerDemand::default(); 4])?;
     for (index, edge) in graph.edges.iter().enumerate() {
         work.charge_adapter(0)?;
         let self_loop = edge.source == edge.target;
@@ -502,8 +504,8 @@ fn parent_first_groups(
 ) -> Result<Vec<usize>> {
     let groups = &input.graph.groups;
     work.charge_adapter(work.checked_mul(groups.len(), 3)?)?;
-    let mut order = Vec::with_capacity(groups.len());
-    let mut children = vec![Vec::new(); groups.len()];
+    let mut order = work.try_vec_with_capacity(groups.len())?;
+    let mut children = work.try_filled(groups.len(), Vec::new())?;
     for (index, group) in groups.iter().enumerate() {
         work.charge_adapter(0)?;
         if let Some(parent) = group.parent {
@@ -550,12 +552,12 @@ fn project(
 ) -> Result<ErDiagramLayout> {
     let node_count = work.checked_add(input.entity_ids.len(), input.groups.len())?;
     work.charge_adapter(work.checked_add(node_count, input.edge_ids.len())?)?;
-    let mut nodes = Vec::with_capacity(node_count);
+    let mut nodes = work.try_vec_with_capacity(node_count)?;
     for (&id, rect) in input.entity_ids.iter().zip(solved.nodes) {
         work.charge_adapter(id.len())?;
         nodes.push(layout_node(id, rect, false));
     }
-    let mut clusters = Vec::with_capacity(input.groups.len());
+    let mut clusters = work.try_vec_with_capacity(input.groups.len())?;
     for index in group_order {
         let subgraph = input.groups[index];
         work.charge_adapter(work.checked_add(subgraph.id.len(), subgraph.title.len())?)?;
@@ -585,7 +587,7 @@ fn project(
         });
         nodes.push(node);
     }
-    let mut edges = Vec::with_capacity(input.edge_ids.len());
+    let mut edges = work.try_vec_with_capacity(input.edge_ids.len())?;
     let endpoint_id = |end| match end {
         Endpoint::Node(node) => input.entity_ids[node as usize],
         Endpoint::Group(group) => input.groups[group as usize].id.as_str(),
@@ -602,20 +604,18 @@ fn project(
         work.charge_adapter(
             work.checked_add(edge.points.len(), work.checked_add(from.len(), to.len())?)?,
         )?;
+        let mut points = work.try_vec_with_capacity(edge.points.len())?;
+        points.extend(edge.points.into_iter().map(|point| LayoutPoint {
+            x: point.x,
+            y: point.y,
+        }));
         edges.push(LayoutEdge {
             id,
             from: from.to_owned(),
             to: to.to_owned(),
             from_cluster: matches!(measured.source, Endpoint::Group(_)).then(|| from.to_owned()),
             to_cluster: matches!(measured.target, Endpoint::Group(_)).then(|| to.to_owned()),
-            points: edge
-                .points
-                .into_iter()
-                .map(|point| LayoutPoint {
-                    x: point.x,
-                    y: point.y,
-                })
-                .collect(),
+            points,
             label: edge.label,
             start_label_left: None,
             start_label_right: None,

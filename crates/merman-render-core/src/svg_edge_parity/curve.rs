@@ -456,81 +456,117 @@ pub fn curve_basis_path_d_and_bounds(points: &[LayoutPoint]) -> (String, Option<
 
 fn curve_basis_path_d_impl(points: &[LayoutPoint], bounds: Option<&mut CurveMetrics>) -> String {
     let mut out = String::with_capacity(points.len().saturating_mul(64));
-    if points.is_empty() {
-        return out;
-    }
-
-    fn basis_point(
-        out: &mut String,
-        bounds: Option<&mut CurveMetrics>,
-        previous: PathPoint,
-        current: PathPoint,
-        next: PathPoint,
-    ) {
-        emit_cmd_cubic_impl(
-            out,
-            bounds,
-            PathCubic::new(
-                PathPoint::new(
-                    (2.0 * previous.x + current.x) / 3.0,
-                    (2.0 * previous.y + current.y) / 3.0,
-                ),
-                PathPoint::new(
-                    (previous.x + 2.0 * current.x) / 3.0,
-                    (previous.y + 2.0 * current.y) / 3.0,
-                ),
-                PathPoint::new(
-                    (previous.x + 4.0 * current.x + next.x) / 6.0,
-                    (previous.y + 4.0 * current.y + next.y) / 6.0,
-                ),
-            ),
-        );
-    }
-
     let mut bounds = bounds;
-    let mut point_state = 0u8;
-    let mut previous = PathPoint::nan();
-    let mut current = PathPoint::nan();
-
-    for pt in points {
-        let next = PathPoint::from_layout(pt);
-        match point_state {
-            0 => {
-                point_state = 1;
-                emit_cmd_pair_impl(&mut out, bounds.as_deref_mut(), 'M', next);
-            }
-            1 => {
-                point_state = 2;
-            }
-            2 => {
-                point_state = 3;
-                let line_to = PathPoint::new(
-                    (5.0 * previous.x + current.x) / 6.0,
-                    (5.0 * previous.y + current.y) / 6.0,
-                );
-                emit_cmd_pair_impl(&mut out, bounds.as_deref_mut(), 'L', line_to);
-                basis_point(&mut out, bounds.as_deref_mut(), previous, current, next);
-            }
-            _ => {
-                basis_point(&mut out, bounds.as_deref_mut(), previous, current, next);
-            }
-        }
-        previous = current;
-        current = next;
-    }
-
-    match point_state {
-        3 => {
-            basis_point(&mut out, bounds.as_deref_mut(), previous, current, current);
-            emit_cmd_pair_impl(&mut out, bounds, 'L', current);
-        }
-        2 => {
-            emit_cmd_pair_impl(&mut out, bounds, 'L', current);
-        }
-        _ => {}
-    }
-
+    basis_commands(points, |command| match command {
+        BasisCommand::Move(p) => emit_cmd_pair_impl(&mut out, bounds.as_deref_mut(), 'M', p),
+        BasisCommand::Line(p) => emit_cmd_pair_impl(&mut out, bounds.as_deref_mut(), 'L', p),
+        BasisCommand::Cubic(c) => emit_cmd_cubic_impl(&mut out, bounds.as_deref_mut(), c),
+    });
     out
+}
+
+/// The same three-decimal path used by the basis SVG writer, without serializing it.
+#[doc(hidden)]
+#[cfg(feature = "layout-shoal")]
+pub fn curve_basis_bez_path(points: &[LayoutPoint]) -> kurbo::BezPath {
+    use super::path_numbers::path_coordinate_thousandths;
+
+    let geometry = |p: PathPoint| {
+        let coordinate = |v| {
+            let thousandths = path_coordinate_thousandths(v);
+            if thousandths.unsigned_abs() <= (1 << 53) {
+                thousandths as f64 / 1000.0
+            } else {
+                fmt_path_coordinate_into(&mut String::new(), v)
+            }
+        };
+        Point::new(coordinate(p.x), coordinate(p.y))
+    };
+    let mut path = kurbo::BezPath::with_capacity(points.len().saturating_add(1));
+    basis_commands(points, |command| match command {
+        BasisCommand::Move(p) => path.move_to(geometry(p)),
+        BasisCommand::Line(p) => path.line_to(geometry(p)),
+        BasisCommand::Cubic(c) => {
+            path.curve_to(geometry(c.c1), geometry(c.c2), geometry(c.end));
+        }
+    });
+    path
+}
+
+enum BasisCommand {
+    Move(PathPoint),
+    Line(PathPoint),
+    Cubic(PathCubic),
+}
+
+fn basis_commands(points: &[LayoutPoint], mut visit: impl FnMut(BasisCommand)) {
+    fn cubic(previous: PathPoint, current: PathPoint, next: PathPoint) -> BasisCommand {
+        BasisCommand::Cubic(PathCubic::new(
+            PathPoint::new(
+                (2.0 * previous.x + current.x) / 3.0,
+                (2.0 * previous.y + current.y) / 3.0,
+            ),
+            PathPoint::new(
+                (previous.x + 2.0 * current.x) / 3.0,
+                (previous.y + 2.0 * current.y) / 3.0,
+            ),
+            PathPoint::new(
+                (previous.x + 4.0 * current.x + next.x) / 6.0,
+                (previous.y + 4.0 * current.y + next.y) / 6.0,
+            ),
+        ))
+    }
+
+    let [first, rest @ ..] = points else { return };
+    let first = PathPoint::from_layout(first);
+    visit(BasisCommand::Move(first));
+    let [second, ..] = rest else { return };
+    let last = PathPoint::from_layout(points.last().expect("basis has two points"));
+    if rest.len() > 1 {
+        let second = PathPoint::from_layout(second);
+        visit(BasisCommand::Line(PathPoint::new(
+            (5.0 * first.x + second.x) / 6.0,
+            (5.0 * first.y + second.y) / 6.0,
+        )));
+        for [a, b, c] in points.array_windows::<3>() {
+            visit(cubic(
+                PathPoint::from_layout(a),
+                PathPoint::from_layout(b),
+                PathPoint::from_layout(c),
+            ));
+        }
+        visit(cubic(
+            PathPoint::from_layout(&points[points.len() - 2]),
+            last,
+            last,
+        ));
+    }
+    visit(BasisCommand::Line(last));
+}
+
+#[cfg(all(test, feature = "layout-shoal"))]
+#[test]
+fn basis_geometry_uses_the_same_coordinates_as_svg() {
+    let points = [
+        LayoutPoint { x: 0.0, y: -1.0 },
+        LayoutPoint {
+            x: -4.3219,
+            y: 0.0005,
+        },
+        LayoutPoint {
+            x: 10.0045,
+            y: 7.5555,
+        },
+        LayoutPoint {
+            x: 9.0e13 + 0.02,
+            y: 3.0,
+        },
+    ];
+    for count in 1..=points.len() {
+        let points = &points[..count];
+        let svg = kurbo::BezPath::from_svg(&curve_basis_path_d(points)).unwrap();
+        assert_eq!(curve_basis_bez_path(points), svg);
+    }
 }
 
 pub fn curve_linear_path_d(points: &[LayoutPoint]) -> String {

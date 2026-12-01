@@ -93,6 +93,17 @@ impl<'a> ErLayeredLabels<'a> {
         settings: &ErLayoutSettings,
         work: &Arc<OperationWorkMeter>,
     ) -> Result<Self> {
+        Self::prepare_with_cascade(model, config, measurer, settings, false, work)
+    }
+
+    pub(super) fn prepare_with_cascade(
+        model: &'a ErDiagramModel,
+        config: &(impl ConfigLookup + ?Sized),
+        measurer: &dyn TextMeasurer,
+        settings: &ErLayoutSettings,
+        css_cascade: bool,
+        work: &Arc<OperationWorkMeter>,
+    ) -> Result<Self> {
         let mut group_slots = table(model.subgraphs.len(), work)?;
         let mut titles = buffer(model.subgraphs.len(), work)?;
         for (index, group) in model.subgraphs.iter().rev().enumerate() {
@@ -114,7 +125,7 @@ impl<'a> ErLayeredLabels<'a> {
             model,
             config,
             measurer,
-            settings,
+            (settings, css_cascade),
             leaves.iter().map(|&(_, entity)| entity),
             work,
         )?;

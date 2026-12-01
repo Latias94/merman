@@ -15,7 +15,7 @@ pub(super) fn prefer_terminal_perimeter(
     let mut changed = false;
     for path in &plan.paths {
         work.visit(1)?;
-        let [first, _, .., last] = path.as_slice() else {
+        let [first, .., last] = path.as_slice() else {
             continue;
         };
         let first = plan.scopes[first.scope][first.index];
@@ -24,7 +24,7 @@ pub(super) fn prefer_terminal_perimeter(
         if terminals[0].scope == terminals[1].scope
             || terminals
                 .iter()
-                .any(|site| site.owner >= hierarchy.node_count || site.scope == hierarchy.root())
+                .any(|site| site.owner >= hierarchy.node_count)
         {
             continue;
         }
@@ -32,7 +32,8 @@ pub(super) fn prefer_terminal_perimeter(
             work.visit(1)?;
             let portal = plan.sites[border];
             let scope = site.scope;
-            if portal.owner != hierarchy.node_count + scope
+            if scope == hierarchy.root()
+                || portal.owner != hierarchy.node_count + scope
                 || portal.side != site.side
                 || site.side.axis() != Axis::Horizontal
                 || hierarchy.scopes[scope].items.len() < 2

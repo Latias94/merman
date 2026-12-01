@@ -11,7 +11,7 @@ use super::context::ClassEmitCheckpoint;
 use super::label::{class_math_html_label, class_note_html_div_style};
 use super::node::ClassNodeRenderPosition;
 use super::rough::{
-    class_rough_hachure_rect_paths, class_rough_rect_stroke_path_and_bounds, class_rough_seed,
+    class_rough_hachure_rect_paths, class_rough_rect_stroke_path_and_bounds,
     write_class_rough_backing, write_class_rough_hatch,
 };
 use super::{SvgOutput, escape_attr_display, fmt};
@@ -29,6 +29,7 @@ pub(super) struct ClassNoteRenderContext<'a> {
     pub rough_backing: bool,
     pub mermaid_config: &'a merman_model::presentation::PresentationConfig,
     pub math_renderer: Option<&'a (dyn merman_render_core::math::MathRenderer + Send + Sync)>,
+    pub prepared_math: Option<&'a str>,
     pub look: &'a str,
     pub hand_drawn_seed: roughr::core::RoughRandomness,
     pub timing: RenderTiming,
@@ -104,7 +105,16 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
                 .bbox_y_offset(ctx.measurer, ctx.text_style)
     };
     let hand_drawn = ctx.look == "handDrawn";
-    let rough_seed = class_rough_seed(&ctx.hand_drawn_seed, ctx.diagram_id.semantic_str(), note.id);
+    let rough_seed = if ctx.uses_canonical_routes && hand_drawn {
+        ctx.emit.work_meter.charge_emit_work(note.id.len())?;
+        merman_render_core::rough_svg::element_randomness(
+            &ctx.hand_drawn_seed,
+            "class.note",
+            note.id,
+        )
+    } else {
+        ctx.hand_drawn_seed.clone()
+    };
     include_xywh(
         content_bounds,
         position.node_bounds_tx + left,
@@ -224,13 +234,15 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
         );
         super::label::open_class_note_label(out, note_label_style);
         let sanitize_start = ctx.timing.start();
-        let note_html = if let Some(math_html) =
+        let note_html = if let Some(math) = ctx.prepared_math {
+            std::borrow::Cow::Borrowed(math)
+        } else if let Some(math_html) =
             class_math_html_label(note_src, Some(ctx.mermaid_config), ctx.math_renderer)
         {
-            math_html
+            std::borrow::Cow::Owned(math_html)
         } else {
             let html = crate::class::class_note_html_fragment(note_src, ctx.mermaid_config);
-            format!("<p>{html}</p>")
+            std::borrow::Cow::Owned(format!("<p>{html}</p>"))
         };
         if let Some(s) = sanitize_start {
             stats.notes_sanitize += s.elapsed();

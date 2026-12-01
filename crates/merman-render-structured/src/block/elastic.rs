@@ -9,8 +9,8 @@ use merman_render_core::{
     Result,
     resources::OperationWorkMeter,
     route_types::{MIN_MARKER_LEAD, Marker, Side},
-    svg_edge_parity::markers::BaseEdgeMarkerKind,
 };
+use merman_theme_contract::v2::MarkerStyle;
 
 use super::{
     BlockCssThemeBinding, BlockEdgeMarkerGeometry, BlockRectangleKind, BlockShapeBoundary,
@@ -113,15 +113,9 @@ fn marker_runway(marker: Marker) -> f64 {
     marker.trim + marker.depth.max(MIN_MARKER_LEAD)
 }
 
-fn routing_markers(edge: &BlockEdge) -> [Marker; 2] {
+fn routing_markers(edge: &BlockEdge, style: MarkerStyle) -> [Marker; 2] {
     [true, false].map(|start| {
-        let arrow = if start {
-            &edge.arrow_type_start
-        } else {
-            &edge.arrow_type_end
-        };
-        BaseEdgeMarkerKind::from_arrow(arrow.as_deref(), start)
-            .and_then(BlockEdgeMarkerGeometry::from_kind)
+        BlockEdgeMarkerGeometry::for_edge(edge, start, style)
             .map(|marker| marker.routing)
             .unwrap_or_default()
     })
@@ -132,6 +126,7 @@ pub(super) struct Spacing {
     pitch: f64,
     margin: f64,
     native_radii: Option<(f64, f64)>,
+    marker_style: MarkerStyle,
 }
 
 impl Spacing {
@@ -140,6 +135,7 @@ impl Spacing {
         edge_spacing: f64,
         css: &BlockCssThemeBinding,
         native_radii: Option<(f64, f64)>,
+        marker_style: MarkerStyle,
     ) -> Self {
         let stroke = css.edge_stroke_width_px.unwrap_or(2.0).max(0.0);
         Self {
@@ -147,6 +143,7 @@ impl Spacing {
             pitch: edge_spacing.max(stroke + 6.0),
             margin: stroke.max(super::SHOAL_CAPTION_OUTSET),
             native_radii,
+            marker_style,
         }
     }
 }
@@ -183,7 +180,16 @@ struct Scope {
     rows: Vec<Row>,
     row_room: Vec<f64>,
     column_end: f64,
+    column_width: f64,
     top_inset: f64,
+}
+
+fn spanned_width(span: f64, unit: f64, padding: f64) -> f64 {
+    if span > 0.0 {
+        span * unit + (span - 1.0) * padding
+    } else {
+        0.0
+    }
 }
 
 impl Scope {
@@ -224,6 +230,11 @@ struct Grid {
     scopes: Vec<Scope>,
 }
 
+enum ScopeMeeting {
+    Siblings([usize; 2]),
+    Containment { frame: usize, child: usize },
+}
+
 impl Grid {
     fn new(root: usize, records: &[SizedBlock], work: &OperationWorkMeter) -> Result<Self> {
         work.charge(records.len())?;
@@ -245,6 +256,12 @@ impl Grid {
                 let (column, row) = calculate_block_position(block.columns, position)?;
                 let span = filled_columns(child_block.width_in_columns, block.columns, position);
                 position += span;
+                if position > super::MAX_SHOAL_COLUMN {
+                    return Err(merman_render_core::Error::InvalidModel {
+                        message: "Block column position exceeds the exact integer range for Shoal"
+                            .to_string(),
+                    });
+                }
                 if previous_row != Some(row) {
                     scope.rows.push(Row::default());
                     previous_row = Some(row);
@@ -271,26 +288,28 @@ impl Grid {
     }
 
     // Lift endpoints to the direct children meeting in their nearest common container.
-    fn siblings(
-        &self,
-        [mut a, mut b]: [usize; 2],
-        work: &OperationWorkMeter,
-    ) -> Result<Option<[usize; 2]>> {
+    fn meeting(&self, ends: [usize; 2], work: &OperationWorkMeter) -> Result<ScopeMeeting> {
+        let [mut a, mut b] = ends;
+        let mut children = ends;
         while a != b {
             work.charge(1)?;
             let [left, right] = [self.cells[a], self.cells[b]];
             if left.depth == right.depth && left.parent == right.parent {
-                return Ok(Some([a, b]));
+                return Ok(ScopeMeeting::Siblings([a, b]));
             }
             if left.depth >= right.depth {
+                children[0] = a;
                 a = left.parent;
             }
             if right.depth >= left.depth {
+                children[1] = b;
                 b = right.parent;
             }
         }
-        // An edge to one's own container does not cross between its sibling slots.
-        Ok(None)
+        Ok(ScopeMeeting::Containment {
+            frame: a,
+            child: children[usize::from(a == ends[0])],
+        })
     }
 
     fn occupied_columns(
@@ -354,7 +373,7 @@ impl Grid {
                     gap: Gap::column(parent, last.columns[0]),
                     across: first.span(Axis::Row),
                     room: axis_room(&records[a], &records[b], Axis::Column),
-                    bypass: false,
+                    kind: ChannelKind::Direct,
                     caption_run: None,
                 }));
             }
@@ -363,7 +382,7 @@ impl Grid {
                     gap: Gap::row(parent, cut),
                     across: columns.map(f64::to_bits),
                     room: scope.row_room[cut],
-                    bypass: true,
+                    kind: ChannelKind::Bypass,
                     caption_run: None,
                 })
             } else {
@@ -404,7 +423,11 @@ impl Grid {
                 gap: Gap::row(parent, last.row),
                 across: columns.map(f64::to_bits),
                 room: scope.row_room[last.row],
-                bypass: blocked,
+                kind: if blocked {
+                    ChannelKind::Bypass
+                } else {
+                    ChannelKind::Direct
+                },
                 caption_run: Some(horizontal_run),
             }));
         }
@@ -430,7 +453,7 @@ impl Grid {
             gap: Gap::row(parent, last.row),
             across: overlap.map(f64::to_bits),
             room: axis_room(&records[a], &records[b], Axis::Row),
-            bypass: false,
+            kind: ChannelKind::Direct,
             caption_run: None,
         }))
     }
@@ -474,7 +497,7 @@ impl Grid {
                     gap: Gap::column(parent, cut),
                     across: [first as u64, last as u64 + 1],
                     room,
-                    bypass: true,
+                    kind: ChannelKind::Bypass,
                     caption_run: None,
                 }));
             }
@@ -538,7 +561,7 @@ impl Grid {
                     gap,
                     across: cell.span(gap.axis.cross()),
                     room: room + (outward_edge(&records[current], side) - start),
-                    bypass: true,
+                    kind: ChannelKind::Bypass,
                     caption_run: None,
                 }));
             }
@@ -553,8 +576,21 @@ impl Grid {
         records: &[SizedBlock],
         work: &OperationWorkMeter,
     ) -> Result<Vec<Channel>> {
-        let Some(siblings) = self.siblings(ends, work)? else {
-            return Ok(Vec::new());
+        let siblings = match self.meeting(ends, work)? {
+            ScopeMeeting::Siblings(siblings) => siblings,
+            ScopeMeeting::Containment { frame, child } => {
+                // The inner route needs a visible run between the ancestor wall and
+                // its content. Grow the leading gap of that scope, below its title.
+                let room = outward_edge(&records[frame], Side::Left)
+                    - outward_edge(&records[child], Side::Left);
+                return Ok(vec![Channel {
+                    gap: Gap::column(frame, 0.0),
+                    across: self.cells[child].span(Axis::Row),
+                    room,
+                    kind: ChannelKind::Containment(ends[usize::from(frame == ends[0])]),
+                    caption_run: None,
+                }]);
+            }
         };
         let mut bands: Vec<_> = self
             .channel(ends, siblings, records, work)?
@@ -608,7 +644,7 @@ impl Grid {
                         existing.across[0] = existing.across[0].min(band.across[0]);
                         existing.across[1] = existing.across[1].max(band.across[1]);
                         existing.room = existing.room.min(band.room);
-                        existing.bypass = true;
+                        existing.kind = ChannelKind::Bypass;
                     } else {
                         bands.push(band);
                     }
@@ -704,8 +740,15 @@ struct Channel {
     gap: Gap,
     across: [u64; 2],
     room: f64,
-    bypass: bool,
+    kind: ChannelKind,
     caption_run: Option<(Gap, f64)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChannelKind {
+    Direct,
+    Bypass,
+    Containment(usize),
 }
 
 struct GapUse {
@@ -809,11 +852,12 @@ pub(super) fn place(
     let mut channels = HashMap::new();
     let mut uses = BTreeMap::<Gap, Vec<GapUse>>::new();
     let mut loops = BTreeMap::<usize, LoopDemand>::new();
+    let mut grows_ports = false;
     for edge in measured {
         work.charge(1)?;
         let [a, b] = edge.endpoints;
         let authored = &edges[edge.occurrence];
-        let markers = routing_markers(authored);
+        let markers = routing_markers(authored, spacing.marker_style);
         let [start, end] = markers;
         let marker_width = start.width.max(end.width);
         if a == b {
@@ -871,6 +915,15 @@ pub(super) fn place(
         };
         work.charge(bands.len())?;
         for channel in bands.iter().filter(|channel| channel.room.is_finite()) {
+            if let (ChannelKind::Containment(inner), Some([_, height])) =
+                (channel.kind, edge.caption)
+            {
+                let cross = Axis::Row as usize;
+                let growth = (height + 4.0 * spacing.margin - records[inner].height).max(0.0);
+                let current = &mut grid.cells[inner].port_growth[cross];
+                *current = current.max(growth);
+                grows_ports |= growth > 0.0;
+            }
             // The bypass band supplies crosswise clearance. Grow the run itself only when its
             // existing span is too short for the measured caption.
             if let (Some((gap, length)), Some(caption)) = (channel.caption_run, edge.caption) {
@@ -880,20 +933,39 @@ pub(super) fn place(
                     caption[gap.axis as usize] + 2.0 * spacing.margin - length,
                 );
             }
-            if has_composite
-                && edge.caption.is_none()
-                && !channel.bypass
+            let collapsed = channel.room <= 0.0
+                || (spacing.padding == 0.0 && channel.room < 2.0 * spacing.margin);
+            if channel.kind != ChannelKind::Bypass
                 && channel.caption_run.is_none()
-                && marker_gap > spacing.padding
+                && edge.caption.is_none()
             {
-                // A straight exterior run can use the authored gap if only the marker ink fits.
-                // Turn leads and labels use the existing larger channel reservation below.
-                reserve(&mut gaps, channel.gap, marker_gap - channel.room);
+                // A collapsed straight seam needs room for the markers and a visible shaft.
+                // For an existing composite seam, preserve its width if the marker ink fits.
+                let minimum_gap = if collapsed {
+                    let across = channel.gap.axis.cross();
+                    let span = (marker_width + 2.0 * spacing.margin).max(spacing.pitch);
+                    for node in pair {
+                        let block = &records[node];
+                        let face = [block.width, block.height][across as usize];
+                        let growth = (span.next_up() - face).max(0.0);
+                        let current = &mut grid.cells[node].port_growth[across as usize];
+                        *current = current.max(growth);
+                        grows_ports |= growth > 0.0;
+                    }
+                    marker_gap + 2.0 * spacing.margin
+                } else if has_composite && marker_gap > spacing.padding {
+                    marker_gap
+                } else {
+                    0.0
+                };
+                reserve(&mut gaps, channel.gap, minimum_gap - channel.room);
             }
             uses.entry(channel.gap).or_default().push(GapUse {
                 across: channel.across,
                 room: channel.room,
-                needs_room: channel.bypass || edge.caption.is_some(),
+                needs_room: channel.kind == ChannelKind::Bypass
+                    || edge.caption.is_some()
+                    || (collapsed && channel.caption_run.is_some()),
                 caption: edge
                     .caption
                     .map_or(0.0, |size| size[channel.gap.axis as usize]),
@@ -905,7 +977,6 @@ pub(super) fn place(
     for (gap, mut uses) in uses {
         reserve(&mut gaps, gap, required_extra(&mut uses, work)?);
     }
-    let mut grows_ports = false;
     for (node, demand) in loops {
         work.charge(1)?;
         let block = &records[node];
@@ -924,10 +995,18 @@ pub(super) fn place(
             ),
             _ => None,
         };
-        let tight_text = (block.label_width > 0.0
-            && body_width - block.label_width < 2.0 * spacing.margin)
-            || (block.label_height > 0.0
-                && body_height - block.label_height < 2.0 * spacing.margin);
+        let tight_text = match shape.boundary {
+            BlockShapeBoundary::Circle { radius, .. } => {
+                let diagonal = block.label_width.hypot(block.label_height);
+                diagonal > 0.0 && radius - diagonal / 2.0 < spacing.margin
+            }
+            _ => [
+                (body_width, block.label_width),
+                (body_height, block.label_height),
+            ]
+            .into_iter()
+            .any(|(body, text)| text > 0.0 && body - text < 2.0 * spacing.margin),
+        };
         // The circumference can fit both marker chords and still leave no clear
         // approach past text at the outline. Repeated rectangular loops also need
         // straight faces for their ordered exterior lanes.
@@ -953,7 +1032,9 @@ pub(super) fn place(
             let corner_room = if count == 1 { 0.0 } else { 2.0 * radius };
             let span = demand.ports.span(spacing.margin) + corner_room + spacing.margin;
             let growth = [block.width, block.height].map(|size| (span - size).max(0.0));
-            grid.cells[node].port_growth = growth;
+            for (current, extra) in grid.cells[node].port_growth.iter_mut().zip(growth) {
+                *current = current.max(extra);
+            }
             grows_ports |= growth.into_iter().any(|extra| extra > 0.0);
         }
     }

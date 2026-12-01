@@ -58,6 +58,8 @@ pub use model::{
 };
 pub use node_binding::ClassNodeVisualPlan;
 pub use preparation::{ClassPreparation, ClassRenderPlan, ClassRoutePlan};
+#[doc(hidden)]
+pub use svg::render_class_diagram_svg_with_title_cutouts;
 #[cfg(feature = "layout-shoal")]
 pub use svg::{ClassCanonicalEdge, ClassCanonicalRoutes, class_canonical_marker};
 pub use svg::{ClassSvgContext, ClassSvgRoute, render_class_diagram_svg_model_with_config};
@@ -473,6 +475,8 @@ pub(crate) fn class_prepare_html_label(
         metrics,
         max_width_px,
         xhtml,
+        math: None,
+        unprepared_math: false,
     }
 }
 
@@ -554,6 +558,11 @@ pub struct ClassPreparedLabels {
     pub(crate) titles_by_id: FxHashMap<String, ClassPreparedSvgTitle>,
     pub(crate) edges_by_id: FxHashMap<String, ClassPreparedSvgEdgeLabel>,
     pub(crate) edge_math: FxHashMap<String, ClassPreparedMath>,
+    pub(super) has_node_math: bool,
+    note_math: FxHashMap<String, ClassPreparedMath>,
+    namespace_math: FxHashMap<String, ClassPreparedMath>,
+    interface_math: FxHashMap<String, ClassPreparedMath>,
+    terminal_math: FxHashMap<String, [Option<ClassPreparedMath>; 2]>,
     #[cfg(feature = "layout-grid")]
     grid_by_id: FxHashMap<String, grid::ClassGridLabel>,
     #[cfg(feature = "layout-layered")]
@@ -580,6 +589,29 @@ impl ClassPreparedMath {
         ),
         max_width: f64,
     ) -> Result<Option<Self>> {
+        Self::prepare_styled(
+            ("edge-label", id, text),
+            (config, render.text_style(), &render.label_ink),
+            measurer,
+            (math_renderer, work),
+            Some(max_width),
+        )
+    }
+
+    fn prepare_styled(
+        (role, id, text): (&'static str, &str, &str),
+        (config, style, ink): (
+            &merman_model::presentation::PresentationConfig,
+            &TextStyle,
+            &str,
+        ),
+        measurer: &dyn TextMeasurer,
+        (math_renderer, work): (
+            Option<&(dyn MathRenderer + Send + Sync)>,
+            Option<&OperationLayoutWorkControl>,
+        ),
+        max_width: Option<f64>,
+    ) -> Result<Option<Self>> {
         use merman_model::family::DiagramFamilyId;
         use merman_render_core::math::{PrepareMathLabelRequest, PreparedMathOccurrenceId};
 
@@ -589,16 +621,16 @@ impl ClassPreparedMath {
         let (Some(renderer), Some(work)) = (math_renderer, work) else {
             return Ok(None);
         };
-        let occurrence = PreparedMathOccurrenceId::keyed(DiagramFamilyId::CLASS, "edge-label", id);
+        let occurrence = PreparedMathOccurrenceId::keyed(DiagramFamilyId::CLASS, role, id);
         let owner_bytes = std::mem::size_of::<(String, Self)>()
             .saturating_add(std::mem::size_of::<usize>())
             .saturating_add(id.len());
         let request = PrepareMathLabelRequest::flowchart(
             text,
             config,
-            render.text_style(),
-            &render.label_ink,
-            Some(max_width),
+            style,
+            ink,
+            max_width,
             WrapMode::HtmlLike,
         )
         .with_text_measurer(measurer)
@@ -625,35 +657,77 @@ impl ClassPreparedLabels {
     ) -> Result<merman_render_core::math::PreparedMathEvidenceLease> {
         use merman_render_core::math::PreparedMathEvidenceLease;
 
-        if self.edge_math.is_empty() {
+        if self.edge_math.is_empty()
+            && !self.has_node_math
+            && self.note_math.is_empty()
+            && self.namespace_math.is_empty()
+            && self.interface_math.is_empty()
+            && self.terminal_math.is_empty()
+        {
             return Ok(PreparedMathEvidenceLease::default());
         }
-        work.charge(layout.edges.len())?;
-        let mut entries = Vec::new();
-        let mut retained_bytes = 0usize;
-        for edge in layout.edges.iter().filter(|edge| edge.label.is_some()) {
-            let Some(formula) = self.edge_math.get(&edge.id).map(|math| &math.label) else {
-                continue;
-            };
-            if let Some(expectation) = formula.expectation(1) {
-                let projection = formula.native_projection();
-                retained_bytes = retained_bytes
-                    .checked_add(PreparedMathEvidenceLease::retained_entry_bytes(
-                        &expectation,
-                        projection.map(Arc::as_ref),
-                    ))
-                    .ok_or_else(|| work.arithmetic_overflow())?;
-                entries.push((expectation, projection.cloned()));
-            }
-        }
-        if entries.is_empty() {
-            return Ok(PreparedMathEvidenceLease::default());
-        }
-        let reservation = work.reserve_prepared_text_retained_bytes(retained_bytes)?;
-        Ok(PreparedMathEvidenceLease::with_native_projections(
-            entries,
-            vec![reservation],
-        ))
+        work.charge(
+            layout
+                .edges
+                .len()
+                .saturating_add(layout.nodes.len())
+                .saturating_add(layout.clusters.len()),
+        )?;
+        let edges = layout.edges.iter().filter_map(|edge| {
+            edge.label.as_ref()?;
+            self.edge_math
+                .get(&edge.id)
+                .map(|math| (math.label.as_ref(), 1))
+        });
+        let nodes = layout
+            .nodes
+            .iter()
+            .filter_map(|node| layout.class_label_plans_by_id.get(&node.id))
+            .flat_map(|plan| plan.math_labels())
+            .map(|math| (math.label.as_ref(), 1));
+        let loose_nodes = layout.nodes.iter().flat_map(|node| {
+            [
+                self.note_math.get(&node.id),
+                self.interface_math.get(&node.id),
+            ]
+            .into_iter()
+            .flatten()
+        });
+        let namespaces = layout
+            .clusters
+            .iter()
+            .filter_map(|cluster| self.namespace_math.get(&cluster.id));
+        let terminals = layout.edges.iter().flat_map(|edge| {
+            self.terminal_math
+                .get(&edge.id)
+                .into_iter()
+                .flat_map(|[start, end]| {
+                    [
+                        (
+                            start.as_ref(),
+                            [&edge.start_label_left, &edge.start_label_right],
+                        ),
+                        (end.as_ref(), [&edge.end_label_left, &edge.end_label_right]),
+                    ]
+                    .into_iter()
+                    .filter_map(|(math, placements)| {
+                        let count = placements
+                            .into_iter()
+                            .flatten()
+                            .filter(|label| label.width > 0.0 && label.height > 0.0)
+                            .count();
+                        math.zip((count > 0).then_some(count))
+                            .map(|(math, count)| (math.label.as_ref(), count))
+                    })
+                })
+        });
+        let loose_labels = loose_nodes
+            .chain(namespaces)
+            .map(|math| (math.label.as_ref(), 1));
+        PreparedMathEvidenceLease::for_labels(
+            edges.chain(nodes).chain(loose_labels).chain(terminals),
+            work,
+        )
     }
 }
 
@@ -692,13 +766,9 @@ impl ClassNodeLabelPlan {
                     .capacity()
                     .saturating_add(labels.methods.capacity())
                     .saturating_mul(std::mem::size_of::<ClassPreparedHtmlLabel>());
-                let heap_bytes = std::iter::once(&labels.title)
-                    .chain(labels.annotation.iter())
-                    .chain(labels.members.iter())
-                    .chain(labels.methods.iter())
-                    .fold(row_bytes, |bytes, label| {
-                        bytes.saturating_add(label.xhtml.capacity())
-                    });
+                let heap_bytes = labels.labels().fold(row_bytes, |bytes, label| {
+                    bytes.saturating_add(label.xhtml.capacity())
+                });
                 (heap_bytes, &mut labels._retained_reservation)
             }
         };

@@ -31,7 +31,10 @@ mod work;
 
 pub use model::*;
 pub use options::*;
-pub use ortho::{OrthogonalSpan, route_fixed_spans, route_orthogonal_spans, route_separated_spans};
+pub use ortho::{
+    OrthogonalSpan, route_fixed_spans, route_grid_spans_with_blockers, route_orthogonal_spans,
+    route_separated_spans, route_separated_spans_with_blockers,
+};
 pub use scratch::LayoutScratch;
 pub use work::{LayoutError, NoopWorkControl, WorkControl, WorkError};
 
@@ -82,14 +85,7 @@ impl LayoutDetail {
         let natural_ranks = options.width_policy == WidthPolicy::Natural
             && (options.capture_node_ranks
                 || matches!(options.packing, PackingPolicy::FitWidth { .. }));
-        if natural_ranks
-            || options.reuse_unchanged_components
-            || options.global_orthogonal
-            || !matches!(
-                options.routing,
-                RoutingStyle::Curved | RoutingStyle::Polyline
-            )
-        {
+        if natural_ranks || options.reuse_unchanged_components || options.global_orthogonal {
             Self::Full
         } else {
             self

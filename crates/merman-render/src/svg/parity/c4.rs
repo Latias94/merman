@@ -35,7 +35,9 @@ pub(super) fn render(
     let context = {
         let text_measurer = options.text_measurer();
         match artifact.shoal() {
-            Some(geometry) => context.with_shoal(geometry.routed(), text_measurer),
+            Some(geometry) => context
+                .with_shoal(geometry.routed(), text_measurer)
+                .with_rough_centerlines(geometry.rough_centerlines()),
             None => context.with_legacy_boundary_measurer(text_measurer),
         }
     };

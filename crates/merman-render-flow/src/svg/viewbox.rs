@@ -4,6 +4,7 @@ use crate::stylesheet::TITLE_FONT_SIZE_PX;
 use rustc_hash::FxHashMap;
 
 use super::cluster_geometry::painted_cluster_frame;
+use super::render::node::collects_node_paint;
 use super::viewbox_node_bounds::include_flowchart_node_rendered_bounds;
 use super::*;
 use merman_render_core::svg_output::timing::RenderTiming;
@@ -116,9 +117,11 @@ pub(in crate::svg) fn prepare_flowchart_rendered_bounds<'data>(
         subgraph_title_y_shift,
         &effective_parent_for_id,
         &mut include_rect,
-    );
+    )?;
 
-    if let Some(native) = ctx.native.filter(|style| style.has_depth()) {
+    if let Some(native) = ctx.native.filter(|style| style.has_depth())
+        && !collects_node_paint(ctx)
+    {
         use kurbo::Shape;
 
         for node in layout.nodes {
@@ -426,7 +429,7 @@ fn builtin_neo_paint_bounds(
             frame.y1 + offset + 0.5 + shadow,
         );
     }
-    if !builtin_shadow {
+    if !builtin_shadow || collects_node_paint(ctx) {
         return Ok(bounds);
     }
     for id in hierarchy.rendered_node_ids() {

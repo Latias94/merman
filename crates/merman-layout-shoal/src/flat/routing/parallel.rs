@@ -53,7 +53,7 @@ pub(super) fn balance(
     side_ports: &[[Option<SidePort>; 2]],
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<[f64; 2]>> {
-    if !g.has_parallel_links || c.boundaries || c.group_proxies {
+    if !g.has_local_parallel_links {
         return Ok(Vec::new());
     }
     work.visit(g.direct.len())?;
@@ -94,7 +94,11 @@ pub(super) fn balance(
             next += last;
             Some([first, next - 1])
         };
-        if degree(a, b).into_iter().any(|count| count < 2) {
+        if [a, b]
+            .iter()
+            .any(|&node| !c.nodes[node as usize].allows_local_routing())
+            || degree(a, b).into_iter().any(|count| count < 2)
+        {
             continue;
         }
         if singletons.len() == singletons.capacity() {

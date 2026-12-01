@@ -212,10 +212,7 @@ pub(in crate::flat) fn dock(
     options: &Options,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    if options.routing != RoutingStyle::Orthogonal
-        || component.boundaries
-        || component.group_proxies
-    {
+    if options.routing != RoutingStyle::Orthogonal {
         return Ok(());
     }
     let direction = graph.direction;
@@ -244,7 +241,7 @@ pub(in crate::flat) fn dock(
     let mut index = None;
     'decision: for (node, (mut pair, degree)) in branches.into_iter().enumerate() {
         work.visit(1)?;
-        if degree != 2 {
+        if degree != 2 || !component.nodes[node].allows_local_routing() {
             continue;
         }
         let Some(offset) = diamond_offset(component.nodes[node].contour, direction) else {
@@ -268,7 +265,8 @@ pub(in crate::flat) fn dock(
             let target = target(i);
             let (id, edge) = &drawing.edges[i];
             let spec = &graph.edges[*id as usize];
-            if expanded.direct[i]
+            if !component.nodes[target].allows_local_routing()
+                || expanded.direct[i]
                 || expanded.rank[target] <= expanded.rank[node]
                 || spec.source_port != PortSideHint::Auto
                 || spec.target_port != PortSideHint::Auto

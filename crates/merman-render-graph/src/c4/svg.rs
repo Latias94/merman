@@ -14,7 +14,7 @@ use merman_render_core::{
     resources::OperationWorkMeter,
     root_svg::{self, RootViewportContext},
     rough_svg::{
-        closed_path_d_from_points, operation_randomness,
+        closed_path_d_from_points, element_randomness, operation_randomness,
         paths::{RoughGeometryTarget, roughjs_prepare_hand_drawn_stroke_path_for_svg_path},
     },
     svg_css::{PreparedLookDefs, SvgId, available_local_svg_id, scoped_svg_id, scoped_svg_url},
@@ -1115,6 +1115,7 @@ fn c4_write_unified_shape(
 struct C4ShoalSvgContext<'a> {
     routes: &'a C4RoutedGeometry,
     text_measurer: &'a dyn TextMeasurer,
+    rough_centerlines: &'a [Option<String>],
 }
 
 /// The projected SVG identity, root policy, and resources of the current operation.
@@ -1163,7 +1164,17 @@ impl<'a> C4SvgContext<'a> {
         self.shoal = Some(C4ShoalSvgContext {
             routes,
             text_measurer,
+            rough_centerlines: &[],
         });
+        self
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    #[doc(hidden)]
+    pub fn with_rough_centerlines(mut self, centerlines: &'a [Option<String>]) -> Self {
+        if let Some(shoal) = &mut self.shoal {
+            shoal.rough_centerlines = centerlines;
+        }
         self
     }
 }
@@ -1490,6 +1501,16 @@ pub fn render_c4_diagram_svg_typed(
                 out.push_str(">");
                 out.checkpoint()?;
 
+                let randomness = if is_shoal && look.is_hand_drawn() {
+                    context.work_meter.charge_emit_work(s.alias.len())?;
+                    Some(element_randomness(
+                        &hand_drawn_randomness,
+                        "c4.node",
+                        &s.alias,
+                    ))
+                } else {
+                    None
+                };
                 c4_write_unified_shape(
                     &mut out,
                     s,
@@ -1498,7 +1519,7 @@ pub fn render_c4_diagram_svg_typed(
                     border_color,
                     look,
                     context.work_meter,
-                    &hand_drawn_randomness,
+                    randomness.as_ref().unwrap_or(&hand_drawn_randomness),
                     native,
                     is_shoal,
                 )?;
@@ -1619,12 +1640,11 @@ pub fn render_c4_diagram_svg_typed(
                 if is_shoal && look.is_hand_drawn() {
                     let radius = boundary_radius_attr.parse().unwrap_or(2.5);
                     let silhouette = c4_rounded_rect_path_d(b.width, b.height, radius, true);
-                    let outline = c4_hand_drawn_stroke(
-                        &silhouette,
-                        context.work_meter,
-                        &hand_drawn_randomness,
-                        true,
-                    )?;
+                    context.work_meter.charge_emit_work(b.alias.len())?;
+                    let randomness =
+                        element_randomness(&hand_drawn_randomness, "c4.boundary", &b.alias);
+                    let outline =
+                        c4_hand_drawn_stroke(&silhouette, context.work_meter, &randomness, true)?;
                     let _ = write!(
                         &mut out,
                         r#"<path class="c4-boundary-outline" transform="translate({}, {})" d="{}" fill="none" stroke="{}" stroke-width="{}"{dash}/>"#,
@@ -1938,6 +1958,8 @@ pub fn render_c4_diagram_svg_typed(
                     width: connector_width,
                     outline: shaft_ink.outline.map(|outline| (outline, outline_width)),
                     markers,
+                    centerline: shoal
+                        .and_then(|shoal| shoal.rough_centerlines.get(idx)?.as_deref()),
                 },
                 diagram_id,
                 (&format!("c4-rel-{idx}-label-cutout"), root_bounds, captions),

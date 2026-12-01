@@ -57,6 +57,22 @@ pub(in crate::ortho) struct GridQuery<'a> {
     pub cap: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ortho) enum GridBuild {
+    Ready([usize; 2]),
+    MissingTerminal,
+    ExceedsCap,
+}
+
+impl GridBuild {
+    fn from_terminals(terminals: [Option<usize>; 2]) -> Self {
+        match terminals {
+            [Some(source), Some(target)] => Self::Ready([source, target]),
+            _ => Self::MissingTerminal,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum EventKind {
     Start,
@@ -138,7 +154,7 @@ impl Grid {
         obstacles: &Obstacles,
         query: GridQuery<'_>,
         work: &mut Work<'_>,
-    ) -> LayoutResult<Option<[usize; 2]>> {
+    ) -> LayoutResult<GridBuild> {
         self.nodes.clear();
         self.packed.active = false;
         let scope = (query.bounds, query.guarded, query.cap);
@@ -147,7 +163,7 @@ impl Grid {
             self.prepare_scope(corridors, obstacles, scope, work)?;
         }
         if self.crossing_cache == CrossingCache::ExceedsCap {
-            return Ok(None);
+            return Ok(GridBuild::ExceedsCap);
         }
         let unchanged = self.merge_rays(query.rays, work)?;
         let horizontal = self
@@ -165,14 +181,14 @@ impl Grid {
         query: GridQuery<'_>,
         reuse_crossings: bool,
         work: &mut Work<'_>,
-    ) -> LayoutResult<Option<[usize; 2]>> {
+    ) -> LayoutResult<GridBuild> {
         reset(&mut self.tails, horizontal, None, work)?;
         if reuse_crossings {
             if self.crossing_cache == CrossingCache::Empty {
                 self.prepare_crossings(query.cap, work)?;
             }
             if self.crossing_cache == CrossingCache::ExceedsCap {
-                return Ok(None);
+                return Ok(GridBuild::ExceedsCap);
             }
             return self.build_cached(horizontal, query.anchors, query.cap, work);
         }
@@ -232,12 +248,12 @@ impl Grid {
                     query.anchors,
                     query.cap,
                 )? {
-                    return Ok(None);
+                    return Ok(GridBuild::ExceedsCap);
                 }
                 cursor = h + 1;
             }
         }
-        Ok(terminals[0].zip(terminals[1]).map(|(a, b)| [a, b]))
+        Ok(GridBuild::from_terminals(terminals))
     }
 
     pub(in crate::ortho) fn node_index(&self, key: usize) -> usize {
@@ -280,7 +296,7 @@ impl Grid {
         anchors: [Point; 2],
         cap: usize,
         work: &mut Work<'_>,
-    ) -> LayoutResult<Option<[usize; 2]>> {
+    ) -> LayoutResult<GridBuild> {
         let mut terminals = [None; 2];
         let horizontals = &self.lines[..horizontal];
         for (v, line) in self.lines.iter().enumerate().skip(horizontal) {
@@ -323,17 +339,17 @@ impl Grid {
                     while cached.peek().is_some_and(|&old| old < h) {
                         work.visit(1)?;
                         if !connect(cached.next().expect("peeked crossing"))? {
-                            return Ok(None);
+                            return Ok(GridBuild::ExceedsCap);
                         }
                     }
                     if !connect(h)? {
-                        return Ok(None);
+                        return Ok(GridBuild::ExceedsCap);
                     }
                 }
                 for h in cached {
                     work.visit(1)?;
                     if !connect(h)? {
-                        return Ok(None);
+                        return Ok(GridBuild::ExceedsCap);
                     }
                 }
             } else {
@@ -347,12 +363,12 @@ impl Grid {
                 {
                     work.visit(1)?;
                     if crosses(h) && !connect(h)? {
-                        return Ok(None);
+                        return Ok(GridBuild::ExceedsCap);
                     }
                 }
             }
         }
-        Ok(terminals[0].zip(terminals[1]).map(|(a, b)| [a, b]))
+        Ok(GridBuild::from_terminals(terminals))
     }
 
     fn connect(

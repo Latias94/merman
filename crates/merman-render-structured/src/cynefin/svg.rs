@@ -207,8 +207,15 @@ fn push_boundaries(
 
     let cx = layout.width / 2.0;
     let cy = layout.height / 2.0;
-    let rx = layout.width * CONFUSION_RADIUS_FRACTION;
-    let ry = layout.height * CONFUSION_RADIUS_FRACTION;
+    let [rx, ry] = if let Some(center) = layout
+        .domain_layouts
+        .iter()
+        .find(|domain| theme.native.is_some() && domain.name == super::DOMAIN_CONFUSION)
+    {
+        [center.width * 0.5, center.height * 0.5]
+    } else {
+        [layout.width, layout.height].map(|span| span * CONFUSION_RADIUS_FRACTION)
+    };
     let confusion_path = super::generate_confusion_path(cx, cy, rx, ry);
     let _ = write!(
         out,
@@ -434,20 +441,30 @@ fn push_transitions(
             .as_deref()
             .filter(|value| !value.is_empty())
         {
+            let (x, y) = if style.colors().native.is_some() {
+                (
+                    transition
+                        .x1
+                        .midpoint(transition.x2)
+                        .midpoint(transition.cpx),
+                    transition
+                        .y1
+                        .midpoint(transition.y2)
+                        .midpoint(transition.cpy)
+                        - 6.0,
+                )
+            } else {
+                (transition.cpx, transition.cpy - 6.0)
+            };
             let _ = write!(
                 out,
                 r#"<text class="cynefinArrowLabel" x="{}" y="{}" text-anchor="middle" dominant-baseline="auto""#,
-                fmt(transition.cpx),
-                fmt(transition.cpy - 6.0)
+                fmt(x),
+                fmt(y)
             );
             write_text_fill(
                 out,
-                style.text_fill_override(
-                    CynefinTextRole::TransitionLabel,
-                    layout,
-                    (transition.cpx, transition.cpy - 6.0),
-                    None,
-                ),
+                style.text_fill_override(CynefinTextRole::TransitionLabel, layout, (x, y), None),
             );
             let _ = write!(out, ">{}</text>", escape_xml_display(label));
             out.checkpoint()?;

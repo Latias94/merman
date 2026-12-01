@@ -161,7 +161,7 @@ fn prepare_manual_file_geometry(
     let metrics = helpers::compute_node_label_metrics(
         ctx,
         common.node_id,
-        None,
+        common.canonical_axis.then_some(common.layout_node),
         label.text,
         label.label_type,
         common.node_classes,

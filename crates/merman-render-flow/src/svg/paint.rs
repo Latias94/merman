@@ -566,6 +566,7 @@ pub(super) fn paints_rough_edges_first(
     adaptive_edges
         || cutout_labels
         || uses_theme_sketch(ctx)
+        || ctx.layout.route_contract.is_canonical_axis()
         || !ctx.hand_drawn_seed.seed().may_use_math_random()
 }
 
@@ -595,11 +596,17 @@ pub(super) fn prepare_rough_edge_paths(
             ctx.layout.route_contract,
             FlowchartSvgRoute::CanonicalAxis(_)
         ) {
-            let markers = ctx.edge_style_plan.marker_metrics_for(
-                edge.key,
-                edge.edge,
-                ctx.compatibility.look.is_neo(),
-            )?;
+            let markers = ctx.marker_metrics(edge.key, edge.edge)?;
+            let segment = edge
+                .key
+                .self_loop_segment_order()
+                .map_or(0, |n| u128::from(n) + 1);
+            let identity = ((edge.key.semantic_index() as u128) << 16) | segment;
+            let randomness = merman_render_core::rough_svg::element_randomness(
+                &ctx.hand_drawn_seed,
+                "flow.edge",
+                identity.to_le_bytes(),
+            );
             #[cfg(feature = "layout-shoal")]
             {
                 let (path, shaft) =
@@ -607,7 +614,7 @@ pub(super) fn prepare_rough_edge_paths(
                         &entry.geom.d,
                         markers,
                         ctx.work_meter,
-                        &ctx.hand_drawn_seed,
+                        &randomness,
                     )?;
                 let bounds = kurbo::Shape::bounding_box(&shaft);
                 entry.geom.pb = Some(path_bounds::SvgPathBounds {
@@ -624,7 +631,7 @@ pub(super) fn prepare_rough_edge_paths(
                     &entry.geom.d,
                     markers,
                     ctx.work_meter,
-                    &ctx.hand_drawn_seed,
+                    &randomness,
                 )?);
             }
             continue;
@@ -856,7 +863,9 @@ pub fn prepare_query_rough_paths(
     if needed.is_empty() {
         return Ok(false);
     }
-    if !ctx.hand_drawn_seed.seed().may_use_math_random() {
+    if ctx.layout.route_contract.is_canonical_axis()
+        || !ctx.hand_drawn_seed.seed().may_use_math_random()
+    {
         for edge in hierarchy
             .ordered_edges()
             .iter()

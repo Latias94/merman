@@ -3,7 +3,7 @@ use std::sync::Arc;
 use merman_model::family::DiagramFamilyId;
 use sha2::{Digest as _, Sha256};
 
-use crate::resources::PreparedTextRetainedReservation;
+use crate::resources::{OperationWorkMeter, PreparedTextRetainedReservation};
 
 const OCCURRENCE_KEY_DOMAIN: &[u8] = b"merman-prepared-math-occurrence-v1";
 const PROJECTION_DOMAIN: &[u8] = b"merman-prepared-math-native-projection-v1";
@@ -119,6 +119,38 @@ impl PartialEq for PreparedMathEvidenceLease {
 impl Eq for PreparedMathEvidenceLease {}
 
 impl PreparedMathEvidenceLease {
+    /// Binds only the prepared labels that the family writer will actually emit.
+    #[doc(hidden)]
+    pub fn for_labels<'a>(
+        labels: impl IntoIterator<Item = (&'a super::PreparedMathLabel, usize)>,
+        work: &Arc<OperationWorkMeter>,
+    ) -> crate::Result<Self> {
+        let mut entries = Vec::new();
+        let mut retained_bytes = 0usize;
+        for (label, emissions) in labels {
+            work.charge(1)?;
+            let Some(expectation) = label.expectation(emissions) else {
+                continue;
+            };
+            let projection = label.native_projection();
+            retained_bytes = retained_bytes
+                .checked_add(Self::retained_entry_bytes(
+                    &expectation,
+                    projection.map(Arc::as_ref),
+                ))
+                .ok_or_else(|| work.arithmetic_overflow())?;
+            entries
+                .try_reserve(1)
+                .map_err(|_| work.arithmetic_overflow())?;
+            entries.push((expectation, projection.cloned()));
+        }
+        if entries.is_empty() {
+            return Ok(Self::default());
+        }
+        let reservation = work.reserve_prepared_text_retained_bytes(retained_bytes)?;
+        Ok(Self::with_native_projections(entries, vec![reservation]))
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn new(
         entries: Vec<PreparedMathExpectation>,
