@@ -109,7 +109,7 @@ ratex-parser = "0.1.15"
 ratex-svg = { version = "0.1.15", default-features = false }
 ratex-types = "0.1.15"
 regex = "1.13.1"
-reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "default-tls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["default-tls"] }
 rayon = "1.12.0"
 roxmltree = "0.21.2"
 quick-xml = "0.42.0"
@@ -212,6 +212,8 @@ merman-theme-contract = { path = "crates/merman-theme-contract", version = "0.11
 [profile.dist]
 inherits = "release"
 lto = "thin"
+codegen-units = 1
+strip = "symbols"
 
 [profile.native-sdk]
 inherits = "release"
