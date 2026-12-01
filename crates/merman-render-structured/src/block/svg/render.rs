@@ -1277,7 +1277,13 @@ pub fn render_block_diagram_svg_model_with_route_paint(
         };
         #[cfg(not(feature = "layout-shoal"))]
         let recorded = &[] as &[kurbo::PathSeg];
-        let shaft = if !recorded.is_empty() || use_painted_bounds || (sample_shaft && !d.is_empty())
+        #[cfg(feature = "layout-shoal")]
+        let needs_cutout_shaft = cutouts.as_ref().is_some_and(|cutouts| !cutouts.is_empty());
+        #[cfg(not(feature = "layout-shoal"))]
+        let needs_cutout_shaft = false;
+        let shaft = if use_painted_bounds
+            || (sample_shaft && !d.is_empty())
+            || (needs_cutout_shaft && !recorded.is_empty())
         {
             Some(
                 PaintedShaft::prepare(d, recorded, options.work_meter)?.ok_or_else(|| {

@@ -3393,3 +3393,28 @@ block-beta
         "adapted cross marker must retain its adapted stroke color: {marker_style}"
     );
 }
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_block_doublecircle_reserves_corner_clearance_inside_inner_ring() {
+    let inner_radius = |padding: i32| {
+        let source = format!(
+            "---\nconfig: {{layout: shoal, htmlLabels: false, block: {{padding: {padding}}}}}\n---\nblock-beta\n  A(((\"Double\")))\n"
+        );
+        let (svg, _) = render_block_geometry(serde_json::json!({}), &source);
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        doc.descendants()
+            .find(|n| n.has_tag_name("circle") && n.attribute("class") == Some("inner-circle"))
+            .expect("doublecircle inner-circle")
+            .attribute("r")
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+    };
+    let tight = inner_radius(0);
+    let padded = inner_radius(8);
+    assert!(
+        padded >= tight + 3.5,
+        "default padding inner ring radius {padded} must add corner clearance over zero-padding radius {tight}"
+    );
+}

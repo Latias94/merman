@@ -26,13 +26,20 @@ impl BlockEdgeRoutes {
     ) -> crate::Result<Self> {
         #[cfg(feature = "layout-shoal")]
         if backend == crate::layout_backend::GraphLayoutBackend::Shoal {
+            let needs_shafts = typography.native().is_some()
+                || model.edges.iter().any(|edge| !edge.label.trim().is_empty())
+                || !model.class_defs.is_empty()
+                || model.blocks_flat.iter().any(|node| {
+                    node.block_type == "composite"
+                        && (!node.styles.is_empty() || !node.classes.is_empty())
+                });
             let mut shafts = Vec::new();
             let orthogonal = super::orthogonal::prepare_with_shafts(
                 model,
                 layout,
                 typography,
                 work,
-                Some(&mut shafts),
+                needs_shafts.then_some(&mut shafts),
             )?;
             return Ok(Self {
                 orthogonal: Some(orthogonal),

@@ -30,11 +30,7 @@ impl NodePaintBounds {
         let scope = ctx.document_ids().scope();
         Self {
             bounds: None,
-            css_shadow_offset: match ctx.compatibility.drop_shadow.as_str() {
-                "url(#drop-shadow)" => NEO_SHADOW_OFFSET_PX,
-                "url(#drop-shadow-small)" => 2.0,
-                _ => 0.0,
-            },
+            css_shadow_offset: builtin_shadow_offset(&ctx.compatibility.drop_shadow),
             stroke_width: number(&ctx.compatibility.stroke_width)
                 .unwrap_or(f64::from(ctx.node_stroke_width)),
             small_shadow: format!("url(#{})", scope.drop_shadow_small()),
@@ -136,7 +132,9 @@ impl NodePaintBounds {
                 parent.neo_node || (has_class("node") && attr(raw, "data-look") == Some("neo"));
             let translate = parent.translate + translation(attr(raw, "transform"));
             let default_shadow = if parent.neo_node
-                && (has_class("outer-path") || matches!(name, "rect" | "circle" | "polygon"))
+                && (has_class("outer-path")
+                    || has_class("icon-neo")
+                    || matches!(name, "rect" | "circle" | "polygon"))
             {
                 self.css_shadow_offset
             } else {
@@ -185,12 +183,13 @@ impl NodePaintBounds {
     }
 
     fn filter_offset(&self, filter: &str) -> f64 {
-        if filter == self.shadow {
+        let normalized = unquote_url_filter(filter);
+        if normalized == self.shadow {
             NEO_SHADOW_OFFSET_PX
-        } else if filter == self.small_shadow {
+        } else if normalized == self.small_shadow {
             2.0
         } else {
-            0.0
+            css_drop_shadow_offset(filter)
         }
     }
 }
@@ -271,6 +270,24 @@ fn shape_bounds(
                 return Ok(None);
             };
             ctx.work_meter.charge_emit_work(d.len().div_ceil(8))?;
+            if pen.width > 0.0
+                && pen.join == Join::Miter
+                && d.len() <= 4096
+                && let Ok(path) = BezPath::from_svg(d)
+                && path.elements().len() > 1
+            {
+                let bounds = path.bounding_box();
+                let outline = kurbo::stroke(
+                    path.elements().iter().copied(),
+                    &pen.clone().with_caps(Cap::Butt),
+                    &StrokeOpts::default(),
+                    0.01,
+                );
+                let combined = bounds
+                    .inflate(half_stroke, half_stroke)
+                    .union(outline.bounding_box());
+                return Ok((combined.width() > 0.0 || combined.height() > 0.0).then_some(combined));
+            }
             let Some(path) = svg_path_bounds_from_d(d) else {
                 return Ok(None);
             };
@@ -337,6 +354,46 @@ fn translation(value: Option<&str>) -> Vec2 {
 
 fn with_shadow(bounds: Rect, offset: f64) -> Rect {
     bounds.union(bounds + Vec2::new(offset, offset))
+}
+
+fn unquote_url_filter(filter: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = filter.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix("url(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        let inner = inner.trim();
+        let unquoted = inner
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| inner.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')));
+        if let Some(unquoted) = unquoted {
+            return std::borrow::Cow::Owned(format!("url({unquoted})"));
+        }
+    }
+    std::borrow::Cow::Borrowed(trimmed)
+}
+
+fn builtin_shadow_offset(filter: &str) -> f64 {
+    match unquote_url_filter(filter).as_ref() {
+        "url(#drop-shadow)" => NEO_SHADOW_OFFSET_PX,
+        "url(#drop-shadow-small)" => 2.0,
+        _ => css_drop_shadow_offset(filter),
+    }
+}
+
+fn css_drop_shadow_offset(filter: &str) -> f64 {
+    let Some(rest) = filter.trim().strip_prefix("drop-shadow(") else {
+        return 0.0;
+    };
+    let Some(args) = rest.strip_suffix(')') else {
+        return 0.0;
+    };
+    let mut lengths = args.split_whitespace().filter_map(number);
+    let dx = lengths.next().unwrap_or(0.0).max(0.0);
+    let dy = lengths.next().unwrap_or(0.0).max(0.0);
+    let blur = lengths.next().unwrap_or(0.0).max(0.0);
+    dx.max(dy) + blur * 3.0
 }
 
 fn include(bounds: &mut Option<Rect>, rect: Rect) {

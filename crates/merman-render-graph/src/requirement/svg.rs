@@ -930,9 +930,14 @@ pub fn render_requirement_diagram_svg_model(
     #[cfg(not(feature = "layout-shoal"))]
     let written = [false; 2];
     if !written[0] {
+        let overflow = if native.is_some() {
+            r#" overflow="visible""#
+        } else {
+            ""
+        };
         let _ = write!(
             &mut out,
-            r#"<defs><marker id="{diagram_id}_requirement-requirement_containsStart" refX="0" refY="10" markerWidth="20" markerHeight="20" orient="auto"{marker_units}><g><circle cx="10" cy="10" r="9" fill="none"{marker_stroke}/><line x1="1" x2="19" y1="10" y2="10"{marker_stroke}/><line y1="1" y2="19" x1="10" x2="10"{marker_stroke}/></g></marker></defs>"#,
+            r#"<defs><marker id="{diagram_id}_requirement-requirement_containsStart" refX="0" refY="10" markerWidth="20" markerHeight="20" orient="auto"{overflow}{marker_units}><g><circle cx="10" cy="10" r="9" fill="none"{marker_stroke}/><line x1="1" x2="19" y1="10" y2="10"{marker_stroke}/><line y1="1" y2="19" x1="10" x2="10"{marker_stroke}/></g></marker></defs>"#,
         );
     }
     if !written[1]
@@ -941,14 +946,16 @@ pub fn render_requirement_diagram_svg_model(
     {
         let size = fmt(RequirementNativeStyle::ARROW_SIZE);
         let width = fmt(native.connector_width * 10.0 / RequirementNativeStyle::ARROW_SIZE);
-        let open = if native.marker_style == MarkerStyle::Open {
-            r#" fill="none" stroke-linecap="round" stroke-linejoin="round""#
+        let paint = if native.marker_style == MarkerStyle::Open {
+            format!(
+                r#" stroke-width="{width}" fill="none" stroke-linecap="round" stroke-linejoin="round""#
+            )
         } else {
-            ""
+            r#" stroke="none""#.to_owned()
         };
         let _ = write!(
             &mut out,
-            r#"<defs><marker id="{diagram_id}_requirement-requirement_arrowEnd" refX="10" refY="5" markerWidth="{size}" markerHeight="{size}" viewBox="0 0 10 10" orient="auto"{marker_units}><path d="{path}" stroke-width="{width}"{open}/></marker></defs>"#,
+            r#"<defs><marker id="{diagram_id}_requirement-requirement_arrowEnd" refX="10" refY="5" markerWidth="{size}" markerHeight="{size}" viewBox="0 0 10 10" orient="auto" overflow="visible"{marker_units}><path d="{path}"{paint}/></marker></defs>"#,
         );
     } else if !written[1] {
         let _ = write!(

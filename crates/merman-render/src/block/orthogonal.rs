@@ -760,7 +760,11 @@ impl SolvedRequest {
             }
         };
         if let Some(recorded) = recorded {
-            *recorded = scratch.take_segments();
+            let segments = scratch.segments();
+            recorded
+                .try_reserve(segments.len())
+                .map_err(|_| crate::Error::LayoutAllocationFailed { backend: "shoal" })?;
+            recorded.extend_from_slice(segments);
         }
         Ok(Some(BlockOrthogonalRoute {
             path: path.d,

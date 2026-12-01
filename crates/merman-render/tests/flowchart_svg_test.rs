@@ -7649,3 +7649,68 @@ fn flowchart_svg_preserves_db_accessibility_text() {
         common::assert_svg_accessibility(&svg, expected_title, expected_description);
     }
 }
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_flowchart_classic_marker_scales_with_thick_native_connector_width() {
+    use merman_render::theme::{NativeTheme, ThemeCompiler};
+
+    let source = "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n---\nflowchart LR\nA --> B\n";
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let render = |connector_width: f64| {
+        let theme = ThemeCompiler::new()
+            .compile_json(
+                format!(
+                    r#"{{"schema_version":2,"extends":"paper","form":{{"connector_width":{connector_width},"marker_style":"classic"}}}}"#
+                )
+                .as_bytes(),
+                None,
+            )
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme))
+            .unwrap();
+        family::prepare(
+            parsed.presentation(),
+            &LayoutOptions::headless_svg_defaults(),
+            session,
+        )
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap()
+        .svg()
+        .to_owned()
+    };
+    let marker_width = |svg: &str| {
+        let doc = roxmltree::Document::parse(svg).unwrap();
+        let edge = doc
+            .descendants()
+            .find(|n| n.has_tag_name("path") && n.attribute("data-edge") == Some("true"))
+            .unwrap();
+        let marker_id = edge
+            .attribute("marker-end")
+            .unwrap()
+            .strip_prefix("url(#")
+            .unwrap()
+            .strip_suffix(')')
+            .unwrap();
+        let marker = doc
+            .descendants()
+            .find(|n| n.has_tag_name("marker") && n.attribute("id") == Some(marker_id))
+            .unwrap();
+        marker
+            .attribute("markerWidth")
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+    };
+    let thin = marker_width(&render(1.5));
+    let wide = marker_width(&render(4.0));
+    assert!(
+        wide > thin + 1.0,
+        "Classic marker on normal edge must scale for native connector_width > 3.0: thin={thin}, wide={wide}"
+    );
+}

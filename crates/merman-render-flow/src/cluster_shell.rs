@@ -129,13 +129,10 @@ impl ClusterHandDrawn<'_> {
                     bounds: Some(outline.bounds),
                 }))
         } else {
-            Ok(paths
-                .into_svg_paths(self.work_meter)
-                .map(|(hatch, d)| SketchedShell {
-                    hatch,
-                    d,
-                    bounds: None,
-                }))
+            Ok(paths.into_svg_paths(self.work_meter).map(|(hatch, d)| {
+                let bounds = merman_render_core::svg_bounds::svg_path_bounds_from_d(&d);
+                SketchedShell { hatch, d, bounds }
+            }))
         }
     }
 
