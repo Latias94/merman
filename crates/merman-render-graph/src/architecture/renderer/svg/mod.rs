@@ -48,9 +48,7 @@ pub struct ArchitectureSvgContext<'a> {
     timing: RenderTiming,
     #[cfg(feature = "layout-shoal")]
     shoal: Option<ArchitectureShoalSvgContext<'a>>,
-    #[cfg(feature = "layout-shoal")]
     frontmatter_title: Option<&'a str>,
-    #[cfg(feature = "layout-shoal")]
     title_viewport_width: Option<f64>,
 }
 
@@ -79,9 +77,7 @@ impl<'a> ArchitectureSvgContext<'a> {
             timing,
             #[cfg(feature = "layout-shoal")]
             shoal: None,
-            #[cfg(feature = "layout-shoal")]
             frontmatter_title: None,
-            #[cfg(feature = "layout-shoal")]
             title_viewport_width: None,
         }
     }
@@ -98,6 +94,12 @@ impl<'a> ArchitectureSvgContext<'a> {
             operation,
             canvas_background,
         });
+        self
+    }
+
+    /// Supplies the frontmatter fallback for a native diagram title.
+    pub fn with_diagram_title(mut self, frontmatter_title: Option<&'a str>) -> Self {
+        self.frontmatter_title = frontmatter_title;
         self
     }
 

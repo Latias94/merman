@@ -6,14 +6,18 @@ use super::prelude::*;
 use crate::activation::sequence_activation_stack_bounds;
 use crate::preparation::{
     SEQUENCE_MESSAGE_WRAP_PADDING_SIDES, SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX,
-    SequenceDrawnTextNode, SequenceMathHeightMode, measure_sequence_drawn_line_height,
-    self_message_return_y, sequence_drawn_text_style, sequence_drawn_text_y,
+    SequenceDrawnTextNode, SequenceMathHeightMode, SequenceNativeStyle,
+    measure_sequence_drawn_line_height, self_message_return_y, sequence_drawn_text_style,
+    sequence_drawn_text_y,
 };
 use merman_model::families::sequence::{
     SequenceCentralDecoration, SequenceMessage, SequenceMessageDirection, SequenceMessageKind,
     SequenceMessageMarker, SequenceMessageStroke, SequenceSignalSemantics,
 };
-use merman_render_core::{LayoutEdge, text::line_break::split_mermaid_common_br_lines};
+use merman_render_core::{
+    LayoutEdge, number_format::canonicalize_number,
+    text::line_break::split_mermaid_common_br_lines, theme_svg::marker::CanonicalMarkerSpec,
+};
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 
@@ -23,6 +27,8 @@ const CENTRAL_CONNECTION_CIRCLE_OFFSET: f64 = 16.5;
 #[derive(Default)]
 pub(super) struct SequenceMessagePaintPlan {
     pub(super) bounds: Option<Bounds>,
+    pub(super) open_marker: Option<CanonicalMarkerSpec>,
+    pub(super) uses_open_marker: bool,
 }
 
 impl SequenceMessagePaintPlan {
@@ -31,14 +37,18 @@ impl SequenceMessagePaintPlan {
         model: &SequenceSvgModel,
         nodes: &FxHashMap<&str, &LayoutNode>,
         edges: &FxHashMap<&str, &LayoutEdge>,
-        width: Option<f32>,
+        native: Option<&SequenceNativeStyle>,
         right_angles: bool,
         actor_height: f64,
         checkpoints: SequenceEmitCheckpoints<'_>,
     ) -> Result<Self> {
-        let mut plan = Self::default();
-        let Some(width) = width.map(f64::from) else {
-            return Ok(plan);
+        let Some(native) = native else {
+            return Ok(Self::default());
+        };
+        let width = native.connector_width();
+        let mut plan = Self {
+            open_marker: native.open_marker(),
+            ..Self::default()
         };
         for (index, message) in model.messages.iter().enumerate() {
             checkpoints.checkpoint_loop(index)?;
@@ -57,7 +67,8 @@ impl SequenceMessagePaintPlan {
             let points = if from == to {
                 self_message_points(edge, nodes, from, actor_height, right_angles)
             } else {
-                [(p0.x, p0.y), (p0.x, p0.y), (p1.x, p1.y), (p1.x, p1.y)]
+                // Each endpoint's tangent neighbor is the other end of the line.
+                [(p0.x, p0.y), (p1.x, p1.y), (p0.x, p0.y), (p1.x, p1.y)]
             };
             plan.include_shaft(points, width, semantics);
         }
@@ -77,10 +88,30 @@ impl SequenceMessagePaintPlan {
         bounds.min_y -= width / 2.0;
         bounds.max_x += width / 2.0;
         bounds.max_y += width / 2.0;
-        for (marker, source, (marker_x, marker_y)) in [
-            (semantics.source_marker, true, points[0]),
-            (semantics.target_marker, false, points[3]),
+        for (marker, source, (marker_x, marker_y), (inner_x, inner_y)) in [
+            (semantics.source_marker, true, points[0], points[1]),
+            (semantics.target_marker, false, points[3], points[2]),
         ] {
+            if let Some(spec) = self
+                .open_marker
+                .filter(|_| marker == SequenceMessageMarker::Filled)
+            {
+                self.uses_open_marker = true;
+                let reference = [canonicalize_number(marker_x), canonicalize_number(marker_y)];
+                let direction = [
+                    reference[0] - canonicalize_number(inner_x),
+                    reference[1] - canonicalize_number(inner_y),
+                ];
+                let direction = if direction == [0.0; 2] {
+                    [if source { -1.0 } else { 1.0 }, 0.0]
+                } else {
+                    direction
+                };
+                if let Some(ink) = spec.bounds(reference, direction) {
+                    self.include_bounds(ink);
+                }
+                continue;
+            }
             // These hidden marker viewports are pinned in the Sequence defs. A rotation
             // radius also covers the cubic endpoint tangent, without guessing its angle.
             let radius = match endpoint_marker_local_id(marker, source) {
@@ -122,26 +153,27 @@ pub(super) fn self_message_points(
     right_angles: bool,
 ) -> [(f64, f64); 4] {
     let p = &edge.points[0];
+    let end_x = edge.points[1].x;
     if right_angles {
         let actor_w = nodes
             .get(format!("actor-top-{from}").as_str())
             .map(|n| n.width)
             .unwrap_or(actor_height);
         let text_dx = edge.label.as_ref().map(|l| l.width / 2.0).unwrap_or(0.0);
-        let dx = (actor_w / 2.0).max(text_dx);
+        let outer_x = p.x.max(end_x) + (actor_w / 2.0).max(text_dx);
         let return_y = self_message_return_y(p.y, right_angles);
         [
             (p.x, p.y),
-            (p.x + dx, p.y),
-            (p.x + dx, return_y),
-            (p.x, return_y),
+            (outer_x, p.y),
+            (outer_x, return_y),
+            (end_x, return_y),
         ]
     } else {
         [
             (p.x, p.y),
             (p.x + SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX, p.y - 10.0),
-            (p.x + SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX, p.y + 30.0),
-            (p.x, self_message_return_y(p.y, right_angles)),
+            (end_x + SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX, p.y + 30.0),
+            (end_x, self_message_return_y(p.y, right_angles)),
         ]
     }
 }
@@ -303,7 +335,7 @@ impl<'a> SequenceNumbering<'a> {
         let (to_left, to_right) = self.actor_bounds(to, to_center);
         let from_bounds = from_left.min(from_right).min(to_left).min(to_right);
         let to_bounds = from_left.max(from_right).max(to_left).max(to_right);
-        let is_self_message = (startx - stopx).abs() <= f64::EPSILON;
+        let is_self_message = from == to || (startx - stopx).abs() <= f64::EPSILON;
         let is_left_to_right = startx <= stopx;
 
         Some(if is_self_message {
@@ -574,11 +606,12 @@ pub(super) fn render_sequence_messages(
             );
             let d = if ctx.right_angles {
                 format!(
-                    "M  {x},{y} H {hx} V {vy} H {x}",
+                    "M  {x},{y} H {hx} V {vy} H {end_x}",
                     x = fmt(x),
                     y = fmt(y),
                     hx = fmt(x2),
-                    vy = fmt(y3)
+                    vy = fmt(y3),
+                    end_x = fmt(x4),
                 )
             } else {
                 format!(

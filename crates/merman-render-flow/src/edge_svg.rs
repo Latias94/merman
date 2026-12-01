@@ -421,12 +421,12 @@ impl FlowchartNeoEdgeMaskPlan {
         path_length: f64,
         edge: &FlowEdge,
         line_hop_applied: bool,
-        anchor_open: bool,
+        canonical_points: bool,
         work_meter: &OperationWorkMeter,
     ) -> Result<Self> {
         let (arrow_type_start, arrow_type_end) = arrow_types_for_edge(edge.edge_type.as_deref());
         let offset = |arrow| {
-            if anchor_open && arrow == Some("arrow_point") {
+            if canonical_points && arrow == Some("arrow_point") {
                 0.0
             } else {
                 neo_marker_mask_offset(arrow)

@@ -33,6 +33,11 @@ pub struct BlockCssThemeBinding {
 }
 
 impl BlockCssThemeBinding {
+    #[doc(hidden)]
+    pub fn is_hand_drawn(&self) -> bool {
+        merman_render_core::config::DiagramLook::from_raw(Some(&self.look)).is_hand_drawn()
+    }
+
     fn stroke_width(config: &Value) -> String {
         merman_render_core::config::config_css_number_or_string(
             config,

@@ -2,6 +2,7 @@
 
 use crate::stylesheet::TITLE_FONT_SIZE_PX;
 use rustc_hash::FxHashMap;
+use std::borrow::Cow;
 
 use super::cluster_geometry::painted_cluster_frame;
 use super::render::node::collects_node_paint;
@@ -12,6 +13,25 @@ use merman_render_core::svg_output::timing::RenderTiming;
 pub(in crate::svg) struct FlowchartRenderedBoundsRequest<'view, 'data> {
     pub ctx: &'view FlowchartRenderCtx<'data>,
     pub subgraph_title_y_shift: f64,
+}
+
+pub(super) fn uses_measured_title(ctx: &FlowchartRenderCtx<'_>) -> bool {
+    ctx.native.is_some() || ctx.layout.route_contract.is_canonical_axis()
+}
+
+pub(super) fn title_style<'a>(
+    ctx: &'a FlowchartRenderCtx<'_>,
+    font_family: &str,
+) -> Cow<'a, TextStyle> {
+    match ctx.native {
+        Some(native) => Cow::Borrowed(&native.title_style),
+        None => Cow::Owned(TextStyle {
+            font_family: Some(font_family.to_string()),
+            font_size: TITLE_FONT_SIZE_PX,
+            font_weight: None,
+            font_style: None,
+        }),
+    }
 }
 
 pub(in crate::svg) struct FlowchartViewboxBoundsRequest<'borrow, 'view, 'data, 'title> {
@@ -281,27 +301,17 @@ pub(in crate::svg) fn prepare_flowchart_viewbox_bounds<'data>(
     // Mermaid centers the title using the pre-title `getBBox()` of the rendered root group.
     let title_anchor_x = (bbox_min_x + bbox_max_x) / 2.0;
 
-    if let Some(title) = diagram_title.as_deref() {
-        let compatibility_style;
-        let title_style = match ctx.native {
-            Some(native) => &native.title_style,
-            None => {
-                compatibility_style = TextStyle {
-                    font_family: Some(font_family.to_string()),
-                    font_size: TITLE_FONT_SIZE_PX,
-                    font_weight: None,
-                    font_style: None,
-                };
-                &compatibility_style
-            }
-        };
-        let (title_left, title_right) = ctx.measurer.measure_svg_title_bbox_x(title, title_style);
+    if let Some(title) = diagram_title.as_deref()
+        && !uses_measured_title(ctx)
+    {
+        let title_style = title_style(ctx, font_family);
+        let (title_left, title_right) = ctx.measurer.measure_svg_title_bbox_x(title, &title_style);
         let baseline_y = -title_top_margin;
         let (ascent, descent) = merman_render_core::text::svg_text_vertical_extents_px(
             ctx.measurer,
             title,
-            title_style,
-            merman_render_core::text::svg_title_bbox_vertical_extents_px(title_style),
+            &title_style,
+            merman_render_core::text::svg_title_bbox_vertical_extents_px(&title_style),
         );
 
         bbox_min_x = bbox_min_x.min(title_anchor_x - title_left);
@@ -322,47 +332,6 @@ pub(in crate::svg) fn prepare_flowchart_viewbox_bounds<'data>(
         bbox_max_y,
         edge_path_cache,
     })
-}
-
-#[cfg(feature = "layout-shoal")]
-pub(super) fn include_sketch_shafts(
-    ctx: &FlowchartRenderCtx<'_>,
-    mut bounds: Option<Bounds>,
-    paths: &FxHashMap<crate::projection::FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
-) -> Result<Option<Bounds>> {
-    if !super::paint::uses_theme_sketch(ctx) {
-        return Ok(bounds);
-    }
-    ctx.work_meter.charge(paths.len())?;
-    for (&key, entry) in paths {
-        let Some(shaft) = entry
-            .geom
-            .pb
-            .filter(|_| entry.geom.emitted_d_for_label.is_some())
-        else {
-            continue;
-        };
-        let outset = ctx
-            .edge_style_plan
-            .stroke_outset_for(key)?
-            .unwrap_or_default();
-        let drawn = Bounds {
-            min_x: shaft.min_x + entry.origin_x - outset,
-            min_y: shaft.min_y + entry.abs_top_transform - outset,
-            max_x: shaft.max_x + entry.origin_x + outset,
-            max_y: shaft.max_y + entry.abs_top_transform + outset,
-        };
-        bounds = Some(match bounds {
-            Some(old) => Bounds {
-                min_x: old.min_x.min(drawn.min_x),
-                min_y: old.min_y.min(drawn.min_y),
-                max_x: old.max_x.max(drawn.max_x),
-                max_y: old.max_y.max(drawn.max_y),
-            },
-            None => drawn,
-        });
-    }
-    Ok(bounds)
 }
 
 // Union known source paint after diagram padding, so ordinary padded outputs retain their

@@ -20,10 +20,20 @@ pub mod options;
 /// Work rejection leaves all node constraints unchanged.
 pub fn apply_cyclic_entry_constraints<'a>(
     nodes: &mut [elk::Node],
-    edges: impl ExactSizeIterator<Item = (&'a str, &'a str)>,
+    mut edges: impl ExactSizeIterator<Item = (&'a str, &'a str)>,
     work: &mut Option<&mut OperationLayoutWorkControl>,
 ) -> Result<()> {
-    if nodes.is_empty() || edges.len() == 0 {
+    apply_cyclic_entry_constraints_dyn(nodes, edges.len(), &mut edges, work)
+}
+
+#[inline(never)]
+fn apply_cyclic_entry_constraints_dyn<'a>(
+    nodes: &mut [elk::Node],
+    edges_len: usize,
+    edges: &mut dyn Iterator<Item = (&'a str, &'a str)>,
+    work: &mut Option<&mut OperationLayoutWorkControl>,
+) -> Result<()> {
+    if nodes.is_empty() || edges_len == 0 {
         return Ok(());
     }
     charge_adapter_work(work, checked_adapter_mul(work, nodes.len(), 7)?)?;
@@ -34,8 +44,8 @@ pub fn apply_cyclic_entry_constraints<'a>(
         .collect();
     let mut neighbors = vec![Vec::new(); nodes.len()];
     let mut indegree = vec![0usize; nodes.len()];
-    charge_adapter_work(work, checked_adapter_mul(work, edges.len(), 3)?)?;
-    let mut internal_edges = Vec::with_capacity(edges.len());
+    charge_adapter_work(work, checked_adapter_mul(work, edges_len, 3)?)?;
+    let mut internal_edges = Vec::with_capacity(edges_len);
     for (source, target) in edges {
         let (Some(&source), Some(&target)) = (indices.get(source), indices.get(target)) else {
             continue;
@@ -263,6 +273,16 @@ pub fn drawing_group_frames<'a>(
     graph: &'a elk::Graph,
     provider: &elk::LayoutResult,
     title_width: impl Fn(&elk::Node) -> f64,
+    work: &mut Option<&mut OperationLayoutWorkControl>,
+) -> Result<HashMap<&'a str, GroupFrame>> {
+    drawing_group_frames_dyn(graph, provider, &title_width, work)
+}
+
+#[inline(never)]
+fn drawing_group_frames_dyn<'a>(
+    graph: &'a elk::Graph,
+    provider: &elk::LayoutResult,
+    title_width: &dyn Fn(&elk::Node) -> f64,
     work: &mut Option<&mut OperationLayoutWorkControl>,
 ) -> Result<HashMap<&'a str, GroupFrame>> {
     if !graph

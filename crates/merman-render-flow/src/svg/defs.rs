@@ -35,7 +35,7 @@ pub(super) fn compact_point_viewport(
     let spec = flowchart_marker_shape_spec(base, false);
     #[cfg(any(feature = "canonical-edge-paint", test))]
     if canonical {
-        return spec.canonical_viewport(width, style);
+        return spec.viewport_for(width);
     }
     let _ = (style, canonical, width);
     spec.viewport
@@ -63,6 +63,12 @@ pub(super) fn compact_point_marker(
     };
 
     use crate::markers::CLASSIC_POINT_END_VIEW_BOX;
+
+    if mode.1
+        && let Some(marker) = crate::markers::themed_point_marker(mode.0, width)
+    {
+        return marker.compact(color);
+    }
 
     const WIDTH: f64 = CLASSIC_POINT_END_VIEW_BOX[0];
     const HEIGHT: f64 = CLASSIC_POINT_END_VIEW_BOX[1];
@@ -114,22 +120,20 @@ pub(super) fn measure_marker(
     point_width: FlowchartPointMarkerWidth,
     style: MarkerStyle,
 ) -> merman_render_core::route_types::Marker {
-    use crate::markers::flowchart_marker_shape_spec;
+    use crate::markers::{flowchart_marker_shape_spec, themed_point_marker};
 
     let Some(base) = base else {
         return Default::default();
     };
+    if base.point_start().is_some()
+        && let Some(spec) = themed_point_marker(style, point_width)
+    {
+        return spec.routing();
+    }
     let spec = flowchart_marker_shape_spec(base, margin);
-    let viewport = spec.canonical_viewport(point_width, style);
+    let viewport = spec.viewport_for(point_width);
     let front = viewport.point_tip_outset(base);
-    let open = setback.is_some() && style == MarkerStyle::Open;
-    let trim = if open {
-        viewport.open_tip_stroke_radius()
-    } else if setback.is_some() && style != MarkerStyle::Classic {
-        front
-    } else {
-        setback.unwrap_or_default() + front - spec.viewport.point_tip_outset(base)
-    };
+    let trim = setback.unwrap_or_default() + front - spec.viewport.point_tip_outset(base);
     merman_render_core::route_types::Marker {
         trim,
         depth: viewport.size[0].max(viewport.rotation_radius()),
@@ -168,9 +172,9 @@ pub(super) fn prepare_flowchart_markers<'a>(
             } else {
                 None
             };
-            let point_width = ctx
-                .edge_style_plan
-                .point_marker_width_for(edge.key, edge.edge)?;
+            let point_width =
+                ctx.edge_style_plan
+                    .point_marker_width_for(edge.key, edge.edge, marker_style)?;
             (source, authored_ink, point_width)
         } else {
             (
@@ -195,13 +199,13 @@ pub(super) fn prepare_flowchart_markers<'a>(
             point_width,
         })
     });
-    FlowchartMarkerEmissionPlan::prepare_with_open_tip(
+    FlowchartMarkerEmissionPlan::prepare_with_themed_geometry(
         ctx.document_ids().scope(),
         ctx.diagram_type,
         ctx.security_level_loose,
         (
             marker_style,
-            ctx.layout.route_contract.is_canonical_axis() && marker_style == MarkerStyle::Open,
+            ctx.layout.route_contract.is_canonical_axis() && marker_style != MarkerStyle::Classic,
         ),
         ctx.work_meter,
         edges,

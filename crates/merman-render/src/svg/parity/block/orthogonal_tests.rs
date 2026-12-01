@@ -623,12 +623,12 @@ block
   style B fill:#123456,opacity:0.5
 "#;
     let (_, svg) = render_with_studio(source, Some(Appearance::Dark));
-    let (_, legacy) = render_with_studio(
-        &source.replace("layout: shoal", "layout: dagre"),
-        Some(Appearance::Dark),
-    );
+    let dagre_source = source.replace("layout: shoal", "layout: dagre");
+    let (_, themed_dagre) = render_with_studio(&dagre_source, Some(Appearance::Dark));
+    let (_, classic_dagre) = render_with_studio(&dagre_source, None);
     let doc = Document::parse(&svg).unwrap();
-    let legacy = Document::parse(&legacy).unwrap();
+    let themed_dagre = Document::parse(&themed_dagre).unwrap();
+    let classic_dagre = Document::parse(&classic_dagre).unwrap();
     let ids = ["1-B-W1", "1-B-W2"];
     let label_bounds = |doc: &Document<'_>| {
         ids.map(|id| {
@@ -674,8 +674,16 @@ block
     let style = shape.attribute("style").unwrap();
     assert!(style.contains("fill:#123456;") && style.contains("opacity:0.5;"));
     assert!(router.descendants().any(|n| n.text() == Some("Router")));
+    let themed_router = node(&themed_dagre, "B");
+    assert!(themed_router.children().any(|node| {
+        node.has_tag_name("path")
+            && node.attribute("d").is_some_and(|d| d.ends_with('Z'))
+            && node
+                .attribute("style")
+                .is_some_and(|style| style.contains("fill:#123456;"))
+    }));
     assert!(
-        node(&legacy, "B")
+        node(&classic_dagre, "B")
             .children()
             .any(|n| n.has_tag_name("rect"))
     );

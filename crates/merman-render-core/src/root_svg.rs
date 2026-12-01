@@ -381,6 +381,7 @@ pub struct RootViewportContext<'a> {
     family: DiagramFamilyId,
     diagram_id: RootDiagramId<'a>,
     canvas_padding: f64,
+    fit_width: Option<f64>,
     isolate_typography: bool,
 }
 
@@ -390,6 +391,7 @@ impl<'a> RootViewportContext<'a> {
             family,
             diagram_id: diagram_id.into(),
             canvas_padding: 0.0,
+            fit_width: None,
             isolate_typography: false,
         }
     }
@@ -397,6 +399,18 @@ impl<'a> RootViewportContext<'a> {
     pub fn with_canvas_padding(mut self, padding: f64) -> Self {
         self.canvas_padding = padding;
         self
+    }
+
+    /// Records the width requested by the admitted FitWidth layout policy.
+    pub fn with_fit_width(mut self, fit_width: Option<f64>) -> Self {
+        self.fit_width = fit_width;
+        self
+    }
+
+    /// Width available to painted content inside both diagram and canvas padding.
+    pub fn fit_ink_width(&self, diagram_padding: f64) -> Option<f64> {
+        self.fit_width
+            .map(|width| (width - 2.0 * (diagram_padding + self.canvas_padding)).max(1.0))
     }
 
     /// Resets inherited properties that can change the geometry of premeasured native labels.

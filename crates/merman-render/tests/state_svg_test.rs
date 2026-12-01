@@ -19,21 +19,264 @@ use merman_render::text::{
 
 #[cfg(feature = "layout-shoal")]
 #[test]
-fn shoal_state_native_edge_styles_and_neo_open_marker_are_visible() {
+fn shoal_state_resolves_transition_shaft_and_arrow_against_their_own_surfaces() {
+    use merman_render::theme::{Appearance, BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Paper, Some(Appearance::Light))
+        .unwrap();
+    let connector = Color::parse("#4E5E54").unwrap();
+    let canvas = Color::parse("#EEEEEE").unwrap();
+    let dark = Color::parse("#0F172A").unwrap();
+    let render = |color: Option<Color>| {
+        let style = color.map_or_else(String::new, |fill| format!("style Active fill:{fill}\n"));
+        let source = format!(
+            "---\nconfig: {{layout: shoal, htmlLabels: false}}\n---\nstateDiagram-v2\n\
+             state Active {{\nA --> B: inside\n}}\nOutside --> A: enter\nB --> Exit: leave\n{style}"
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap()
+            .with_canvas_background(canvas);
+        family::prepare(
+            parsed.presentation(),
+            &LayoutOptions::headless_svg_defaults(),
+            session,
+        )
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap()
+        .svg()
+        .to_owned()
+    };
+    let plain = render(None);
+    let authored = render(Some(dark));
+    let plain = roxmltree::Document::parse(&plain).unwrap();
+    let authored = roxmltree::Document::parse(&authored).unwrap();
+    let edges = |doc: &roxmltree::Document<'_>| {
+        doc.descendants()
+            .filter(|node| node.attribute("data-edge") == Some("true"))
+            .map(|node| node.id())
+            .collect::<Vec<_>>()
+    };
+    let inline_stroke = |style: &str| {
+        style
+            .split(';')
+            .filter_map(|decl| decl.split_once(':'))
+            .rev()
+            .find_map(|(key, value)| {
+                (key.trim() == "stroke")
+                    .then(|| Color::parse(value.trim()).ok())
+                    .flatten()
+            })
+    };
+    let mut markers = Vec::new();
+    assert!(connector.contrast(dark) < 3.0);
+    for (index, (before, after)) in edges(&plain).into_iter().zip(edges(&authored)).enumerate() {
+        let before = plain.get_node(before).unwrap();
+        let after = authored.get_node(after).unwrap();
+        for name in ["d", "data-points", "clip-path"] {
+            assert_eq!(before.attribute(name), after.attribute(name));
+        }
+        let terminal = after.attribute("marker-end").unwrap();
+        let terminal = terminal
+            .strip_prefix("url(#")
+            .unwrap()
+            .strip_suffix(')')
+            .unwrap();
+        let mut defs = authored
+            .descendants()
+            .filter(|node| node.attribute("id") == Some(terminal));
+        let marker = defs.next().unwrap();
+        assert!(defs.next().is_none());
+        assert_eq!(marker.attribute("overflow"), Some("visible"));
+        markers.push(terminal);
+        let terminal_background = if index == 2 { canvas } else { dark };
+        let terminal_ink = marker
+            .first_element_child()
+            .and_then(|node| node.attribute("stroke"))
+            .and_then(|ink| Color::parse(ink).ok())
+            .unwrap_or(connector);
+        assert!(terminal_ink.contrast(terminal_background) >= 3.0);
+
+        let shaft = inline_stroke(after.attribute("style").unwrap()).unwrap_or(connector);
+        let casing = after
+            .prev_sibling_element()
+            .filter(|node| {
+                node.attribute("aria-hidden") == Some("true")
+                    && node.attribute("d") == after.attribute("d")
+            })
+            .and_then(|node| node.attribute("style"))
+            .and_then(inline_stroke)
+            .unwrap_or(shaft);
+        assert!(shaft.contrast(dark).max(casing.contrast(dark)) >= 3.0);
+        if index != 0 {
+            assert!(shaft.contrast(canvas).max(casing.contrast(canvas)) >= 3.0);
+        }
+    }
+    assert_eq!(markers.len(), 3);
+    assert_eq!(markers[0], markers[1]);
+    assert_ne!(markers[0], markers[2]);
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_state_native_open_markers_meet_the_contour_in_both_looks() {
     use kurbo::{BezPath, ParamCurve, PathSeg};
     use merman_render::theme::{NativeTheme, ThemeCompiler};
 
-    let source = "---\nconfig:\n  layout: shoal\n  look: neo\n---\nstateDiagram-v2\nA --> B\nA --> C\nB --> D\nC --> D\n";
-    let parsed = MermaidEngine::new()
-        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+    for (look, suffix) in [("classic", ""), ("neo", "-margin")] {
+        let source = format!(
+            "---\nconfig:\n  layout: shoal\n  look: {look}\n---\nstateDiagram-v2\nA --> B\nA --> C\nB --> D\nC --> D\n"
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        for style in ["orthogonal", "straight", "sketch"] {
+            let theme = ThemeCompiler::new().compile_json(
+                format!(r##"{{"schema_version":2,"extends":"blueprint","roles":{{"stroke.connector":"#123456"}},"form":{{"edge_style":"{style}","marker_style":"open","connector_width":3}}}}"##).as_bytes(),
+                None,
+            ).unwrap();
+            let render = |debug: &SvgDebugOptions| {
+                let session = RenderEnvironment::deterministic()
+                    .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+                    .unwrap();
+                family::prepare(
+                    parsed.presentation(),
+                    &LayoutOptions::headless_svg_defaults(),
+                    session,
+                )
+                .unwrap()
+                .render_svg(&SvgRenderOptions::default(), debug)
+                .unwrap()
+            };
+            let rendered = render(&SvgDebugOptions::default());
+            let doc = roxmltree::Document::parse(rendered.svg()).unwrap();
+            let marker_id = format!("merman_stateDiagram-barbEnd{suffix}");
+            let marker_url = format!("url(#{marker_id})");
+            let mut markers = doc.descendants().filter(|node| node.has_tag_name("marker"));
+            let marker = markers.next().expect("referenced transition marker");
+            assert!(markers.next().is_none());
+            for (name, expected) in [
+                ("id", marker_id.as_str()),
+                ("refX", "10"),
+                ("refY", "5"),
+                ("viewBox", "0 0 10 10"),
+                ("markerUnits", "userSpaceOnUse"),
+                ("overflow", "visible"),
+            ] {
+                assert_eq!(marker.attribute(name), Some(expected));
+            }
+            let glyph = marker.first_element_child().unwrap();
+            for (name, expected) in [
+                ("fill", "none"),
+                ("stroke", "inherit"),
+                ("stroke-width", "3"),
+                ("stroke-linecap", "round"),
+                ("stroke-linejoin", "round"),
+            ] {
+                assert_eq!(glyph.attribute(name), Some(expected));
+            }
+            let css = doc
+                .descendants()
+                .find(|node| node.has_tag_name("style"))
+                .and_then(|node| node.text())
+                .unwrap();
+            assert!(css.contains(".transition{stroke:#123456;stroke-width:3;"));
+
+            let mut edge_count = 0;
+            for edge in doc
+                .descendants()
+                .filter(|node| node.attribute("data-et") == Some("edge"))
+            {
+                edge_count += 1;
+                assert_eq!(edge.attribute("marker-end"), Some(marker_url.as_str()));
+                assert!(
+                    !edge
+                        .attribute("style")
+                        .unwrap_or_default()
+                        .contains("stroke-dasharray")
+                );
+                let path = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
+                assert_eq!(
+                    path.segments()
+                        .any(|segment| matches!(segment, PathSeg::Cubic(_))),
+                    style == "sketch"
+                );
+                if style == "orthogonal" {
+                    for segment in path.segments() {
+                        let delta = segment.end() - segment.start();
+                        assert!(delta.x == 0.0 || delta.y == 0.0);
+                    }
+                }
+                let last = path.segments().last().unwrap();
+                let shoulder = match last {
+                    PathSeg::Line(line) => line.p0,
+                    PathSeg::Quad(quad) => quad.p1,
+                    PathSeg::Cubic(cubic) => cubic.p2,
+                };
+                let tip = last.end() + (last.end() - shoulder).normalize() * 1.5;
+                let points =
+                    state_edge_data_points(rendered.svg(), edge.attribute("data-id").unwrap());
+                let contact = points.last().unwrap();
+                assert!(
+                    (tip - kurbo::Point::new(contact.x, contact.y)).hypot() < 0.002,
+                    "{look}/{style}: marker tip {tip:?} must reach the contour at {contact:?}"
+                );
+            }
+            assert_eq!(edge_count, 4);
+
+            if style == "orthogonal" {
+                let nodes_only = render(&SvgDebugOptions {
+                    include_edges: false,
+                    ..SvgDebugOptions::default()
+                });
+                assert!(!nodes_only.svg().contains("<marker "));
+            }
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_state_native_solid_markers_preserve_authored_stroke_css() {
+    use kurbo::{BezPath, ParamCurve, Point};
+    use merman_render::theme::{NativeTheme, ThemeCompiler};
+
+    let authored_shaft = ".transition { stroke: #157a55; }";
+    let authored_marker = r##"defs [id$="-barbEnd-margin"] { fill: #8c1650; }"##;
+    let engine = MermaidEngine::new().with_site_config(
+        merman_core::presentation::SourcePresentationConfig::from_value(serde_json::json!({
+            "layout": "shoal",
+            "look": "neo",
+            "themeCSS": format!("{authored_shaft}{authored_marker}"),
+        })),
+    );
+    let parsed = engine
+        .parse_diagram_for_render_model_sync("stateDiagram-v2\nA --> B\n", ParseOptions::strict())
         .unwrap()
         .unwrap();
-    for style in ["orthogonal", "straight", "sketch"] {
-        let theme = ThemeCompiler::new().compile_json(
-            format!(r##"{{"schema_version":2,"extends":"blueprint","roles":{{"stroke.connector":"#123456"}},"form":{{"edge_style":"{style}","marker_style":"open"}}}}"##).as_bytes(),
-            None,
-        ).unwrap();
+
+    for (style, glyph_d) in [
+        ("filled", "M0 0.75L10 5L0 9.25Z"),
+        ("stealth", "M0 1L10 5L0 9L2.5 5Z"),
+    ] {
+        let theme = ThemeCompiler::new()
+            .compile_json(
+                format!(
+                    r##"{{"schema_version":2,"extends":"blueprint","roles":{{"stroke.connector":"#123456"}},"form":{{"edge_style":"straight","marker_style":"{style}"}}}}"##
+                )
+                .as_bytes(),
+                None,
+            )
+            .unwrap();
         let session = RenderEnvironment::deterministic()
+            .with_trusted_theme_css(true)
             .begin_session_with_native_theme(NativeTheme::new(theme))
             .unwrap();
         let rendered = family::prepare(
@@ -50,40 +293,90 @@ fn shoal_state_native_edge_styles_and_neo_open_marker_are_visible() {
             .find(|node| node.has_tag_name("style"))
             .and_then(|node| node.text())
             .unwrap();
-        assert!(css.contains(r#"[id$="-barbEnd-margin"]{stroke:#123456;"#));
+        assert!(
+            css.find(".transition{stroke:#123456;").unwrap() < css.find(authored_shaft).unwrap()
+        );
+        assert!(
+            css.find(r##"[id$="-barbEnd-margin"]{fill:#123456;"##)
+                .unwrap()
+                < css.find(authored_marker).unwrap()
+        );
+        let edge = doc
+            .descendants()
+            .find(|node| node.attribute("data-et") == Some("edge"))
+            .unwrap();
+        assert_eq!(edge.attribute("style"), Some("fill:none"));
+        let points = state_edge_data_points(rendered.svg(), edge.attribute("data-id").unwrap());
+        let contact = points.last().unwrap();
+        let shaft = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
+        let end = shaft.segments().last().unwrap().end();
+        assert!((end - Point::new(contact.x, contact.y)).hypot() < 0.002);
         let marker = doc
             .descendants()
-            .find(|node| node.attribute("id") == Some("merman_stateDiagram-barbEnd-margin"))
+            .find(|node| node.has_tag_name("marker"))
             .unwrap();
-        assert_eq!(marker.attribute("refX"), Some("19"));
-        assert_eq!(marker.attribute("overflow"), Some("visible"));
-        for edge in doc
-            .descendants()
-            .filter(|node| node.attribute("data-et") == Some("edge"))
-        {
-            assert_eq!(
-                edge.attribute("marker-end"),
-                Some("url(#merman_stateDiagram-barbEnd-margin)")
-            );
-            assert!(
-                !edge
-                    .attribute("style")
-                    .unwrap_or_default()
-                    .contains("stroke-dasharray")
-            );
-            let path = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
-            assert_eq!(
-                path.segments()
-                    .any(|segment| matches!(segment, PathSeg::Cubic(_))),
-                style == "sketch"
-            );
-            if style == "orthogonal" {
-                for segment in path.segments() {
-                    let delta = segment.end() - segment.start();
-                    assert!(delta.x == 0.0 || delta.y == 0.0);
-                }
-            }
+        assert_eq!(marker.attribute("refX"), Some("10"));
+        let glyph = marker.first_element_child().unwrap();
+        assert_eq!(glyph.attribute("d"), Some(glyph_d));
+        assert_eq!(glyph.attribute("fill"), Some("inherit"));
+        assert_eq!(glyph.attribute("stroke"), Some("none"));
+    }
+}
+
+#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
+#[test]
+fn native_state_open_marker_trims_prepared_neo_routes() {
+    use kurbo::{BezPath, ParamCurve, Point};
+    use merman_render::theme::{NativeTheme, ThemeCompiler};
+
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"blueprint","form":{"edge_style":"straight","marker_style":"open","connector_width":3}}"#,
+            None,
+        )
+        .unwrap();
+    for (layout, available) in [
+        ("dagre", cfg!(feature = "layout-dagre")),
+        ("elk", cfg!(feature = "layout-elk")),
+    ] {
+        if !available {
+            continue;
         }
+        let source = format!(
+            "---\nconfig:\n  layout: {layout}\n  look: neo\n---\nstateDiagram-v2\ndirection LR\nA --> B\n"
+        );
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap();
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let rendered = family::prepare(
+            parsed.presentation(),
+            &LayoutOptions::headless_svg_defaults(),
+            session,
+        )
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+        let doc = roxmltree::Document::parse(rendered.svg()).unwrap();
+        let edge = doc
+            .descendants()
+            .find(|node| node.attribute("data-et") == Some("edge"))
+            .unwrap();
+        let shaft = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
+        let end = shaft.segments().last().unwrap().end();
+        let points = state_edge_data_points(rendered.svg(), edge.attribute("data-id").unwrap());
+        let contact = points.last().unwrap();
+        assert_eq!(
+            edge.attribute("marker-end"),
+            Some("url(#merman_stateDiagram-barbEnd-margin)")
+        );
+        assert!(
+            (Point::new(contact.x - 1.5, contact.y) - end).hypot() < 0.002,
+            "{layout}"
+        );
     }
 }
 
@@ -125,6 +418,62 @@ fn shoal_composite_state_html_title_keeps_its_inline_paint() {
         })
         .expect("HTML composite title");
     assert!(title.attribute("style").unwrap().contains("color:#f8fafc"));
+}
+
+#[cfg(feature = "layout-dagre")]
+#[test]
+fn state_native_dagre_resolves_ink_on_authored_composites_and_leaves() {
+    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Paper, Some(Appearance::Light))
+        .unwrap();
+    for html in [true, false] {
+        let source = format!(
+            "---\nconfig:\n  layout: dagre\n  htmlLabels: {html}\n  themeVariables:\n    edgeLabelBackground: '#DDD'\n---\nstateDiagram-v2\n\
+             state Active {{\n[*] --> Working\n}}\nOutside --> Done\n\
+             style Active fill:#161d2e\nstyle Working fill:#161d2e\n\
+             style Done fill:#161d2e,color:#fde047\n"
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap();
+        let rendered = family::prepare(
+            parsed.presentation(),
+            &LayoutOptions::headless_svg_defaults(),
+            session,
+        )
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+        let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+        for (label, ink) in [
+            ("Active", "#FFFFFF"),
+            ("Working", "#FFFFFF"),
+            ("Done", "#fde047"),
+        ] {
+            let paint = document.descendants().find(|node| {
+                (node.has_tag_name("text")
+                    || node.attribute("class").is_some_and(|classes| {
+                        classes.split_whitespace().any(|c| c == "nodeLabel")
+                    }))
+                    && node
+                        .descendants()
+                        .any(|text| text.is_text() && text.text() == Some(label))
+                    && node
+                        .attribute("style")
+                        .is_some_and(|style| style.contains(ink))
+            });
+            assert!(
+                paint.is_some(),
+                "missing {ink} ink for {label} with htmlLabels: {html}"
+            );
+        }
+    }
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -3059,5 +3408,59 @@ fn state_svg_preserves_db_accessibility_text() {
         );
         let svg = render_state_svg_from_text(&source);
         common::assert_svg_accessibility(&svg, expected_title, expected_description);
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_state_neo_dark_composite_adapts_vertical_transitions() {
+    use merman_render::theme::Color;
+
+    let source = r##"---
+config:
+  layout: shoal
+  look: neo
+  theme: default
+  htmlLabels: false
+---
+stateDiagram-v2
+  state DarkGroup {
+    [*] --> Idle
+    Idle --> Busy
+    Busy --> Idle
+  }
+  state TranslucentGroup {
+    A --> B
+  }
+  style DarkGroup fill:#1a1a2e,stroke:#38bdf8
+  style TranslucentGroup fill:rgba(15, 23, 42, 0.25)
+"##;
+    let svg = render_state_svg_from_text(source);
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let dark = Color::parse("#1a1a2e").unwrap();
+    let edges: Vec<_> = doc
+        .descendants()
+        .filter(|n| n.has_tag_name("path") && n.attribute("data-et") == Some("edge"))
+        .collect();
+    assert_eq!(edges.len(), 4);
+    for edge in &edges[..3] {
+        let style = edge.attribute("style").unwrap_or_default();
+        let stroke = style
+            .split(';')
+            .filter_map(|decl| decl.split_once(':'))
+            .find(|(prop, _)| prop.trim() == "stroke")
+            .map(|(_, val)| val.trim().trim_end_matches("!important").trim())
+            .and_then(|val| Color::parse(val).ok())
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected adapted stroke on dark composite transition {:?}: {style}",
+                    edge.attribute("data-id")
+                )
+            });
+        assert!(
+            stroke.contrast(dark) >= 3.0,
+            "transition {:?} stroke {stroke:?} lacks contrast on {dark:?}",
+            edge.attribute("data-id")
+        );
     }
 }

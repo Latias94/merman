@@ -1243,3 +1243,79 @@ requirement "W<br/>WW WW" {
         assert_eq!(word.attribute("style"), None);
     }
 }
+
+#[cfg(feature = "layout-dagre")]
+#[test]
+fn requirement_dagre_native_theme_markers_keep_overflow_visible_and_clean_filled_arrow() {
+    use merman_render::theme::{NativeTheme, ThemeCompiler};
+
+    let source = r#"---
+config:
+  layout: dagre
+  htmlLabels: false
+---
+requirementDiagram
+  requirement Parent {
+    id: 1
+    text: outer
+  }
+  requirement Child {
+    id: 2
+    text: inner
+  }
+  Parent - contains -> Child
+  Child - satisfies -> Parent
+"#;
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    for (marker_style, expect_no_stroke) in [("filled", true), ("open", false)] {
+        let theme = ThemeCompiler::new()
+            .compile_json(
+                format!(
+                    r#"{{"schema_version":2,"extends":"paper","form":{{"connector_width":4.0,"marker_style":"{marker_style}"}}}}"#
+                )
+                .as_bytes(),
+                None,
+            )
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme))
+            .unwrap();
+        let svg = family::prepare(
+            parsed.presentation(),
+            &LayoutOptions::headless_svg_defaults(),
+            session,
+        )
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap()
+        .svg()
+        .to_owned();
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let contains = doc
+            .descendants()
+            .find(|n| {
+                n.has_tag_name("marker")
+                    && n.attribute("id")
+                        .is_some_and(|id| id.ends_with("containsStart"))
+            })
+            .expect("containsStart marker");
+        assert_eq!(contains.attribute("overflow"), Some("visible"));
+        let arrow = doc
+            .descendants()
+            .find(|n| {
+                n.has_tag_name("marker")
+                    && n.attribute("id").is_some_and(|id| id.ends_with("arrowEnd"))
+            })
+            .expect("arrowEnd marker");
+        assert_eq!(arrow.attribute("overflow"), Some("visible"));
+        let path = arrow.first_element_child().expect("arrowEnd path");
+        if expect_no_stroke {
+            assert_eq!(path.attribute("stroke"), Some("none"));
+        } else {
+            assert_eq!(path.attribute("fill"), Some("none"));
+        }
+    }
+}

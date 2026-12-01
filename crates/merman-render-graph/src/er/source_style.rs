@@ -136,16 +136,22 @@ impl ErEntitySourceStyle {
     }
 
     pub(super) fn adaptive_title_ink(&self, default_ink: &str) -> Option<&'static str> {
-        let fill = self.fill()?;
-        if self.text_value("color").is_some()
-            || ["opacity", "fill-opacity"].into_iter().any(|property| {
-                self.rect_value(property)
-                    .is_some_and(|value| literal_opacity(value) != Some(1.0))
-            })
-        {
+        if self.text_value("color").is_some() {
             return None;
         }
-        adaptive_text_ink(literal_fill(fill)?, literal_fill(default_ink)?)
+        adaptive_text_ink(
+            literal_fill(self.opaque_fill()?)?,
+            literal_fill(default_ink)?,
+        )
+    }
+
+    pub(super) fn opaque_fill(&self) -> Option<&str> {
+        self.fill().filter(|_| {
+            ["opacity", "fill-opacity"].into_iter().all(|property| {
+                self.rect_value(property)
+                    .is_none_or(|value| literal_opacity(value) == Some(1.0))
+            })
+        })
     }
 
     pub fn fill(&self) -> Option<&str> {

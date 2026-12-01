@@ -524,6 +524,9 @@ pub use layout::{
 };
 pub use preparation::{C4Preparation, C4PreparedArtifact};
 #[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+pub use routed::{C4PaintedShaft, C4ShaftSegment, C4ShoalSvgRoutes};
+#[cfg(feature = "layout-shoal")]
 pub use routed::{C4RoutedBoundaryTitle, C4RoutedGeometry, C4RoutedRelation};
 #[cfg(feature = "layout-shoal")]
 pub use routed_text::{

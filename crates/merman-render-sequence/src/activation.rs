@@ -87,6 +87,26 @@ impl SequenceActivationState {
         )
     }
 
+    pub(crate) fn actor_attachment_bounds(
+        &self,
+        actor_index: usize,
+        center_x: f64,
+        activation_width: f64,
+        starts_activation: bool,
+        outset: f64,
+    ) -> (f64, f64) {
+        let depth = self.depths.get(&actor_index).copied().unwrap_or_default();
+        let depth = depth.saturating_add(usize::from(starts_activation));
+        let Some(last) = depth.checked_sub(1) else {
+            return (center_x - outset, center_x + outset);
+        };
+        // Use the painted stack even when a legacy numeric config string changed layout width.
+        let left = sequence_activation_start_x(center_x, 0, activation_width);
+        let right =
+            sequence_activation_start_x(center_x, last, activation_width) + activation_width;
+        (left - outset, right + outset)
+    }
+
     pub fn width(&self) -> f64 {
         self.width
     }
@@ -128,6 +148,21 @@ mod tests {
         assert_eq!(
             sequence_activation_stack_bounds(10_000, 100.0, 10.0),
             (95.0, 50_100.0)
+        );
+    }
+
+    #[test]
+    fn nested_activation_start_expands_attachment_right_edge() {
+        let mut state = super::SequenceActivationState::new(10.0);
+        state.depths.insert(0, 1);
+        // Active depth 1 spans [95, 105]; starting a nested activation extends to [95, 110].
+        assert_eq!(
+            state.actor_attachment_bounds(0, 100.0, 10.0, false, 0.0),
+            (95.0, 105.0)
+        );
+        assert_eq!(
+            state.actor_attachment_bounds(0, 100.0, 10.0, true, 0.0),
+            (95.0, 110.0)
         );
     }
 }

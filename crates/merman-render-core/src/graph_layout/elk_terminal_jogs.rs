@@ -297,12 +297,7 @@ fn crosses(a1: &LayoutPoint, a2: &LayoutPoint, b1: &LayoutPoint, b2: &LayoutPoin
     opposite(side(b1, b2, a1), side(b1, b2, a2)) && opposite(side(a1, a2, b1), side(a1, a2, b2))
 }
 
-fn crossing_count(
-    a: &[LayoutPoint],
-    b: &impl TerminalRoute,
-    origin_x: f64,
-    origin_y: f64,
-) -> usize {
+fn crossing_count(a: &[LayoutPoint], b: &dyn TerminalRoute, origin_x: f64, origin_y: f64) -> usize {
     let (other_x, other_y) = b.origin();
     let dx = other_x - origin_x;
     let dy = other_y - origin_y;
@@ -329,10 +324,32 @@ fn label_bounds(label: &LayoutLabel, offset: (f64, f64)) -> Bounds {
     Bounds::from_center(x, y, label.width, label.height)
 }
 
-fn nonempty_label(route: &impl TerminalRoute) -> Option<&LayoutLabel> {
+fn nonempty_label(route: &dyn TerminalRoute) -> Option<&LayoutLabel> {
     route
         .main_label()
         .filter(|label| label.width != 0.0 && label.height != 0.0)
+}
+
+trait TerminalRouteSlice {
+    fn len(&self) -> usize;
+    fn get(&self, index: usize) -> &dyn TerminalRoute;
+    fn get_mut(&mut self, index: usize) -> &mut dyn TerminalRoute;
+}
+
+struct SliceRoutes<'a, R>(&'a mut [R]);
+
+impl<R: TerminalRoute> TerminalRouteSlice for SliceRoutes<'_, R> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn get(&self, index: usize) -> &dyn TerminalRoute {
+        &self.0[index]
+    }
+
+    fn get_mut(&mut self, index: usize) -> &mut dyn TerminalRoute {
+        &mut self.0[index]
+    }
 }
 
 fn covers_label(
@@ -362,17 +379,26 @@ pub fn straighten_edge_terminals<R: TerminalRoute>(
     routes: &mut [R],
     mut charge: impl FnMut(usize) -> crate::Result<()>,
 ) -> crate::Result<()> {
-    for index in 0..routes.len() {
+    straighten_edge_terminals_dyn(&mut SliceRoutes(routes), &mut charge)
+}
+
+#[inline(never)]
+fn straighten_edge_terminals_dyn(
+    routes: &mut dyn TerminalRouteSlice,
+    charge: &mut dyn FnMut(usize) -> crate::Result<()>,
+) -> crate::Result<()> {
+    let route_count = routes.len();
+    for index in 0..route_count {
         // Two run records at most, plus the candidate's point clone and traversal.
-        charge(routes[index].points().len().saturating_add(3))?;
+        charge(routes.get(index).points().len().saturating_add(3))?;
         let Some(StraightenedCandidate {
             points: candidate,
             runs,
-        }) = straighten_terminal_jogs(routes[index].points())
+        }) = straighten_terminal_jogs(routes.get(index).points())
         else {
             continue;
         };
-        let original = &routes[index];
+        let original = routes.get(index);
         let origin = original.origin();
         let label = nonempty_label(original);
         let mut candidate_label = label.cloned();
@@ -385,8 +411,9 @@ pub fn straighten_edge_terminals<R: TerminalRoute>(
         let mut covered_after = 0usize;
         let mut collides = false;
         // Visiting short or empty routes still costs work even though they have no crossings.
-        charge(routes.len())?;
-        for (other_index, other) in routes.iter().enumerate() {
+        charge(route_count)?;
+        for other_index in 0..route_count {
+            let other = routes.get(other_index);
             if other_index == index || other.points().len() < 2 {
                 continue;
             }
@@ -452,8 +479,9 @@ pub fn straighten_edge_terminals<R: TerminalRoute>(
         }
         if after <= before && covered_after <= covered_before && !collides {
             charge(runs.len().saturating_add(1))?;
-            routes[index].replace_terminal_points(candidate);
-            routes[index].reproject_main_label(&runs);
+            let route = routes.get_mut(index);
+            route.replace_terminal_points(candidate);
+            route.reproject_main_label(&runs);
         }
     }
     Ok(())

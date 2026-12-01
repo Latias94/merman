@@ -39,6 +39,8 @@ pub(super) struct StateCompositePaint {
     header: Option<Fill>,
     body: Option<Fill>,
     canonical: bool,
+    #[cfg(feature = "layout-shoal")]
+    authored: bool,
     pub(super) adaptive_title_ink: Option<&'static str>,
 }
 
@@ -48,22 +50,13 @@ pub(super) fn authored_label_ink(
     foreground: &str,
 ) -> Option<&'static str> {
     let style = style?;
-    if !ctx.uses_canonical_routes() || style.has_label_ink() || style.fill_opacity()? != 1.0 {
+    if !ctx.uses_native_paint() || style.has_label_ink() || style.fill_opacity()? != 1.0 {
         return None;
     }
     adaptive_text_ink(
         literal_fill(style.fill_override()?)?,
         literal_fill(foreground)?,
     )
-}
-
-pub(super) fn uses_authored_header_fill(ctx: &StateRenderCtx<'_>) -> bool {
-    ctx.uses_canonical_routes()
-        || ctx
-            .style_plan
-            .compatibility()
-            .native_edge_label_paint
-            .is_some()
 }
 
 pub(super) fn composite_body_geometry(
@@ -94,7 +87,8 @@ pub(super) fn prepare_composite_paints<'a>(
     ctx.work_meter.charge_emit_work(ctx.node_order.len())?;
     let compatibility = ctx.style_plan.compatibility();
     let canonical = ctx.uses_canonical_routes();
-    let default_title_ink = if canonical {
+    let authored_header_fill = ctx.uses_native_paint();
+    let default_title_ink = if authored_header_fill {
         literal_fill(
             compatibility
                 .composite_title_foreground
@@ -150,13 +144,12 @@ pub(super) fn prepare_composite_paints<'a>(
         // In SVG text mode Mermaid's assigned class also targets the outer rect. In HTML mode
         // under native themes, apply an authored fill override to the header band too so dark
         // or tinted composite classes never paint light title ink onto a default white header.
-        let header_css = if uses_authored_header_fill(ctx)
-            || !ctx.html_labels && !compatibility.is_hand_drawn()
-        {
-            fill_override.unwrap_or(&header_css)
-        } else {
-            &header_css
-        };
+        let header_css =
+            if authored_header_fill || !ctx.html_labels && !compatibility.is_hand_drawn() {
+                fill_override.unwrap_or(&header_css)
+            } else {
+                &header_css
+            };
         let header = literal_fill(header_css).and_then(fill);
         let adaptive_title_ink =
             if fill_override.is_some() && !style.is_some_and(StateNodeStylePlan::has_label_ink) {
@@ -196,16 +189,81 @@ pub(super) fn prepare_composite_paints<'a>(
                 header,
                 body,
                 canonical,
+                #[cfg(feature = "layout-shoal")]
+                authored: fill_override.is_some() || opacity != Some(1.0),
                 adaptive_title_ink,
             },
         ));
     }
-    // Parent paint is laid down before the nested composite. Preserve source order at each depth.
-    paints.sort_by_key(|(depth, _, _)| *depth);
+    // Parent paint is laid down before the nested composite. Preserve source order at each depth
+    // without monomorphizing slice::sort for the full composite paint tuple.
+    for i in 1..paints.len() {
+        let mut j = i;
+        while j > 0 && paints[j - 1].0 > paints[j].0 {
+            paints.swap(j - 1, j);
+            j -= 1;
+        }
+    }
     Ok(paints
         .into_iter()
         .map(|(_, id, paint)| (id, paint))
         .collect())
+}
+
+#[cfg(feature = "layout-shoal")]
+pub(super) fn prepare_transition_surfaces<'a>(
+    ctx: &StateRenderCtx<'a>,
+) -> Result<Option<merman_render_core::theme_svg::contrast::SurfaceStack<'a>>> {
+    use kurbo::RoundedRectRadii;
+    use merman_render_core::theme_svg::contrast::{Backdrop, SurfaceStack};
+
+    let Some(canvas) = ctx.style_plan.transition_canvas.filter(|_| {
+        ctx.uses_canonical_routes()
+            && ctx.include_edges
+            && !ctx.style_plan.compatibility().is_hand_drawn()
+    }) else {
+        return Ok(None);
+    };
+    ctx.work_meter
+        .charge_emit_work(ctx.composite_paints.len())?;
+    if !ctx.composite_paints.values().any(|paint| paint.authored) {
+        return Ok(None);
+    }
+    let mut stack = SurfaceStack::new(Backdrop::new(canvas, false), ctx.work_meter);
+    let mut scratch = Vec::new();
+    for paint in ctx.composite_paints.values() {
+        let mut header = paint.outer;
+        if paint.header_stops_at_body() {
+            let mut rect = header.rect();
+            rect.y1 = paint.inner.rect().y0.min(rect.y1);
+            let radii = header.radii();
+            if rect.area() > 0.0 {
+                header = rect.to_rounded_rect(RoundedRectRadii::new(
+                    radii.top_left,
+                    radii.top_right,
+                    0.0,
+                    0.0,
+                ));
+            }
+        }
+        for (surface, fill) in [(header, paint.header), (paint.inner, paint.body)] {
+            ctx.work_meter.charge_emit_work(1)?;
+            if let Some((color, opacity)) = fill.and_then(|fill| Some((fill.color, fill.opacity?)))
+            {
+                stack.push_fill_or_unknown(
+                    surface,
+                    color,
+                    opacity,
+                    paint.authored,
+                    &mut scratch,
+                )?;
+            } else {
+                // Keep contrast adaptation active for unrelated composites; mark this region unknown.
+                stack.push_unknown(surface, paint.authored)?;
+            }
+        }
+    }
+    Ok(Some(stack))
 }
 
 impl StateCompositePaint {

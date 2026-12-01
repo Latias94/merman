@@ -40,6 +40,7 @@ fn shoal_architecture_sketch_paints_the_shaft_and_covers_all_caption_rows() {
 config:
   layout: shoal
   look: neo
+  architecture: {padding: 0}
 ---
 architecture-beta
 service api[API]
@@ -115,6 +116,19 @@ api:R -[Write Stream<br/>Parquet]-> L:worker
     );
 
     let root = sketch.root_element();
+    let view: svgtypes::ViewBox = root.attribute("viewBox").unwrap().parse().unwrap();
+    let view =
+        kurbo::Rect::new(view.x, view.y, view.x + view.w, view.y + view.h).inflate(1e-6, 1e-6);
+    let origin: svgtypes::Transform = caption.attribute("transform").unwrap().parse().unwrap();
+    let (x, y) = (origin.e + size("x"), origin.f + size("y"));
+    let plate = kurbo::Rect::new(x, y, x + size("width"), y + size("height"));
+    assert_eq!(view.union(plate), view, "{view:?} clips {plate:?}");
+    let shaft_ink = kurbo::BezPath::from_svg(&d)
+        .unwrap()
+        .control_box()
+        .inflate(0.75, 0.75);
+    assert_eq!(view.union(shaft_ink), view, "{view:?} clips {shaft_ink:?}");
+
     let scope = root.attribute("id").unwrap();
     for suffix in ["drop-shadow", "drop-shadow-small"] {
         let id = format!("{scope}-{suffix}");
@@ -262,7 +276,39 @@ fn native_theme_v2_architecture_layers_service_cards_and_owns_edge_color() {
     assert_eq!(nodes[card].attribute("fill"), Some("#DDEEFF"));
     let edge = nodes[position("edge")];
     assert_eq!(edge.attribute("d").unwrap().matches('L').count(), 3);
-    assert!(nodes[position("arrow arrow-open")].has_tag_name("polyline"));
+    let marker = nodes
+        .iter()
+        .find(|node| node.has_tag_name("marker"))
+        .unwrap();
+    let marker_id = marker.attribute("id").unwrap();
+    let marker_url = format!("url(#{marker_id})");
+    let carrier = nodes
+        .iter()
+        .find(|node| node.attribute("marker-end") == Some(marker_url.as_str()))
+        .unwrap();
+    let glyph = marker.first_element_child().unwrap();
+    assert_eq!(marker.attribute("overflow"), Some("visible"));
+    assert_eq!(glyph.attribute("stroke-linecap"), Some("round"));
+    assert_eq!(glyph.attribute("stroke-linejoin"), Some("round"));
+    let physical_width = glyph
+        .attribute("stroke-width")
+        .unwrap()
+        .parse::<f64>()
+        .unwrap()
+        * marker
+            .attribute("markerWidth")
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+        / 10.0;
+    assert!((physical_width - 3.0).abs() < 1e-9);
+    let end = |node: roxmltree::Node<'_, '_>| {
+        kurbo::BezPath::from_svg(node.attribute("d").unwrap())
+            .unwrap()
+            .current_position()
+            .unwrap()
+    };
+    assert!(end(edge).distance(end(*carrier)) < 1e-6);
     let css = nodes
         .iter()
         .find(|node| node.has_tag_name("style"))
@@ -271,6 +317,65 @@ fn native_theme_v2_architecture_layers_service_cards_and_owns_edge_color() {
         .unwrap();
     assert!(css.contains("font-family:\"Architecture Text\", sans-serif;font-size:20px;"));
     assert!(css.contains(".edge{stroke-width:3px;stroke:#244466;"));
+}
+
+#[test]
+fn native_cytoscape_architecture_view_box_contains_depth_and_title_at_zero_padding() {
+    use kurbo::{Rect, Vec2};
+
+    let source = "---\ntitle: Incoming traffic\nconfig:\n  layout: cose-bilkent\n  architecture: {padding: 0}\n---\n\
+                  architecture-beta\nservice router\n";
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"studio","form":{"elevation":"soft"}}"#,
+            None,
+        )
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let rendered = family::prepare(parsed.presentation(), &LayoutOptions::default(), session)
+        .unwrap()
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+    let root = document.root_element();
+    let view: svgtypes::ViewBox = root.attribute("viewBox").unwrap().parse().unwrap();
+    let viewport = Rect::new(view.x, view.y, view.x + view.w, view.y + view.h).inflate(1e-6, 1e-6);
+    let title = root
+        .children()
+        .find(|node| node.has_tag_name("text"))
+        .unwrap();
+    assert_eq!(title.text(), Some("Incoming traffic"));
+    let title_y = title.attribute("y").unwrap().parse::<f64>().unwrap();
+    assert!(viewport.y0 < title_y);
+
+    let mut regions = 0;
+    for depth in root
+        .descendants()
+        .filter(|node| node.attribute("data-merman-theme-depth") == Some("node"))
+    {
+        let Some(filter) = depth.descendants().find(|node| node.has_tag_name("filter")) else {
+            continue;
+        };
+        let origin: svgtypes::Transform = depth.attribute("transform").unwrap().parse().unwrap();
+        let length = |name| filter.attribute(name).unwrap().parse::<f64>().unwrap();
+        let (x, y) = (length("x"), length("y"));
+        let region = Rect::new(x, y, x + length("width"), y + length("height"))
+            + Vec2::new(origin.e, origin.f);
+        assert!(title_y < region.y0);
+        assert_eq!(
+            viewport.union(region),
+            viewport,
+            "{viewport:?} clips {region:?}"
+        );
+        regions += 1;
+    }
+    assert!(regions > 0, "soft elevation must emit a bounded filter");
 }
 
 #[derive(Default)]

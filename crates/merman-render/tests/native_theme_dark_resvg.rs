@@ -215,21 +215,55 @@ fn zenuml_dark_native_theme_binds_filled_fragment_icons_to_emphasis_ink() {
 #[cfg(feature = "diagram-c4")]
 #[test]
 fn c4_dark_native_theme_binds_relation_marker_defs_to_connector_ink() {
-    let theme = dark_native_theme();
-    let connector = theme
+    let source = "C4Context\n  Person(u, \"User\")\n  System(s, \"App\")\n  Rel(u, s, \"Uses\")\n";
+
+    // Default dark Studio uses canonical inline relation markers (no legacy <marker> defs).
+    let canonical_theme = dark_native_theme();
+    let canonical_connector = canonical_theme
         .resolved()
         .family("c4")
         .roles
         .stroke_connector
         .to_string();
-    let source = "C4Context\n  Person(u, \"User\")\n  System(s, \"App\")\n  Rel(u, s, \"Uses\")\n";
+    let canonical_svg = render_svg(
+        source,
+        serde_json::json!({}),
+        Some(&canonical_theme),
+        SvgPipelinePreset::ResvgSafe,
+    );
+    assert_resvg_safe_clean(&canonical_svg, "c4-dark-canonical");
+    assert!(
+        !canonical_svg.contains(r#"fill="black""#)
+            && !canonical_svg.contains(r##"stroke="#000000""##),
+        "dark native C4 canonical markers must not hardcode black/#000000: {canonical_svg}"
+    );
+    assert!(
+        canonical_svg.contains(&format!(r#"fill="{canonical_connector}""#)),
+        "expected canonical C4 relation marker in connector ink {canonical_connector}: {canonical_svg}"
+    );
+
+    // Classic marker_style falls back to write_c4_relation_defs, which must bind marker defs
+    // to the connector role rather than hardcoded black/#000000.
+    let classic_resolved = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"studio","form":{"marker_style":"classic"}}"#,
+            Some(Appearance::Dark),
+        )
+        .expect("dark studio classic-marker theme");
+    let classic_theme = NativeTheme::new(classic_resolved);
+    let connector = classic_theme
+        .resolved()
+        .family("c4")
+        .roles
+        .stroke_connector
+        .to_string();
     let svg = render_svg(
         source,
         serde_json::json!({}),
-        Some(&theme),
+        Some(&classic_theme),
         SvgPipelinePreset::ResvgSafe,
     );
-    assert_resvg_safe_clean(&svg, "c4-dark");
+    assert_resvg_safe_clean(&svg, "c4-dark-classic");
     assert!(
         !svg.contains(r#"fill="black""#) && !svg.contains(r##"stroke="#000000""##),
         "dark native C4 markers must not hardcode black/#000000: {svg}"

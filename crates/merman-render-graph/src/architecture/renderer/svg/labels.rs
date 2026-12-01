@@ -1,4 +1,4 @@
-use super::super::labels::{SvgLine, SvgWordType, wrap_svg_words_to_lines};
+use super::super::labels::{SvgLine, SvgWordType};
 
 use super::{SvgOutput, escape_xml_into, fmt};
 
@@ -59,18 +59,6 @@ pub(super) fn write_svg_text_lines_with_widths(
     out.push_str("</text>");
 }
 
-pub(super) fn write_architecture_service_title(
-    out: &mut impl SvgOutput,
-    title: &str,
-    icon_size_px: f64,
-    title_width_px: f64,
-    measurer: &dyn merman_render_core::text::TextMeasurer,
-    style: &merman_render_core::text::TextStyle,
-) {
-    let lines = wrap_svg_words_to_lines(title, title_width_px, measurer, style);
-    write_architecture_centered_text(out, &lines, icon_size_px / 2.0, icon_size_px);
-}
-
 pub(super) fn write_architecture_centered_text(
     out: &mut impl SvgOutput,
     lines: &[SvgLine],
@@ -91,7 +79,7 @@ pub(super) fn write_architecture_centered_text(
 mod tests {
     use super::*;
     use crate::architecture::renderer::labels::{
-        svg_line_computed_length_px, svg_line_formatted_bbox_width_px,
+        svg_line_computed_length_px, svg_line_formatted_bbox_width_px, wrap_svg_words_to_lines,
     };
     use merman_render_core::text::{TextMeasurer, TextMetrics, TextStyle};
     use std::cell::RefCell;
@@ -184,7 +172,8 @@ mod tests {
         let style = text_style();
         let mut out = String::new();
 
-        write_architecture_service_title(&mut out, "s1", 80.0, 120.0, &measurer, &style);
+        let lines = wrap_svg_words_to_lines("s1", 120.0, &measurer, &style);
+        write_architecture_centered_text(&mut out, &lines, 40.0, 80.0);
 
         assert_eq!(
             out,

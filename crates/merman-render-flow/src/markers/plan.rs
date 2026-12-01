@@ -93,7 +93,8 @@ pub struct FlowchartMarkerEmissionPlan<'a> {
     surface_occurrences: FxHashMap<(FlowchartEdgeKey, usize), FlowchartEdgeMarkerReferences>,
     variants: IndexMap<FlowchartMarkerVariantKey, String>,
     marker_style: MarkerStyle,
-    anchor_open: bool,
+    themed_geometry: bool,
+    used_base_markers: u32,
     base_marker_bytes: usize,
     bpmn_markers: bool,
     extra_marker_bytes: usize,
@@ -118,7 +119,8 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
             surface_occurrences: FxHashMap::default(),
             variants: IndexMap::new(),
             marker_style,
-            anchor_open: false,
+            themed_geometry: false,
+            used_base_markers: 0,
             base_marker_bytes: 0,
             bpmn_markers: false,
             extra_marker_bytes: 0,
@@ -136,7 +138,7 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
         work_meter: &'a OperationWorkMeter,
         edges: impl IntoIterator<Item = Result<FlowchartEdgeMarkers<'edge>>>,
     ) -> Result<Self> {
-        Self::prepare_with_open_tip(
+        Self::prepare_with_themed_geometry(
             document_scope,
             diagram_type,
             security_level_loose,
@@ -146,11 +148,11 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
         )
     }
 
-    pub(crate) fn prepare_with_open_tip<'edge>(
+    pub(crate) fn prepare_with_themed_geometry<'edge>(
         document_scope: &'a FlowchartDocumentScope,
         diagram_type: &'a str,
         security_level_loose: bool,
-        (marker_style, anchor_open): (MarkerStyle, bool),
+        (marker_style, themed_geometry): (MarkerStyle, bool),
         work_meter: &'a OperationWorkMeter,
         edges: impl IntoIterator<Item = Result<FlowchartEdgeMarkers<'edge>>>,
     ) -> Result<Self> {
@@ -161,7 +163,7 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
             marker_style,
             work_meter,
         );
-        plan.anchor_open = anchor_open;
+        plan.themed_geometry = themed_geometry;
         for inputs in edges {
             let FlowchartEdgeMarkers {
                 edge,
@@ -193,8 +195,8 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
         Ok(plan)
     }
 
-    pub(crate) fn anchors_open_tip(&self) -> bool {
-        self.anchor_open
+    pub(crate) fn has_canonical_point_markers(&self) -> bool {
+        self.themed_geometry
     }
 
     fn variant(&self, index: usize) -> (&FlowchartMarkerVariantKey, &str) {
@@ -333,6 +335,7 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
             FlowchartPointMarkerWidth::default()
         };
         if marker_color.is_none() && point_width == FlowchartPointMarkerWidth::default() {
+            self.used_base_markers |= base.usage_bit(margin);
             return Ok(FlowchartMarkerReference {
                 base,
                 margin,
@@ -370,7 +373,11 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
         let work_meter = self.work_meter;
         let diagram_id = self.diagram_id;
         let diagram_type = self.diagram_type;
-        let base_marker_count = base_marker_count(diagram_type, self.bpmn_markers);
+        let used = self.themed_geometry.then_some(self.used_base_markers);
+        let base_marker_count = used.map_or_else(
+            || base_marker_count(diagram_type, self.bpmn_markers),
+            |bits| bits.count_ones() as usize,
+        );
         let base_marker_input_bytes = diagram_id
             .len()
             .checked_add(
@@ -387,8 +394,9 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
             &mut base_counter,
             diagram_id,
             diagram_type,
-            (self.marker_style, self.anchor_open),
+            (self.marker_style, self.themed_geometry),
             self.bpmn_markers,
+            used,
         );
         let base_marker_bytes = base_counter.finish(work_meter)?;
 
@@ -541,6 +549,10 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
     }
 
     fn write_extra_markers(&self, out: &mut impl fmt::Write) {
+        let wrap = self.themed_geometry && !self.variants.is_empty();
+        if wrap {
+            let _ = out.write_str("<defs>");
+        }
         for (key, raw_color) in &self.variants {
             push_extra_marker(
                 out,
@@ -549,8 +561,11 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
                 key,
                 raw_color,
                 self.security_level_loose,
-                (self.marker_style, self.anchor_open),
+                (self.marker_style, self.themed_geometry),
             );
+        }
+        if wrap {
+            let _ = out.write_str("</defs>");
         }
     }
 
@@ -562,8 +577,9 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
             out,
             self.diagram_id,
             self.diagram_type,
-            (self.marker_style, self.anchor_open),
+            (self.marker_style, self.themed_geometry),
             self.bpmn_markers,
+            self.themed_geometry.then_some(self.used_base_markers),
         );
         out.checkpoint()?;
         debug_assert_eq!(out.len() - before, self.base_marker_bytes);
