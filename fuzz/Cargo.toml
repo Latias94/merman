@@ -9,6 +9,12 @@ cargo-fuzz = true
 
 [features]
 default = []
+ascii = [
+    "dep:merman",
+    "dep:merman-model",
+    "merman/all-diagrams",
+    "merman/ascii",
+]
 parse = [
     "dep:merman",
     "dep:merman-model",
@@ -56,6 +62,14 @@ bench = false
 name = "render_mermaid"
 path = "fuzz_targets/render_mermaid.rs"
 required-features = ["render"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "render_ascii"
+path = "fuzz_targets/render_ascii.rs"
+required-features = ["ascii"]
 test = false
 doc = false
 bench = false

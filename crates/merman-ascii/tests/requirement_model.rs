@@ -1,6 +1,4 @@
-#![cfg(feature = "diagram-requirement")]
-
-mod support;
+use crate::support;
 
 use merman_ascii::{
     AsciiColorMode, AsciiDiagram, AsciiError, AsciiGraphPresentation, AsciiOutput,
@@ -612,4 +610,63 @@ fn large_canvas_padding_is_not_charged_as_retained_document_text() {
             );
         }
     }
+}
+
+#[test]
+fn requirement_diagram_preserves_ansi_and_html_colors_without_double_escaping() {
+    let parsed = parse(SMALL);
+    let plain = report_with(
+        &parsed,
+        AsciiRenderOptions::ascii().with_color_mode(AsciiColorMode::Plain),
+        AsciiViewportPolicy::unrestricted(),
+        &OperationControl::new(),
+        AsciiResourcePolicy::default(),
+    )
+    .unwrap();
+    assert_eq!(plain.projection, AsciiProjection::Diagrammatic);
+
+    let ansi = report_with(
+        &parsed,
+        AsciiRenderOptions::ascii().with_color_mode(AsciiColorMode::TrueColor),
+        AsciiViewportPolicy::unrestricted(),
+        &OperationControl::new(),
+        AsciiResourcePolicy::default(),
+    )
+    .unwrap();
+    assert_eq!(ansi.projection, AsciiProjection::Diagrammatic);
+    assert!(
+        ansi.text.contains("\u{1b}["),
+        "TrueColor requirement diagram must emit real ANSI escapes:\n{:?}",
+        ansi.text
+    );
+    assert!(
+        !ansi.text.contains("\\u{1B}"),
+        "ANSI escapes in requirement topology must NOT be escaped as literal \\u{{1B}}:\n{:?}",
+        ansi.text
+    );
+
+    let html = report_with(
+        &parsed,
+        AsciiRenderOptions::ascii().with_color_mode(AsciiColorMode::Html),
+        AsciiViewportPolicy::unrestricted(),
+        &OperationControl::new(),
+        AsciiResourcePolicy::default(),
+    )
+    .unwrap();
+    assert_eq!(html.projection, AsciiProjection::Diagrammatic);
+    assert!(
+        html.text.contains("<span style="),
+        "HTML requirement diagram must emit real <span> elements:\n{}",
+        html.text
+    );
+    assert!(
+        !html.text.contains("&lt;span style="),
+        "HTML topology spans must NOT be double-escaped:\n{}",
+        html.text
+    );
+    assert!(
+        html.text.contains("Requirement records"),
+        "appended requirement records must remain present in HTML output:\n{}",
+        html.text
+    );
 }

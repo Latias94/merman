@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(any(feature = "compat-json", feature = "analysis"))]
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -535,6 +536,7 @@ fn delayed_render_engine_preserves_constructor_services_and_prepared_ownership()
     assert_eq!(full_engine_materializations(), (before.0, before.1 + 2));
 }
 
+#[cfg(feature = "compat-json")]
 #[test]
 fn theme_evaluation_limits_keep_resource_status_at_the_binding_boundary() {
     let error = common::core_error(merman::Error::ThemeEvaluationLimit(
@@ -639,7 +641,7 @@ fn try_native_uses_the_exact_artifact_adapter_selection() {
     }
 }
 
-#[cfg(not(feature = "svg"))]
+#[cfg(all(feature = "compat-json", not(feature = "svg")))]
 #[test]
 fn semantic_parse_is_available_without_renderer() {
     let engine = BindingEngine::new(b"").expect("semantic bindings engine");
@@ -653,6 +655,7 @@ fn semantic_parse_is_available_without_renderer() {
     assert_eq!(model["type"], "flowchart-v2");
 }
 
+#[cfg(feature = "compat-json")]
 #[test]
 fn semantic_parse_enforces_model_item_budget() {
     assert_semantic_model_limit("max_model_items", b"flowchart TD\nA --> B");
@@ -801,6 +804,7 @@ fn empty_icon_registry_matches_no_service_svg_output() {
     );
 }
 
+#[cfg(feature = "compat-json")]
 #[test]
 fn semantic_parse_accepts_exact_semantic_model_item_budget() {
     let engine = BindingEngine::new(
@@ -818,6 +822,7 @@ fn semantic_parse_accepts_exact_semantic_model_item_budget() {
         .expect("two nodes and one edge consume three semantic model items");
 }
 
+#[cfg(feature = "compat-json")]
 #[test]
 fn semantic_parse_preserves_the_public_compatibility_json_projection() {
     let source = "flowchart TD\nsubgraph outer\nA[Start] --> B[Done]\nend";
@@ -837,7 +842,7 @@ fn semantic_parse_preserves_the_public_compatibility_json_projection() {
     assert_eq!(actual, expected);
 }
 
-#[cfg(feature = "diagram-mindmap")]
+#[cfg(all(feature = "compat-json", feature = "diagram-mindmap"))]
 #[test]
 fn semantic_parse_exports_beyond_generic_serde_depth() {
     use std::fmt::Write as _;
@@ -861,6 +866,7 @@ fn semantic_parse_exports_beyond_generic_serde_depth() {
     assert_eq!(actual, expected_bytes);
 }
 
+#[cfg(feature = "compat-json")]
 #[test]
 fn semantic_parse_resource_boundaries_match_the_typed_model() {
     let source = "flowchart TD\nsubgraph outer\nsubgraph inner\nA[Start] --> B[Done]\nend\nend";
@@ -904,11 +910,13 @@ fn semantic_parse_resource_boundaries_match_the_typed_model() {
     }
 }
 
+#[cfg(feature = "compat-json")]
 #[test]
 fn semantic_parse_enforces_model_text_budget() {
     assert_semantic_model_limit("max_model_text_bytes", b"flowchart TD\nA[Long label]");
 }
 
+#[cfg(feature = "compat-json")]
 #[test]
 fn semantic_parse_enforces_model_nesting_budget() {
     assert_semantic_model_limit(
@@ -917,6 +925,7 @@ fn semantic_parse_enforces_model_nesting_budget() {
     );
 }
 
+#[cfg(feature = "compat-json")]
 fn assert_semantic_model_limit(limit: &str, source: &[u8]) {
     let options =
         format!(r#"{{"resources":{{"profile":"constrained","limits":{{"{limit}":1}}}}}}"#);

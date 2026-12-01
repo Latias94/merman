@@ -1,6 +1,4 @@
-#![cfg(all(feature = "diagram-class", feature = "diagram-er"))]
-
-mod support;
+use crate::support;
 
 use merman_ascii::{
     AsciiOutputOutcome, AsciiRenderOptions, AsciiViewportPolicy, OverflowPolicy,

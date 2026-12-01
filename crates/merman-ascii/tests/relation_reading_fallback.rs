@@ -1,5 +1,3 @@
-#![cfg(any(feature = "diagram-class", feature = "diagram-er"))]
-
 use merman_ascii::{
     ASCII_OUTPUT_SCHEMA_VERSION, AsciiError, AsciiOutput, AsciiOutputOutcome, AsciiProjection,
     AsciiRenderOptions, AsciiRenderer, AsciiResourceLimitId, AsciiResourcePolicy, AsciiTrimPolicy,

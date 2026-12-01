@@ -1,6 +1,4 @@
-#![cfg(any(feature = "diagram-architecture", feature = "diagram-agentflow"))]
-
-mod support;
+use crate::support;
 
 #[cfg(feature = "diagram-agentflow")]
 use merman_ascii::{AsciiColorMode, TerminalWidthProfile};

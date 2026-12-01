@@ -1645,10 +1645,43 @@ fn push_ansi16_start(out: &mut impl TerminalOutputSink, style: Ansi16Style) -> c
 }
 
 fn ansi256_index(color: AsciiRgb) -> u16 {
-    let r = color.r as u16 * 5 / 255;
-    let g = color.g as u16 * 5 / 255;
-    let b = color.b as u16 * 5 / 255;
-    16 + 36 * r + 6 * g + b
+    const CUBE_LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    let nearest_cube = |channel: u8| -> usize {
+        match channel {
+            0..=47 => 0,
+            48..=114 => 1,
+            115..=154 => 2,
+            155..=194 => 3,
+            195..=234 => 4,
+            235..=255 => 5,
+        }
+    };
+    let sq_dist = |a: AsciiRgb, b: AsciiRgb| -> u32 {
+        let dr = a.r as i32 - b.r as i32;
+        let dg = a.g as i32 - b.g as i32;
+        let db = a.b as i32 - b.b as i32;
+        (dr * dr + dg * dg + db * db) as u32
+    };
+
+    let ri = nearest_cube(color.r);
+    let gi = nearest_cube(color.g);
+    let bi = nearest_cube(color.b);
+    let cube_index = (16 + 36 * ri + 6 * gi + bi) as u16;
+    let cube_rgb = AsciiRgb::new(CUBE_LEVELS[ri], CUBE_LEVELS[gi], CUBE_LEVELS[bi]);
+    let cube_dist = sq_dist(color, cube_rgb);
+
+    // 24-step xterm grayscale ramp: indices 232..=255 have RGB(v, v, v) where v = 8 + 10 * step.
+    let sum = color.r as u32 + color.g as u32 + color.b as u32;
+    let gray_step = ((sum.saturating_sub(24) + 15) / 30).min(23) as u8;
+    let gray_v = 8 + 10 * gray_step;
+    let gray_rgb = AsciiRgb::new(gray_v, gray_v, gray_v);
+    let gray_dist = sq_dist(color, gray_rgb);
+
+    if gray_dist < cube_dist {
+        232 + gray_step as u16
+    } else {
+        cube_index
+    }
 }
 
 fn push_html_span_start(
@@ -3055,5 +3088,43 @@ mod tests {
             output,
             "<span style=\"color:#ff0000\">&lt;&amp;&gt;</span>\n"
         );
+    }
+
+    #[test]
+    fn overwriting_wide_continuation_cell_does_not_bleed_owner_background() {
+        let mut canvas = Canvas::new(3, 1);
+        canvas
+            .write_text_role(0, 0, "中", AsciiColorRole::Text)
+            .expect("wide glyph should fit");
+        canvas.set_background_color(0, 0, AsciiRgb::new(10, 20, 30));
+
+        // Overwriting the continuation cell at x=1 clears '中' at x=0 and must NOT inherit
+        // '中''s background onto the overwriting structural glyph.
+        canvas.set(1, 0, 'X');
+
+        assert_eq!(canvas.get(0, 0), Some(' '));
+        assert_eq!(canvas.get(1, 0), Some('X'));
+        assert_eq!(canvas.get_style(0, 0), None);
+        assert_eq!(canvas.get_style(1, 0), None);
+    }
+
+    #[test]
+    fn ansi256_index_matches_xterm_cube_levels_and_grayscale_ramp() {
+        // Exact xterm 6x6x6 color cube corners & non-linear level 1 (95, not 51).
+        assert_eq!(ansi256_index(AsciiRgb::new(0, 0, 0)), 16);
+        assert_eq!(ansi256_index(AsciiRgb::new(255, 255, 255)), 231);
+        assert_eq!(ansi256_index(AsciiRgb::new(255, 0, 0)), 196);
+        assert_eq!(ansi256_index(AsciiRgb::new(0, 255, 0)), 46);
+        assert_eq!(ansi256_index(AsciiRgb::new(0, 0, 255)), 21);
+        assert_eq!(ansi256_index(AsciiRgb::new(95, 135, 175)), 16 + 36 + 12 + 3);
+        // Cube level 1 is 95 (not 51): (10, 0, 0) maps to cube black 16, (60, 0, 0) maps to cube
+        // (1,0,0)=52, while (40, 0, 0) is strictly closer to xterm grayscale 233 (18,18,18).
+        assert_eq!(ansi256_index(AsciiRgb::new(10, 0, 0)), 16);
+        assert_eq!(ansi256_index(AsciiRgb::new(40, 0, 0)), 233);
+        assert_eq!(ansi256_index(AsciiRgb::new(60, 0, 0)), 52);
+        // 24-step xterm grayscale ramp (indices 232..=255, values 8..=238 step 10).
+        assert_eq!(ansi256_index(AsciiRgb::new(8, 8, 8)), 232);
+        assert_eq!(ansi256_index(AsciiRgb::new(128, 128, 128)), 244);
+        assert_eq!(ansi256_index(AsciiRgb::new(238, 238, 238)), 255);
     }
 }

@@ -86,17 +86,18 @@ end
 
 #[test]
 fn sequence_rect_control_blocks_render_unicode_frames() {
-    let rendered = render_sequence(
-        "sequenceDiagram\nparticipant A\nparticipant B\nrect rgba(0,0,0,0.1)\nA->>B: Shaded\nend",
-        &AsciiRenderOptions::unicode(),
-    )
-    .expect("rect should render with Unicode charset");
+    let source =
+        "sequenceDiagram\nparticipant A\nparticipant B\nrect rgba(0,0,0,0.1)\nA->>B: Shaded\nend";
+    let rendered = render_sequence(source, &AsciiRenderOptions::unicode())
+        .expect("rect should render with Unicode charset");
 
     assert!(
-        rendered
-            .lines()
-            .any(|line| line.starts_with("┌ rect rgba(0,0,0,0.1) ")),
-        "rect should render a labeled Unicode top frame:\n{rendered}"
+        rendered.lines().any(|line| line.starts_with("┌ rect ─")),
+        "parseable translucent rect color should be treated as style, not a visible label:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("rgba(0,0,0,0.1)"),
+        "parseable translucent rect color should not leak into plain text:\n{rendered}"
     );
     assert!(
         rendered
@@ -107,6 +108,16 @@ fn sequence_rect_control_blocks_render_unicode_frames() {
     assert!(
         rendered.lines().any(|line| line.starts_with('└')),
         "rect should render a Unicode bottom frame:\n{rendered}"
+    );
+
+    let colored = render_sequence(
+        source,
+        &AsciiRenderOptions::unicode().with_color_mode(AsciiColorMode::TrueColor),
+    )
+    .expect("translucent rect should composite a background color in truecolor mode");
+    assert!(
+        colored.contains("\u{1b}[48;2;"),
+        "translucent rgba rect fill should emit a composited truecolor background:\n{colored:?}"
     );
 }
 
@@ -119,10 +130,8 @@ fn sequence_rect_control_blocks_render_ascii_frames() {
     .expect("rect should render with ASCII charset");
 
     assert!(
-        rendered
-            .lines()
-            .any(|line| line.starts_with("+ rect rgba(0,0,0,0.1) ")),
-        "rect should render a labeled ASCII top frame:\n{rendered}"
+        rendered.lines().any(|line| line.starts_with("+ rect -")),
+        "parseable translucent rect color should render a clean ASCII top frame:\n{rendered}"
     );
     assert!(
         rendered
@@ -193,7 +202,7 @@ fn sequence_rect_par_over_control_blocks_support_notes_activations_and_boxes() {
     let cases = [
         (
             "rect rgba(0,0,0,0.1)",
-            "rect rgba(0,0,0,0.1)",
+            "┌ rect ─",
             "sequenceDiagram\nbox Group\nparticipant A\nparticipant B\nend\nrect rgba(0,0,0,0.1)\nNote over A,B: Wait\nA->>+B: Start\nB-->>-A: Done\nend",
         ),
         (
@@ -235,20 +244,22 @@ fn sequence_rect_par_over_control_blocks_support_created_and_destroyed_actors() 
     let cases = [
         (
             "rect rgba(0,0,0,0.1)",
+            "┌ rect ─",
             "sequenceDiagram\nparticipant A\nparticipant B\nrect rgba(0,0,0,0.1)\ncreate participant C\nB->>C: Hello C\nC->>B: Still here\ndestroy C\nB--xC: Bye C\nend",
         ),
         (
+            "par_over Everyone",
             "par_over Everyone",
             "sequenceDiagram\nparticipant A\nparticipant B\npar_over Everyone\ncreate participant C\nB->>C: Hello C\nC->>B: Still here\ndestroy C\nB--xC: Bye C\nend",
         ),
     ];
 
-    for (label, input) in cases {
+    for (label, frame_marker, input) in cases {
         let rendered = render_sequence(input, &AsciiRenderOptions::unicode())
             .unwrap_or_else(|err| panic!("{label} should render: {err}"));
 
         assert!(
-            rendered.contains(label),
+            rendered.contains(frame_marker),
             "{label} should render the control frame:\n{rendered}"
         );
         assert_control_text_between_borders(&rendered, label, "Hello C");
@@ -276,14 +287,14 @@ fn sequence_rect_par_over_nested_control_blocks_render() {
     let cases = [
         (
             "rect contains par_over",
-            "rect rgba(0,0,0,0.1)",
+            "┌ rect ─",
             "par_over Everyone",
             "sequenceDiagram\nparticipant A\nparticipant B\nrect rgba(0,0,0,0.1)\npar_over Everyone\nA->>B: Work\nend\nend",
         ),
         (
             "par_over contains rect",
             "par_over Everyone",
-            "rect rgba(0,0,0,0.1)",
+            "┌ rect ─",
             "sequenceDiagram\nparticipant A\nparticipant B\npar_over Everyone\nrect rgba(0,0,0,0.1)\nA->>B: Work\nend\nend",
         ),
     ];

@@ -57,6 +57,31 @@ all-diagrams = [
     "diagram-xychart",
     "diagram-zenuml",
 ]
+ascii-diagrams = [
+    "diagram-agentflow",
+    "diagram-architecture",
+    "diagram-block",
+    "diagram-c4",
+    "diagram-class",
+    "diagram-er",
+    "diagram-flowchart",
+    "diagram-gantt",
+    "diagram-git-graph",
+    "diagram-journey",
+    "diagram-kanban",
+    "diagram-mindmap",
+    "diagram-packet",
+    "diagram-pie",
+    "diagram-requirement",
+    "diagram-sequence",
+    "diagram-state",
+    "diagram-swimlane",
+    "diagram-timeline",
+    "diagram-tree-view",
+    "diagram-usecase",
+    "diagram-xychart",
+    "diagram-zenuml",
+]
 diagram-architecture = ["merman-model/diagram-architecture", "dep:merman-core-graph", "merman-core-graph/diagram-architecture"]
 diagram-block = ["merman-model/diagram-block", "dep:merman-core-structured", "merman-core-structured/diagram-block"]
 diagram-c4 = ["merman-model/diagram-c4", "dep:merman-core-graph", "merman-core-graph/diagram-c4"]

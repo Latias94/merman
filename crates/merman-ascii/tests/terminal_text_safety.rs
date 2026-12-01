@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 use merman_ascii::{AsciiColorMode, AsciiRenderOptions, TerminalWidthProfile};
 use merman_model::families::class::ClassDiagram;
@@ -321,6 +321,49 @@ fn graph_and_relation_edge_labels_normalize_before_empty_checks() {
         assert!(
             rendered.contains(r"\u{9}endpoint\u{D}"),
             "{family} normalized after trimming authored controls:\n{rendered}"
+        );
+    }
+}
+
+#[test]
+fn every_current_family_visibly_escapes_unicode_tags_invisibles_and_zalgo() {
+    let zalgo = format!("Z{}", "\u{0301}".repeat(20));
+    let smuggled = format!(
+        "A\u{e0041}\u{e007f}B\u{200b}C\u{2028}D\u{2060}E\u{feff}F\u{00ad}G\u{e0100}H {zalgo} \u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}"
+    );
+    let forbidden_raw = [
+        '\u{e0041}',
+        '\u{200b}',
+        '\u{2028}',
+        '\u{2060}',
+        '\u{feff}',
+        '\u{00ad}',
+        '\u{e0100}',
+    ];
+
+    for (family, source) in CURRENT_ASCII_FAMILY_SOURCES {
+        let model = model_with_visible_text(family, source, &smuggled);
+        let rendered = render_model(&model, &AsciiRenderOptions::unicode())
+            .unwrap_or_else(|error| panic!("{family} failed: {error}"));
+
+        for raw in forbidden_raw {
+            assert!(
+                !rendered.contains(raw),
+                "raw invisible/tag char U+{:04X} leaked from {family}: {rendered:?}",
+                u32::from(raw)
+            );
+        }
+        assert!(
+            rendered.contains(r"\u{E0041}") && rendered.contains(r"\u{E007F}"),
+            "Unicode tag scalars should be visibly escaped in {family}: {rendered:?}"
+        );
+        assert!(
+            rendered.contains(r"\u{301}"),
+            "Zalgo combining marks above cap should be visibly escaped in {family}: {rendered:?}"
+        );
+        assert!(
+            rendered.contains("\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}"),
+            "Valid RGI flag emoji tag sequence should be preserved in {family}: {rendered:?}"
         );
     }
 }
