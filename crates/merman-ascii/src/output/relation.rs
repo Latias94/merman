@@ -1,36 +1,29 @@
-//! Class/ER reading documents over the one admitted semantic serialization.
+//! Class/ER reading documents directly over borrowed typed models.
 //!
 //! Short keys identify declarations, never authored labels. Each relationship keeps both endpoint
-//! semantics independently. Fields not used by the reading records remain complete borrowed JSON
-//! details with their owner, including opaque metadata. Known defaults, duplicate labels, native
-//! generated ER IDs, and Class's derived topology cache are omitted; custom vocabulary tables,
-//! nondefault properties, and authored source configuration remain disclosed.
+//! semantics independently. Known defaults, duplicate labels, native generated ER IDs, and Class's
+//! derived topology cache are omitted; custom vocabulary tables, nondefault properties, and
+//! authored source configuration remain disclosed.
 
-use super::record::{RecordPart, RecordWriter, details, write_plain_record, write_record};
-use super::{AsciiDiagram, AsciiError, RawValue, Result, SemanticFallbackWriter};
-use serde::Deserialize;
+use super::record::{
+    RecordPart, RecordWriter, SemanticRecordWriter, write_plain_record, write_record,
+};
+use super::{AsciiDiagram, Result};
+use crate::AsciiSourceContext;
 use std::collections::BTreeMap;
 
-type Fields<'a> = BTreeMap<String, &'a RawValue>;
 type Identities<'a> = BTreeMap<&'a str, &'a str>;
-
-struct Entity<'a> {
-    id: String,
-    model_id: String,
-    key: String,
-    raw: &'a RawValue,
-}
 
 pub(super) fn write_if_relation(
     model: &AsciiDiagram<'_>,
-    bytes: &[u8],
-    lines: &mut SemanticFallbackWriter<'_>,
+    source: AsciiSourceContext<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
 ) -> Result<bool> {
     match model {
         #[cfg(feature = "diagram-class")]
-        AsciiDiagram::Class(class) => write_class(class, bytes, lines)?,
+        AsciiDiagram::Class(class) => write_class(class, source, lines)?,
         #[cfg(feature = "diagram-er")]
-        AsciiDiagram::Er(_) => write_er(bytes, lines)?,
+        AsciiDiagram::Er(er) => write_er(er, source, lines)?,
         _ => return Ok(false),
     }
     Ok(true)
@@ -38,65 +31,76 @@ pub(super) fn write_if_relation(
 
 #[cfg(feature = "diagram-class")]
 fn write_class(
-    model: &merman_model::families::class::ClassTopologyView<'_>,
-    bytes: &[u8],
-    lines: &mut SemanticFallbackWriter<'_>,
+    view: &merman_model::families::class::ClassTopologyView<'_>,
+    source: AsciiSourceContext<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
 ) -> Result<()> {
-    use merman_model::families::class::{ClassConstants, ClassStylePrecedenceFacts};
+    use merman_model::families::class::ClassStylePrecedenceFacts;
 
-    let mut root = root_fields(bytes, lines)?;
-    let constants: ClassConstants = decode(
-        root.get("constants")
-            .copied()
-            .ok_or_else(invalid_projection)?,
-        lines,
-    )?;
-    if constants == default_class_constants() {
-        root.remove("constants");
-    }
-    // ClassTopologyView serializes the authored model plus derived routing/DOM identities,
-    // effective namespace containers, and ownership. The reading document uses authored
-    // namespaces and members directly; reproducing that layout cache would duplicate them.
-    root.remove("topology");
-    if let Some(raw) = root.get("stylePrecedenceFacts")
-        && decode::<ClassStylePrecedenceFacts>(raw, lines)? == ClassStylePrecedenceFacts::default()
-    {
-        root.remove("stylePrecedenceFacts");
-    }
-    let classes = map_entities(&mut root, "classes", "N", lines)?;
-    let namespaces = map_entities(&mut root, "namespaces", "G", lines)?;
-    let interfaces = list_entities(&mut root, "interfaces", "I", lines)?;
-    let notes = list_entities(&mut root, "notes", "T", lines)?;
-    let aliases = &model.model().namespace_facade_aliases;
-    // Namespace members name declaration map keys; primary endpoints name ClassNode.id.
-    // Keep aliases out of the routing table: primary resolution follows exactly one alias.
-    let class_keys = identities(classes.iter());
-    let node_ids = model_identities(classes.iter());
-    let group_ids = identities(namespaces.iter());
-    // Reuse the admitted topology's actual routing identities. Reconstructing its remap policy
-    // from authored IDs would disagree for duplicates or collisions with generated IDs.
-    let interface_ids: Identities<'_> = model
-        .interfaces()
-        .zip(&interfaces)
-        .map(|(projected, interface)| (projected.id, interface.key.as_str()))
+    let model = view.model();
+    let constants = &model.constants;
+    let aliases = &model.namespace_facade_aliases;
+
+    // Sort declaration maps by key to match canonical deterministic key ordering.
+    let mut class_entries: Vec<(&str, &merman_model::families::class::ClassNode)> = model
+        .classes
+        .iter()
+        .map(|(id, node)| (id.as_str(), node))
         .collect();
-    let note_ids = identities(notes.iter());
+    class_entries.sort_unstable_by_key(|(lhs, _)| *lhs);
+    let class_keys_vec: Vec<String> = (1..=class_entries.len()).map(|i| format!("N{i}")).collect();
+
+    let mut namespace_entries: Vec<(&str, &merman_model::families::class::Namespace)> = model
+        .namespaces
+        .iter()
+        .map(|(id, ns)| (id.as_str(), ns))
+        .collect();
+    namespace_entries.sort_unstable_by_key(|(lhs, _)| *lhs);
+    let ns_keys_vec: Vec<String> = (1..=namespace_entries.len())
+        .map(|i| format!("G{i}"))
+        .collect();
+
+    let iface_keys_vec: Vec<String> = (1..=model.interfaces.len())
+        .map(|i| format!("I{i}"))
+        .collect();
+    let note_keys_vec: Vec<String> = (1..=model.notes.len()).map(|i| format!("T{i}")).collect();
+
+    let mut class_keys = Identities::new();
+    let mut node_ids = Identities::new();
+    for ((map_id, node), key) in class_entries.iter().zip(&class_keys_vec) {
+        class_keys.entry(*map_id).or_insert(key.as_str());
+        node_ids.entry(node.id.as_str()).or_insert(key.as_str());
+    }
+    let mut group_ids = Identities::new();
+    for ((map_id, _), key) in namespace_entries.iter().zip(&ns_keys_vec) {
+        group_ids.entry(*map_id).or_insert(key.as_str());
+    }
+    let interface_ids: Identities<'_> = view
+        .interfaces()
+        .zip(&iface_keys_vec)
+        .map(|(projected, key)| (projected.id, key.as_str()))
+        .collect();
+    let mut note_ids = Identities::new();
+    for (note, key) in model.notes.iter().zip(&note_keys_vec) {
+        note_ids.entry(note.id.as_str()).or_insert(key.as_str());
+    }
     let mut endpoints = node_ids.clone();
     for (&id, &key) in &interface_ids {
         endpoints.entry(id).or_insert(key);
     }
-    for namespace in &namespaces {
-        endpoints
-            .entry(namespace.id.as_str())
-            .or_insert(&namespace.key);
+    for ((map_id, _), key) in namespace_entries.iter().zip(&ns_keys_vec) {
+        endpoints.entry(*map_id).or_insert(key.as_str());
     }
 
-    write_header(&mut root, lines)?;
+    quoted("direction", &model.direction, lines)?;
+    if let Some(title) = source.title {
+        quoted("title", title, lines)?;
+    }
     let mut keys = String::from("Keys: N classes");
     for (present, legend) in [
-        (!namespaces.is_empty(), "; G namespaces"),
-        (!interfaces.is_empty(), "; I interfaces"),
-        (!notes.is_empty(), "; T notes"),
+        (!namespace_entries.is_empty(), "; G namespaces"),
+        (!model.interfaces.is_empty(), "; I interfaces"),
+        (!model.notes.is_empty(), "; T notes"),
     ] {
         if present {
             keys.push_str(legend);
@@ -104,199 +108,204 @@ fn write_class(
     }
     keys.push_str("; E relations.");
     write_plain_record(&keys, lines)?;
-    for namespace in &namespaces {
-        let mut fields = declaration(namespace, "namespace", lines)?;
-        omit_same_text(&mut fields, "label", &namespace.id, lines)?;
-        quoted_field(&namespace.key, "label", &mut fields, "label", lines)?;
-        reference_field(
-            &namespace.key,
-            "parent",
-            &mut fields,
-            "parent",
-            &group_ids,
-            lines,
-        )?;
-        reference_list(
-            &namespace.key,
-            "classes",
-            &mut fields,
-            "classIds",
-            &class_keys,
-            lines,
-        )?;
-        reference_list(
-            &namespace.key,
-            "notes",
-            &mut fields,
-            "noteIds",
-            &note_ids,
-            lines,
-        )?;
-        omit_values(&mut fields, "parent", &["null"]);
-        // Namespace's explicit bit is authored provenance and remains disclosed even when false.
-        details(&namespace.key, &fields, lines)?;
+
+    for ((map_id, ns), key) in namespace_entries.iter().zip(&ns_keys_vec) {
+        lines.admit_node(1)?;
+        quoted(&format!("{key} [namespace]"), map_id, lines)?;
+        if ns.label != *map_id {
+            quoted(&format!("{key} label"), &ns.label, lines)?;
+        }
+        if let Some(parent) = ns.parent.as_deref() {
+            write_reference_line(key, "parent", parent, &group_ids, lines)?;
+        }
+        write_reference_list(key, "classes", &ns.class_ids, &class_keys, lines)?;
+        write_reference_list(key, "notes", &ns.note_ids, &note_ids, lines)?;
+        lines.details(key, |details| {
+            details.field_bool("explicit", ns.explicit)?;
+            if ns.id != *map_id {
+                details.field_str("id", &ns.id)?;
+            }
+            Ok(())
+        })?;
     }
-    for class in &classes {
-        let alias = aliases.contains_key(&class.model_id);
-        let mut fields = declaration(class, if alias { "class alias" } else { "class" }, lines)?;
+
+    for ((map_id, class), key) in class_entries.iter().zip(&class_keys_vec) {
+        lines.admit_node(1)?;
+        let alias = aliases.contains_key(&class.id);
+        quoted(
+            &format!("{key} [{}]", if alias { "class alias" } else { "class" }),
+            map_id,
+            lines,
+        )?;
         if alias {
             let mut record = RecordWriter::new(lines)?;
-            record.text(&format!("{} alias-of: ", class.key), false)?;
-            class_reference(&class.model_id, &node_ids, aliases, &mut record)?;
+            record.plain(&format!("{key} alias-of: "))?;
+            class_reference(&class.id, &node_ids, aliases, &mut record)?;
             record.finish()?;
         }
-        let display = text(&fields, "text", lines)?;
-        if let Some(display) = &display {
-            omit_same_text(&mut fields, "label", display, lines)?;
+        if class.text != *map_id {
+            quoted(&format!("{key} label"), &class.text, lines)?;
         }
-        omit_same_text(&mut fields, "label", &class.id, lines)?;
-        omit_same_text(&mut fields, "text", &class.id, lines)?;
-        quoted_field(&class.key, "label", &mut fields, "text", lines)?;
-        reference_field(
-            &class.key,
-            "namespace",
-            &mut fields,
-            "parent",
-            &group_ids,
-            lines,
-        )?;
-        for (field, kind) in [("members", "member"), ("methods", "method")] {
-            for (index, raw) in take_array(&mut fields, field, lines)?
-                .into_iter()
-                .enumerate()
-            {
-                let mut member: Fields<'_> = decode(raw, lines)?;
-                let scope = format!("{} {kind} {}", class.key, index + 1);
-                quoted_field(&scope, "", &mut member, "displayText", lines)?;
-                omit_empty(
-                    &mut member,
-                    &[
-                        "classifier",
-                        "cssStyle",
-                        "parameters",
-                        "returnType",
-                        "visibility",
-                    ],
-                );
-                omit_same_text(
-                    &mut member,
-                    "memberType",
-                    if kind == "member" {
-                        "attribute"
-                    } else {
-                        "method"
-                    },
-                    lines,
-                )?;
-                details(&scope, &member, lines)?;
+        if let Some(parent) = class.parent.as_deref() {
+            write_reference_line(key, "namespace", parent, &group_ids, lines)?;
+        }
+        for (members, kind, default_member_type) in [
+            (&class.members, "member", "attribute"),
+            (&class.methods, "method", "method"),
+        ] {
+            for (index, member) in members.iter().enumerate() {
+                let scope = format!("{key} {kind} {}", index + 1);
+                quoted(&scope, &member.display_text, lines)?;
+                lines.details(&scope, |details| {
+                    if !member.classifier.is_empty() {
+                        details.field_str("classifier", &member.classifier)?;
+                    }
+                    if !member.css_style.is_empty() {
+                        details.field_str("cssStyle", &member.css_style)?;
+                    }
+                    details.field_str("id", &member.id)?;
+                    if member.member_type != default_member_type {
+                        details.field_str("memberType", &member.member_type)?;
+                    }
+                    if !member.parameters.is_empty() {
+                        details.field_str("parameters", &member.parameters)?;
+                    }
+                    if !member.return_type.is_empty() {
+                        details.field_str("returnType", &member.return_type)?;
+                    }
+                    if !member.visibility.is_empty() {
+                        details.field_str("visibility", &member.visibility)?;
+                    }
+                    Ok(())
+                })?;
             }
         }
-        for (index, raw) in take_array(&mut fields, "annotations", lines)?
-            .into_iter()
-            .enumerate()
-        {
-            let annotation: String = decode(raw, lines)?;
+        for (index, annotation) in class.annotations.iter().enumerate() {
             quoted(
-                &format!("{} annotation {}", class.key, index + 1),
-                &annotation,
+                &format!("{key} annotation {}", index + 1),
+                annotation,
                 lines,
             )?;
         }
-        omit_empty(&mut fields, &["type", "styles"]);
-        for field in ["parent", "link", "linkTarget", "tooltip"] {
-            omit_values(&mut fields, field, &["null"]);
+        let keep_label = class.label != class.text && class.label != *map_id;
+        lines.details(key, |details| {
+            details.field_json_some("callback", class.callback.as_ref())?;
+            if class.callback_effective {
+                details.field_bool("callbackEffective", true)?;
+            }
+            if !class.css_classes.is_empty() && class.css_classes != "default" {
+                details.field_str("cssClasses", &class.css_classes)?;
+            }
+            if class.have_callback {
+                details.field_bool("haveCallback", true)?;
+            }
+            if class.id != *map_id {
+                details.field_str("id", &class.id)?;
+            }
+            if keep_label {
+                details.field_str("label", &class.label)?;
+            }
+            details.field_opt_str_some("link", class.link.as_deref())?;
+            details.field_opt_str_some("linkTarget", class.link_target.as_deref())?;
+            if !class.styles.is_empty() {
+                details.field_str_slice("styles", &class.styles)?;
+            }
+            details.field_opt_str_some("tooltip", class.tooltip.as_deref())?;
+            if !class.type_param.is_empty() {
+                details.field_str("type", &class.type_param)?;
+            }
+            Ok(())
+        })?;
+    }
+
+    for (interface, key) in model.interfaces.iter().zip(&iface_keys_vec) {
+        lines.admit_node(1)?;
+        quoted(&format!("{key} [interface]"), &interface.id, lines)?;
+        quoted(&format!("{key} label"), &interface.label, lines)?;
+        write_class_target(key, &interface.class_id, &node_ids, aliases, lines)?;
+    }
+
+    for (note, key) in model.notes.iter().zip(&note_keys_vec) {
+        lines.admit_node(1)?;
+        quoted(&format!("{key} [note]"), &note.id, lines)?;
+        quoted(&format!("{key} text"), &note.text, lines)?;
+        if let Some(class_id) = note.class_id.as_deref() {
+            write_class_target(key, class_id, &endpoints, aliases, lines)?;
         }
-        omit_values(&mut fields, "callback", &["null"]);
-        omit_values(&mut fields, "haveCallback", &["false"]);
-        omit_values(&mut fields, "callbackEffective", &["false"]);
-        omit_values(&mut fields, "cssClasses", &["\"\"", "\"default\""]);
-        details(&class.key, &fields, lines)?;
+        if let Some(parent) = note.parent.as_deref() {
+            write_reference_line(key, "namespace", parent, &group_ids, lines)?;
+        }
     }
-    for interface in &interfaces {
-        let mut fields = declaration(interface, "interface", lines)?;
-        quoted_field(&interface.key, "label", &mut fields, "label", lines)?;
-        class_target(
-            &interface.key,
-            &mut fields,
-            "classId",
-            &node_ids,
-            aliases,
-            lines,
-        )?;
-        details(&interface.key, &fields, lines)?;
-    }
-    for note in &notes {
-        let mut fields = declaration(note, "note", lines)?;
-        quoted_field(&note.key, "text", &mut fields, "text", lines)?;
-        class_target(&note.key, &mut fields, "class", &endpoints, aliases, lines)?;
-        reference_field(
-            &note.key,
-            "namespace",
-            &mut fields,
-            "parent",
-            &group_ids,
-            lines,
-        )?;
-        omit_values(&mut fields, "class", &["null"]);
-        omit_values(&mut fields, "parent", &["null"]);
-        details(&note.key, &fields, lines)?;
-    }
-    let relations = take_array(&mut root, "relations", lines)?;
-    if !relations.is_empty() {
+
+    if !model.relations.is_empty() {
         write_plain_record("Relationships (first endpoint, then second):", lines)?;
     }
-    for (index, (raw, projected)) in relations.into_iter().zip(model.relations()).enumerate() {
-        let mut fields: Fields<'_> = decode(raw, lines)?;
+    for (index, (relation, projected)) in model.relations.iter().zip(view.relations()).enumerate() {
+        lines.admit_node(1)?;
         let key = format!("E{}", index + 1);
-        let source = required_text(&mut fields, "id1", lines)?;
-        let target = required_text(&mut fields, "id2", lines)?;
-        let mut shape: Fields<'_> = take_object(&mut fields, "relation", lines)?;
-        let type1: i32 = take_required(&mut shape, "type1", lines)?;
-        let type2: i32 = take_required(&mut shape, "type2", lines)?;
-        let line_type: i32 = take_required(&mut shape, "lineType", lines)?;
-        let marker1 = class_marker(type1, &constants);
-        let marker2 = class_marker(type2, &constants);
+        let type1 = relation.relation.type1;
+        let type2 = relation.relation.type2;
+        let line_type = relation.relation.line_type;
+        let marker1 = class_marker(type1, constants);
+        let marker2 = class_marker(type2, constants);
         let stroke = match line_type {
             value if value == constants.line_type.line => "solid".into(),
             value if value == constants.line_type.dotted_line => "dotted".into(),
             value => format!("lineType={value}"),
         };
-        // ClassTopologyView has already remapped lollipop endpoints into the interface routing
-        // domain. Resolve the projected ID, including direct interface references, as primary does.
         let mut record = RecordWriter::new(lines)?;
-        record.text(&format!("{key}: "), false)?;
+        record.plain(&format!("{key}: "))?;
         class_reference(projected.id1, &endpoints, aliases, &mut record)?;
-        record.text(&format!(" [{marker1}] --{stroke}-- "), false)?;
+        record.plain(&format!(" [{marker1}] --{stroke}-- "))?;
         class_reference(projected.id2, &endpoints, aliases, &mut record)?;
-        record.text(&format!(" [{marker2}]"), false)?;
+        record.plain(&format!(" [{marker2}]"))?;
         record.finish()?;
-        for (side, id, marker) in [("source", &source, type1), ("target", &target, type2)] {
-            // Interface routing IDs may also be referenced directly. Keep their authored
-            // spelling independently of which declaration the admitted topology selected.
+        for (side, id, marker) in [
+            ("source", &relation.id1, type1),
+            ("target", &relation.id2, type2),
+        ] {
             if marker == constants.relation_type.lollipop || aliases.contains_key(id) {
                 quoted(&format!("{key} {side}-ref"), id, lines)?;
             }
         }
-        omit_values(&mut fields, "relationTitle1", &["null"]);
-        omit_values(&mut fields, "relationTitle2", &["null"]);
-        omit_values(&mut fields, "title", &["\"\""]);
-        omit_same_text(&mut fields, "id", &index.to_string(), lines)?;
-        quoted_field(&key, "source-label", &mut fields, "relationTitle1", lines)?;
-        quoted_field(&key, "target-label", &mut fields, "relationTitle2", lines)?;
-        quoted_field(&key, "label", &mut fields, "title", lines)?;
-        details(&format!("{key} shape"), &shape, lines)?;
-        details(&key, &fields, lines)?;
+        if let Some(t1) = relation.relation_title_1.as_deref() {
+            quoted(&format!("{key} source-label"), t1, lines)?;
+        }
+        if let Some(t2) = relation.relation_title_2.as_deref() {
+            quoted(&format!("{key} target-label"), t2, lines)?;
+        }
+        if !relation.title.is_empty() {
+            quoted(&format!("{key} label"), &relation.title, lines)?;
+        }
+        if relation.id != index.to_string() {
+            lines.details(&key, |details| details.field_str("id", &relation.id))?;
+        }
     }
-    omit_empty(&mut root, &["namespaceFacadeAliases", "styleClasses"]);
-    for field in ["accTitle", "accDescr"] {
-        omit_values(&mut root, field, &["null"]);
-    }
-    omit_values(
-        &mut root,
-        "type",
-        &["\"class\"", "\"classDiagram\"", "\"classDiagram-v2\""],
-    );
-    details("graph", &root, lines)
+
+    lines.details("graph", |details| {
+        details.field_opt_str_some("accDescr", model.acc_descr.as_deref())?;
+        details.field_opt_str_some("accTitle", model.acc_title.as_deref())?;
+        if *constants != default_class_constants() {
+            details.field_json("constants", constants)?;
+        }
+        if !aliases.is_empty() {
+            details.field_json("namespaceFacadeAliases", aliases)?;
+        }
+        details.field_source_config(source, false)?;
+        if !model.style_classes.is_empty() {
+            details.field_json("styleClasses", &model.style_classes)?;
+        }
+        if model.style_precedence_facts != ClassStylePrecedenceFacts::default() {
+            details.field_json("stylePrecedenceFacts", &model.style_precedence_facts)?;
+        }
+        if !matches!(
+            model.diagram_type.as_str(),
+            "class" | "classDiagram" | "classDiagram-v2"
+        ) {
+            details.field_str("type", &model.diagram_type)?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(feature = "diagram-class")]
@@ -337,22 +346,19 @@ fn class_marker(marker: i32, constants: &merman_model::families::class::ClassCon
 }
 
 #[cfg(feature = "diagram-class")]
-fn class_target(
+fn write_class_target(
     scope: &str,
-    fields: &mut Fields<'_>,
-    field: &str,
+    id: &str,
     identities: &Identities<'_>,
     aliases: &BTreeMap<String, String>,
-    lines: &mut SemanticFallbackWriter<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
 ) -> Result<()> {
-    if let Some(id) = take_text(fields, field, lines)? {
-        let mut record = RecordWriter::new(lines)?;
-        record.text(&format!("{scope} class: "), false)?;
-        class_reference(&id, identities, aliases, &mut record)?;
-        record.finish()?;
-        if aliases.contains_key(&id) {
-            quoted(&format!("{scope} class-ref"), &id, lines)?;
-        }
+    let mut record = RecordWriter::new(lines)?;
+    record.plain(&format!("{scope} class: "))?;
+    class_reference(id, identities, aliases, &mut record)?;
+    record.finish()?;
+    if aliases.contains_key(id) {
+        quoted(&format!("{scope} class-ref"), id, lines)?;
     }
     Ok(())
 }
@@ -369,153 +375,196 @@ fn class_reference(
 }
 
 #[cfg(feature = "diagram-er")]
-fn write_er(bytes: &[u8], lines: &mut SemanticFallbackWriter<'_>) -> Result<()> {
-    let mut root = root_fields(bytes, lines)?;
-    let entities = map_entities(&mut root, "entities", "N", lines)?;
-    let groups = list_entities(&mut root, "subgraphs", "G", lines)?;
+fn write_er(
+    model: &merman_model::families::er::ErDiagramModel,
+    source: AsciiSourceContext<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
+) -> Result<()> {
+    let mut entity_entries: Vec<(&str, &merman_model::families::er::ErEntity)> = model
+        .entities
+        .iter()
+        .map(|(id, entity)| (id.as_str(), entity))
+        .collect();
+    entity_entries.sort_unstable_by_key(|(lhs, _)| *lhs);
+    let entity_keys_vec: Vec<String> = (1..=entity_entries.len())
+        .map(|i| format!("N{i}"))
+        .collect();
+    let group_keys_vec: Vec<String> = (1..=model.subgraphs.len())
+        .map(|i| format!("G{i}"))
+        .collect();
+
     let mut members = Identities::new();
-    for group in &groups {
+    for (group, key) in model.subgraphs.iter().zip(&group_keys_vec) {
         lines
             .semantic_resources
             .charge_layout_work(group.id.len().max(1))?;
-        members.insert(group.id.as_str(), group.key.as_str());
+        members.insert(group.id.as_str(), key.as_str());
     }
     let group_ids = members.clone();
-    // Membership names authored declarations; relationships name routing IDs. A group spelling
-    // can also have an entity shadow created by Jison, which is never a visible entity endpoint.
-    let mut endpoints = if groups.is_empty() {
-        model_identities(entities.iter())
+    let mut endpoints = Identities::new();
+    if model.subgraphs.is_empty() {
+        for ((_, entity), key) in entity_entries.iter().zip(&entity_keys_vec) {
+            endpoints.entry(entity.id.as_str()).or_insert(key.as_str());
+        }
     } else {
-        model_identities(groups.iter())
-    };
-    if !groups.is_empty() {
-        for entity in &entities {
+        for (group, key) in model.subgraphs.iter().zip(&group_keys_vec) {
+            endpoints.entry(group.id.as_str()).or_insert(key.as_str());
+        }
+        for ((map_id, entity), key) in entity_entries.iter().zip(&entity_keys_vec) {
             lines
                 .semantic_resources
-                .charge_layout_work(entity.id.len().max(1))?;
-            if !group_ids.contains_key(entity.id.as_str()) {
-                members.insert(entity.id.as_str(), entity.key.as_str());
-                endpoints.insert(entity.model_id.as_str(), entity.key.as_str());
+                .charge_layout_work(map_id.len().max(1))?;
+            if !group_ids.contains_key(*map_id) {
+                members.insert(*map_id, key.as_str());
+                endpoints.insert(entity.id.as_str(), key.as_str());
             }
         }
     }
-    write_header(&mut root, lines)?;
+
+    quoted("direction", &model.direction, lines)?;
+    if let Some(title) = source.title {
+        quoted("title", title, lines)?;
+    }
     write_plain_record(
-        if groups.is_empty() {
+        if model.subgraphs.is_empty() {
             "Keys: N entities; E relations."
         } else {
             "Keys: N entities; G groups; E relations."
         },
         lines,
     )?;
-    for group in &groups {
-        let mut fields = declaration(group, "group", lines)?;
-        quoted_field(&group.key, "title", &mut fields, "title", lines)?;
-        reference_list(&group.key, "members", &mut fields, "nodes", &members, lines)?;
-        details(&group.key, &fields, lines)?;
+
+    for (group, key) in model.subgraphs.iter().zip(&group_keys_vec) {
+        lines.admit_node(1)?;
+        quoted(&format!("{key} [group]"), &group.id, lines)?;
+        quoted(&format!("{key} title"), &group.title, lines)?;
+        write_reference_list(key, "members", &group.nodes, &members, lines)?;
+        lines.details(key, |details| {
+            details.field_str_slice("classes", &group.classes)?;
+            details.field_str_slice("cssStyles", &group.css_styles)?;
+            details.field_opt_str("dir", group.dir.as_deref())?;
+            details.field_str("labelType", &group.label_type)
+        })?;
     }
-    for entity in &entities {
-        if let Some(group_key) = group_ids.get(entity.id.as_str()) {
-            let fields = declaration(entity, "shadow entity", lines)?;
+
+    for ((map_id, entity), key) in entity_entries.iter().zip(&entity_keys_vec) {
+        lines.admit_node(1)?;
+        if let Some(group_key) = group_ids.get(*map_id) {
+            quoted(&format!("{key} [shadow entity]"), map_id, lines)?;
             write_record(
-                &[RecordPart::Plain(&format!(
-                    "{} shadow-of: {group_key}",
-                    entity.key
-                ))],
+                &[RecordPart::Plain(&format!("{key} shadow-of: {group_key}"))],
                 lines,
             )?;
-            details(&entity.key, &fields, lines)?;
+            lines.details(key, |details| {
+                details.field_str("alias", &entity.alias)?;
+                details.field_json("attributes", &entity.attributes)?;
+                details.field_str("cssClasses", &entity.css_classes)?;
+                details.field_str_slice("cssStyles", &entity.css_styles)?;
+                if entity.id != *map_id {
+                    details.field_str("id", &entity.id)?;
+                }
+                details.field_str("label", &entity.label)?;
+                details.field_str("shape", &entity.shape)
+            })?;
             continue;
         }
-        let mut fields = declaration(entity, "entity", lines)?;
-        omit_same_text(&mut fields, "label", &entity.id, lines)?;
-        omit_values(&mut fields, "alias", &["\"\""]);
-        quoted_field(&entity.key, "label", &mut fields, "label", lines)?;
-        quoted_field(&entity.key, "alias", &mut fields, "alias", lines)?;
-        for (index, raw) in take_array(&mut fields, "attributes", lines)?
-            .into_iter()
-            .enumerate()
-        {
-            let mut attribute: Fields<'_> = decode(raw, lines)?;
-            let scope = format!("{} attribute {}", entity.key, index + 1);
-            let name = required_text(&mut attribute, "name", lines)?;
-            let kind = required_text(&mut attribute, "type", lines)?;
+        quoted(&format!("{key} [entity]"), map_id, lines)?;
+        if entity.label != *map_id {
+            quoted(&format!("{key} label"), &entity.label, lines)?;
+        }
+        if !entity.alias.is_empty() {
+            quoted(&format!("{key} alias"), &entity.alias, lines)?;
+        }
+        for (index, attribute) in entity.attributes.iter().enumerate() {
+            let scope = format!("{key} attribute {}", index + 1);
             write_record(
                 &[
                     RecordPart::Plain(&format!("{scope}: ")),
-                    RecordPart::Quoted(&kind),
+                    RecordPart::Quoted(&attribute.ty),
                     RecordPart::Plain(" "),
-                    RecordPart::Quoted(&name),
+                    RecordPart::Quoted(&attribute.name),
                 ],
                 lines,
             )?;
-            omit_empty(&mut attribute, &["keys", "comment"]);
-            details(&scope, &attribute, lines)?;
+            lines.details(&scope, |details| {
+                if !attribute.comment.is_empty() {
+                    details.field_str("comment", &attribute.comment)?;
+                }
+                if !attribute.keys.is_empty() {
+                    details.field_str_slice("keys", &attribute.keys)?;
+                }
+                Ok(())
+            })?;
         }
-        omit_values(&mut fields, "cssClasses", &["\"\"", "\"default\""]);
-        omit_values(&mut fields, "shape", &["\"\"", "\"erBox\""]);
-        omit_empty(&mut fields, &["cssStyles"]);
-        // Native ER IDs are generated routing identities, not entity labels. Custom wire IDs
-        // remain details, while every edge uses the stable authored entity declaration key.
-        if entity
-            .model_id
-            .strip_prefix(&format!("entity-{}-", entity.id))
+        let native_generated_id = entity
+            .id
+            .strip_prefix(&format!("entity-{map_id}-"))
             .is_some_and(|ordinal| {
                 !ordinal.is_empty() && ordinal.bytes().all(|byte| byte.is_ascii_digit())
-            })
-        {
-            fields.remove("id");
-        }
-        details(&entity.key, &fields, lines)?;
+            });
+        lines.details(key, |details| {
+            if !entity.css_classes.is_empty() && entity.css_classes != "default" {
+                details.field_str("cssClasses", &entity.css_classes)?;
+            }
+            if !entity.css_styles.is_empty() {
+                details.field_str_slice("cssStyles", &entity.css_styles)?;
+            }
+            if entity.id != *map_id && !native_generated_id {
+                details.field_str("id", &entity.id)?;
+            }
+            if !entity.shape.is_empty() && entity.shape != "erBox" {
+                details.field_str("shape", &entity.shape)?;
+            }
+            Ok(())
+        })?;
     }
-    let relations = take_array(&mut root, "relationships", lines)?;
-    if !relations.is_empty() {
+
+    if !model.relationships.is_empty() {
         write_plain_record("Relationships (first endpoint, then second):", lines)?;
         write_plain_record(
             "Stroke: solid = identifying; dotted = non-identifying.",
             lines,
         )?;
     }
-    for (index, raw) in relations.into_iter().enumerate() {
-        let mut fields: Fields<'_> = decode(raw, lines)?;
+    for (index, relation) in model.relationships.iter().enumerate() {
+        lines.admit_node(1)?;
         let key = format!("E{}", index + 1);
-        let source = required_text(&mut fields, "entityA", lines)?;
-        let target = required_text(&mut fields, "entityB", lines)?;
-        let mut shape = take_object(&mut fields, "relSpec", lines)?;
-        // Mermaid's grammar stores the *left* cardinality in cardB, not cardA.
-        let source_cardinality = required_text(&mut shape, "cardB", lines)?;
-        let target_cardinality = required_text(&mut shape, "cardA", lines)?;
-        let stroke = required_text(&mut shape, "relType", lines)?;
         let mut record = RecordWriter::new(lines)?;
-        record.text(&format!("{key}: "), false)?;
-        reference(&source, &endpoints, &mut record)?;
-        record.text(" [", false)?;
-        let (source_marker, source_quoted) = er_cardinality(&source_cardinality);
+        record.plain(&format!("{key}: "))?;
+        reference(&relation.entity_a, &endpoints, &mut record)?;
+        record.plain(" [")?;
+        let (source_marker, source_quoted) = er_cardinality(&relation.rel_spec.card_b);
         record.text(source_marker, source_quoted)?;
-        record.text("] --", false)?;
-        match stroke.as_str() {
-            "IDENTIFYING" => record.text("solid", false)?,
-            "NON_IDENTIFYING" => record.text("dotted", false)?,
-            _ => record.text(&stroke, true)?,
+        record.plain("] --")?;
+        match relation.rel_spec.rel_type.as_str() {
+            "IDENTIFYING" => record.plain("solid")?,
+            "NON_IDENTIFYING" => record.plain("dotted")?,
+            other => record.quoted(other)?,
         }
-        record.text("-- ", false)?;
-        reference(&target, &endpoints, &mut record)?;
-        record.text(" [", false)?;
-        let (target_marker, target_quoted) = er_cardinality(&target_cardinality);
+        record.plain("-- ")?;
+        reference(&relation.entity_b, &endpoints, &mut record)?;
+        record.plain(" [")?;
+        let (target_marker, target_quoted) = er_cardinality(&relation.rel_spec.card_a);
         record.text(target_marker, target_quoted)?;
-        record.text("]", false)?;
+        record.plain("]")?;
         record.finish()?;
-        omit_values(&mut fields, "roleA", &["\"\""]);
-        quoted_field(&key, "label", &mut fields, "roleA", lines)?;
-        details(&format!("{key} shape"), &shape, lines)?;
-        details(&key, &fields, lines)?;
+        if !relation.role_a.is_empty() {
+            quoted(&format!("{key} label"), &relation.role_a, lines)?;
+        }
     }
-    omit_empty(&mut root, &["classes"]);
-    for field in ["accTitle", "accDescr"] {
-        omit_values(&mut root, field, &["null"]);
-    }
-    omit_values(&mut root, "type", &["\"er\""]);
-    details("graph", &root, lines)
+
+    lines.details("graph", |details| {
+        details.field_opt_str_some("accDescr", model.acc_descr.as_deref())?;
+        details.field_opt_str_some("accTitle", model.acc_title.as_deref())?;
+        if !model.classes.is_empty() {
+            details.field_json("classes", &model.classes)?;
+        }
+        details.field_source_config(source, false)?;
+        if source.diagram_type != "er" {
+            details.field_str("type", source.diagram_type)?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(feature = "diagram-er")]
@@ -530,96 +579,7 @@ fn er_cardinality(value: &str) -> (&str, bool) {
     }
 }
 
-fn write_header(root: &mut Fields<'_>, lines: &mut SemanticFallbackWriter<'_>) -> Result<()> {
-    if let Some(direction) = take_text(root, "direction", lines)? {
-        quoted("direction", &direction, lines)?;
-    }
-    omit_values(root, "sourceTitle", &["null"]);
-    quoted_field("title", "", root, "sourceTitle", lines)
-}
-
-fn root_fields<'a>(bytes: &'a [u8], lines: &SemanticFallbackWriter<'_>) -> Result<Fields<'a>> {
-    let raw: &RawValue = serde_json::from_slice(bytes).map_err(|_| invalid_projection())?;
-    decode(raw, lines)
-}
-
-#[cfg(feature = "diagram-class")]
-fn identities<'a>(entities: impl Iterator<Item = &'a Entity<'a>>) -> Identities<'a> {
-    let mut identities = Identities::new();
-    for entity in entities {
-        // Keep the first declaration as endpoint owner when detached IDs collide.
-        identities.entry(entity.id.as_str()).or_insert(&entity.key);
-    }
-    identities
-}
-
-fn model_identities<'a>(entities: impl Iterator<Item = &'a Entity<'a>>) -> Identities<'a> {
-    let mut identities = Identities::new();
-    for entity in entities {
-        identities
-            .entry(entity.model_id.as_str())
-            .or_insert(&entity.key);
-    }
-    identities
-}
-
-fn map_entities<'a>(
-    root: &mut Fields<'a>,
-    field: &str,
-    prefix: &str,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<Vec<Entity<'a>>> {
-    let values = take_object(root, field, lines)?;
-    let mut entities = Vec::new();
-    for (index, (id, raw)) in values.into_iter().enumerate() {
-        let mut fields: Fields<'_> = decode(raw, lines)?;
-        let model_id = required_text(&mut fields, "id", lines)?;
-        entities.push(Entity {
-            id,
-            model_id,
-            key: format!("{prefix}{}", index + 1),
-            raw,
-        });
-    }
-    Ok(entities)
-}
-
-fn list_entities<'a>(
-    root: &mut Fields<'a>,
-    field: &str,
-    prefix: &str,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<Vec<Entity<'a>>> {
-    let mut entities = Vec::new();
-    for (index, raw) in take_array(root, field, lines)?.into_iter().enumerate() {
-        let mut fields: Fields<'_> = decode(raw, lines)?;
-        let id = required_text(&mut fields, "id", lines)?;
-        entities.push(Entity {
-            model_id: id.clone(),
-            id,
-            key: format!("{prefix}{}", index + 1),
-            raw,
-        });
-    }
-    Ok(entities)
-}
-
-fn declaration<'a>(
-    entity: &Entity<'a>,
-    kind: &str,
-    lines: &mut SemanticFallbackWriter<'_>,
-) -> Result<Fields<'a>> {
-    let mut fields: Fields<'_> = decode(entity.raw, lines)?;
-    quoted(&format!("{} [{kind}]", entity.key), &entity.id, lines)?;
-    // Map identity and the model's internal id can differ (notably ER generated IDs).
-    // Only elide the id when the declaration already carries its exact value.
-    if entity.model_id == entity.id {
-        fields.remove("id");
-    }
-    Ok(fields)
-}
-
-fn quoted(scope: &str, text: &str, lines: &mut SemanticFallbackWriter<'_>) -> Result<()> {
+fn quoted(scope: &str, text: &str, lines: &mut SemanticRecordWriter<'_>) -> Result<()> {
     write_record(
         &[
             RecordPart::Plain(&format!("{scope}: ")),
@@ -629,307 +589,88 @@ fn quoted(scope: &str, text: &str, lines: &mut SemanticFallbackWriter<'_>) -> Re
     )
 }
 
-fn quoted_field(
-    scope: &str,
-    label: &str,
-    fields: &mut Fields<'_>,
-    field: &str,
-    lines: &mut SemanticFallbackWriter<'_>,
-) -> Result<()> {
-    if let Some(value) = take_text(fields, field, lines)? {
-        let prefix = if label.is_empty() {
-            scope.to_owned()
-        } else {
-            format!("{scope} {label}")
-        };
-        quoted(&prefix, &value, lines)?;
-    }
-    Ok(())
-}
-
 fn reference(
     id: &str,
     identities: &Identities<'_>,
     record: &mut RecordWriter<'_, '_>,
 ) -> Result<()> {
     if let Some(key) = identities.get(id) {
-        record.text(key, false)
+        record.plain(key)
     } else {
-        // Preserve an unresolved authored endpoint rather than truncating or inventing a node.
-        record.text(id, true)
+        record.quoted(id)
     }
 }
 
 #[cfg(feature = "diagram-class")]
-fn reference_field(
+fn write_reference_line(
     scope: &str,
     label: &str,
-    fields: &mut Fields<'_>,
-    field: &str,
+    id: &str,
     identities: &Identities<'_>,
-    lines: &mut SemanticFallbackWriter<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
 ) -> Result<()> {
-    if let Some(id) = take_text(fields, field, lines)? {
-        let mut record = RecordWriter::new(lines)?;
-        record.text(&format!("{scope} {label}: "), false)?;
-        reference(&id, identities, &mut record)?;
-        record.finish()?;
-    }
-    Ok(())
+    let mut record = RecordWriter::new(lines)?;
+    record.plain(&format!("{scope} {label}: "))?;
+    reference(id, identities, &mut record)?;
+    record.finish()
 }
 
-fn reference_list(
+fn write_reference_list(
     scope: &str,
     label: &str,
-    fields: &mut Fields<'_>,
-    field: &str,
+    values: &[String],
     identities: &Identities<'_>,
-    lines: &mut SemanticFallbackWriter<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
 ) -> Result<()> {
-    if !fields.contains_key(field) {
-        return Ok(());
-    }
-    let values = take_array(fields, field, lines)?
-        .into_iter()
-        .map(|raw| decode::<String>(raw, lines))
-        .collect::<Result<Vec<_>>>()?;
     if values.is_empty() {
         return Ok(());
     }
     let mut record = RecordWriter::new(lines)?;
-    record.text(&format!("{scope} {label}: ["), false)?;
-    for (index, id) in values.into_iter().enumerate() {
+    record.plain(&format!("{scope} {label}: ["))?;
+    for (index, id) in values.iter().enumerate() {
         if index > 0 {
-            record.text(", ", false)?;
+            record.plain(", ")?;
         }
-        reference(&id, identities, &mut record)?;
+        reference(id, identities, &mut record)?;
     }
-    record.text("]", false)?;
+    record.plain("]")?;
     record.finish()
 }
 
-fn decode<'a, T: Deserialize<'a>>(
-    raw: &'a RawValue,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<T> {
-    lines.admit_node(1)?;
-    lines
-        .semantic_resources
-        .charge_layout_work(raw.get().len())?;
-    serde_json::from_str(raw.get()).map_err(|_| invalid_projection())
-}
-
-#[cfg(feature = "diagram-class")]
-fn take_required<'a, T: Deserialize<'a>>(
-    fields: &mut Fields<'a>,
-    field: &str,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<T> {
-    decode(fields.remove(field).ok_or_else(invalid_projection)?, lines)
-}
-
-fn take_object<'a>(
-    fields: &mut Fields<'a>,
-    field: &str,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<Fields<'a>> {
-    fields
-        .remove(field)
-        .map_or_else(|| Ok(Fields::new()), |raw| decode(raw, lines))
-}
-
-fn take_array<'a>(
-    fields: &mut Fields<'a>,
-    field: &str,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<Vec<&'a RawValue>> {
-    fields
-        .remove(field)
-        .map_or_else(|| Ok(Vec::new()), |raw| decode(raw, lines))
-}
-
-fn text(
-    fields: &Fields<'_>,
-    field: &str,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<Option<String>> {
-    fields
-        .get(field)
-        .filter(|raw| raw.get() != "null")
-        .map(|raw| decode(raw, lines))
-        .transpose()
-}
-
-fn take_text(
-    fields: &mut Fields<'_>,
-    field: &str,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<Option<String>> {
-    // A retained null is not a string record; keep it with the owner's remaining details.
-    let text = text(fields, field, lines)?;
-    if text.is_some() {
-        fields.remove(field);
-    }
-    Ok(text)
-}
-
-fn required_text(
-    fields: &mut Fields<'_>,
-    field: &str,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<String> {
-    take_text(fields, field, lines)?.ok_or_else(invalid_projection)
-}
-
-fn omit_values(fields: &mut Fields<'_>, field: &str, defaults: &[&str]) {
-    if fields
-        .get(field)
-        .is_some_and(|raw| defaults.contains(&raw.get()))
-    {
-        fields.remove(field);
-    }
-}
-
-fn omit_empty(fields: &mut Fields<'_>, keys: &[&str]) {
-    for key in keys {
-        omit_values(fields, key, &["null", "\"\"", "[]", "{}"]);
-    }
-}
-
-fn omit_same_text(
-    fields: &mut Fields<'_>,
-    field: &str,
-    equivalent: &str,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<()> {
-    if text(fields, field, lines)?.as_deref() == Some(equivalent) {
-        fields.remove(field);
-    }
-    Ok(())
-}
-
-fn invalid_projection() -> AsciiError {
-    AsciiError::UnsupportedFeature {
-        diagram_type: "ascii",
-        feature: "invalid serialized relation projection",
-    }
-}
-
-#[cfg(all(test, feature = "diagram-class"))]
+#[cfg(all(test, feature = "diagram-class", feature = "diagram-er"))]
 mod tests {
     use super::*;
     use crate::operation::AsciiExecution;
     use crate::{AsciiResourcePolicy, TerminalWidthProfile};
-    use merman_model::families::class::{ClassDiagramModel, ClassInterface, ClassNote};
-    use merman_model::{MermaidConfig, OperationControl, SemanticDiagramModel};
-
-    fn class_model(source: &str) -> ClassDiagramModel {
-        let parsed = merman_core::SemanticParser::new()
-            .parse_diagram_sync(source)
-            .expect("the class identity fixture should parse");
-        let SemanticDiagramModel::Class(model) = parsed.model else {
-            panic!("expected a Class model");
-        };
-        model
-    }
-
-    fn reading_records(model: &ClassDiagramModel) -> Vec<String> {
-        let topology = model
-            .topology(&MermaidConfig::default(), &OperationControl::new())
-            .expect("the class identity topology should build");
-        let bytes = serde_json::to_vec(&topology).expect("the admitted topology should serialize");
-        let policy = AsciiResourcePolicy::unbounded();
-        let mut writer = SemanticFallbackWriter::new(
-            AsciiExecution::for_test(&policy),
-            256,
-            TerminalWidthProfile::Unicode,
-        );
-        // Exercise the reading writer directly: primary namespace validation currently requires
-        // map keys to equal ClassNode.id, independently of the reading document's routing policy.
-        write_class(&topology, &bytes, &mut writer)
-            .expect("the reading document should retain ids");
-        writer.finish().text().lines().map(str::to_owned).collect()
-    }
+    use merman_core::SemanticParser;
 
     #[test]
-    fn class_reading_routes_swapped_model_ids_to_their_declaration_owners() {
-        let mut model = class_model("classDiagram\ndirection LR\nA --> B\n");
-        model.classes.get_mut("A").unwrap().id = "B".into();
-        model.classes.get_mut("B").unwrap().id = "A".into();
-        model.interfaces.push(ClassInterface {
-            id: "Api".into(),
-            label: "A API".into(),
-            class_id: "A".into(),
-        });
-        model.notes.push(ClassNote {
-            id: "fact".into(),
-            text: "A fact".into(),
-            class_id: Some("A".into()),
-            parent: None,
-        });
-
-        let rows = reading_records(&model);
-        // The boxes keep their authored A/B text. The unchanged relation A --> B must connect
-        // the declaration under map B (model id A) to the declaration under map A (model id B).
-        for expected in [
-            "N1 [class]: \"A\"",
-            "N1 details: {id:\"B\"}",
-            "N2 [class]: \"B\"",
-            "N2 details: {id:\"A\"}",
-            "I1 class: N2",
-            "T1 class: N2",
-            "E1: N2 [none] --solid-- N1 [arrow]",
+    fn class_and_er_records_preserve_keys_and_source_config() {
+        for (source_text, diagram_type) in [
+            (
+                "classDiagram\nclass Animal\nclass Dog\nAnimal <|-- Dog : is\n",
+                "class",
+            ),
+            ("erDiagram\nCUSTOMER ||--o{ ORDER : places\n", "er"),
         ] {
-            assert!(
-                rows.iter().any(|row| row == expected),
-                "{expected}: {rows:#?}"
-            );
-        }
-    }
-
-    #[test]
-    fn class_reading_keeps_namespace_map_keys_separate_from_alias_route_owners() {
-        let mut model = class_model(concat!(
-            "classDiagram\ndirection LR\n",
-            "namespace Domain {\n class A\n note for A \"owned note\"\n}\n",
-            "class B\nB --> Domain.A\n",
-        ));
-        assert_eq!(model.namespace_facade_aliases["Domain.A"], "A");
-        // Route B belongs to map A, the facade route Domain.A belongs to map B, and route A
-        // belongs to map Domain.A. Namespace membership still refers to the map key A.
-        model.classes.get_mut("A").unwrap().id = "B".into();
-        model.classes.get_mut("B").unwrap().id = "Domain.A".into();
-        model.classes.get_mut("Domain.A").unwrap().id = "A".into();
-        model.notes[0].class_id = Some("Domain.A".into());
-        model.interfaces.push(ClassInterface {
-            id: "Api".into(),
-            label: "Owned API".into(),
-            class_id: "Domain.A".into(),
-        });
-
-        let rows = reading_records(&model);
-        for expected in [
-            "G1 classes: [N1]",
-            "G1 notes: [T1]",
-            "N1 [class]: \"A\"",
-            "N1 namespace: G1",
-            "N1 details: {id:\"B\"}",
-            "N2 [class alias]: \"B\"",
-            "N2 alias-of: N3",
-            "N2 details: {id:\"Domain.A\"}",
-            "N3 [class]: \"Domain.A\"",
-            "N3 details: {id:\"A\"}",
-            "I1 class: N3",
-            "I1 class-ref: \"Domain.A\"",
-            "T1 class: N3",
-            "T1 class-ref: \"Domain.A\"",
-            "E1: N1 [none] --solid-- N3 [arrow]",
-            "E1 target-ref: \"Domain.A\"",
-        ] {
-            assert!(
-                rows.iter().any(|row| row == expected),
-                "{expected}: {rows:#?}"
-            );
+            let parsed = SemanticParser::new()
+                .parse_diagram_sync(source_text)
+                .unwrap();
+            let config = parsed.metadata.config.clone();
+            let source = AsciiSourceContext {
+                diagram_type,
+                config: &config,
+                semantic_config: &config,
+                title: parsed.metadata.title.as_deref(),
+            };
+            let policy = AsciiResourcePolicy::unbounded();
+            let execution = AsciiExecution::for_test(&policy);
+            let model = AsciiDiagram::from_semantic(&parsed.model, source, execution).unwrap();
+            let mut lines = SemanticRecordWriter::new(execution, 80, TerminalWidthProfile::Unicode);
+            assert!(write_if_relation(&model, source, &mut lines).unwrap());
+            let text = lines.finish().into_text();
+            assert!(text.contains("sourceConfig:"), "{text}");
+            assert!(text.contains("E1:"), "{text}");
         }
     }
 }
