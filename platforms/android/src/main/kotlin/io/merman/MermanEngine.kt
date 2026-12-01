@@ -60,6 +60,9 @@ class MermanEngine(
     fun renderAscii(source: String, optionsJson: String? = null): String =
         executeText(MermanBindingOperationId.ASCII, source, optionsJson)
 
+    fun renderAsciiResult(source: String, optionsJson: String? = null): MermanOperationResult =
+        execute(MermanBindingOperationId.ASCII, source, optionsJson)
+
     fun renderPng(source: String, optionsJson: String? = null): ByteArray =
         renderPngResult(source, optionsJson).data
 

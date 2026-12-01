@@ -60,6 +60,21 @@ pub fn ascii_supported_diagram_types() -> &'static [&'static str] {
     })
 }
 
+/// Resolves the terminal capability entry for a detected diagram type or dialect alias.
+pub fn ascii_capability_for_diagram_type(diagram_type: &str) -> Option<AsciiCapability> {
+    let metadata_id =
+        merman_model::family::diagram_type_metadata_id(diagram_type).unwrap_or(diagram_type);
+    let canonical = match metadata_id {
+        "gitGraph" => "gitgraph",
+        "railroadEbnf" | "railroadAbnf" | "railroadPeg" => "railroad",
+        other => other,
+    };
+    ascii_capabilities()
+        .iter()
+        .find(|capability| capability.diagram_type == canonical)
+        .copied()
+}
+
 /// Returns source-to-terminal families with a diagrammatic projection.
 pub fn ascii_diagrammatic_diagram_types() -> &'static [&'static str] {
     static DIAGRAMMATIC: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();

@@ -454,6 +454,8 @@ fn color_facts(
             force_color,
             colorterm: colorterm.map(str::to_owned),
             term: term.map(str::to_owned),
+            windows_vt: false,
+            wt_session: false,
         },
     }
 }
@@ -545,6 +547,74 @@ fn auto_text_color_distinguishes_terminal_capabilities() {
             "unexpected mode for COLORTERM={colorterm:?}, TERM={term:?}"
         );
     }
+}
+
+#[cfg(feature = "ascii")]
+#[test]
+fn auto_text_color_detects_windows_vt_and_wt_session_without_term() {
+    let wt_tty = InvocationFacts {
+        cwd: Some(PathBuf::from(".")),
+        stdin_is_terminal: false,
+        stdout_is_terminal: true,
+        color: ColorEnvironment {
+            windows_vt: true,
+            wt_session: true,
+            ..ColorEnvironment::default()
+        },
+    };
+    assert_eq!(
+        resolve_auto_text_color(&wt_tty, &ResolvedDestination::Stdout),
+        crate::cli::TextColorMode::Truecolor
+    );
+
+    let conpty_tty = InvocationFacts {
+        color: ColorEnvironment {
+            windows_vt: true,
+            wt_session: false,
+            ..ColorEnvironment::default()
+        },
+        ..wt_tty.clone()
+    };
+    assert_eq!(
+        resolve_auto_text_color(&conpty_tty, &ResolvedDestination::Stdout),
+        crate::cli::TextColorMode::Ansi256
+    );
+
+    let legacy_console = InvocationFacts {
+        color: ColorEnvironment {
+            windows_vt: false,
+            wt_session: true,
+            ..ColorEnvironment::default()
+        },
+        ..wt_tty.clone()
+    };
+    assert_eq!(
+        resolve_auto_text_color(&legacy_console, &ResolvedDestination::Stdout),
+        crate::cli::TextColorMode::Plain
+    );
+
+    let redirected_wt = InvocationFacts {
+        stdout_is_terminal: false,
+        ..wt_tty.clone()
+    };
+    assert_eq!(
+        resolve_auto_text_color(&redirected_wt, &ResolvedDestination::Stdout),
+        crate::cli::TextColorMode::Plain
+    );
+
+    let dumb_wt = InvocationFacts {
+        color: ColorEnvironment {
+            term: Some("dumb".to_owned()),
+            windows_vt: true,
+            wt_session: true,
+            ..ColorEnvironment::default()
+        },
+        ..wt_tty
+    };
+    assert_eq!(
+        resolve_auto_text_color(&dumb_wt, &ResolvedDestination::Stdout),
+        crate::cli::TextColorMode::Plain
+    );
 }
 
 #[cfg(feature = "ascii")]

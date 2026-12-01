@@ -3,10 +3,8 @@ use super::LintRuleSeverityOverride;
 use super::{MAX_FIXED_UNIX_MILLIS, ResourceLimitOverride};
 use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use merman::model::time::{CivilDate, UtcOffset};
-#[cfg(feature = "svg")]
-use merman::theme::BuiltinPreset;
 #[cfg(any(feature = "svg", feature = "ascii"))]
-use merman::theme::{Appearance, ThemePrecedence};
+use merman::theme::{Appearance, BuiltinPreset, ThemePrecedence};
 #[cfg(feature = "analysis")]
 use merman_analysis::{AnalysisRuleProfile, DiagnosticSeverity, configurable_rule_descriptor};
 use std::str::FromStr;
@@ -28,7 +26,7 @@ pub(super) fn theme_value_parser() -> impl TypedValueParser<Value = String> {
     PossibleValuesParser::new(merman::supported_themes().iter().copied())
 }
 
-#[cfg(feature = "svg")]
+#[cfg(any(feature = "svg", feature = "ascii"))]
 pub(super) fn builtin_preset_value_parser() -> impl TypedValueParser<Value = BuiltinPreset> {
     PossibleValuesParser::new(BuiltinPreset::ALL.iter().map(|preset| preset.as_str()))
         .map(|id| BuiltinPreset::from_id(&id).expect("listed built-in preset"))

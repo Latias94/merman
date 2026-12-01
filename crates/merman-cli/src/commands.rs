@@ -80,12 +80,12 @@ pub(crate) fn run(preflight: LocalPreflight, context: &mut RunContext) -> Result
             run_layout(*args, context).map_err(CliError::with_graphical_limit_help)?;
             0
         }
-        #[cfg(feature = "svg")]
+        #[cfg(any(feature = "svg", feature = "ascii"))]
         ResolvedInvocation::ThemeList { json, color } => {
             crate::theme::list(json, color, &context.stdout)?;
             0
         }
-        #[cfg(feature = "svg")]
+        #[cfg(any(feature = "svg", feature = "ascii"))]
         ResolvedInvocation::ThemeExport {
             preset,
             minimal,
@@ -94,7 +94,7 @@ pub(crate) fn run(preflight: LocalPreflight, context: &mut RunContext) -> Result
             crate::theme::export(preset, minimal, output, &publications, context)?;
             0
         }
-        #[cfg(feature = "svg")]
+        #[cfg(any(feature = "svg", feature = "ascii"))]
         ResolvedInvocation::ThemeCheck(args) => crate::theme::check(*args, context)?,
         #[cfg(feature = "analysis")]
         ResolvedInvocation::Lint(args) => run_lint(*args, context)?,

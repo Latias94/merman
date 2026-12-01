@@ -5,7 +5,7 @@ use crate::error::InputRole;
 use crate::error::{FileOperation, safe_path};
 #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
 use crate::input::{IO_CHUNK_BYTES, InputReadError};
-#[cfg(feature = "svg")]
+#[cfg(any(feature = "svg", feature = "ascii"))]
 use crate::invocation::ResolvedDestination;
 use crate::invocation::ResolvedInput;
 use crate::invocation::ResolvedInvocation;
@@ -51,13 +51,13 @@ impl LocalPreflight {
     pub(crate) fn path_free(invocation: ResolvedInvocation) -> Result<Self, CliError> {
         let is_path_free = match &invocation {
             ResolvedInvocation::Capabilities(_) => true,
-            #[cfg(feature = "svg")]
+            #[cfg(any(feature = "svg", feature = "ascii"))]
             ResolvedInvocation::ThemeList { .. }
             | ResolvedInvocation::ThemeExport {
                 output: ResolvedDestination::Stdout,
                 ..
             } => true,
-            #[cfg(feature = "svg")]
+            #[cfg(any(feature = "svg", feature = "ascii"))]
             ResolvedInvocation::ThemeCheck(args) => matches!(args.input, ResolvedInput::Stdin),
             #[cfg(feature = "analysis")]
             ResolvedInvocation::LintRules(_) => true,
@@ -482,7 +482,7 @@ pub(crate) fn preflight(
     #[allow(unused_mut)]
     let mut publications = PublicationGuards::new(Some(cwd));
     match &mut invocation {
-        #[cfg(feature = "svg")]
+        #[cfg(any(feature = "svg", feature = "ascii"))]
         ResolvedInvocation::ThemeExport { output, .. } => {
             if let Some(path) = output.file() {
                 let target = preflight_file_target(path, cwd, &[], MissingParent::Reject)?;
@@ -788,11 +788,11 @@ fn anchor_acquisition_paths(invocation: &mut ResolvedInvocation, cwd: &Path) {
             anchor_input(&mut args.input, cwd);
             anchor_optional_path(&mut args.parse.config_file, cwd);
         }
-        #[cfg(feature = "svg")]
+        #[cfg(any(feature = "svg", feature = "ascii"))]
         ResolvedInvocation::ThemeCheck(args) => {
             anchor_input(&mut args.input, cwd);
         }
-        #[cfg(feature = "svg")]
+        #[cfg(any(feature = "svg", feature = "ascii"))]
         ResolvedInvocation::ThemeList { .. } | ResolvedInvocation::ThemeExport { .. } => {}
         #[cfg(feature = "analysis")]
         ResolvedInvocation::Lint(args) => {

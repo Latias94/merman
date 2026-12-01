@@ -3132,3 +3132,31 @@ test("renderSvgSync is explicit and refuses lifecycle races", async () => {
   await engine.dispose();
   assert.throws(() => engine.renderSvgSync("flowchart TD\nB"), MermanDisposedError);
 });
+
+test("MermanAsciiRenderOptions declarations cover the complete ASCII option surface", () => {
+  const declarations = readFileSync(path.join(nodeRoot, "src", "index.d.ts"), "utf8");
+  for (const field of [
+    "width_profile",
+    "default_direction",
+    "trim_trailing_spaces",
+    "box_border_padding",
+    "node_padding_x",
+    "node_padding_y",
+    "graph_padding_x",
+    "graph_padding_y",
+    "flowchart_node_label_wrap_width",
+    "sequence_participant_spacing",
+    "sequence_message_spacing",
+    "sequence_self_message_width",
+    "sequence_mirror_actors",
+    "xychart_vertical_plot_height",
+    "xychart_category_band_width",
+    "xychart_horizontal_plot_width",
+    "relation_summary_diagnostics",
+  ]) {
+    assert.match(declarations, new RegExp(`\\b${field}\\?:`));
+  }
+  assert.match(declarations, /export interface MermanAsciiThemeOptions\b/);
+  assert.match(declarations, /export interface MermanAsciiCapability\b/);
+  assert.match(declarations, /Agentflow, Flowchart, Requirement, Swimlane, and State/);
+});

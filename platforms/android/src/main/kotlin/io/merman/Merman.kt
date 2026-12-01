@@ -85,6 +85,10 @@ object Merman {
         executeText(MermanBindingOperationId.ASCII, source, optionsJson)
 
     @JvmStatic
+    fun renderAsciiResult(source: String, optionsJson: String? = null): MermanOperationResult =
+        execute(MermanBindingOperationId.ASCII, source, optionsJson)
+
+    @JvmStatic
     fun renderPng(source: String, optionsJson: String? = null): ByteArray =
         renderPngResult(source, optionsJson).data
 

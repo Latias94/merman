@@ -7,17 +7,12 @@ use merman::{OperationControl, OperationPhase};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-#[cfg(feature = "svg")]
 use crate::invocation::{ResolvedDestination, ResolvedThemeCheck};
-#[cfg(feature = "svg")]
 use crate::runtime::{RunContext, SharedWriter};
+use merman::theme::{Category, ResolvedThemeV2, ThemeNotice};
 #[cfg(feature = "svg")]
-use merman::theme::{
-    Category, Color, ResolvedThemeV2, ThemeNotice, ThemeOutcome, ThemeOutcomeNotice,
-};
-#[cfg(feature = "svg")]
+use merman::theme::{Color, ThemeOutcome, ThemeOutcomeNotice};
 use serde::Serialize;
-#[cfg(feature = "svg")]
 use std::fmt::Write as _;
 
 #[derive(Debug, Clone)]
@@ -139,7 +134,6 @@ fn format_error(error: &ThemeError) -> String {
     merman::normalize_terminal_diagnostic(&message)
 }
 
-#[cfg(feature = "svg")]
 pub(crate) fn list(json: bool, color: bool, stdout: &SharedWriter) -> Result<(), CliError> {
     let catalog =
         merman::theme::catalog().map_err(|error| CliError::Io(std::io::Error::other(error)))?;
@@ -188,7 +182,6 @@ pub(crate) fn list(json: bool, color: bool, stdout: &SharedWriter) -> Result<(),
     crate::io::write_stdout(output.as_bytes(), stdout)
 }
 
-#[cfg(feature = "svg")]
 pub(crate) fn export(
     preset: BuiltinPreset,
     minimal: bool,
@@ -215,7 +208,6 @@ pub(crate) fn export(
     )
 }
 
-#[cfg(feature = "svg")]
 pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Result<i32, CliError> {
     let control = context.operation_control().clone();
     let compiler = ThemeCompiler::new();
@@ -296,7 +288,6 @@ pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Resul
     Ok(i32::from(!ok))
 }
 
-#[cfg(feature = "svg")]
 fn format_notice(notice: &ThemeNotice) -> String {
     match notice {
         ThemeNotice::LowContrast {
