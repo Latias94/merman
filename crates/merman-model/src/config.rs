@@ -1,12 +1,15 @@
 //! Shared Mermaid configuration values with iterative ownership and pinned merge behavior.
 
+mod mermaid_compat_merge;
 mod theme_id;
+pub use mermaid_compat_merge::{mermaid_compat_merge, mermaid_compat_merge_controlled};
 pub use theme_id::{MermaidThemeId, MermaidThemeIdParseError};
 
 use crate::json::estimated_value_owned_heap_bytes;
 use crate::json::{
     ManagedJson, clone_object_nonrecursive_controlled, clone_value_nonrecursive,
-    clone_value_nonrecursive_controlled, drop_value_nonrecursive,
+    clone_value_nonrecursive_controlled, clone_value_nonrecursive_with_control,
+    drop_value_nonrecursive,
 };
 #[cfg(feature = "presentation-data")]
 use crate::resources::ModelComplexity;
@@ -16,7 +19,6 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, btree_map};
 use std::fmt;
 use std::iter::Peekable;
-use std::ops::ControlFlow;
 use std::sync::{Arc, OnceLock};
 
 /// Converts an inline configuration scalar using Mermaid's accepted value types.
@@ -186,11 +188,24 @@ impl SectionOverrides {
     }
 
     fn edit(&mut self, key: &str, default: impl FnOnce() -> Value) -> &mut Value {
+        self.edit_controlled(key, default, None)
+            .expect("section edit without operation control cannot cancel")
+    }
+
+    fn edit_controlled(
+        &mut self,
+        key: &str,
+        default: impl FnOnce() -> Value,
+        control: Option<&OperationControl>,
+    ) -> OperationControlResult<&mut Value> {
         if !self.changed.contains_key(key) {
-            let value = self
-                .base_object()
-                .get(key)
-                .map_or_else(default, clone_value_nonrecursive);
+            let value = match self.base_object().get(key) {
+                Some(existing) => match control {
+                    Some(control) => clone_value_nonrecursive_with_control(existing, control)?,
+                    None => clone_value_nonrecursive(existing),
+                },
+                None => default(),
+            };
             self.insert(key, value);
         }
         self.flattened.take();
@@ -198,7 +213,7 @@ impl SectionOverrides {
         let section = Arc::make_mut(section);
         #[cfg(feature = "presentation-data")]
         section.construction_complexity.take();
-        section.value.as_value_mut()
+        Ok(section.value.as_value_mut())
     }
 
     fn entries(&self) -> SectionEntries<'_> {
@@ -759,7 +774,17 @@ impl MermaidConfig {
     }
 
     pub fn deep_merge(&mut self, other: &Value) {
-        self.merge_with_mutation_observer(other, &mut |_| {});
+        mermaid_compat_merge(self, other);
+    }
+
+    /// Merges Mermaid values using [`mermaid_compat_merge`] semantics while observing
+    /// cooperative cancellation checkpoints.
+    pub fn deep_merge_controlled(
+        &mut self,
+        other: &Value,
+        control: &OperationControl,
+    ) -> OperationControlResult<()> {
+        mermaid_compat_merge_controlled(self, other, control)
     }
 
     /// Merges Mermaid values while reporting accepted assignments in encounter order.
@@ -770,42 +795,28 @@ impl MermaidConfig {
     where
         F: FnMut(&[&str]),
     {
-        if matches!(other, Value::Object(map) if map.is_empty()) {
-            return;
-        }
-        if self.share_sections_on_write && self.is_object() {
-            match other {
-                Value::Object(updates) => self.merge_sections(updates, record),
-                Value::Array(items) => {
-                    let _ = visit_array_updates(items, |update| {
-                        if let Value::Object(updates) = update {
-                            self.merge_sections(updates, record);
-                        }
-                        ControlFlow::Continue(())
-                    });
-                }
-                _ => {}
-            }
-            return;
-        }
-        let mut path = Vec::new();
-        let mut reported_prefix = 0usize;
-        let first_write =
-            MergeTarget::Shared(self.as_value()).apply(other, 2, &mut path, &mut |path| {
-                record(path);
-                reported_prefix += 1;
-            });
-        if first_write.is_break() {
-            let result =
-                MergeTarget::Writable(self.value_mut()).apply(other, 2, &mut path, &mut |path| {
-                    if reported_prefix == 0 {
-                        record(path);
-                    } else {
-                        reported_prefix -= 1;
-                    }
-                });
-            debug_assert!(result.is_continue() && reported_prefix == 0);
-        }
+        mermaid_compat_merge::mermaid_compat_merge_with_observer_controlled(
+            self, other, None, record,
+        )
+        .expect("merge without operation control cannot cancel");
+    }
+
+    /// Controlled variant of [`Self::merge_with_mutation_observer`].
+    pub fn merge_with_mutation_observer_controlled<F>(
+        &mut self,
+        other: &Value,
+        control: &OperationControl,
+        record: &mut F,
+    ) -> OperationControlResult<()>
+    where
+        F: FnMut(&[&str]),
+    {
+        mermaid_compat_merge::mermaid_compat_merge_with_observer_controlled(
+            self,
+            other,
+            Some(control),
+            record,
+        )
     }
 
     fn sections_mut(&mut self) -> Option<&mut SectionOverrides> {
@@ -838,79 +849,21 @@ impl MermaidConfig {
         Some(sections)
     }
 
-    fn edit_section(
+    fn edit_section_controlled(
         &mut self,
         key: &str,
         default: impl FnOnce() -> Value,
-        edit: impl FnOnce(&mut Value),
-    ) {
+        control: Option<&OperationControl>,
+        edit: impl FnOnce(&mut Value) -> OperationControlResult<()>,
+    ) -> OperationControlResult<()> {
         if let Some(sections) = self.sections_mut() {
-            edit(sections.edit(key, default));
+            edit(sections.edit_controlled(key, default, control)?)
         } else {
             let object = self
                 .value_mut()
                 .as_object_mut()
                 .expect("config is an object");
-            edit(object.entry(key).or_insert_with(default));
-        }
-    }
-
-    fn merge_sections(&mut self, updates: &Map<String, Value>, record: &mut impl FnMut(&[&str])) {
-        let mut path = Vec::new();
-        for (key, update) in updates {
-            let destination = self.get(key);
-            match merge_member_action(destination, update) {
-                MergeMember::Ignore => {}
-                MergeMember::Assign => {
-                    record(&[key]);
-                    if !destination.is_some_and(|value| unchanged_scalar(value, update)) {
-                        let replacement = clone_value_nonrecursive(update);
-                        if let Some(sections) = self.sections_mut() {
-                            sections.insert(key, replacement);
-                        } else {
-                            self.edit_section(
-                                key,
-                                || Value::Null,
-                                |slot| replace_value_nonrecursive(slot, replacement),
-                            );
-                        }
-                    }
-                }
-                MergeMember::Merge => {
-                    path.push(key.as_str());
-                    let mut reported = 0usize;
-                    let needs_write = destination.is_none_or(|value| {
-                        MergeTarget::Shared(value)
-                            .apply(update, 1, &mut path, &mut |path| {
-                                record(path);
-                                reported += 1;
-                            })
-                            .is_break()
-                    });
-                    if needs_write {
-                        self.edit_section(
-                            key,
-                            || empty_container_for(update),
-                            |section| {
-                                let result = MergeTarget::Writable(section).apply(
-                                    update,
-                                    1,
-                                    &mut path,
-                                    &mut |path| {
-                                        if reported == 0 {
-                                            record(path);
-                                        } else {
-                                            reported -= 1;
-                                        }
-                                    },
-                                );
-                                debug_assert!(result.is_continue() && reported == 0);
-                            },
-                        );
-                    }
-                    path.pop();
-                }
-            }
+            edit(object.entry(key).or_insert_with(default))
         }
     }
 
@@ -978,268 +931,6 @@ pub fn values_equal_controlled(
         }
     }
     Ok(true)
-}
-
-/// The shared traversal stops at the first write. A writable traversal then replays its
-/// unchanged prefix and continues in the detached tree. Both descend by borrowing each
-/// child directly, keeping ancestor keys out of the inner object and array loops.
-enum MergeTarget<'value> {
-    Shared(&'value Value),
-    Writable(&'value mut Value),
-}
-
-enum MergeMember {
-    Ignore,
-    Assign,
-    Merge,
-}
-
-fn merge_member_action(destination: Option<&Value>, source: &Value) -> MergeMember {
-    if source.is_null() {
-        MergeMember::Ignore
-    } else if is_non_null_js_object(source) {
-        if destination.is_none_or(is_js_object) {
-            MergeMember::Merge
-        } else {
-            MergeMember::Ignore
-        }
-    } else if destination.is_none_or(|value| !is_js_object(value)) {
-        MergeMember::Assign
-    } else {
-        MergeMember::Ignore
-    }
-}
-
-fn visit_array_updates<'source>(
-    source_items: &'source [Value],
-    mut visit: impl FnMut(&'source Value) -> ControlFlow<()>,
-) -> ControlFlow<()> {
-    let mut pending = source_items.iter().rev().collect::<Vec<_>>();
-    while let Some(source) = pending.pop() {
-        if let Value::Array(items) = source {
-            pending.extend(items.iter().rev());
-        } else {
-            visit(source)?;
-        }
-    }
-    ControlFlow::Continue(())
-}
-
-impl MergeTarget<'_> {
-    fn value(&self) -> &Value {
-        match self {
-            Self::Shared(value) => value,
-            Self::Writable(value) => value,
-        }
-    }
-
-    fn child(&mut self, key: &str) -> MergeTarget<'_> {
-        match self {
-            Self::Shared(value) => MergeTarget::Shared(value.get(key).expect("merge child exists")),
-            Self::Writable(value) => {
-                MergeTarget::Writable(value.get_mut(key).expect("merge child exists"))
-            }
-        }
-    }
-
-    fn object_mut(&mut self) -> ControlFlow<(), &mut Map<String, Value>> {
-        match self {
-            Self::Shared(_) => ControlFlow::Break(()),
-            Self::Writable(value) => {
-                ControlFlow::Continue(value.as_object_mut().expect("merge parent is an object"))
-            }
-        }
-    }
-
-    fn apply<'source>(
-        &mut self,
-        source: &'source Value,
-        depth: usize,
-        path: &mut Vec<&'source str>,
-        record: &mut impl FnMut(&[&str]),
-    ) -> ControlFlow<()> {
-        if let Value::Array(source_items) = source {
-            match self.value() {
-                Value::Array(_) if !source_items.is_empty() => {
-                    record(path);
-                    return self.append_array_items(source_items);
-                }
-                Value::Object(_) => {
-                    return visit_array_updates(source_items, |source| {
-                        self.apply(source, depth, path, record)
-                    });
-                }
-                _ => {}
-            }
-            return ControlFlow::Continue(());
-        }
-
-        if self.value().is_null() {
-            return self.replace(source, path, record);
-        }
-        if source.is_null() {
-            return ControlFlow::Continue(());
-        }
-        if depth == 0 {
-            return self.shallow_assign(source, path, record);
-        }
-
-        let (Value::Object(_), Value::Object(source_map)) = (self.value(), source) else {
-            return ControlFlow::Continue(());
-        };
-        for (key, source_child) in source_map {
-            let destination_child = self.value().get(key);
-            match merge_member_action(destination_child, source_child) {
-                MergeMember::Ignore => {}
-                MergeMember::Assign => self.assign_member(key, source_child, path, record)?,
-                MergeMember::Merge => {
-                    if destination_child.is_none() {
-                        self.object_mut()?
-                            .insert(key.clone(), empty_container_for(source_child));
-                    }
-                    path.push(key);
-                    let result = self.child(key).apply(source_child, depth - 1, path, record);
-                    path.pop();
-                    result?;
-                }
-            }
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn append_array_items(&mut self, source: &[Value]) -> ControlFlow<()> {
-        match self {
-            Self::Shared(Value::Array(destination)) => {
-                if source.iter().any(|item| !array_contains(destination, item)) {
-                    return ControlFlow::Break(());
-                }
-            }
-            Self::Writable(Value::Array(destination)) => {
-                for item in source {
-                    if !array_contains(destination, item) {
-                        destination.push(clone_value_nonrecursive(item));
-                    }
-                }
-            }
-            _ => unreachable!("array merge destination"),
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn shallow_assign<'source>(
-        &mut self,
-        source: &'source Value,
-        path: &mut Vec<&'source str>,
-        record: &mut impl FnMut(&[&str]),
-    ) -> ControlFlow<()> {
-        match (self.value(), source) {
-            (Value::Object(_), Value::Object(source_map)) => {
-                for (key, source_child) in source_map {
-                    self.assign_member(key, source_child, path, record)?;
-                }
-                ControlFlow::Continue(())
-            }
-            // JavaScript arrays can own named properties, while JSON arrays cannot represent them.
-            (Value::Array(_), Value::Object(_)) => ControlFlow::Continue(()),
-            _ => self.replace(source, path, record),
-        }
-    }
-
-    fn replace(
-        &mut self,
-        source: &Value,
-        path: &[&str],
-        record: &mut impl FnMut(&[&str]),
-    ) -> ControlFlow<()> {
-        record(path);
-        match self {
-            Self::Shared(value) if unchanged_scalar(value, source) => {}
-            Self::Shared(_) => return ControlFlow::Break(()),
-            Self::Writable(value) if !unchanged_scalar(value, source) => {
-                replace_value_nonrecursive(value, clone_value_nonrecursive(source));
-            }
-            Self::Writable(_) => {}
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn assign_member<'source>(
-        &mut self,
-        key: &'source str,
-        source: &Value,
-        path: &mut Vec<&'source str>,
-        record: &mut impl FnMut(&[&str]),
-    ) -> ControlFlow<()> {
-        path.push(key);
-        record(path);
-        path.pop();
-        if self
-            .value()
-            .get(key)
-            .is_some_and(|current| unchanged_scalar(current, source))
-        {
-            return ControlFlow::Continue(());
-        }
-        if let Some(previous) = self
-            .object_mut()?
-            .insert(key.to_owned(), clone_value_nonrecursive(source))
-        {
-            drop_value_nonrecursive(previous);
-        }
-        ControlFlow::Continue(())
-    }
-}
-
-fn array_contains(destination: &[Value], item: &Value) -> bool {
-    is_json_primitive(item)
-        && destination
-            .iter()
-            .any(|present| same_json_primitive(present, item))
-}
-
-fn unchanged_scalar(destination: &Value, source: &Value) -> bool {
-    match (destination, source) {
-        (Value::Number(old), Value::Number(new)) => {
-            old == new
-                && (!old.is_f64()
-                    || old.as_f64().map(f64::to_bits) == new.as_f64().map(f64::to_bits))
-        }
-        (Value::Null | Value::Bool(_) | Value::String(_), _) => destination == source,
-        _ => false,
-    }
-}
-
-fn empty_container_for(value: &Value) -> Value {
-    if value.is_array() {
-        Value::Array(Vec::new())
-    } else {
-        Value::Object(Map::new())
-    }
-}
-
-fn is_js_object(value: &Value) -> bool {
-    matches!(value, Value::Null | Value::Array(_) | Value::Object(_))
-}
-
-fn is_non_null_js_object(value: &Value) -> bool {
-    matches!(value, Value::Array(_) | Value::Object(_))
-}
-
-fn is_json_primitive(value: &Value) -> bool {
-    matches!(
-        value,
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)
-    )
-}
-
-fn same_json_primitive(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Null, Value::Null) => true,
-        (Value::Bool(left), Value::Bool(right)) => left == right,
-        (Value::Number(left), Value::Number(right)) => left.as_f64() == right.as_f64(),
-        (Value::String(left), Value::String(right)) => left == right,
-        _ => false,
-    }
 }
 
 pub fn replace_value_nonrecursive(slot: &mut Value, value: Value) {
@@ -2160,5 +1851,49 @@ mod tests {
         assert!(unique.get_dotted_path("themeVariables.hidden").is_none());
         assert_eq!(source.get_bool("themeVariables.hidden"), Some(true));
         assert_eq!(source.get_str("theme"), Some("dark"));
+    }
+
+    #[test]
+    fn deep_merge_controlled_observes_cancellation_checkpoints() {
+        let mut wide = Map::new();
+        for index in 0..256 {
+            wide.insert(format!("k{index:03}"), json!(index));
+        }
+        let updates = Value::Object(wide);
+
+        // Pre-cancelled control stops before mutating.
+        let mut config = MermaidConfig::from_value(json!({"existing": true}));
+        let cancelled = OperationControl::new();
+        cancelled.cancel();
+        assert!(config.deep_merge_controlled(&updates, &cancelled).is_err());
+        assert_eq!(config.as_value(), &json!({"existing": true}));
+
+        // Mid-merge cancellation inside wide object and section-fork merges.
+        for shared_sections in [false, true] {
+            let base = MermaidConfig::from_value(json!({"existing": true}));
+            let mut target = if shared_sections {
+                base.clone().with_shared_sections()
+            } else {
+                base.clone()
+            };
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(2);
+            assert!(
+                target.deep_merge_controlled(&updates, &control).is_err(),
+                "shared_sections={shared_sections}"
+            );
+        }
+
+        // Array deduplication loop also observes checkpoints.
+        let left_items: Vec<Value> = (0..128).map(|i| json!(i)).collect();
+        let right_items: Vec<Value> = (0..128).map(|i| json!(i + 128)).collect();
+        let mut array_target = MermaidConfig::from_value(json!({"items": left_items}));
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(2);
+        assert!(
+            array_target
+                .deep_merge_controlled(&json!({"items": right_items}), &control)
+                .is_err()
+        );
     }
 }

@@ -512,19 +512,21 @@ fn finish_source_capture_controlled<'source>(
 
     #[cfg(feature = "editor-facts")]
     if capture_mode.collects() {
-        source_config.appearance_capture.merge(
+        source_config.appearance_capture.merge_controlled(
             &mut frontmatter_config,
             &processed_directives.config,
             &processed_directives.appearance_capture,
-        );
+            control,
+        )?;
         source_config
             .appearance_capture
             .normalize_font_alias(&frontmatter_config);
     } else {
-        frontmatter_config.deep_merge(processed_directives.config.as_value());
+        frontmatter_config
+            .deep_merge_controlled(processed_directives.config.as_value(), control)?;
     }
     #[cfg(not(feature = "editor-facts"))]
-    frontmatter_config.deep_merge(processed_directives.config.as_value());
+    frontmatter_config.deep_merge_controlled(processed_directives.config.as_value(), control)?;
     if let Some(grid) = merged_grid {
         frontmatter_config.set_value("grid", grid);
     }

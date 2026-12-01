@@ -1,5 +1,5 @@
 use super::SourceConfigPath;
-use crate::{MermaidConfig, SourceSpan};
+use crate::{MermaidConfig, OperationControl, OperationControlResult, SourceSpan};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[cfg(test)]
@@ -111,13 +111,14 @@ impl SourceAppearanceCapture {
         }
     }
 
-    pub(super) fn merge(
+    pub(super) fn merge_controlled(
         &mut self,
         target: &mut MermaidConfig,
         incoming: &MermaidConfig,
         incoming_capture: &Self,
-    ) {
-        target.merge_with_mutation_observer(incoming.as_value(), &mut |path| {
+        control: &OperationControl,
+    ) -> OperationControlResult<()> {
+        target.merge_with_mutation_observer_controlled(incoming.as_value(), control, &mut |path| {
             if path.len() > 2 {
                 return;
             }
@@ -130,7 +131,7 @@ impl SourceAppearanceCapture {
                     }
                 }
             }
-        });
+        })
     }
 
     pub(super) fn map_spans(&mut self, source: &super::PreprocessedSource<'_>) -> bool {
