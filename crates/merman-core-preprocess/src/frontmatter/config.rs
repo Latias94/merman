@@ -25,6 +25,7 @@ use merman_model::json::{clone_value_nonrecursive, drop_value_nonrecursive};
 use merman_model::{MAX_DIAGRAM_NESTING_DEPTH, OperationControl, OperationControlResult};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// One frontmatter block. Ranges address the input to this reader, before outer source mapping.
@@ -72,25 +73,72 @@ impl FrontmatterFields {
 
     /// Moves routed values into the projected config when the caller can discard the original fields.
     pub fn take_config_values(&mut self) -> MermaidConfig {
+        let control = OperationControl::new();
+        self.take_config_values_controlled(&control)
+            .expect("a private frontmatter control cannot be cancelled")
+    }
+
+    /// Controlled variant of [`Self::take_config_values`].
+    pub fn take_config_values_controlled(
+        &mut self,
+        control: &OperationControl,
+    ) -> OperationControlResult<MermaidConfig> {
+        control.checkpoint()?;
         let mut config = MermaidConfig::empty_object();
         let routes = frontmatter_config_routes();
-        for (index, &(key, namespace)) in routes.iter().enumerate() {
-            let Some(value) = self.fields.get_mut(key) else {
-                continue;
-            };
-            // A field can be routed again, or supply the final explicit config merge.
-            let projected = if key == "config"
-                || routes[index + 1..]
-                    .iter()
-                    .any(|&(later_key, _)| later_key == key)
-            {
-                clone_value_nonrecursive(value)
-            } else {
-                std::mem::take(value)
-            };
-            config.set_value(namespace, projected);
+        let mut has_routed = false;
+        if self.fields.len() < routes.len() {
+            let route_index = frontmatter_config_route_index();
+            let mut matched = Vec::new();
+            for (index, key) in self.fields.keys().enumerate() {
+                if index != 0 && index.is_multiple_of(64) {
+                    control.checkpoint()?;
+                }
+                if let Some(&entry) = route_index.get(key.as_str()) {
+                    matched.push(entry);
+                }
+            }
+            if matched.len() > 1 {
+                matched.sort_unstable_by_key(|&(order, _, _)| order);
+            }
+            for (index, &(_, key, namespace)) in matched.iter().enumerate() {
+                if index != 0 && index.is_multiple_of(64) {
+                    control.checkpoint()?;
+                }
+                let value = self
+                    .fields
+                    .get_mut(key)
+                    .expect("matched frontmatter key exists");
+                config.set_value(namespace, std::mem::take(value));
+                has_routed = true;
+            }
+        } else {
+            for (index, &(key, namespace)) in routes.iter().enumerate() {
+                if index != 0 && index.is_multiple_of(64) {
+                    control.checkpoint()?;
+                }
+                let Some(value) = self.fields.get_mut(key) else {
+                    continue;
+                };
+                config.set_value(namespace, std::mem::take(value));
+                has_routed = true;
+            }
         }
-        self.merge_explicit_config(config)
+        if !has_routed {
+            let Some(explicit) = self.config() else {
+                return Ok(config);
+            };
+            if let Value::Object(map) = explicit
+                && can_move_config_object_verbatim(map, control)?
+            {
+                let moved = self
+                    .fields
+                    .remove("config")
+                    .expect("checked frontmatter config exists");
+                return Ok(MermaidConfig::from_value(moved));
+            }
+        }
+        self.merge_explicit_config_controlled(config, control)
     }
 
     fn merge_explicit_config(&self, mut config: MermaidConfig) -> MermaidConfig {
@@ -98,6 +146,17 @@ impl FrontmatterFields {
             config.deep_merge(value);
         }
         config
+    }
+
+    fn merge_explicit_config_controlled(
+        &self,
+        mut config: MermaidConfig,
+        control: &OperationControl,
+    ) -> OperationControlResult<MermaidConfig> {
+        if let Some(value) = self.config() {
+            config.deep_merge_controlled(value, control)?;
+        }
+        Ok(config)
     }
 }
 
@@ -267,6 +326,64 @@ fn routed_frontmatter_values<T>(
     frontmatter_config_routes()
         .iter()
         .filter_map(move |&(key, namespace)| lookup(key).map(|value| (namespace, value)))
+}
+
+fn frontmatter_config_route_index()
+-> &'static HashMap<&'static str, (usize, &'static str, &'static str)> {
+    static INDEX: OnceLock<HashMap<&'static str, (usize, &'static str, &'static str)>> =
+        OnceLock::new();
+    INDEX.get_or_init(|| {
+        let routes = frontmatter_config_routes();
+        let mut map = HashMap::with_capacity(routes.len());
+        for (order, &(key, namespace)) in routes.iter().enumerate() {
+            debug_assert_ne!(key, "config", "explicit config must not appear in routes");
+            let previous = map.insert(key, (order, key, namespace));
+            debug_assert!(
+                previous.is_none(),
+                "frontmatter route key `{key}` must be unique"
+            );
+        }
+        map
+    })
+}
+
+/// Returns `true` when moving `map` directly into `MermaidConfig` produces the exact same
+/// result as `MermaidConfig::empty_object().deep_merge_controlled(&Value::Object(map))`.
+///
+/// Under Mermaid's `assignWithDepth(2)`:
+/// - `null` members are ignored at depths 0 and 1, while preserved verbatim at depth >= 2;
+/// - arrays of length > 1 deduplicate JSON primitives at depths 0 and 1, while arrays of
+///   length <= 1 and any depth >= 2 subtree are assigned verbatim by `shallow_assign`.
+fn can_move_config_object_verbatim(
+    map: &Map<String, Value>,
+    control: &OperationControl,
+) -> OperationControlResult<bool> {
+    let mut visited = 0usize;
+    for value in map.values() {
+        if visited.is_multiple_of(64) {
+            control.checkpoint()?;
+        }
+        visited = visited.saturating_add(1);
+        match value {
+            Value::Null => return Ok(false),
+            Value::Array(items) if items.len() > 1 => return Ok(false),
+            Value::Object(section) => {
+                for nested in section.values() {
+                    if visited.is_multiple_of(64) {
+                        control.checkpoint()?;
+                    }
+                    visited = visited.saturating_add(1);
+                    match nested {
+                        Value::Null => return Ok(false),
+                        Value::Array(items) if items.len() > 1 => return Ok(false),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(true)
 }
 
 /// Root-level compatibility keys in assignment order, before the explicit `config` merge.
@@ -533,6 +650,84 @@ mod tests {
             serde_json::to_vec(borrowed.as_value()).unwrap(),
         );
         assert_eq!(taken.get_str("flowchart.keep").unwrap().as_ptr(), original);
+    }
+
+    #[test]
+    fn frontmatter_config_routes_have_unique_keys_without_explicit_config() {
+        let routes = frontmatter_config_routes();
+        let index = frontmatter_config_route_index();
+        assert_eq!(routes.len(), index.len());
+        assert!(!index.contains_key("config"));
+        assert_eq!(
+            routes
+                .iter()
+                .filter(|&&(key, _)| key == "agentflow")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn take_config_values_moves_clean_config_object_without_cloning() {
+        let input = concat!(
+            "---\n",
+            "title: Zero Clone\n",
+            "config:\n",
+            "  theme: forest\n",
+            "  flowchart:\n",
+            "    curve: basis\n",
+            "    subGraphTitleMargin:\n",
+            "      top: null\n",
+            "      tags: [dup, dup]\n",
+            "  single: [only]\n",
+            "---\n",
+        );
+        let mut fields = decode_frontmatter_controlled(input, &OperationControl::new())
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap();
+        let borrowed = fields.project_config_values();
+        let theme_ptr = fields.fields["config"]["theme"].as_str().unwrap().as_ptr();
+        let curve_ptr = fields.fields["config"]["flowchart"]["curve"]
+            .as_str()
+            .unwrap()
+            .as_ptr();
+
+        let taken = fields.take_config_values();
+        assert_eq!(taken.as_value(), borrowed.as_value());
+        assert_eq!(taken.get_str("theme").unwrap().as_ptr(), theme_ptr);
+        assert_eq!(
+            taken.get_str("flowchart.curve").unwrap().as_ptr(),
+            curve_ptr
+        );
+        assert_eq!(
+            taken.get_dotted_path("flowchart.subGraphTitleMargin.top"),
+            Some(&Value::Null)
+        );
+        assert_eq!(
+            taken.get_dotted_path("flowchart.subGraphTitleMargin.tags"),
+            Some(&json!(["dup", "dup"]))
+        );
+    }
+
+    #[test]
+    fn take_config_values_preserves_assign_with_depth_quirks_for_nulls_and_arrays() {
+        for input in [
+            "---\nconfig:\n  theme: null\n  flowchart:\n    padding: null\n    curve: linear\n---\n",
+            "---\nconfig:\n  secure: [a, a, b]\n  flowchart:\n    tags: [1, 1.0, 2]\n---\n",
+            "---\nconfig:\n  - theme: dark\n  - flowchart: { padding: 12 }\n---\n",
+            "---\nconfig: true\n---\n",
+        ] {
+            let mut fields = decode_frontmatter_controlled(input, &OperationControl::new())
+                .unwrap()
+                .unwrap()
+                .result
+                .unwrap();
+            let borrowed = fields.project_config_values();
+            let taken = fields.take_config_values();
+            assert_eq!(taken.as_value(), borrowed.as_value(), "{input:?}");
+        }
     }
 
     #[cfg(feature = "yaml-editor")]

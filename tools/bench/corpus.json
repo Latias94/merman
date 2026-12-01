@@ -2567,6 +2567,16 @@
       "quality": ["parse_sanity"]
     },
     {
+      "name": "frontmatter_large_body",
+      "family": "frontmatter",
+      "size": "large",
+      "category": "stress",
+      "source": "crates/merman/benches/fixtures/frontmatter_large_body.mmd",
+      "suites": ["frontmatter"],
+      "features": ["large_body", "config_merge"],
+      "quality": ["parse_sanity"]
+    },
+    {
       "name": "flowchart_weave_dagre_classic",
       "criterion_order": 1,
       "family": "flowchart",

@@ -243,6 +243,18 @@ impl SourcePresentationConfig {
             });
     }
 
+    pub fn deep_merge_controlled(
+        &mut self,
+        other: &Value,
+        control: &OperationControl,
+    ) -> OperationControlResult<()> {
+        let paths = &mut self.authored_paths;
+        self.inputs
+            .merge_with_mutation_observer_controlled(other, control, &mut |segments| {
+                Arc::make_mut(paths).insert(Arc::from(segments.join(".")));
+            })
+    }
+
     pub(crate) fn merge_site_config(&mut self, site: &SiteConfigState) {
         let paths = &mut self.authored_paths;
         SiteConfigState::merge_into(
