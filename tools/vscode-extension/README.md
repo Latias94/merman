@@ -69,8 +69,9 @@ with `--ignore-scripts`.
 
 4. Open a `.mmd`, `.mermaid`, `.md`, `.markdown`, or `.mdx` file and edit a Mermaid diagram.
 
-The scoped `vscode-languageclient` override selects minimatch `11.0.3` to address
-[GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249).
+The scoped `vscode-languageclient` override selects minimatch `11.0.10` to address
+[GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249) and
+subsequent `minimatch` `11.0.x` advisories.
 Client `11.0.0` still calls `Minimatch.makeRe()`, which minimatch 11 removed. The
 [local client patch](patches/vscode-languageclient@11.0.0.patch) replaces those two
 preflight calls with an empty compiled-pattern check, preserving rejection of

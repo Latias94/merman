@@ -1,7 +1,7 @@
 Merman npm production dependency licenses
 Package: merman-playground
 Generator: npm ls --omit=dev --parseable --all / Merman license report
-package-lock.json SHA-256: ee6192f910d7e9f10c6efc5065691f7af90ae32c0d36b3e35ea72fd7bc24b009
+package-lock.json SHA-256: e7d5ba6644c053782e4243b09b2d913f55059437f76081d1f5f4f5ec6e65266b
 
 The following npm package may be included in this product:
 
