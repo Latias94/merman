@@ -121,18 +121,18 @@ fn sanitize_source_shape(
                         continue;
                     }
 
-                    let in_presentation =
-                        in_presentation || crate::config::is_presentation_field(key);
-                    if directive
-                        && !in_presentation
-                        && ["themeCSS", "fontFamily", "altFontFamily"]
-                            .iter()
-                            .any(|css_key| key.contains(css_key))
+                    let check_unbalanced_css = !in_presentation
+                        && ((key.contains("themeCSS"))
+                            || (directive
+                                && (key.contains("fontFamily") || key.contains("altFontFamily"))));
+                    if check_unbalanced_css
                         && let Value::String(css) = child
                         && !css_braces_are_balanced(css)
                     {
                         *css = "{ /* ERROR: Unbalanced CSS */ }".to_owned();
                     }
+                    let in_presentation =
+                        in_presentation || crate::config::is_presentation_field(key);
                     let child_location = match location {
                         SourceConfigLocation::Root => SourceConfigLocation::Section(key),
                         _ => SourceConfigLocation::Nested,
@@ -193,7 +193,7 @@ fn admits_config_key(
             !is_suspicious_directive_key(key)
                 && (is_known() || is_builtin_section(key) || admits_extension(key))
         }
-        (SourceConfigSyntax::Frontmatter(_), _) => true,
+        (SourceConfigSyntax::Frontmatter(_), _) => !is_suspicious_directive_key(key),
     }
 }
 

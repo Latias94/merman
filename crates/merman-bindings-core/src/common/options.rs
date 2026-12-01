@@ -217,7 +217,19 @@ fn reject_untrusted_binding_css_options(wire: OptionsValueRef<'_>) -> Result<(),
         .filter(|site_config| site_config.value.is_object())
     {
         merman::validate_untrusted_site_config_ordered(site_config).map_err(|error| {
-            BindingError::new(BindingStatus::OptionsJsonError, error.to_string())
+            let message = match error {
+                merman::UntrustedSiteConfigError::HostOnly {
+                    field: field @ ("themeCSS" | "theme_css"),
+                    reason,
+                } => format!(
+                    "site_config.{field} is not accepted by general bindings ({reason}); use the typed `theme` schema instead, or let a trusted Rust or native CLI host own raw CSS explicitly"
+                ),
+                merman::UntrustedSiteConfigError::HostOnly { field, reason } => format!(
+                    "site_config.{field} is not accepted by general bindings ({reason}); configure it only through a trusted Rust or native CLI host"
+                ),
+                other => other.to_string(),
+            };
+            BindingError::new(BindingStatus::OptionsJsonError, message)
         })?;
     }
 

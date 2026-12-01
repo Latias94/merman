@@ -1526,6 +1526,96 @@ fn sanitize_directive_reserves_literal_dictionary_keys_only_at_family_paths() {
     );
 }
 
+#[test]
+fn frontmatter_replaces_unbalanced_theme_css_like_directives() {
+    let input = "---\nconfig:\n  themeCSS: \".a { color: red;\"\n---\nflowchart TD\nA-->B\n";
+    let result =
+        preprocess_builtin_semantic_controlled(input, Some("flowchart"), &OperationControl::new())
+            .expect("active operation")
+            .expect("frontmatter preprocessing");
+
+    assert_eq!(
+        result.config.get_str("themeCSS"),
+        Some("{ /* ERROR: Unbalanced CSS */ }")
+    );
+}
+
+#[test]
+fn frontmatter_drops_nested_suspicious_keys_while_keeping_valid_options() {
+    let input = concat!(
+        "---\n",
+        "config:\n",
+        "  flowchart:\n",
+        "    __evil: 1\n",
+        "    myproto: 2\n",
+        "    myconstr: 3\n",
+        "    curve: linear\n",
+        "---\n",
+        "flowchart TD\n",
+        "A-->B\n",
+    );
+    let result =
+        preprocess_builtin_semantic_controlled(input, Some("flowchart"), &OperationControl::new())
+            .expect("active operation")
+            .expect("frontmatter preprocessing");
+
+    assert_eq!(
+        result.config.as_value(),
+        &json!({
+            "flowchart": {
+                "curve": "linear"
+            }
+        })
+    );
+}
+
+#[test]
+fn frontmatter_preserves_literal_dictionary_keys_with_leading_underscores() {
+    let input = concat!(
+        "---\n",
+        "config:\n",
+        "  treeView:\n",
+        "    filenameIcons:\n",
+        "      \"__init__.py\": \"mdi:language-python\"\n",
+        "---\n",
+        "flowchart TD\n",
+        "A-->B\n",
+    );
+    let result =
+        preprocess_builtin_semantic_controlled(input, Some("flowchart"), &OperationControl::new())
+            .expect("active operation")
+            .expect("frontmatter preprocessing");
+
+    assert_eq!(
+        result.config.as_value(),
+        &json!({
+            "treeView": {
+                "filenameIcons": {
+                    "__init__.py": "mdi:language-python"
+                }
+            }
+        })
+    );
+}
+
+#[test]
+fn directive_root_font_family_replaces_unbalanced_css() {
+    let input = "%%{init: {\"fontFamily\": \"Arial { broken\"}}%%\nflowchart TD\nA-->B\n";
+    let result =
+        preprocess_builtin_semantic_controlled(input, Some("flowchart"), &OperationControl::new())
+            .expect("active operation")
+            .expect("directive preprocessing");
+
+    assert_eq!(
+        result.config.get_str("fontFamily"),
+        Some("{ /* ERROR: Unbalanced CSS */ }")
+    );
+    assert_eq!(
+        result.config.get_str("themeVariables.fontFamily"),
+        Some("{ /* ERROR: Unbalanced CSS */ }")
+    );
+}
+
 fn deep_directive_value(depth: usize, leaf: Value) -> Value {
     let mut value = leaf;
     for _ in 0..depth {
