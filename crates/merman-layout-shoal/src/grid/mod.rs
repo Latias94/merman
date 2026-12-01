@@ -101,7 +101,7 @@ pub fn layout_with_group_port_anchors(
     options: &Options,
     control: &mut impl WorkControl,
 ) -> Result<GroupPortLayout, LayoutError> {
-    layout_grid(graph, hints, group_ports, options, true, control)
+    layout_grid(graph, hints, group_ports, options, true, None, control)
 }
 
 /// Tries natural and compact track spacing without folding the grid. The drawing can exceed
@@ -113,7 +113,31 @@ pub fn layout_unfolded_with_group_port_anchors(
     options: &Options,
     control: &mut impl WorkControl,
 ) -> Result<GroupPortLayout, LayoutError> {
-    layout_grid(graph, hints, group_ports, options, false, control)
+    layout_grid(graph, hints, group_ports, options, false, None, control)
+}
+
+/// Fits the painted width of an Architecture grid, including any ink beyond its routed geometry.
+/// The measurement must return a finite width at least as large as the geometry's width and
+/// visit at most its node count. The width policy excludes any fixed viewport padding.
+#[doc(hidden)]
+pub fn layout_with_painted_width(
+    graph: &Graph,
+    hints: PlacementHints<'_>,
+    group_ports: &[[Option<GroupPortAnchor>; 2]],
+    options: &Options,
+    allow_folds: bool,
+    painted_width: impl Fn(&LayoutGeometry) -> f64,
+    control: &mut impl WorkControl,
+) -> Result<GroupPortLayout, LayoutError> {
+    layout_grid(
+        graph,
+        hints,
+        group_ports,
+        options,
+        allow_folds,
+        Some(&painted_width),
+        control,
+    )
 }
 
 fn layout_grid(
@@ -122,6 +146,7 @@ fn layout_grid(
     group_ports: &[[Option<GroupPortAnchor>; 2]],
     options: &Options,
     allow_folds: bool,
+    painted_width: Option<&dyn Fn(&LayoutGeometry) -> f64>,
     control: &mut impl WorkControl,
 ) -> Result<GroupPortLayout, LayoutError> {
     let mut work = Work::new(control);
@@ -232,6 +257,7 @@ fn layout_grid(
         metrics,
         options,
         allow_folds,
+        painted_width,
         draw,
         &mut work,
     )
@@ -485,6 +511,9 @@ impl Hierarchy {
     ) -> LayoutResult<()> {
         let markers = [edge.start_marker.length, edge.end_marker.length];
         let aisle = 2.0 * metrics.separation;
+        // A local same-side edge or self-loop turns inside its owning scope's perimeter.
+        let local_turn =
+            projection.scope != self.root() && (sides[0] == sides[1] || edge.source == edge.target);
         for (end, (item, side)) in projection.ends.into_iter().zip(sides).enumerate() {
             if item == self.node_count + projection.scope {
                 let scope = &mut self.scopes[projection.scope];
@@ -501,12 +530,15 @@ impl Hierarchy {
             // Only the immediate border aisle has to accommodate this terminal's marker.
             let mut reach = markers[end];
             let mut owner = self.parent[item];
-            while owner != projection.scope {
+            while owner != projection.scope || local_turn {
                 work.visit(1)?;
                 let scope = &mut self.scopes[owner];
-                scope.has_border_route = true;
+                scope.has_border_route |= owner != projection.scope;
                 let pad = &mut scope.port_padding[side as usize];
                 *pad = pad.max(aisle + reach);
+                if owner == projection.scope {
+                    break;
+                }
                 owner = self.parent[self.node_count + owner];
                 reach = 0.0;
             }

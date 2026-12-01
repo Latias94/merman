@@ -75,7 +75,6 @@ pub(super) struct BaseSpanObstacles {
     base_other_walls: Vec<OtherWall>,
     base_other_guides: usize,
     base_other_blockers: usize,
-    has_composites: bool,
     base_bvh: Option<Bvh<BaseBvhItem>>,
 }
 
@@ -84,7 +83,6 @@ impl BaseSpanObstacles {
         walls: &[Wall],
         markers: &[Wall],
         min_nodes: usize,
-        has_composites: bool,
         need_bvh: bool,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<Self> {
@@ -205,7 +203,6 @@ impl BaseSpanObstacles {
             base_other_walls,
             base_other_guides,
             base_other_blockers,
-            has_composites,
             base_bvh,
         })
     }
@@ -267,7 +264,7 @@ impl BaseSpanObstacles {
         let blockers_cap = self.base_other_blockers;
         work.charge_adapter(work.checked_add(guides_cap, blockers_cap)?)?;
 
-        if !self.has_composites || node_outset <= 0.0 {
+        let Some(index) = self.base_bvh.as_ref().filter(|_| node_outset > 0.0) else {
             let mut guides = work.try_vec_with_capacity(guides_cap)?;
             let mut blockers = work.try_vec_with_capacity(blockers_cap)?;
             for &rect in self.base_bodies.iter().chain(&ext_rects[..ext_len]) {
@@ -285,12 +282,7 @@ impl BaseSpanObstacles {
                 }
             }
             return Ok([guides, blockers]);
-        }
-
-        let index = self
-            .base_bvh
-            .as_ref()
-            .expect("base_bvh is built whenever composite subsumption runs");
+        };
         let ext_inflated = [
             if ext_len > 0 {
                 obstacle_bounds(obstacle_of(ext_rects[0].inflate(node_outset, node_outset)))
@@ -417,6 +409,6 @@ pub(super) fn span_obstacles(
     node_outset: f64,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<[Vec<Obstacle>; 2]> {
-    let base = BaseSpanObstacles::new(walls, markers, 0, true, node_outset > 0.0, work)?;
+    let base = BaseSpanObstacles::new(walls, markers, 0, node_outset > 0.0, work)?;
     base.materialize(&[], node_outset, work)
 }

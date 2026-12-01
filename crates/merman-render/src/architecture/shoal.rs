@@ -273,7 +273,7 @@ fn spacing(config: &PresentationConfig, path: &str, key: &str, default: f64) -> 
         return default;
     }
     config_f64(config, &["architecture", key])
-        .filter(|value| value.is_finite() && *value > 0.0)
+        .filter(|value| value.is_finite() && *value >= 0.0)
         .unwrap_or(default)
 }
 
@@ -446,12 +446,21 @@ impl GridWidth {
         icon: f64,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<bool> {
-        let mut left = -self.stroke;
-        let mut right = geometry.bounds.width + self.stroke;
-        if right - left > self.painted {
+        if geometry.bounds.width + self.stroke + self.stroke > self.painted {
             return Ok(false);
         }
         work.charge_adapter(model.nodes.len())?;
+        Ok(self.painted_width(model, geometry, icon) <= self.painted)
+    }
+
+    fn painted_width(
+        self,
+        model: &ArchitectureDiagramModel,
+        geometry: &merman_layout_shoal::LayoutGeometry,
+        icon: f64,
+    ) -> f64 {
+        let mut left = -self.stroke;
+        let mut right = geometry.bounds.width + self.stroke;
         for (node, rect) in model.nodes.iter().zip(&geometry.nodes) {
             if node.node_type == ArchitectureNodeKind::Service {
                 let x = rect.x + (rect.width - icon) / 2.0;
@@ -459,7 +468,7 @@ impl GridWidth {
                 right = right.max(x + self.service_ink[1]);
             }
         }
-        Ok(right - left <= self.painted)
+        right - left
     }
 }
 
@@ -599,9 +608,7 @@ fn layout_architecture_shoal_with_work(
             work.charge_adapter(work.checked_add(member.len(), 1)?)?;
             let next = NodeId(node_index(&node_indices, member)?);
             if let Some(first) = previous {
-                alignments.try_reserve(1).map_err(|_| {
-                    work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
-                })?;
+                work.try_reserve_vec(&mut alignments, 1)?;
                 alignments.push(grid::Alignment { first, next, axis });
             }
             previous = Some(next);
@@ -710,9 +717,7 @@ fn layout_architecture_shoal_with_work(
         let junction = node.node_type == ArchitectureNodeKind::Junction;
         let seq = sequence(index, work)?;
         if junction {
-            junctions.try_reserve(1).map_err(|_| {
-                work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
-            })?;
+            work.try_reserve_vec(&mut junctions, 1)?;
             junctions.push(NodeId(seq));
         }
         let radius = native.map_or_else(
@@ -857,7 +862,7 @@ fn layout_architecture_shoal_with_work(
             && let Some(width) = width
         {
             WidthPolicy::FitWidth {
-                max_width: (width.painted - 2.0 * width.stroke).max(1.0),
+                max_width: width.painted,
                 allow_turn: false,
                 turn_breakpoint: 0.0,
                 fold_wide_ranks: false,
@@ -886,21 +891,30 @@ fn layout_architecture_shoal_with_work(
             }
         }
     }
-    let solve = if matches!(trial, GridTrial::FitFold | GridTrial::Fold) {
-        grid::layout_with_group_port_anchors
-    } else {
-        grid::layout_unfolded_with_group_port_anchors
+    let hints = grid::PlacementHints {
+        alignments: &alignments,
+        junctions: &junctions,
     };
-    let output = crate::layout_work::measure_layout_solve!(solve(
-        &measured,
-        grid::PlacementHints {
-            alignments: &alignments,
-            junctions: &junctions,
-        },
-        group_ports.as_deref().unwrap_or_default(),
-        &options,
-        work,
-    ));
+    let anchors = group_ports.as_deref().unwrap_or_default();
+    let allow_folds = matches!(trial, GridTrial::FitFold | GridTrial::Fold);
+    let output = crate::layout_work::measure_layout_solve!(if native.is_some()
+        && trial != GridTrial::Natural
+        && let Some(width) = width
+    {
+        grid::layout_with_painted_width(
+            &measured,
+            hints,
+            anchors,
+            &options,
+            allow_folds,
+            |geometry| width.painted_width(model, geometry, icon),
+            work,
+        )
+    } else if allow_folds {
+        grid::layout_with_group_port_anchors(&measured, hints, anchors, &options, work)
+    } else {
+        grid::layout_unfolded_with_group_port_anchors(&measured, hints, anchors, &options, work)
+    });
     let grid::GroupPortLayout {
         geometry,
         junction_wires,
@@ -909,6 +923,8 @@ fn layout_architecture_shoal_with_work(
         Err(LayoutError::InvalidInput(_)) if trial != GridTrial::Fold => return Ok(None),
         Err(error) => return Err(work.map_shoal_error(error)),
     };
+    // The grid already uses this painted width to select the final best-effort fold.
+    // Earlier trials still need to signal whether another sizing or folding pass is needed.
     if trial != GridTrial::Fold
         && let Some(width) = width
         && !width.fits(model, &geometry, icon, work)?

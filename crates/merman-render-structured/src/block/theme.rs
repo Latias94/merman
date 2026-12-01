@@ -9,9 +9,9 @@ use merman_render_core::{
     svg_output::cutout,
     theme_svg::edge_label_background::{TransparentCanvasCaption, literal_fill},
 };
-#[cfg(feature = "layout-shoal")]
-use merman_theme_contract::v2::EdgeLabelBackground;
 use merman_theme_contract::v2::{Color, Paint};
+#[cfg(feature = "layout-shoal")]
+use merman_theme_contract::v2::{EdgeLabelBackground, EdgeStyle};
 
 use super::{BlockCssThemeBinding, BlockEdgeMarkerTheme, BlockNativeStyle};
 
@@ -27,11 +27,46 @@ impl BlockSurfaceInk {
     }
 }
 
+#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct BlockLayoutPolicy {
+    native_corridors: bool,
+    hand_drawn: bool,
+    rough_shaft: bool,
+}
+
+#[cfg(feature = "layout-shoal")]
+impl BlockLayoutPolicy {
+    fn resolve(css: &BlockCssThemeBinding, edge_style: Option<EdgeStyle>) -> Self {
+        let hand_drawn = css.is_hand_drawn();
+        Self {
+            native_corridors: edge_style.is_some(),
+            hand_drawn,
+            rough_shaft: hand_drawn || edge_style == Some(EdgeStyle::Sketch),
+        }
+    }
+
+    pub const fn uses_native_corridors(self) -> bool {
+        self.native_corridors
+    }
+
+    pub const fn uses_rough_shaft(self) -> bool {
+        self.rough_shaft
+    }
+
+    pub const fn prefers_row_ports(self) -> bool {
+        self.native_corridors && !self.hand_drawn
+    }
+}
+
 /// Final Block typography shared by layout measurement and SVG CSS.
 #[derive(Debug)]
 pub struct BlockTypographyThemePlan {
     css_binding: BlockCssThemeBinding,
     native: Option<BlockNativeStyle>,
+    #[cfg(feature = "layout-shoal")]
+    layout_policy: BlockLayoutPolicy,
     #[cfg(feature = "layout-shoal")]
     uses_default_compatibility_edge_background: bool,
     surface_ink: Option<BlockSurfaceInk>,
@@ -54,8 +89,11 @@ impl BlockTypographyThemePlan {
         let settings = super::config::BlockConfigView::with_root(config, Cow::Borrowed(&root))
             .layout_settings();
         let default_line = !root.explicit().theme_line_color();
+        let css_binding = BlockCssThemeBinding::resolve_with_root(config, &root)?;
         Ok(Self {
-            css_binding: BlockCssThemeBinding::resolve_with_root(config, &root)?,
+            #[cfg(feature = "layout-shoal")]
+            layout_policy: BlockLayoutPolicy::resolve(&css_binding, None),
+            css_binding,
             native: None,
             #[cfg(feature = "layout-shoal")]
             uses_default_compatibility_edge_background: !root
@@ -86,6 +124,8 @@ impl BlockTypographyThemePlan {
             font_style: None,
         };
         Self {
+            #[cfg(feature = "layout-shoal")]
+            layout_policy: BlockLayoutPolicy::resolve(&css_binding, Some(native.form.edge_style)),
             css_binding,
             native: Some(native),
             #[cfg(feature = "layout-shoal")]
@@ -168,6 +208,12 @@ impl BlockTypographyThemePlan {
 
     pub fn native(&self) -> Option<&BlockNativeStyle> {
         self.native.as_ref()
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    #[doc(hidden)]
+    pub const fn layout_policy(&self) -> BlockLayoutPolicy {
+        self.layout_policy
     }
 
     #[doc(hidden)]

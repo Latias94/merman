@@ -4,10 +4,11 @@ use super::ports::{face_contacts, retry_contacts};
 use super::separation;
 use super::{
     Anchor, BlockDiagramLayout, BlockDiagramRenderModel, BlockEdgeMarkerGeometry,
-    BlockShapeBoundary, EdgePlacement, LayoutLabel, ObstacleOwner, OperationLayoutWorkControl,
-    Point, Rect, Reservations, Result, RoutePoint, SIDES, Side, SolvedRequest, Terminal, Vec2,
-    Wall, WallSearch, across_coordinate, contact_work, containment, face_span, intersects,
-    knot_point, label_box, minimum_pitch, normal, opposite, parallel_spacing,
+    BlockLayoutPolicy, BlockShapeBoundary, EdgePlacement, LayoutLabel, ObstacleOwner,
+    OperationLayoutWorkControl, Point, Rect, Reservations, Result, RouteClearance, RoutePoint,
+    SIDES, Side, SolvedRequest, Terminal, Vec2, Wall, WallSearch, across_coordinate, contact_work,
+    containment, face_span, intersects, knot_point, label_box, minimum_pitch, normal, opposite,
+    parallel_spacing,
 };
 use merman_layout_shoal::OrthogonalSpan;
 
@@ -50,8 +51,8 @@ impl LabelPass {
     pub(super) fn clear(
         self,
         walls: WallSearch<'_>,
-        edge: usize,
-        margin: f64,
+        placement: EdgePlacement,
+        clearance: RouteClearance,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<bool> {
         let bridge = self.bridge();
@@ -60,10 +61,11 @@ impl LabelPass {
         }
         walls.clear(
             bridge,
-            margin,
+            clearance.node,
             |wall| {
-                wall.owner != ObstacleOwner::EdgeLabel(edge)
-                    && intersects(bridge, wall.rect.inflate(margin, margin))
+                let pad = clearance.wall_pad(wall.owner, placement.bodies);
+                wall.owner != ObstacleOwner::EdgeLabel(placement.occurrence)
+                    && intersects(bridge, wall.rect.inflate(pad, pad))
             },
             work,
         )
@@ -87,7 +89,7 @@ impl Request {
         bounds: [Rect; 2],
         walls: &[Wall],
         reserved: &Reservations,
-        margin: f64,
+        clearance: RouteClearance,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<Option<Self>> {
         let [a, b] = ends.each_ref().map(|end| knot_point(end.contact));
@@ -131,6 +133,7 @@ impl Request {
             return Ok(None);
         }
         let [from, to] = placement.bodies;
+        let margin = clearance.margin;
         work.charge_adapter(walls.len())?;
         if walls.iter().any(|wall| {
             if matches!(wall.owner, ObstacleOwner::Node(node) if node == from || node == to)
@@ -140,7 +143,8 @@ impl Request {
                 return false;
             }
             let obstacle = wall.rect.inflate(margin, margin);
-            intersects(shaft, obstacle)
+            let pad = clearance.wall_pad(wall.owner, placement.bodies);
+            intersects(shaft, wall.rect.inflate(pad, pad))
                 || ink.iter().flatten().any(|&rect| intersects(rect, obstacle))
         }) || !reserved.clear_box(shaft.inflate(margin, margin), work)?
             || !reserved.clear(&ends[0], from, margin, placement.stroke_width, work)?
@@ -176,15 +180,16 @@ impl Request {
         &self,
         walls: WallSearch<'_>,
         reserved: &Reservations,
-        margin: f64,
+        clearance: RouteClearance,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<bool> {
         let [a, b] = &self.ends;
         let [from, to] = self.placement.bodies;
+        let margin = clearance.margin;
         let pitch = parallel_spacing(margin);
         if !clear_pair(a, b, margin)
-            || !a.clear(walls, from, margin, pitch, work)?
-            || !b.clear(walls, to, margin, pitch, work)?
+            || !a.clear(walls, [from, to], clearance, pitch, work)?
+            || !b.clear(walls, [to, from], clearance, pitch, work)?
             || !reserved.clear(a, from, margin, self.placement.stroke_width, work)?
             || !reserved.clear(b, to, margin, self.placement.stroke_width, work)?
         {
@@ -192,7 +197,7 @@ impl Request {
         }
         self.label.map_or(Ok(true), |label| {
             let bridge = label.bridge().inflate(margin, margin);
-            Ok(label.clear(walls, self.placement.occurrence, margin, work)?
+            Ok(label.clear(walls, self.placement, clearance, work)?
                 && label_clears_markers(bridge, a, b)
                 && reserved.clear_box(bridge, work)?)
         })
@@ -360,8 +365,8 @@ pub(super) struct RequestSelector<'a> {
     pub(super) bounds: &'a [Rect],
     pub(super) frames: &'a [Rect],
     pub(super) group_title_wall: &'a [Option<Rect>],
-    pub(super) margin: f64,
-    pub(super) native: bool,
+    pub(super) clearance: RouteClearance,
+    pub(super) policy: BlockLayoutPolicy,
 }
 
 pub(super) enum PortSearch<'a> {
@@ -386,9 +391,11 @@ impl RequestSelector<'_> {
             bounds,
             frames,
             group_title_wall,
-            margin,
-            native,
+            clearance,
+            policy,
         } = *self;
+        let margin = clearance.margin;
+        let native = policy.prefers_row_ports();
         let (reserved, retry, repairing) = match search {
             PortSearch::Draft(fixed) => (native.then_some(fixed), false, false),
             PortSearch::Retry(reserved) => (Some(reserved), true, false),
@@ -465,9 +472,16 @@ impl RequestSelector<'_> {
                     Some(across),
                     enclosing_slot == Some(slot),
                 );
-                if let Some(terminal) = terminal
+                if let Some(mut terminal) = terminal
+                    && terminal.fit_runway(
+                        bounds[slot],
+                        walls,
+                        [node, bodies[1 - slot]],
+                        clearance,
+                        parallel_spacing(margin),
+                        work,
+                    )?
                     && frame.is_none_or(|frame| frame.contains(knot_point(terminal.anchor)))
-                    && terminal.clear(walls, node, margin, parallel_spacing(margin), work)?
                     && reserved.map_or(Ok(true), |reserved| {
                         reserved.clear(&terminal, node, margin, placement.stroke_width, work)
                     })?
@@ -503,7 +517,7 @@ impl RequestSelector<'_> {
         if let Some(label) = label {
             for pass in LabelPass::candidates(label, centers, margin) {
                 if frame.is_none_or(|frame| containment::encloses(frame, pass.bridge()))
-                    && pass.clear(walls, occurrence, margin, work)?
+                    && pass.clear(walls, placement, clearance, work)?
                     && reserved.map_or(Ok(true), |reserved| {
                         reserved.clear_box(pass.bridge().inflate(margin, margin), work)
                     })?

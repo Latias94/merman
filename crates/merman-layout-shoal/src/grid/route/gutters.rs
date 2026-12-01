@@ -7,6 +7,7 @@ use crate::geom::BoundsIndex;
 pub(super) struct LaneUse {
     bounds: BoundsIndex,
     spacing: f64,
+    roundoff: f64,
 }
 
 impl LaneUse {
@@ -14,7 +15,15 @@ impl LaneUse {
         Self {
             bounds: BoundsIndex::default(),
             spacing,
+            roundoff: 0.0,
         }
+    }
+
+    pub(super) fn allowing_grid_roundoff(mut self, enabled: bool) -> Self {
+        if enabled {
+            self.roundoff = SNAP_EPS;
+        }
+        self
     }
 
     pub(super) fn spacing(&self) -> f64 {
@@ -33,6 +42,30 @@ impl LaneUse {
 
     pub(super) fn vacant(&self, path: &[RoutePoint], work: &mut Work<'_>) -> LayoutResult<bool> {
         Ok(self.available_crossings(path, false, work)?.is_some())
+    }
+
+    /// Include terminal leads and coalesce straight runs through border stitches.
+    pub(super) fn vacant_full_path(
+        &self,
+        path: &[RoutePoint],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        Ok(self.first_conflict(path, work)?.is_none())
+    }
+
+    pub(super) fn first_conflict(
+        &self,
+        path: &[RoutePoint],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<OrthoSegment>> {
+        let mut conflict = None;
+        OrthoSegment::visit_merged(path, work, |leg, work| {
+            if conflict.is_none() {
+                conflict = self.conflicting_span(leg, None, work)?;
+            }
+            Ok(())
+        })?;
+        Ok(conflict)
     }
 
     /// Count proper crossings in the same index visit that checks parallel clearance.
@@ -57,35 +90,54 @@ impl LaneUse {
     fn occupied(
         &self,
         seg: OrthoSegment,
-        mut crossings: Option<&mut usize>,
+        crossings: Option<&mut usize>,
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
+        Ok(self.conflicting_span(seg, crossings, work)?.is_some())
+    }
+
+    fn conflicting_span(
+        &self,
+        seg: OrthoSegment,
+        mut crossings: Option<&mut usize>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<OrthoSegment>> {
         let mut query = lane_bounds(seg);
         let parallel = match seg.axis {
             Axis::Horizontal => &mut query.y,
             Axis::Vertical => &mut query.x,
         };
         *parallel = [seg.fixed - self.spacing, seg.fixed + self.spacing];
-        self.bounds.visit_overlaps_with_work(query, work, |occ, _| {
-            let (along, across) = match seg.axis {
-                Axis::Horizontal => (occ.x, occ.y),
-                Axis::Vertical => (occ.y, occ.x),
-            };
-            if across[0] == across[1] {
-                let overlap = seg.max.min(along[1]) - seg.min.max(along[0]);
-                let gap = (across[0] - seg.fixed).abs();
-                return Ok(gap == 0.0 && overlap > 0.0 || gap < self.spacing && overlap >= 12.0);
-            }
-            if let Some(count) = crossings.as_deref_mut()
-                && seg.min < along[0]
-                && along[0] < seg.max
-                && across[0] < seg.fixed
-                && seg.fixed < across[1]
-            {
-                *count += 1;
-            }
-            Ok(false)
-        })
+        let mut conflict = None;
+        self.bounds
+            .visit_overlaps_with_work(query, work, |occ, _| {
+                let (along, across) = match seg.axis {
+                    Axis::Horizontal => (occ.x, occ.y),
+                    Axis::Vertical => (occ.y, occ.x),
+                };
+                if across[0] == across[1] {
+                    let (min, max) = (seg.min.max(along[0]), seg.max.min(along[1]));
+                    let overlap = max - min;
+                    let gap = (across[0] - seg.fixed).abs();
+                    if gap == 0.0 && overlap > 0.0
+                        || gap + self.roundoff < self.spacing && overlap >= 12.0
+                    {
+                        conflict = Some(OrthoSegment { min, max, ..seg });
+                        return Ok(true);
+                    }
+                    return Ok(false);
+                }
+                if let Some(count) = crossings.as_deref_mut()
+                    && seg.min < along[0]
+                    && along[0] < seg.max
+                    && across[0] < seg.fixed
+                    && seg.fixed < across[1]
+                {
+                    *count += 1;
+                }
+                Ok(false)
+            })?;
+        Ok(conflict)
     }
 
     /// Move an occupied run within its current corridor, keeping both terminal leads fixed.
@@ -207,11 +259,26 @@ pub(super) struct GutterSpan<'a> {
 }
 
 impl GutterSpan<'_> {
+    pub(super) fn request(self) -> OrthoRequest {
+        let [(start, start_side), (end, end_side)] = self.leads;
+        OrthoRequest {
+            start,
+            end,
+            start_side: Some(start_side),
+            end_side: Some(end_side),
+            bounds: Some(self.bounds),
+        }
+    }
+
     pub(super) fn sides(self) -> [Side; 2] {
         [self.leads[0].1, self.leads[1].1]
     }
 
-    fn clears_runways(self, path: &[RoutePoint], work: &mut Work<'_>) -> LayoutResult<bool> {
+    pub(super) fn clears_runways(
+        self,
+        path: &[RoutePoint],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
         let Some((runways, edge)) = self.runways else {
             return Ok(true);
         };
@@ -293,8 +360,6 @@ impl CardSkip {
 
     pub(super) fn perimeter_direction(self, face_load: [usize; 2]) -> Option<f64> {
         match self.exterior {
-            [true, false] => Some(-1.0),
-            [false, true] => Some(1.0),
             [true, true] => {
                 let side = if face_load[0] == face_load[1] {
                     self.preferred_side
@@ -303,6 +368,14 @@ impl CardSkip {
                 };
                 Some(if side == 0 { -1.0 } else { 1.0 })
             }
+            _ => self.classic_perimeter_direction(),
+        }
+    }
+
+    pub(super) fn classic_perimeter_direction(self) -> Option<f64> {
+        match self.exterior {
+            [true, false] => Some(-1.0),
+            [false, true] => Some(1.0),
             _ => None,
         }
     }
@@ -792,6 +865,20 @@ pub(super) fn simple_candidate(path: &[RoutePoint], [start, end]: [Point; 2]) ->
 mod tests {
     use super::*;
     use crate::NoopWorkControl;
+
+    #[test]
+    fn stitched_parallel_run_is_checked_as_one_interval() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let mut used = LaneUse::new(8.0);
+        let at = |x, y| knot(Point { x, y }, Axis::Horizontal);
+        used.record(&[at(0.0, 0.0), at(20.0, 0.0)], &mut work)
+            .unwrap();
+        let stitched = [at(0.0, 6.0), at(10.0, 6.0), at(20.0, 6.0)];
+        assert!(used.vacant(&stitched[..2], &mut work).unwrap());
+        assert!(used.vacant(&stitched[1..], &mut work).unwrap());
+        assert!(!used.vacant_full_path(&stitched, &mut work).unwrap());
+    }
 
     #[test]
     fn exchanged_card_tracks_cross_once_without_sharing_a_run() {

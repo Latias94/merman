@@ -153,6 +153,7 @@ pub(super) fn quick(
     request: OrthoRequest,
     rays: [[OrthoSegment; 2]; 2],
     trails: &Trails,
+    require_separation: bool,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<Quick>> {
     let (a, b) = (at(request.start), at(request.end));
@@ -187,6 +188,9 @@ pub(super) fn quick(
             .take(1 + usize::from(via.is_some()))
         {
             let leg = OrthoSegment::from_points(p, q).expect("nonzero orthogonal shortcut");
+            if require_separation && trails.blocks(leg, work)? {
+                return Ok(());
+            }
             let tc = trails.cost(leg, None, work)?;
             contested |= tc > 0.0;
             cost += tc;

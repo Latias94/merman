@@ -41,6 +41,8 @@ pub use source::{BlockNodeSource, resolve_block_node_sources};
 pub use svg::render_block_diagram_svg_model_with_route_paint;
 pub use svg::{BlockSvgContext, render_block_diagram_svg_model_with_theme};
 
+#[cfg(feature = "layout-shoal")]
+pub use theme::BlockLayoutPolicy;
 pub use theme::BlockTypographyThemePlan;
 
 mod geometry;
@@ -1353,9 +1355,8 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
             elastic::Spacing::new(
                 padding,
                 edge_spacing,
-                typography.css_binding(),
                 shape_settings.native_radii,
-                typography.edge_marker_theme(),
+                typography,
             ),
             |block| resolve_geometry(&block.layout_node(), Some(block.width_in_columns)),
             work_meter,

@@ -902,8 +902,23 @@ fn c4_shoal_fit_width_wraps_only_the_exterior_reference_for_a_long_alias() {
     let alias = "W".repeat(36);
     let message = "Retry one request";
     let caption = [message; 8].join("<br/>");
-    let source = format!(
-        r#"---
+    let card = format!(r#"System({alias}, "A")"#);
+    let boundary = format!("System_Boundary(scope, \"Boundary\") {{\n  {card}\n}}");
+    let studio = ThemeCompiler::new()
+        .compile_preset(merman_theme_contract::v2::BuiltinPreset::Studio, None)
+        .unwrap();
+    let environment = RenderEnvironment::deterministic();
+    for (cards, session) in [
+        (card, environment.begin_session().unwrap()),
+        (
+            boundary,
+            environment
+                .begin_session_with_native_theme(NativeTheme::new(studio))
+                .unwrap(),
+        ),
+    ] {
+        let source = format!(
+            r#"---
 config:
   layout: shoal
   c4:
@@ -912,57 +927,56 @@ config:
     diagramMarginX: 30
 ---
 C4Context
-System_Boundary(scope, "Boundary") {{
-  System({alias}, "A")
-}}
+{cards}
 Rel({alias}, {alias}, "{caption}", "HTTPS")
 "#,
-    );
-    let parsed = MermaidEngine::new()
-        .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
-        .unwrap()
-        .unwrap();
-    let session = RenderEnvironment::deterministic().begin_session().unwrap();
-    let mut options = LayoutOptions::headless_svg_defaults()
-        .with_adaptation(merman_render::LayoutAdaptation::FitWidth);
-    options.container_width = 300.0;
-    let svg = family::prepare(parsed.presentation(), &options, session)
-        .unwrap()
-        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
-        .unwrap();
-    let document = roxmltree::Document::parse(svg.svg()).unwrap();
-    let viewport = document
-        .root_element()
-        .attribute("viewBox")
-        .unwrap()
-        .parse::<svgtypes::ViewBox>()
-        .unwrap();
-    assert!(viewport.w <= 300.0 + 1e-7, "viewport width {}", viewport.w);
-    let relation = |node: &roxmltree::Node<'_, '_>| node.attribute("data-id") == Some("c4-rel-0");
-    let shaft = document
-        .descendants()
-        .find(|node| relation(node) && node.attribute("data-et") == Some("edge"))
-        .unwrap();
-    assert!(shaft.attribute("marker-end").is_some());
-    assert!(shaft.attribute("clip-path").is_none());
-    let rows: Vec<_> = document
-        .descendants()
-        .find(|node| relation(node) && node.attribute("class") == Some("label"))
-        .unwrap()
-        .children()
-        .filter(|node| node.has_tag_name("text"))
-        .map(svg_text_content)
-        .collect();
-    let message_start = rows.iter().position(|row| row == message).unwrap();
-    assert!(message_start > 1, "expected a wrapped reference: {rows:?}");
-    assert_eq!(
-        rows[..message_start]
-            .join("")
-            .replace(char::is_whitespace, ""),
-        format!("{alias}→{alias}(1)")
-    );
-    assert_eq!(&rows[message_start..rows.len() - 1], &[message; 8]);
-    assert_eq!(rows.last().unwrap(), "[HTTPS]");
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let mut options = LayoutOptions::headless_svg_defaults()
+            .with_adaptation(merman_render::LayoutAdaptation::FitWidth);
+        options.container_width = 300.0;
+        let svg = family::prepare(parsed.presentation(), &options, session)
+            .unwrap()
+            .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+            .unwrap();
+        let document = roxmltree::Document::parse(svg.svg()).unwrap();
+        let viewport = document
+            .root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .parse::<svgtypes::ViewBox>()
+            .unwrap();
+        assert!(viewport.w <= 300.0 + 1e-7, "viewport width {}", viewport.w);
+        let relation =
+            |node: &roxmltree::Node<'_, '_>| node.attribute("data-id") == Some("c4-rel-0");
+        let shaft = document
+            .descendants()
+            .find(|node| relation(node) && node.attribute("data-et") == Some("edge"))
+            .unwrap();
+        assert!(shaft.attribute("marker-end").is_some());
+        assert!(shaft.attribute("clip-path").is_none());
+        let rows: Vec<_> = document
+            .descendants()
+            .find(|node| relation(node) && node.attribute("class") == Some("label"))
+            .unwrap()
+            .children()
+            .filter(|node| node.has_tag_name("text"))
+            .map(svg_text_content)
+            .collect();
+        let message_start = rows.iter().position(|row| row == message).unwrap();
+        assert!(message_start > 1, "expected a wrapped reference: {rows:?}");
+        assert_eq!(
+            rows[..message_start]
+                .join("")
+                .replace(char::is_whitespace, ""),
+            format!("{alias}→{alias}(1)")
+        );
+        assert_eq!(&rows[message_start..rows.len() - 1], &[message; 8]);
+        assert_eq!(rows.last().unwrap(), "[HTTPS]");
+    }
 }
 
 #[cfg(feature = "layout-shoal")]

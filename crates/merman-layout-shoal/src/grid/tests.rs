@@ -126,6 +126,56 @@ fn grid_rows_align_asymmetric_node_anchors_and_keep_the_measured_height() {
 }
 
 #[test]
+fn positive_node_spans_must_survive_grid_coordinate_rounding() {
+    const LARGE: f64 = (1_u64 << 53) as f64;
+    for (large, small) in [
+        (
+            Size {
+                width: LARGE,
+                height: 40.0,
+            },
+            Size {
+                width: 0.5,
+                height: 40.0,
+            },
+        ),
+        (
+            Size {
+                width: 60.0,
+                height: LARGE,
+            },
+            Size {
+                width: 60.0,
+                height: 0.5,
+            },
+        ),
+    ] {
+        let mut anchor = NodeSpec::new(large, 0);
+        anchor.anchor_y = Some(large.height);
+        let graph = Graph {
+            direction: Direction::Right,
+            nodes: vec![anchor, NodeSpec::new(small, 1)],
+            ..Default::default()
+        };
+        let alignment = Alignment {
+            first: NodeId(0),
+            next: NodeId(1),
+            axis: Axis::Horizontal,
+        };
+        assert_eq!(
+            layout_with_control(
+                &graph,
+                &[alignment],
+                &Options::default(),
+                &mut NoopWorkControl
+            ),
+            Err(PRECISION),
+            "large={large:?}, small={small:?}",
+        );
+    }
+}
+
+#[test]
 fn automatic_top_title_keeps_the_center_entry_straight_between_two_fans() {
     let mut title = group(0, None);
     title.title = Some(Size {

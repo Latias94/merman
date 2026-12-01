@@ -1,9 +1,9 @@
 use super::{
     Axis, BlockDiagramLayout, BlockDiagramRenderModel, BlockEdge, BlockShapeBoundary,
     BlockShapeGeometry, EdgePlacement, HashMap, LabelPass, LayoutLabel, OperationLayoutWorkControl,
-    Point, Rect, Request, Reservations, Result, RoutePoint, Side, SolvedRequest, Spacing, Terminal,
-    Wall, WallSearch, clear_pair, contact_work, containment, intersects, is_composite, knot_point,
-    label_box, minimum_pitch, opposite, route_paint,
+    Point, Rect, Request, Reservations, Result, RouteClearance, RoutePoint, Side, SolvedRequest,
+    Spacing, Terminal, Wall, WallSearch, clear_pair, contact_work, containment, intersects,
+    is_composite, knot_point, label_box, minimum_pitch, opposite, route_paint,
 };
 use merman_render_core::route_paint::ObstacleOwner;
 
@@ -28,9 +28,10 @@ pub(super) fn place(
     reservations: &mut Reservations,
     captions: &mut [Option<LayoutLabel>],
     solved: &mut [Option<SolvedRequest>],
-    (margin, padding): (f64, f64),
+    (clearance, padding): (RouteClearance, f64),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
+    let margin = clearance.margin;
     work.charge_adapter(work.checked_mul(placements.len(), 2)?)?;
     let shapes = &layout.shape_geometries;
     let mut groups: HashMap<[u32; 2], LaneGroup> = work.try_hash_map(placements.len())?;
@@ -66,7 +67,7 @@ pub(super) fn place(
                 walls,
                 reservations,
                 group,
-                margin,
+                clearance,
                 work,
             )?;
             group.next += 1;
@@ -81,7 +82,7 @@ pub(super) fn place(
                 bounds,
                 walls,
                 reservations,
-                margin,
+                clearance,
                 work,
             )?
             .map(|(request, caption)| {
@@ -180,9 +181,10 @@ impl Facing {
         walls: &[Wall],
         reserved: &Reservations,
         group: &LaneGroup,
-        margin: f64,
+        clearance: RouteClearance,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<Option<(SolvedRequest, Option<LayoutLabel>)>> {
+        let margin = clearance.margin;
         let nodes = self.nodes;
         let shapes = nodes.map(|node| &shapes[node as usize]);
         let world_bounds = nodes.map(|node| bounds[node as usize]);
@@ -258,7 +260,7 @@ impl Facing {
         work.charge_adapter(walls.len())?;
         if walls.iter().any(|wall| {
             matches!(wall.owner, ObstacleOwner::Node(node) if !nodes.contains(&node))
-                && intersects(corridor, wall.rect.inflate(margin, margin))
+                && intersects(corridor, wall.rect.inflate(clearance.node, clearance.node))
         }) {
             return Ok(None);
         }
@@ -308,7 +310,7 @@ impl Facing {
                         bounds.reverse();
                     }
                     return Request::short_straight(
-                        placement, ends, bounds, walls, reserved, margin, work,
+                        placement, ends, bounds, walls, reserved, clearance, work,
                     )?
                     .map(|request| request.solve([&[], &[]], work).map(|route| (route, None)))
                     .transpose();
@@ -323,8 +325,8 @@ impl Facing {
                 continue;
             }
             let wall_search = WallSearch::scan(walls);
-            if !ends[0].clear(wall_search, nodes[0], margin, 0.0, work)?
-                || !ends[1].clear(wall_search, nodes[1], margin, 0.0, work)?
+            if !ends[0].clear(wall_search, nodes, clearance, 0.0, work)?
+                || !ends[1].clear(wall_search, [nodes[1], nodes[0]], clearance, 0.0, work)?
                 || !reserved.clear(&ends[0], nodes[0], margin, placement.stroke_width, work)?
                 || !reserved.clear(&ends[1], nodes[1], margin, placement.stroke_width, work)?
             {
@@ -338,10 +340,11 @@ impl Facing {
             ];
             work.charge_adapter(walls.len())?;
             if walls.iter().any(|wall| {
+                let pad = clearance.wall_pad(wall.owner, nodes);
                 !matches!(wall.owner, ObstacleOwner::Node(node) if nodes.contains(&node))
                     && legs
                         .iter()
-                        .any(|&leg| intersects(leg, wall.rect.inflate(margin, margin)))
+                        .any(|&leg| intersects(leg, wall.rect.inflate(pad, pad)))
             }) || !reserved.clear_box(bridge.inflate(margin, margin), work)?
                 || !reserved.clear_box(legs[0].inflate(margin, margin), work)?
                 || !reserved.clear_box(legs[2].inflate(margin, margin), work)?

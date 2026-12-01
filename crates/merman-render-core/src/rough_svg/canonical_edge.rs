@@ -13,7 +13,7 @@ pub fn constrained_rough_edge_path(
     meter: &OperationWorkMeter,
     randomness: &RoughRandomness,
 ) -> crate::Result<String> {
-    let stroke = constrained_rough_edge_stroke(path, markers, meter, randomness, false)?;
+    let stroke = constrained_rough_edge_stroke(path, markers, meter, randomness, false, None)?;
     Ok(ops_to_svg_path_d(&stroke))
 }
 
@@ -24,10 +24,32 @@ pub fn constrained_rough_edge_with_geometry(
     meter: &OperationWorkMeter,
     randomness: &RoughRandomness,
 ) -> crate::Result<(String, kurbo::BezPath)> {
+    rough_edge_geometry(path, markers, meter, randomness, None)
+}
+
+/// Paint a sketch within the one-sided centerline clearance reserved by layout.
+pub fn constrained_rough_edge_in_corridor(
+    path: &str,
+    markers: (Marker, Marker),
+    meter: &OperationWorkMeter,
+    randomness: &RoughRandomness,
+    clearance: f64,
+) -> crate::Result<(String, kurbo::BezPath)> {
+    rough_edge_geometry(path, markers, meter, randomness, Some(clearance))
+}
+
+fn rough_edge_geometry(
+    path: &str,
+    markers: (Marker, Marker),
+    meter: &OperationWorkMeter,
+    randomness: &RoughRandomness,
+    clearance: Option<f64>,
+) -> crate::Result<(String, kurbo::BezPath)> {
     use crate::number_format::canonicalize_number;
     use kurbo::PathEl;
 
-    let mut stroke = constrained_rough_edge_stroke(path, markers, meter, randomness, true)?;
+    let mut stroke =
+        constrained_rough_edge_stroke(path, markers, meter, randomness, true, clearance)?;
     meter.charge_emit_work(stroke.ops.len())?;
     let invalid = || crate::Error::InvalidModel {
         message: "invalid rough edge geometry".into(),
@@ -92,12 +114,38 @@ fn compact_edge_keeps_exact_contacts_and_matches_its_painted_geometry() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn sketched_long_run_stays_within_the_reserved_corridor() {
+    use crate::resources::RenderResourcePolicy;
+    use kurbo::{BezPath, Shape};
+    use roughr::core::{RoughJsSeed, RoughMathRandom};
+
+    let meter = OperationWorkMeter::new(RenderResourcePolicy::constrained());
+    let randomness = RoughRandomness::new(RoughJsSeed::new(7.0), RoughMathRandom::new(3));
+    let route = "M0 20 L10 20 L5010 20 L5020 20";
+    let extent = |path: BezPath| {
+        let bounds = path.bounding_box();
+        (20.0 - bounds.y0).max(bounds.y1 - 20.0)
+    };
+    let (_, unbounded) =
+        constrained_rough_edge_with_geometry(route, Default::default(), &meter, &randomness)
+            .unwrap();
+    assert!(extent(unbounded) > 1.5);
+    let (svg, limited) =
+        constrained_rough_edge_in_corridor(route, Default::default(), &meter, &randomness, 1.5)
+            .unwrap();
+    assert_eq!(BezPath::from_svg(&svg).unwrap(), limited);
+    assert!(extent(limited) <= 1.5);
+}
+
 fn constrained_rough_edge_stroke(
     path: &str,
     markers: (Marker, Marker),
     meter: &OperationWorkMeter,
     randomness: &RoughRandomness,
     compact: bool,
+    clearance: Option<f64>,
 ) -> crate::Result<OpSet<f64>> {
     controlled::generate(meter, merman_model::OperationPhase::Emit, |control| {
         let mut segments = roughr::points_on_path::normalized_path_with_control(path, control)?;
@@ -113,6 +161,10 @@ fn constrained_rough_edge_stroke(
             &mut options,
             control,
         )?;
+        if let Some(clearance) = clearance {
+            // Leave room for the hundredth-unit rounding of interior control points.
+            constrain_wobble(&segments, &mut stroke, clearance - 0.01, control)?;
+        }
         let (passes, _) = stroke.ops.as_chunks_mut::<2>();
         match segments.get(1) {
             Some(PathSegment::LineTo { .. }) => {
@@ -142,6 +194,83 @@ fn constrained_rough_edge_stroke(
         }
         Ok(stroke)
     })
+}
+
+fn constrain_wobble(
+    segments: &[PathSegment],
+    stroke: &mut OpSet<f64>,
+    clearance: f64,
+    control: &mut impl roughr::work::WorkControl,
+) -> Result<(), WorkError> {
+    use kurbo::{Line, ParamCurve, ParamCurveNearest};
+
+    if !clearance.is_finite() || clearance < 0.0 {
+        return Err(WorkError::InvalidGeometry);
+    }
+    let mut current = Point::ORIGIN;
+    let (passes, remainder) = stroke.ops.as_chunks_mut::<4>();
+    let mut passes = passes.iter_mut();
+    for &segment in segments {
+        control.charge(1)?;
+        let (end, controls) = match segment {
+            PathSegment::MoveTo { x, y, .. } => {
+                current = Point::new(x, y);
+                continue;
+            }
+            PathSegment::LineTo { x, y, .. } => (Point::new(x, y), None),
+            PathSegment::CurveTo {
+                x1,
+                y1,
+                x2,
+                y2,
+                x,
+                y,
+                ..
+            } => (
+                Point::new(x, y),
+                Some([Point::new(x1, y1), Point::new(x2, y2)]),
+            ),
+            _ => return Err(WorkError::InvalidGeometry),
+        };
+        let line = Line::new(current, end);
+        let Some([_, first, _, second]) = passes.next() else {
+            return Err(WorkError::InvalidGeometry);
+        };
+        for curve in [first, second] {
+            let [first_x, first_y, second_x, second_y, _, _] = curve.data.as_mut_slice() else {
+                return Err(WorkError::InvalidGeometry);
+            };
+            // The Bernstein weights are nonnegative and sum to one. Keeping
+            // the control offsets bounded keeps the whole cubic in the corridor.
+            for (index, (x, y)) in [(first_x, first_y), (second_x, second_y)]
+                .into_iter()
+                .enumerate()
+            {
+                let at = Point::new(*x, *y);
+                let reference = controls.map_or_else(
+                    || {
+                        if current == end {
+                            current
+                        } else {
+                            line.eval(line.nearest(at, 0.0).t)
+                        }
+                    },
+                    |points| points[index],
+                );
+                let delta = at - reference;
+                let distance = delta.hypot();
+                if distance > clearance {
+                    let limited = reference + (clearance / distance) * delta;
+                    (*x, *y) = (limited.x, limited.y);
+                }
+            }
+        }
+        current = end;
+    }
+    if passes.next().is_some() || !remainder.is_empty() {
+        return Err(WorkError::InvalidGeometry);
+    }
+    Ok(())
 }
 
 fn split_direct_shaft(segments: &mut Vec<PathSegment>, markers: (Marker, Marker)) {

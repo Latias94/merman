@@ -46,6 +46,79 @@ fn view_box(svg: &str) -> svgtypes::ViewBox {
 }
 
 #[test]
+fn classic_zero_padding_leaves_a_turn_aisle_for_a_marked_same_side_edge() {
+    let (layout, _) = render_with_theme(
+        "---\nconfig:\n  layout: shoal\n  architecture: {padding: 0}\n---\n\
+         architecture-beta\n\
+         group g\n\
+         service a(server) in g\n\
+         service b(server) in g\n\
+         a:R --> R:b\n",
+        &LayoutOptions::default(),
+        None,
+    );
+    let [a, b, group] = layout.nodes.as_slice() else {
+        panic!("expected two services and their group");
+    };
+    let points = &layout.edges[0].points;
+    assert_eq!(points.first().unwrap().x, a.x + a.width);
+    assert_eq!(points.last().unwrap().x, b.x + b.width);
+    assert!(points.iter().any(|p| p.x > b.x + b.width));
+    assert!(points.iter().all(|p| {
+        p.x >= group.x
+            && p.x <= group.x + group.width
+            && p.y >= group.y
+            && p.y <= group.y + group.height
+    }));
+}
+
+#[test]
+fn explicit_zero_node_separation_uses_the_grid_minimum() {
+    let gap = |separation| {
+        let (layout, _) = render_with_theme(
+            &format!(
+                "---\nconfig:\n  layout: shoal\n  architecture: {{nodeSeparation: {separation}}}\n---\n\
+                 architecture-beta\nservice a(server)\nservice b(server)\na:B -- T:b\n"
+            ),
+            &LayoutOptions::default(),
+            None,
+        );
+        let [a, b] = layout.nodes.as_slice() else {
+            panic!("expected two services");
+        };
+        b.y - (a.y + a.height)
+    };
+    let (zero, one) = (gap(0), gap(1));
+    assert!(zero > 0.0 && zero <= one, "zero={zero}, one={one}");
+}
+
+#[test]
+fn tall_intra_group_caption_stays_inside_its_group_and_ancestors() {
+    let caption = "wrapped label words ".repeat(40);
+    let (layout, _) = render(
+        &format!(
+            "architecture-beta\n\
+             group outer(cloud)[Parent]\n\
+             group inner(cloud)[Owner] in outer\n\
+             service a(server) in inner\n\
+             service b(server) in inner\n\
+             a:R -[{caption}]-> L:b\n"
+        ),
+        &LayoutOptions::default(),
+    );
+    let label = layout.edges[0].label.as_ref().unwrap();
+    assert!(label.height > 300.0, "caption must wrap into tall text");
+    let (top, bottom) = (label.y - label.height / 2.0, label.y + label.height / 2.0);
+    for id in ["inner", "outer"] {
+        let scope = layout.nodes.iter().find(|node| node.id == id).unwrap();
+        assert!(
+            scope.y <= top && bottom <= scope.y + scope.height,
+            "{id}={scope:?}, label={label:?}"
+        );
+    }
+}
+
+#[test]
 fn asymmetric_titles_keep_service_centers_and_horizontal_ports_aligned() {
     let (layout, _) = render(
         "architecture-beta\n\
@@ -153,6 +226,32 @@ fn fit_width_reserves_both_sides_of_the_emitted_viewport() {
     assert_ne!(layout.nodes[0].y, layout.nodes[1].y);
     let view_box = view_box(&svg);
     assert!(view_box.w <= options.container_width, "{view_box:?}");
+}
+
+#[test]
+fn paper_cut_fit_width_wraps_when_painted_services_exceed_the_viewport() {
+    let theme = NativeTheme::new(
+        ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::PaperCut, None)
+            .unwrap(),
+    );
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(212.0, 600.0);
+    let (layout, svg) = render_with_theme(
+        "---\nconfig:\n  layout: shoal\n  architecture: {iconSize: 80}\n---\n\
+         architecture-beta\nservice a(server)\nservice b(server)\n",
+        &options,
+        Some(theme),
+    );
+    let [a, b] = layout.nodes.as_slice() else {
+        panic!("expected two services");
+    };
+    let view = view_box(&svg);
+    assert!(view.w <= options.container_width, "{view:?}");
+    assert_eq!((a.width, b.width), (80.0, 80.0));
+    assert_eq!(a.x, b.x);
+    assert_ne!(a.y, b.y);
 }
 
 #[test]

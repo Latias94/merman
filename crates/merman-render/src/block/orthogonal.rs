@@ -21,8 +21,8 @@ use merman_render_core::route_paint::{
 #[cfg(test)]
 use merman_render_core::svg_edge_parity::markers::BaseEdgeMarkerKind;
 use merman_render_structured::block::{
-    BlockEdgeMarkerGeometry, BlockEdgeMarkerTheme, BlockLoopFootprint, BlockLoopPorts,
-    SHOAL_CAPTION_OUTSET, block_render_marked_edge_points_for_shapes,
+    BlockEdgeMarkerGeometry, BlockEdgeMarkerTheme, BlockLayoutPolicy, BlockLoopFootprint,
+    BlockLoopPorts, SHOAL_CAPTION_OUTSET, block_render_marked_edge_points_for_shapes,
 };
 use merman_theme_contract::v2::EdgeStyle;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -55,7 +55,7 @@ use requests::{
     FaceConstraints, LabelPass, PortSearch, Request, RequestSelector, clear_pair,
     label_clears_markers,
 };
-use routing::{NodeClearance, solve_requests};
+use routing::{NodeClearance, RouteClearance, solve_requests};
 use scene::{Wall, WallSearch, fixed_walls};
 use terminals::{Anchor, Terminal, marker_bounds, runway};
 
@@ -346,6 +346,8 @@ fn prepare_with_shafts_in_scope(
         return Ok((Vec::new(), Vec::new()));
     }
     let margin = edge_sep / 2.0;
+    let policy = typography.layout_policy();
+    let clearance = RouteClearance::new(margin, policy.uses_rough_shaft());
     let mut frames = Vec::new();
     if placements
         .iter()
@@ -376,7 +378,7 @@ fn prepare_with_shafts_in_scope(
         &mut reserved,
         &mut captions,
         &mut solved,
-        (margin, typography.padding()),
+        (clearance, typography.padding()),
         work,
     )?;
     let loop_plans = loops::place(
@@ -417,8 +419,8 @@ fn prepare_with_shafts_in_scope(
         bounds: &bounds,
         frames: &frames,
         group_title_wall: &group_title_wall,
-        margin,
-        native: typography.native().is_some() && !typography.css_binding().is_hand_drawn(),
+        clearance,
+        policy,
     };
     let mut requests = work.try_vec_with_capacity(placements.len())?;
     let mut candidate = work.try_filled(model.edges.len(), false)?;
@@ -472,7 +474,7 @@ fn prepare_with_shafts_in_scope(
         &layout.shape_geometries,
         &bounds,
         WallSearch::with_index(&seating_walls, &fixed_index),
-        margin,
+        clearance,
         work,
     )?;
     let mut admitted = work.try_vec_with_capacity(requests.len())?;
@@ -483,7 +485,7 @@ fn prepare_with_shafts_in_scope(
         if request.clear(
             added_walls.with_exterior(request.placement, &bounds),
             &reserved,
-            margin,
+            clearance,
             work,
         )? {
             reserved.reserve(&request, margin, work)?;
@@ -526,12 +528,12 @@ fn prepare_with_shafts_in_scope(
     }
     let levels = admitted.len().checked_ilog2().map_or(0, |n| n as usize + 1);
     work.charge_adapter(work.checked_mul(admitted.len(), levels)?)?;
-    if selector.native {
+    if policy.prefers_row_ports() {
         routing::order_elastic_requests(&mut admitted, bounds.len(), work)?;
         solve_requests(
             admitted,
             &seating_walls,
-            (edge_sep, route_style),
+            (clearance, route_style),
             NodeClearance::Soft,
             (&frames, &bounds),
             &mut solved,
@@ -580,8 +582,8 @@ fn prepare_with_shafts_in_scope(
         solve_requests(
             direct,
             &seating_walls,
-            (edge_sep, route_style),
-            NodeClearance::Tight,
+            (clearance, route_style),
+            NodeClearance::Hard,
             (&frames, &bounds),
             &mut solved,
             work,
@@ -601,7 +603,7 @@ fn prepare_with_shafts_in_scope(
         solve_requests(
             bypasses,
             &seating_walls,
-            (edge_sep, route_style),
+            (clearance, route_style),
             NodeClearance::Padded,
             (&frames, &bounds),
             &mut solved,
@@ -625,11 +627,7 @@ fn prepare_with_shafts_in_scope(
         &mut solved,
         &label_walls,
         (&frames, &bounds),
-        (
-            route_style,
-            margin,
-            separation::track_clearance(selector.native),
-        ),
+        (route_style, clearance, separation::track_clearance(policy)),
         work,
     )?;
     separation::repair_conflicts(
@@ -637,7 +635,7 @@ fn prepare_with_shafts_in_scope(
         (&mut solved, placements.len()),
         &mut label_walls,
         &mut wall_index,
-        (edge_sep, route_style),
+        route_style,
         work,
     )?;
     captions::place_remaining(
@@ -647,7 +645,7 @@ fn prepare_with_shafts_in_scope(
         (&mut solved, &mut captions),
         label_walls,
         wall_index,
-        (edge_sep, route_style),
+        route_style,
         work,
     )?;
     let clearance = if rounded {
@@ -670,7 +668,7 @@ fn prepare_with_shafts_in_scope(
     let mut was_solved = work.try_vec_with_capacity(solved.len())?;
     was_solved.extend(solved.iter().map(Option::is_some));
     // A rough shaft has different geometry after its jitter is generated during emission.
-    if edge_style == Some(EdgeStyle::Sketch) || typography.css_binding().is_hand_drawn() {
+    if policy.uses_rough_shaft() {
         recorded = None;
     }
     if let Some(shafts) = recorded.as_deref_mut() {

@@ -1,6 +1,7 @@
 use super::{
-    EdgePlacement, LabelPass, LayoutLabel, OperationLayoutWorkControl, Point, Rect, Result,
-    RoutePoint, Wall, WallSearch, containment, intersects, knot_point, label_box,
+    EdgePlacement, LabelPass, LayoutLabel, NodeClearance, OperationLayoutWorkControl, Point, Rect,
+    Request, RequestSelector, Result, RouteClearance, RoutePoint, RouteStyle, SolvedRequest, Wall,
+    WallSearch, containment, intersects, knot_point, label_box, separation, solve_requests,
 };
 use crate::model::LayoutEdge;
 use kurbo::Vec2;
@@ -13,7 +14,7 @@ pub(super) fn seat_on_route(
     occurrence: usize,
     walls: WallSearch<'_>,
     shafts: WallSearch<'_>,
-    (margin, frame): (f64, Option<Rect>),
+    (margin, frame, shaft_outset): (f64, Option<Rect>, f64),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Option<LayoutLabel>> {
     let mut best = None;
@@ -21,80 +22,99 @@ pub(super) fn seat_on_route(
     let Some(first) = points.first() else {
         return Ok(None);
     };
-    work.charge_adapter(points.len())?;
-    let mut start = knot_point(*first);
-    for (i, pair) in points.windows(2).enumerate() {
-        let a = knot_point(pair[0]);
-        let end = knot_point(pair[1]);
-        let delta = end - a;
-        if points.get(i + 2).is_some_and(|next| {
-            let next = knot_point(*next) - end;
-            delta.cross(next) == 0.0 && delta.dot(next) > 0.0
-        }) {
-            continue;
+    // Any clear seat on the shaft outranks every side seat. Search the shaft
+    // first so those side seats need no obstacle queries in the common case.
+    for sides in [&[0.0][..], &[-1.0, 1.0][..]] {
+        if matches!(best, Some(((false, _, _), _))) {
+            break;
         }
-        let travel = end - start;
-        let origin = start;
-        start = end;
-        let length = travel.hypot();
-        if length <= 2.0 * margin || !length.is_finite() {
-            continue;
-        }
-        let axis = travel / length;
-        let normal = Vec2::new(-axis.y, axis.x);
-        let half_extent = |direction: Vec2| {
-            (direction.x.abs() * label.width + direction.y.abs() * label.height) / 2.0
-        };
-        let along = half_extent(axis) + margin;
-        let outside = half_extent(normal) + 2.0 * margin;
-        let nearest = (original - origin).dot(axis);
-        for side in [0.0, -1.0, 1.0] {
-            if side == 0.0 && length < 2.0 * margin + 12.0 {
+        work.charge_adapter(points.len())?;
+        let mut start = knot_point(*first);
+        for (i, pair) in points.windows(2).enumerate() {
+            let a = knot_point(pair[0]);
+            let end = knot_point(pair[1]);
+            let delta = end - a;
+            if points.get(i + 2).is_some_and(|next| {
+                let next = knot_point(*next) - end;
+                delta.cross(next) == 0.0 && delta.dot(next) > 0.0
+            }) {
                 continue;
             }
-            let lo = if side == 0.0 {
-                along.min(length / 2.0)
-            } else {
-                margin
+            let travel = end - start;
+            let origin = start;
+            start = end;
+            let length = travel.hypot();
+            if length <= 2.0 * margin || !length.is_finite() {
+                continue;
+            }
+            let axis = travel / length;
+            let normal = Vec2::new(-axis.y, axis.x);
+            let half_extent = |direction: Vec2| {
+                (direction.x.abs() * label.width + direction.y.abs() * label.height) / 2.0
             };
-            let hi = length - lo;
-            // Include the original projected position for stable placement and the
-            // interior of the clear run for labels whose old seat is already occupied.
-            let offsets = [nearest.clamp(lo, hi), lo.midpoint(hi), lo, hi];
-            for (i, &offset) in offsets.iter().enumerate() {
-                work.charge_adapter(1)?;
-                if offsets[..i].contains(&offset) {
+            let along = half_extent(axis) + margin;
+            let outside = half_extent(normal) + 2.0 * margin;
+            let nearest = (original - origin).dot(axis);
+            for &side in sides {
+                if side == 0.0 && length < 2.0 * margin + 12.0 {
                     continue;
                 }
-                let center = origin + axis * offset + normal * (side * outside);
-                let side_distance = side.abs();
-                let displacement = (center - original).hypot2();
-                // A candidate can only acquire a foreign-shaft penalty. Its best score
-                // is known before testing any of the walls or shafts.
-                let best_possible = (false, side_distance, displacement);
-                if best.as_ref().is_some_and(|(old, _)| best_possible >= *old) {
-                    continue;
-                }
-                let proposed = LayoutLabel {
-                    x: center.x,
-                    y: center.y,
-                    ..*label
+                let lo = if side == 0.0 {
+                    along.min(length / 2.0)
+                } else {
+                    margin
                 };
-                let area = label_box(&proposed).inflate(margin, margin);
-                if frame.is_some_and(|frame| !containment::encloses(frame, area)) {
-                    continue;
-                }
-                let foreign = |wall: &Wall| {
-                    wall.owner != ObstacleOwner::EdgeLabel(occurrence)
-                        && intersects(area, wall.rect)
-                };
-                if walls.clear(area, 0.0, foreign, work)? {
-                    // A narrow channel may have no seat that clears every shaft. Only
-                    // use such a seat after checking the full inventory of clear choices.
-                    let covers_foreign = !shafts.clear(area, 0.0, foreign, work)?;
-                    let score = (covers_foreign, side_distance, displacement);
-                    if best.as_ref().is_none_or(|(old, _)| score < *old) {
-                        best = Some((score, proposed));
+                let hi = length - lo;
+                // Include the original projected position for stable placement and the
+                // interior of the clear run for labels whose old seat is already occupied.
+                let offsets = [nearest.clamp(lo, hi), lo.midpoint(hi), lo, hi];
+                for (i, &offset) in offsets.iter().enumerate() {
+                    work.charge_adapter(1)?;
+                    if offsets[..i].contains(&offset) {
+                        continue;
+                    }
+                    let center = origin + axis * offset + normal * (side * outside);
+                    let side_distance = side.abs();
+                    let displacement = (center - original).hypot2();
+                    // A candidate can only acquire a foreign-shaft penalty. Its best score
+                    // is known before testing any of the walls or shafts.
+                    let best_possible = (false, side_distance, displacement);
+                    if best.as_ref().is_some_and(|(old, _)| best_possible >= *old) {
+                        continue;
+                    }
+                    let proposed = LayoutLabel {
+                        x: center.x,
+                        y: center.y,
+                        ..*label
+                    };
+                    let area = label_box(&proposed).inflate(margin, margin);
+                    if frame.is_some_and(|frame| !containment::encloses(frame, area)) {
+                        continue;
+                    }
+                    let foreign = |wall: &Wall| {
+                        wall.owner != ObstacleOwner::EdgeLabel(occurrence)
+                            && intersects(area, wall.rect)
+                    };
+                    if walls.clear(area, 0.0, foreign, work)? {
+                        // A narrow channel may have no seat that clears every shaft. Only
+                        // use such a seat after checking the full inventory of clear choices.
+                        let shaft_area = area.inflate(shaft_outset, shaft_outset);
+                        let covers_foreign = !shafts.clear(
+                            shaft_area,
+                            0.0,
+                            |wall| {
+                                wall.owner != ObstacleOwner::EdgeLabel(occurrence)
+                                    && intersects(shaft_area, wall.rect)
+                            },
+                            work,
+                        )?;
+                        let score = (covers_foreign, side_distance, displacement);
+                        if score == (false, 0.0, 0.0) {
+                            return Ok(Some(proposed));
+                        }
+                        if best.as_ref().is_none_or(|(old, _)| score < *old) {
+                            best = Some((score, proposed));
+                        }
                     }
                 }
             }
@@ -108,9 +128,10 @@ pub(super) fn seat(
     placement: EdgePlacement,
     bounds: &[Rect],
     walls: &[Wall],
-    margin: f64,
+    clearance: RouteClearance,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Option<LayoutLabel>> {
+    let margin = clearance.margin;
     let (Some(label), [start, mid, end]) = (&edge.label, edge.points.as_slice()) else {
         return Ok(None);
     };
@@ -143,7 +164,7 @@ pub(super) fn seat(
         }
         let centers = [Point::new(start.x, start.y), Point::new(end.x, end.y)];
         for pass in LabelPass::candidates(label, centers, margin) {
-            if pass.clear(WallSearch::scan(walls), placement.occurrence, margin, work)? {
+            if pass.clear(WallSearch::scan(walls), placement, clearance, work)? {
                 return Ok(None);
             }
         }
@@ -345,6 +366,44 @@ fn closest_free(initial: f64, occupied: &[[f64; 2]]) -> f64 {
     initial
 }
 
+pub(super) fn try_reroute(
+    selector: &RequestSelector<'_>,
+    request: Request,
+    walls: &[Wall],
+    (style, preference): (RouteStyle, NodeClearance),
+    solved: &mut [Option<SolvedRequest>],
+    work: &mut OperationLayoutWorkControl,
+) -> Result<bool> {
+    let occurrence = request.placement.occurrence;
+    let mut single = work.try_vec_with_capacity(1)?;
+    single.push(request);
+    let draft = solved[occurrence].take();
+    let accepted = solve_requests(
+        single,
+        walls,
+        (selector.clearance, style),
+        preference,
+        (selector.frames, selector.bounds),
+        solved,
+        work,
+    )
+    .and_then(|()| {
+        if solved[occurrence].is_none() {
+            return Ok(false);
+        }
+        separation::replacement_preserves_separation(
+            occurrence,
+            solved,
+            (selector.clearance.margin, selector.policy),
+            work,
+        )
+    });
+    if !matches!(accepted, Ok(true)) {
+        solved[occurrence] = draft;
+    }
+    accepted
+}
+
 /// Seat captions on accepted shafts and retry blocked captions with a reserved bridge.
 #[expect(
     clippy::too_many_arguments,
@@ -360,16 +419,17 @@ pub(super) fn place_remaining(
     ),
     mut label_walls: Vec<Wall>,
     mut wall_index: Option<merman_layout_shoal::geom::Bvh<Wall>>,
-    (edge_sep, route_style): (f64, super::RouteStyle),
+    route_style: super::RouteStyle,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
-    use super::{FaceConstraints, NodeClearance, PortSearch, Reservations, solve_requests};
-    let (layout, margin, frames, bounds) = (
+    use super::{FaceConstraints, PortSearch, Reservations};
+    let (layout, clearance, frames, bounds) = (
         selector.layout,
-        selector.margin,
+        selector.clearance,
         selector.frames,
         selector.bounds,
     );
+    let margin = clearance.margin;
     let mut shafts = Vec::new();
     for route in solved.iter().flatten() {
         work.charge_adapter(route.points.len())?;
@@ -424,7 +484,7 @@ pub(super) fn place_remaining(
                 occurrence,
                 WallSearch::with_index(&label_walls, wall_index).with_exterior(placement, bounds),
                 WallSearch::with_index(&shafts, shaft_index),
-                (margin, frame),
+                (margin, frame, clearance.rough),
                 work,
             )? {
                 work.try_reserve_vec(&mut label_walls, 1)?;
@@ -475,11 +535,12 @@ pub(super) fn place_remaining(
         }
         let base = repair_walls.len();
         repair_walls.extend(placement.exterior_walls(bounds).into_iter().flatten());
-        let caption = seat(edge, placement, bounds, &repair_walls, margin, work)?.filter(|label| {
-            frame.is_none_or(|frame| {
-                containment::encloses(frame, label_box(label).inflate(margin, margin))
-            })
-        });
+        let caption =
+            seat(edge, placement, bounds, &repair_walls, clearance, work)?.filter(|label| {
+                frame.is_none_or(|frame| {
+                    containment::encloses(frame, label_box(label).inflate(margin, margin))
+                })
+            });
         repair_walls.truncate(base);
         let label = caption.as_ref().or(edge.label.as_ref());
         let repair_index = WallSearch::build(&repair_walls, work)?;
@@ -492,24 +553,20 @@ pub(super) fn place_remaining(
             work,
         )? {
             repair_walls.extend(label.map(|label| Wall::label(label, occurrence)));
-            let draft = solved[occurrence].take();
-            let mut single = work.try_vec_with_capacity(1)?;
-            single.push(request);
-            let clearance = if grid.is_blocked(occurrence, work)? {
-                NodeClearance::bypass(selector.native)
+            let preference = if grid.is_blocked(occurrence, work)? {
+                NodeClearance::bypass(selector.policy.prefers_row_ports())
             } else {
-                NodeClearance::Tight
+                NodeClearance::Hard
             };
-            solve_requests(
-                single,
+            if try_reroute(
+                selector,
+                request,
                 &repair_walls,
-                (edge_sep, route_style),
-                clearance,
-                (frames, bounds),
+                (route_style, preference),
                 solved,
                 work,
-            )?;
-            if let Some(route) = &solved[occurrence] {
+            )? {
+                let route = solved[occurrence].as_ref().expect("accepted caption route");
                 captions[occurrence] = caption.or_else(|| edge.label.clone());
                 label_walls = repair_walls;
                 work.try_reserve_vec(&mut label_walls, 2)?;
@@ -523,7 +580,6 @@ pub(super) fn place_remaining(
                 shaft_index = None;
                 continue;
             }
-            solved[occurrence] = draft;
         }
         if solved[occurrence].is_some() {
             let base = label_walls.len();

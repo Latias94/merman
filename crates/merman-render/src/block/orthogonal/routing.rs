@@ -10,9 +10,39 @@ use merman_layout_shoal::geom::{Bounds, Bvh, BvhEntry};
 use merman_layout_shoal::{route_grid_spans_with_blockers, route_grid_spans_with_soft_clearance};
 use std::ops::ControlFlow;
 
+pub(super) const MIN_NODE_CLEARANCE: f64 = 4.0;
+const ROUGH_SHAFT_OUTSET: f64 = 1.0;
+
+#[derive(Clone, Copy)]
+pub(super) struct RouteClearance {
+    pub(super) margin: f64,
+    pub(super) node: f64,
+    pub(super) rough: f64,
+}
+
+impl RouteClearance {
+    pub(super) fn new(margin: f64, rough_shaft: bool) -> Self {
+        // The margin already covers half of the widest connector stroke.
+        let rough = if rough_shaft { ROUGH_SHAFT_OUTSET } else { 0.0 };
+        Self {
+            margin,
+            node: margin.max(MIN_NODE_CLEARANCE) + rough,
+            rough,
+        }
+    }
+
+    pub(super) fn wall_pad(self, owner: ObstacleOwner, endpoints: [u32; 2]) -> f64 {
+        if matches!(owner, ObstacleOwner::Node(node) if !endpoints.contains(&node)) {
+            self.node
+        } else {
+            self.margin
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum NodeClearance {
-    Tight,
+    Hard,
     Padded,
     Soft,
 }
@@ -58,8 +88,8 @@ pub(super) fn order_elastic_requests(
 pub(super) fn solve_requests(
     requests: Vec<Request>,
     walls: &[Wall],
-    (edge_sep, route_style): (f64, RouteStyle),
-    clearance: NodeClearance,
+    (clearance, route_style): (RouteClearance, RouteStyle),
+    preference: NodeClearance,
     (frames, bounds): (&[Rect], &[Rect]),
     solved: &mut [Option<SolvedRequest>],
     work: &mut OperationLayoutWorkControl,
@@ -76,24 +106,18 @@ pub(super) fn solve_requests(
             || request.placement.shared_enclosure.is_some()
             || request.placement.exterior_composites != [None; 2]
     });
-    let pitch = parallel_spacing(edge_sep / 2.0);
-    let extra = (pitch - edge_sep) / 2.0;
-    let need_bvh = has_composites && !matches!(clearance, NodeClearance::Tight) && extra > 0.0;
-    let base = BaseSpanObstacles::new(
-        walls,
-        &all_markers,
-        bounds.len(),
-        has_composites,
-        need_bvh,
-        work,
-    )?;
+    let pitch = parallel_spacing(clearance.margin);
+    let need_bvh = has_composites
+        && !matches!(preference, NodeClearance::Hard)
+        && pitch / 2.0 > clearance.node;
+    let base = BaseSpanObstacles::new(walls, &all_markers, bounds.len(), need_bvh, work)?;
     if !has_composites {
         let _ = solve_batch(
             requests,
             &base,
             &[],
-            (edge_sep, route_style),
-            clearance,
+            (clearance, route_style),
+            preference,
             None,
             false,
             solved,
@@ -141,8 +165,8 @@ pub(super) fn solve_requests(
                 batch,
                 &base,
                 &ext_walls[..ext_len],
-                (edge_sep, route_style),
-                clearance,
+                (clearance, route_style),
+                preference,
                 Some(obstacle_of(frames[body as usize])),
                 false,
                 solved,
@@ -176,8 +200,8 @@ pub(super) fn solve_requests(
                     interior,
                     &base,
                     &ext_walls[..ext_len],
-                    (edge_sep, route_style),
-                    clearance,
+                    (clearance, route_style),
+                    preference,
                     Some(obstacle_of(soft_rect)),
                     true,
                     solved,
@@ -193,8 +217,8 @@ pub(super) fn solve_requests(
                     unbounded,
                     &base,
                     &ext_walls[..ext_len],
-                    (edge_sep, route_style),
-                    clearance,
+                    (clearance, route_style),
+                    preference,
                     None,
                     false,
                     solved,
@@ -206,8 +230,8 @@ pub(super) fn solve_requests(
                 batch,
                 &base,
                 &ext_walls[..ext_len],
-                (edge_sep, route_style),
-                clearance,
+                (clearance, route_style),
+                preference,
                 None,
                 false,
                 solved,
@@ -226,22 +250,24 @@ fn solve_batch(
     mut requests: Vec<Request>,
     base: &BaseSpanObstacles,
     exterior_walls: &[Wall],
-    (edge_sep, route_style): (f64, RouteStyle),
-    clearance: NodeClearance,
+    (clearance, route_style): (RouteClearance, RouteStyle),
+    preference: NodeClearance,
     frame: Option<Obstacle>,
     return_unsolved: bool,
     solved: &mut [Option<SolvedRequest>],
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Vec<Request>> {
-    let pitch = parallel_spacing(edge_sep / 2.0);
-    let extra = (pitch - edge_sep) / 2.0;
-    let prefer_node_clearance = !matches!(clearance, NodeClearance::Tight);
-    // A detour should use the available channel instead of tracing the ink halo.
-    // A tight authored grid can still keep a route with the ordinary minimum clearance.
-    let outsets = (prefer_node_clearance && extra > 0.0)
-        .then_some(extra)
+    let edge_sep = 2.0 * clearance.margin;
+    let pitch = parallel_spacing(clearance.margin);
+    let hard_outset = clearance.node - clearance.margin;
+    let preferred_outset = pitch / 2.0 - clearance.margin;
+    let prefer_node_clearance = !matches!(preference, NodeClearance::Hard);
+    // The span router adds the ordinary obstacle halo. Every pass also includes
+    // the foreign-node floor, even when the preferred channel width is unavailable.
+    let outsets = (prefer_node_clearance && preferred_outset > hard_outset)
+        .then_some(preferred_outset)
         .into_iter()
-        .chain([0.0]);
+        .chain([hard_outset]);
     for node_outset in outsets {
         if requests.is_empty() {
             break;
@@ -265,10 +291,10 @@ fn solve_batch(
                 .map(|route| route.points.as_slice()),
         );
         let style = route_style.routing_style();
-        let mut paths = if node_outset > 0.0 && matches!(clearance, NodeClearance::Soft) {
-            let tight_outset = (MIN_NODE_CLEARANCE - edge_sep / 2.0).max(0.0);
+        let has_retry = node_outset > hard_outset;
+        let mut paths = if has_retry && matches!(preference, NodeClearance::Soft) {
             let [hard_guides, hard_blockers] =
-                base.materialize(exterior_walls, tight_outset, work)?;
+                base.materialize(exterior_walls, hard_outset, work)?;
             route_grid_spans_with_soft_clearance(
                 ((&guides, &blockers), (&hard_guides, &hard_blockers)),
                 frame,
@@ -291,7 +317,7 @@ fn solve_batch(
         }
         .map_err(|error| work.map_shoal_error(error))?
         .into_iter();
-        let keep_pending = node_outset > 0.0 || return_unsolved;
+        let keep_pending = has_retry || return_unsolved;
         let mut pending = if keep_pending {
             work.try_vec_with_capacity(requests.len())?
         } else {
@@ -310,6 +336,8 @@ fn solve_batch(
                 )?;
                 let occurrence = request.placement.occurrence;
                 let route = request.solve([&first, &second], work)?;
+                // Selection has already checked the terminal leads and any caption bridge.
+                // The two routed spans use the same floor, so only their join needs checking.
                 if simple_path(&route.points, work)? {
                     solved[occurrence] = Some(route);
                     continue;
@@ -326,7 +354,10 @@ fn solve_batch(
     Ok(requests)
 }
 
-fn simple_path(points: &[RoutePoint], work: &mut OperationLayoutWorkControl) -> Result<bool> {
+pub(super) fn simple_path(
+    points: &[RoutePoint],
+    work: &mut OperationLayoutWorkControl,
+) -> Result<bool> {
     work.charge_adapter(points.len())?;
     if points.len() < 2
         || points.windows(3).any(|knots| {
@@ -410,6 +441,3 @@ fn simple_path(points: &[RoutePoint], work: &mut OperationLayoutWorkControl) -> 
     }
     Ok(true)
 }
-
-// The normal ink halo also protects space between the shaft and a foreign node.
-pub(super) const MIN_NODE_CLEARANCE: f64 = 4.0;

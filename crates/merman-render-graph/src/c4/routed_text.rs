@@ -15,7 +15,8 @@ use super::{
     geometry::C4TextRenderPlan, typography::C4PreparedFont,
 };
 
-const RELATION_WRAP_WIDTH: f64 = 120.0;
+const CLASSIC_RELATION_WRAP_WIDTH: f64 = 190.0;
+const NATIVE_RELATION_WRAP_WIDTH: f64 = 120.0;
 pub const SHAFT_CLEARANCE: f64 = 2.0;
 pub const CLASSIC_SHAFT_OUTLINE_WIDTH: f64 = 2.0;
 const PLATE_PAD_X: f64 = 6.0;
@@ -108,14 +109,19 @@ fn relation_ink(
         )
     };
     let mut ink = measure(text)?;
-    if ctx.conf.wrap && ink.is_some_and(|ink| ink.width() > RELATION_WRAP_WIDTH) {
+    let wrap_width = if ctx.typography.native_style().is_some() {
+        NATIVE_RELATION_WRAP_WIDTH
+    } else {
+        CLASSIC_RELATION_WRAP_WIDTH
+    };
+    if ctx.conf.wrap && ink.is_some_and(|ink| ink.width() > wrap_width) {
         let mut all_lines = Vec::new();
         for segment in split_mermaid_common_br_lines(text) {
             ctx.work.charge(segment.len().saturating_add(1))?;
             let wrapped = try_measure_wrapped_text(
                 segment,
                 style,
-                Some(RELATION_WRAP_WIDTH),
+                Some(wrap_width),
                 WrapMode::SvgLikeSingleRun,
                 size,
                 |row, style| {

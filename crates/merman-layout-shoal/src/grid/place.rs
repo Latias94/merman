@@ -1022,6 +1022,54 @@ impl GridEnv<'_> {
                 [p.top, p.bottom]
             };
             let mut cur = [pad[0] + insets[id][0], pad[1] + insets[id][1]];
+            if axis == 1 && scope.caption.height > 0.0 {
+                let content = [base[first], base[last + 1] - gap];
+                let mut title_band = [0.0; 2];
+                if let Some(title) = group.title {
+                    title_band[usize::from(!is_top_title(group.title_position))] =
+                        self.metrics.title_inset() + title.height;
+                }
+                for link in &scope.links {
+                    work.visit(1)?;
+                    let Some(edge) = link.edge.map(|edge| &self.graph.edges[edge]) else {
+                        continue;
+                    };
+                    let height = [edge.label, edge.start_label, edge.end_label]
+                        .into_iter()
+                        .flatten()
+                        .map(|label| label.height)
+                        .reduce(f64::max);
+                    let Some(height) = height else { continue };
+                    let half = height / 2.0 + self.metrics.label_clearance();
+                    // A horizontal run can seat its caption inline at the row baseline.
+                    // Reserve the part outside the scope's content, clear of its heading.
+                    for ((end, side), hint) in link
+                        .ends
+                        .into_iter()
+                        .zip(link.sides)
+                        .zip([edge.source_port, edge.target_port])
+                    {
+                        if side.axis() != Axis::Horizontal {
+                            continue;
+                        }
+                        let [row, last] = covered[end];
+                        let y = if let Some(node) = self.graph.nodes.get(end) {
+                            let baseline = base[row] + tracks[row].leading;
+                            if let PortSideHint::FixedOffset { offset, .. } = hint {
+                                let [leading, trailing] = node_extents(node);
+                                baseline + (trailing - leading) / 2.0 + offset
+                            } else {
+                                baseline
+                            }
+                        } else {
+                            let [above, below] = insets[end - h.node_count];
+                            (base[row] - above).midpoint(base[last + 1] - gap + below)
+                        };
+                        cur[0] = cur[0].max(content[0] - y + half + title_band[0]);
+                        cur[1] = cur[1].max(y - content[1] + half + title_band[1]);
+                    }
+                }
+            }
             let header = if axis == 0
                 && let Some(title) = group.title
             {
@@ -1181,14 +1229,20 @@ impl GridEnv<'_> {
         for (item, [first, last]) in covered.into_iter().enumerate() {
             work.visit(1)?;
             let (head, tail) = (tracks[first], tracks[last]);
-            let range = if let Some(node) = self.graph.nodes.get(item) {
+            let (range, positive_span) = if let Some(node) = self.graph.nodes.get(item) {
                 let baseline = head.start + head.leading;
                 let [leading, trailing] = node_extents(node);
-                [baseline - leading, baseline + trailing]
+                (
+                    [baseline - leading, baseline + trailing],
+                    size_on(node.size, axis) > 0.0,
+                )
             } else {
                 let [before, after] = insets[item - h.node_count];
-                [head.start - before, tail.end() + after]
+                ([head.start - before, tail.end() + after], true)
             };
+            if !range.into_iter().all(f64::is_finite) || (positive_span && range[1] <= range[0]) {
+                return Err(PRECISION);
+            }
             extent = [extent[0].min(range[0]), extent[1].max(range[1])];
             ranges.push(range);
         }
@@ -1372,6 +1426,7 @@ pub(super) fn fit(
     metrics: Metrics,
     options: &Options,
     allow_folds: bool,
+    painted_width: Option<&dyn Fn(&LayoutGeometry) -> f64>,
     draw: impl Fn(&mut PlacedGrid, &mut Work<'_>) -> LayoutResult<GroupPortLayout>,
     work: &mut Work<'_>,
 ) -> LayoutResult<GroupPortLayout> {
@@ -1419,14 +1474,27 @@ pub(super) fn fit(
             Err(error) => Err(error),
         }
     };
+    let measure_width = |drawing: &GroupPortLayout, work: &mut Work<'_>| -> LayoutResult<f64> {
+        let raw = drawing.geometry.bounds.width;
+        let Some(painted_width) = painted_width else {
+            return Ok(raw);
+        };
+        work.charge(drawing.geometry.nodes.len())?;
+        let painted = painted_width(&drawing.geometry);
+        if !painted.is_finite() || painted < raw {
+            return Err(PRECISION);
+        }
+        Ok(painted)
+    };
     let (mut content_limit, mut best_width) = (max_width, f64::INFINITY);
     let original_result = if original.xs.span <= max_width {
         let result = try_draw(&mut original, work)?;
         if let Ok(drawing) = &result {
-            if drawing.geometry.bounds.width <= max_width {
+            let width = measure_width(drawing, work)?;
+            if width <= max_width {
                 return Ok(result.expect("checked ok"));
             }
-            best_width = drawing.geometry.bounds.width;
+            best_width = width;
             content_limit -= (best_width - original.xs.span).max(0.0);
         }
         Some(result)
@@ -1439,7 +1507,7 @@ pub(super) fn fit(
             if compact.xs.span < best_width
                 && let Ok(drawing) = try_draw(&mut compact, work)?
             {
-                let width = drawing.geometry.bounds.width;
+                let width = measure_width(&drawing, work)?;
                 if width <= max_width {
                     return Ok(drawing);
                 }
@@ -1486,11 +1554,12 @@ pub(super) fn fit(
             prev_rows_fits = available;
         }
         if let Ok(drawing) = try_draw(&mut candidate, work)? {
-            if drawing.geometry.bounds.width <= max_width {
+            let width = measure_width(&drawing, work)?;
+            if width <= max_width {
                 return Ok(drawing);
             }
-            if drawing.geometry.bounds.width < best_width {
-                best_width = drawing.geometry.bounds.width;
+            if width < best_width {
+                best_width = width;
                 content_limit = max_width - (best_width - candidate.xs.span).max(0.0);
                 best = Some(drawing);
             }
@@ -1533,10 +1602,12 @@ pub(super) fn fit(
             match env.measure(&junctions, &available, true, work) {
                 Ok(mut candidate) if candidate.xs.span < best_width => {
                     if let Ok(drawing) = try_draw(&mut candidate, work)? {
-                        if drawing.geometry.bounds.width <= max_width {
+                        let width = measure_width(&drawing, work)?;
+                        if width <= max_width {
                             return Ok(drawing);
                         }
-                        if drawing.geometry.bounds.width < best_width {
+                        if width < best_width {
+                            best_width = width;
                             best = Some(drawing);
                         }
                     }
@@ -1547,9 +1618,9 @@ pub(super) fn fit(
         }
     }
     match (best, original_result) {
-        (Some(drawing), None) if original.xs.span < drawing.geometry.bounds.width => {
+        (Some(drawing), None) if original.xs.span < best_width => {
             match try_draw(&mut original, work)? {
-                Ok(orig) if orig.geometry.bounds.width <= drawing.geometry.bounds.width => Ok(orig),
+                Ok(orig) if measure_width(&orig, work)? <= best_width => Ok(orig),
                 _ => Ok(drawing),
             }
         }

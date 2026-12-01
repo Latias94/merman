@@ -353,6 +353,86 @@ fn studio_skip_row_diagonals_avoid_spanning_blocks_and_use_sparse_cuts() {
 }
 
 #[test]
+fn studio_hand_drawn_keeps_the_native_layout_corridor() {
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let theme = studio.family("block");
+    let grid = "block\ncolumns 2\nA B\nC D\nE F\n";
+    let classic_look = format!("{grid}A --> F\n");
+    let hand_drawn = |body: &str| format!("---\nconfig: {{look: handDrawn}}\n---\n{body}");
+    let (baseline, rough) = layouts_with_theme(
+        &hand_drawn(&classic_look),
+        &DeterministicTextMeasurer::default(),
+        Some(theme),
+    );
+    let smooth = studio_layout(&classic_look);
+    assert!(col_gap(&rough, "C", "D") > col_gap(&baseline, "C", "D"));
+    assert_near(col_gap(&rough, "C", "D"), col_gap(&smooth, "C", "D"));
+    let outline = |layout: &BlockDiagramLayout| {
+        let shape = layout
+            .shape_geometries
+            .iter()
+            .find(|shape| shape.id == "C")
+            .unwrap();
+        match shape.boundary {
+            BlockShapeBoundary::Rectangle { radius, .. } => radius,
+            _ => panic!("expected a rectangular Block"),
+        }
+    };
+    assert!(outline(&rough) > 0.0);
+    assert_near(outline(&rough), outline(&smooth));
+}
+
+#[test]
+fn repeated_skip_row_edges_with_one_column_gap_use_linear_layout_work() {
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let prepare = |count: usize| {
+        let source = format!(
+            "block\ncolumns 2\nA B\nC D\nE F\n{}",
+            "A --> F\n".repeat(count)
+        );
+        let parsed = merman_core::MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, merman_core::ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let RenderSemanticModel::Block(model) = parsed.model() else {
+            panic!("expected a Block model");
+        };
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 50_000)
+            .unwrap();
+        let work = Arc::new(OperationWorkMeter::new(policy));
+        let config = &parsed.metadata().effective_config;
+        let (layout, _, _) = prepare_shoal_block_layout(
+            model,
+            config,
+            Some((studio.family("block"), None)),
+            &DeterministicTextMeasurer::default(),
+            &work,
+            14.0,
+        )
+        .unwrap();
+        assert_eq!(layout.edges.len(), count);
+        (col_gap(&layout, "C", "D"), work.used())
+    };
+    let (half_gap, half_work) = prepare(250);
+    let (gap, work) = prepare(500);
+    // All edges still use the cut. Track sorting adds a small logarithmic cost.
+    assert!(
+        gap > 1.9 * half_gap,
+        "gaps after 250 and 500 edges: {half_gap}, {gap}"
+    );
+    assert!(
+        work <= 2 * half_work + 5_000,
+        "work after 250 and 500 edges: {half_work}, {work}"
+    );
+}
+
+#[test]
 fn a_nested_single_row_bypass_opens_the_ancestor_row_band() {
     let (legacy, elastic) = layouts(
         "---\nconfig: {block: {padding: 0}}\n---\n\

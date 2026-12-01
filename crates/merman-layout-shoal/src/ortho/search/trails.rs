@@ -307,12 +307,16 @@ impl Trails {
         for pair in path.windows(2) {
             work.visit(1)?;
             if let Some(leg) = OrthoSegment::between(pair[0], pair[1])
-                && self.parallel_cost(leg, self.parallel_candidates(leg, work)?, work)? > 0.0
+                && self.blocks(leg, work)?
             {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    pub(super) fn blocks(&self, leg: OrthoSegment, work: &mut Work<'_>) -> LayoutResult<bool> {
+        Ok(self.parallel_cost(leg, self.parallel_candidates(leg, work)?, work)? > 0.0)
     }
 
     fn parallel_candidates(&self, leg: OrthoSegment, work: &mut Work<'_>) -> LayoutResult<&[Line]> {

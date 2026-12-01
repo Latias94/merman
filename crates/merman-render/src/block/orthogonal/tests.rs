@@ -247,7 +247,11 @@ fn spreading_a_rounded_shaft_keeps_short_coincident_tracks_clear() {
             &mut solved,
             &[],
             (&[], &[]),
-            (RouteStyle::Rounded(radius), margin, 0.0),
+            (
+                RouteStyle::Rounded(radius),
+                RouteClearance::new(margin, false),
+                0.0,
+            ),
             &mut work,
         )
         .unwrap();
@@ -290,7 +294,11 @@ fn recentering_a_short_route_can_cross_the_same_shaft_past_its_runway_anchor() {
         &mut solved,
         &[wall],
         (&[], &[]),
-        (RouteStyle::Rounded(10.0), 2.0, 0.0),
+        (
+            RouteStyle::Rounded(10.0),
+            RouteClearance::new(2.0, false),
+            0.0,
+        ),
         &mut work,
     )
     .unwrap();
@@ -1131,7 +1139,7 @@ fn a_caption_prefers_an_adjacent_seat_that_leaves_a_foreign_shaft_clear() {
         0,
         WallSearch::scan(&[]),
         WallSearch::with_index(&foreign_shafts, &index),
-        (2.0, None),
+        (2.0, None, 0.0),
         &mut work,
     )
     .unwrap()
@@ -1209,8 +1217,14 @@ fn terminal_may_leave_only_its_own_text_behind_the_contact_plane() {
             owner: ObstacleOwner::GroupTitle(owner),
         }];
         assert_eq!(
-            end.clear(WallSearch::scan(&walls), 0, 2.0, 0.0, &mut work)
-                .unwrap(),
+            end.clear(
+                WallSearch::scan(&walls),
+                [0, 1],
+                RouteClearance::new(2.0, false),
+                0.0,
+                &mut work
+            )
+            .unwrap(),
             clear
         );
     }
@@ -1552,7 +1566,7 @@ fn tighter_batch_retry_keeps_first_pass_marker_walls() {
     ];
     // The extra node halo covers request 1's first anchor only in the first pass.
     let walls = [Wall {
-        rect: Rect::new(-5.0, -25.0, 15.0, -19.0),
+        rect: Rect::new(-5.0, -25.0, 15.0, -21.0),
         owner: ObstacleOwner::Node(2),
     }];
     let mut solved = [None, None];
@@ -1561,7 +1575,7 @@ fn tighter_batch_retry_keeps_first_pass_marker_walls() {
     solve_requests(
         requests,
         &walls,
-        (4.0, RouteStyle::Linear),
+        (RouteClearance::new(2.0, false), RouteStyle::Linear),
         NodeClearance::Padded,
         (&[], &[]),
         &mut solved,
@@ -1628,7 +1642,7 @@ fn soft_clearance_compares_a_padded_perimeter_route_with_an_interior_gutter() {
             solve_requests(
                 vec![request],
                 &walls,
-                (4.0, RouteStyle::Linear),
+                (RouteClearance::new(2.0, false), RouteStyle::Linear),
                 mode,
                 (&[], &[]),
                 &mut solved,
@@ -1648,6 +1662,157 @@ fn soft_clearance_compares_a_padded_perimeter_route_with_an_interior_gutter() {
             assert!(length > 470.0, "padded route length {length}");
         }
     }
+}
+
+#[test]
+fn all_routing_passes_reject_a_six_pixel_foreign_node_gap() {
+    let walls = [
+        Wall {
+            rect: Rect::new(-40.0, 0.0, -3.0, 30.0),
+            owner: ObstacleOwner::Node(0),
+        },
+        Wall {
+            rect: Rect::new(3.0, 0.0, 40.0, 30.0),
+            owner: ObstacleOwner::Node(1),
+        },
+    ];
+    let (_, _, _, meter) = placed("block\nA\n");
+    let mut work = OperationLayoutWorkControl::new(meter);
+    for (rough, minimum) in [(false, 4.0), (true, 5.0)] {
+        for mode in [
+            NodeClearance::Hard,
+            NodeClearance::Padded,
+            NodeClearance::Soft,
+        ] {
+            let route =
+                separation_route(1, &[(0.0, -20.0), (0.0, 50.0)], [Side::Bottom, Side::Top])
+                    .unwrap();
+            let mut solved = [None, None];
+            solve_requests(
+                vec![route.request],
+                &walls,
+                (RouteClearance::new(2.0, rough), RouteStyle::Rounded(10.0)),
+                mode,
+                (&[], &[]),
+                &mut solved,
+                &mut work,
+            )
+            .unwrap();
+            let detour = solved[1]
+                .as_ref()
+                .expect("space outside the grid permits a detour");
+            for leg in detour.points.windows(2) {
+                let bounds = Rect::from_points(knot_point(leg[0]), knot_point(leg[1]));
+                assert!(
+                    walls
+                        .iter()
+                        .all(|wall| !intersects(bounds, wall.rect.inflate(minimum, minimum))),
+                    "{bounds:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn caption_reroute_keeps_its_draft_when_it_would_crowd_an_l_shaped_route() {
+    let (model, layout, typography, meter) = placed("block\nA\n");
+    let mut work = OperationLayoutWorkControl::new(meter);
+    let selector = RequestSelector {
+        model: &model,
+        layout: &layout,
+        bounds: &[],
+        frames: &[],
+        group_title_wall: &[],
+        clearance: RouteClearance::new(2.0, false),
+        policy: typography.layout_policy(),
+    };
+    let mut solved = [
+        separation_route(
+            0,
+            &[(0.0, -15.0), (0.0, 0.0), (30.0, 0.0)],
+            [Side::Bottom, Side::Left],
+        ),
+        separation_route(
+            1,
+            &[(10.0, 20.0), (40.0, 20.0), (40.0, 12.0)],
+            [Side::Right, Side::Bottom],
+        ),
+    ];
+    let candidate = |y| {
+        let mut request = separation_route(
+            1,
+            &[(10.0, y), (40.0, y - 10.0)],
+            [Side::Right, Side::Bottom],
+        )
+        .unwrap()
+        .request;
+        let label = LayoutLabel {
+            x: 20.0,
+            y,
+            width: 8.0,
+            height: 4.0,
+        };
+        let endpoints = request.ends.each_ref().map(|end| knot_point(end.contact));
+        request.label =
+            Some(LabelPass::candidates(&label, endpoints, selector.clearance.margin)[0]);
+        request
+    };
+    let try_candidate = |y, solved: &mut _, work: &mut _| {
+        captions::try_reroute(
+            &selector,
+            candidate(y),
+            &[],
+            (RouteStyle::Rounded(10.0), NodeClearance::Hard),
+            solved,
+            work,
+        )
+        .unwrap()
+    };
+    assert!(!try_candidate(1.0, &mut solved, &mut work));
+    assert_eq!(solved[1].as_ref().unwrap().points[0].y, 20.0);
+    assert!(try_candidate(8.0, &mut solved, &mut work));
+    assert_eq!(solved[1].as_ref().unwrap().points[0].y, 8.0);
+}
+
+#[test]
+fn parallel_conflicts_exempt_only_the_runway_shared_at_an_exact_contact() {
+    let (_, _, _, meter) = placed("block\nA\n");
+    let mut work = OperationLayoutWorkControl::new(meter);
+    let mut solved = [
+        separation_route(
+            0,
+            &[(0.0, 0.0), (8.0, 0.0), (8.0, -10.0)],
+            [Side::Right, Side::Bottom],
+        ),
+        separation_route(
+            1,
+            &[(0.0, 0.0), (8.0, 0.0), (24.0, 0.0), (24.0, 12.0)],
+            [Side::Right, Side::Top],
+        ),
+    ];
+    let [a, b] = &mut solved;
+    let (a, b) = (a.as_mut().unwrap(), b.as_mut().unwrap());
+    b.request.placement.bodies[0] = a.request.placement.bodies[0];
+    for route in [a, b] {
+        route.request.ends[0].anchor = route.points[1];
+    }
+    assert!(
+        separation::parallel_overlaps(&solved, (2.0, 6.0), &mut work)
+            .unwrap()
+            .is_empty()
+    );
+    let first = solved[0].as_mut().unwrap();
+    first
+        .points
+        .insert(2, RoutePoint::new(18.0, 0.0, Axis::Horizontal));
+    first.points[3].x = 18.0;
+    assert_eq!(
+        separation::parallel_overlaps(&solved, (2.0, 6.0), &mut work)
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -1680,8 +1845,8 @@ fn draft_moves_to_an_offset_facing_port_when_the_center_lead_is_occupied() {
         bounds: &bounds,
         frames: &[],
         group_title_wall: &[],
-        margin: 2.0,
-        native: true,
+        clearance: RouteClearance::new(2.0, false),
+        policy: typography.layout_policy(),
     };
     let placement = EdgePlacement {
         occurrence: 0,
@@ -2066,8 +2231,8 @@ block-beta
 #[test]
 fn narrow_channel_separates_collapsed_zero_gap_parallel_tracks() {
     let margin = 2.0;
-    // Two 5-point routes with a short 24px bar collapsed at y = 0.0 inside a tight 13px channel
-    // (walls at y = -11..-6.5 and y = 6.5..11 -> +/-gap (+/-8.0) hits walls, +/-margin (+/-2.0) fits).
+    // Two 5-point routes with a short 24px bar collapsed at y = 0.0 inside a 15px channel.
+    // The preferred 8px shift hits a wall, while a 2px shift leaves the hard clearance.
     let mut tight = [
         separation_route(
             0,
@@ -2084,11 +2249,11 @@ fn narrow_channel_separates_collapsed_zero_gap_parallel_tracks() {
     ];
     let walls = [
         Wall {
-            rect: Rect::new(-5.0, -11.0, 30.0, -6.5),
+            rect: Rect::new(-5.0, -11.0, 30.0, -7.5),
             owner: ObstacleOwner::Node(10),
         },
         Wall {
-            rect: Rect::new(-5.0, 6.5, 30.0, 11.0),
+            rect: Rect::new(-5.0, 7.5, 30.0, 11.0),
             owner: ObstacleOwner::Node(11),
         },
     ];
@@ -2098,7 +2263,11 @@ fn narrow_channel_separates_collapsed_zero_gap_parallel_tracks() {
         &mut tight,
         &walls,
         (&[], &[]),
-        (RouteStyle::Rounded(10.0), margin, 0.0),
+        (
+            RouteStyle::Rounded(10.0),
+            RouteClearance::new(margin, false),
+            0.0,
+        ),
         &mut work,
     )
     .unwrap();
@@ -2130,7 +2299,11 @@ fn narrow_channel_separates_collapsed_zero_gap_parallel_tracks() {
         &mut shared_end,
         &[],
         (&[], &[]),
-        (RouteStyle::Rounded(10.0), margin, 0.0),
+        (
+            RouteStyle::Rounded(10.0),
+            RouteClearance::new(margin, false),
+            0.0,
+        ),
         &mut work,
     )
     .unwrap();
@@ -2148,17 +2321,15 @@ fn p10_block_orthogonal_work_stays_within_budget() {
     let studio = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
         .unwrap();
-    let (model, mut layout, typography, _) =
+    let (model, mut layout, typography, meter) =
         placed_with_spacing(source, Some(studio.family("block")), true);
-    let meter = Arc::new(OperationWorkMeter::new(
-        RenderResourcePolicy::unbounded_for_trusted_input(),
-    ));
+    let placement_work = meter.used();
     let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
     assert_eq!(routes.len(), 26);
     assert!(routes.iter().all(Option::is_some));
     assert!(
-        meter.used() <= 120_000,
-        "P10 orthogonal work budget regressed: used={}",
+        meter.used() - placement_work <= 120_000,
+        "P10 orthogonal work budget regressed: placement={placement_work}, total={}",
         meter.used()
     );
     let bounds = stress_ink_bounds(&layout, &routes);
@@ -2182,6 +2353,44 @@ fn p10_block_orthogonal_work_stays_within_budget() {
     assert!(length < 9_000.0, "P10 shaft length {length}");
     let crossings = proper_crossings(&layout);
     assert!(crossings < 60, "P10 interior crossings {crossings}");
+}
+
+#[test]
+fn s91_rough_nested_routes_use_separate_interior_tracks() {
+    let source = include_str!(
+        "../../../../../fixtures/_verification/shoal-stress/mmd/S91_block_composite_nested_3deep_labeled.mmd"
+    );
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let (model, mut layout, typography, meter) =
+        placed_with_spacing(source, Some(studio.family("block")), true);
+    let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+    assert!(routes.iter().all(Option::is_some));
+    let [first, second] = ["1-A-E", "1-B-C"].map(|id| {
+        &layout
+            .edges
+            .iter()
+            .find(|edge| edge.id == id)
+            .unwrap()
+            .points
+    });
+    for a in first.windows(2) {
+        for b in second.windows(2) {
+            let a = Rect::from_points(to_point(&a[0]), to_point(&a[1]));
+            let b = Rect::from_points(to_point(&b[0]), to_point(&b[1]));
+            let horizontal_overlap = a.x1.min(b.x1) - a.x0.max(b.x0);
+            let vertical_overlap = a.y1.min(b.y1) - a.y0.max(b.y0);
+            let distance = if a.width() == 0.0 && b.width() == 0.0 && vertical_overlap >= 12.0 {
+                (a.x0 - b.x0).abs()
+            } else if a.height() == 0.0 && b.height() == 0.0 && horizontal_overlap >= 12.0 {
+                (a.y0 - b.y0).abs()
+            } else {
+                continue;
+            };
+            assert!(distance >= 6.0, "{a:?} and {b:?} crowd one track");
+        }
+    }
 }
 
 #[test]
@@ -2465,11 +2674,11 @@ fn parallel_thick_strokes_keep_positive_ink_clearance() {
         ];
         let walls = [
             Wall {
-                rect: Rect::new(-5.0, -14.0, 30.0, -8.5),
+                rect: Rect::new(5.0, -14.0, 19.0, -8.5),
                 owner: ObstacleOwner::Node(10),
             },
             Wall {
-                rect: Rect::new(-5.0, 8.5, 30.0, 14.0),
+                rect: Rect::new(5.0, 8.5, 19.0, 14.0),
                 owner: ObstacleOwner::Node(11),
             },
         ];
@@ -2478,7 +2687,11 @@ fn parallel_thick_strokes_keep_positive_ink_clearance() {
             &mut solved,
             &walls,
             (&[], &[]),
-            (RouteStyle::Rounded(10.0), margin, 0.0),
+            (
+                RouteStyle::Rounded(10.0),
+                RouteClearance::new(margin, false),
+                0.0,
+            ),
             &mut work,
         )
         .unwrap();
@@ -2519,11 +2732,11 @@ fn parallel_thick_strokes_keep_positive_ink_clearance() {
         ];
         let walls = [
             Wall {
-                rect: Rect::new(-5.0, -14.0, 30.0, -8.5),
+                rect: Rect::new(5.0, -14.0, 19.0, -8.5),
                 owner: ObstacleOwner::Node(10),
             },
             Wall {
-                rect: Rect::new(-5.0, 8.5, 30.0, 14.0),
+                rect: Rect::new(5.0, 8.5, 19.0, 14.0),
                 owner: ObstacleOwner::Node(11),
             },
         ];
@@ -2532,7 +2745,11 @@ fn parallel_thick_strokes_keep_positive_ink_clearance() {
             &mut solved,
             &walls,
             (&[], &[]),
-            (RouteStyle::Rounded(10.0), margin, 0.0),
+            (
+                RouteStyle::Rounded(10.0),
+                RouteClearance::new(margin, false),
+                0.0,
+            ),
             &mut work,
         )
         .unwrap();
@@ -2572,11 +2789,11 @@ fn parallel_thick_strokes_keep_positive_ink_clearance() {
     ];
     let cramped_walls = [
         Wall {
-            rect: Rect::new(-5.0, -11.0, 30.0, -5.5),
+            rect: Rect::new(5.0, -11.0, 19.0, -5.5),
             owner: ObstacleOwner::Node(10),
         },
         Wall {
-            rect: Rect::new(-5.0, 5.5, 30.0, 11.0),
+            rect: Rect::new(5.0, 5.5, 19.0, 11.0),
             owner: ObstacleOwner::Node(11),
         },
     ];
@@ -2585,7 +2802,11 @@ fn parallel_thick_strokes_keep_positive_ink_clearance() {
         &mut cramped_thick,
         &cramped_walls,
         (&[], &[]),
-        (RouteStyle::Rounded(10.0), margin, 0.0),
+        (
+            RouteStyle::Rounded(10.0),
+            RouteClearance::new(margin, false),
+            0.0,
+        ),
         &mut work,
     )
     .unwrap();
@@ -3087,7 +3308,7 @@ fn separation_shifts_thick_stroke_away_from_margin_wall_and_into_tight_clear_slo
         ),
     ];
     let wall_at_margin = [Wall {
-        rect: Rect::new(-5.0, 2.0, 30.0, 6.0),
+        rect: Rect::new(5.0, 2.0, 19.0, 6.0),
         owner: ObstacleOwner::Node(10),
     }];
     let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
@@ -3095,7 +3316,11 @@ fn separation_shifts_thick_stroke_away_from_margin_wall_and_into_tight_clear_slo
         &mut away_from_wall,
         &wall_at_margin,
         (&[], &[]),
-        (RouteStyle::Rounded(10.0), margin, 0.0),
+        (
+            RouteStyle::Rounded(10.0),
+            RouteClearance::new(margin, false),
+            0.0,
+        ),
         &mut work,
     )
     .unwrap();
@@ -3135,11 +3360,11 @@ fn separation_shifts_thick_stroke_away_from_margin_wall_and_into_tight_clear_slo
     ];
     let outer_walls = [
         Wall {
-            rect: Rect::new(-5.0, -16.0, 30.0, -10.5),
+            rect: Rect::new(5.0, -16.0, 19.0, -10.5),
             owner: ObstacleOwner::Node(10),
         },
         Wall {
-            rect: Rect::new(-5.0, 12.5, 30.0, 18.0),
+            rect: Rect::new(5.0, 12.5, 19.0, 18.0),
             owner: ObstacleOwner::Node(11),
         },
     ];
@@ -3148,7 +3373,11 @@ fn separation_shifts_thick_stroke_away_from_margin_wall_and_into_tight_clear_slo
         &mut sandwiched,
         &outer_walls,
         (&[], &[]),
-        (RouteStyle::Rounded(10.0), margin, 0.0),
+        (
+            RouteStyle::Rounded(10.0),
+            RouteClearance::new(margin, false),
+            0.0,
+        ),
         &mut work,
     )
     .unwrap();

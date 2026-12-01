@@ -2,12 +2,13 @@
 
 use super::{
     Axis, BlockEdgeMarkerGeometry, BlockRectangleKind, BlockShapeBoundary, BlockShapeGeometry,
-    ObstacleOwner, OperationLayoutWorkControl, Point, Rect, Result, RoutePoint, Side, Vec2,
-    WallSearch, across_coordinate, face_span, intersects, knot_point, minimum_pitch, normal,
-    opposite, route_paint, separation, to_point,
+    ObstacleOwner, OperationLayoutWorkControl, Point, Rect, Result, RouteClearance, RoutePoint,
+    Side, Vec2, WallSearch, across_coordinate, face_span, intersects, knot_point, minimum_pitch,
+    normal, opposite, route_paint, separation, to_point,
 };
 use merman_layout_shoal::geom::Bounds;
 
+#[derive(Clone, Copy)]
 pub(super) struct Terminal {
     pub(super) contact: RoutePoint,
     pub(super) side: Side,
@@ -164,16 +165,69 @@ impl Terminal {
     pub(super) fn clear(
         &self,
         walls: WallSearch<'_>,
-        node: u32,
-        margin: f64,
+        bodies: [u32; 2],
+        clearance: RouteClearance,
         lead_pitch: f64,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<bool> {
+        Ok(self
+            .clear_runway(
+                walls,
+                bodies,
+                clearance,
+                lead_pitch,
+                knot_point(self.anchor),
+                work,
+            )?
+            .is_some())
+    }
+
+    pub(super) fn fit_runway(
+        &mut self,
+        bounds: Rect,
+        walls: WallSearch<'_>,
+        bodies: [u32; 2],
+        clearance: RouteClearance,
+        lead_pitch: f64,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<bool> {
+        let minimum = Self::on_runway(
+            knot_point(self.contact),
+            bounds,
+            self.side,
+            0.0,
+            runway(self.marker),
+            self.inward,
+        );
+        let Some(anchor) =
+            self.clear_runway(walls, bodies, clearance, lead_pitch, minimum, work)?
+        else {
+            return Ok(false);
+        };
+        self.anchor.x = anchor.x;
+        self.anchor.y = anchor.y;
+        Ok(true)
+    }
+
+    fn clear_runway(
+        &self,
+        walls: WallSearch<'_>,
+        [node, peer]: [u32; 2],
+        clearance: RouteClearance,
+        lead_pitch: f64,
+        minimum: Point,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<Option<Point>> {
+        let direction = self.direction();
+        let outward = normal(direction);
+        let minimum = minimum.to_vec2().dot(outward);
+        let mut anchor = knot_point(self.anchor);
         let lead = self.lead_bounds();
         let marker = self.marker_bounds();
-        walls.clear(
+        let margin = clearance.margin;
+        let clear = walls.clear(
             marker.map_or(lead, |marker| lead.union(marker)),
-            margin.max(lead_pitch),
+            clearance.node.max(lead_pitch),
             |wall| {
                 // Inflation alone can cover a zero-padding port. The entire measured text
                 // box must lie behind the actual outline contact to clear that owner's lead.
@@ -191,12 +245,35 @@ impl Terminal {
                         }
                         _ => false,
                     };
-                close_parallel
-                    || intersects(lead, blocked)
-                    || marker.is_some_and(|marker| intersects(marker, blocked))
+                let lead_pad = clearance.wall_pad(wall.owner, [node, peer]);
+                if close_parallel || marker.is_some_and(|marker| intersects(marker, blocked)) {
+                    return true;
+                }
+                let halo = wall.rect.inflate(lead_pad, lead_pad);
+                if !intersects(Rect::from_points(knot_point(self.contact), anchor), halo) {
+                    return false;
+                }
+                if lead_pad == margin {
+                    return true;
+                }
+                // Keep the contour contact and marker runway. Only the optional lead
+                // beyond the runway can shorten when a foreign node closes the gap.
+                let face = match direction {
+                    Side::Top => -halo.y1,
+                    Side::Right => halo.x0,
+                    Side::Bottom => halo.y0,
+                    Side::Left => -halo.x1,
+                }
+                .next_down();
+                if face < minimum {
+                    return true;
+                }
+                anchor += outward * (face - anchor.to_vec2().dot(outward));
+                false
             },
             work,
-        )
+        )?;
+        Ok(clear.then_some(anchor))
     }
 }
 

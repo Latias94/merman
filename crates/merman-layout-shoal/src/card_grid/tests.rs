@@ -1,8 +1,12 @@
-use super::{CardGridOptions, layout_with_control, layout_with_hints};
+use super::{
+    CardGridGeometryProfile, CardGridOptions, layout_with_control, layout_with_hints, place,
+};
+use crate::grid::{Hierarchy, Metrics};
+use crate::work::Work;
 use crate::{
-    EdgeId, EdgeSpec, Graph, GroupId, GroupSpec, LayoutError, MarkerMetrics, NodeId, NodeSpec,
-    NoopWorkControl, Options, Point, PortSideHint, Rect, RoutePoint, Side, Size, WidthPolicy,
-    WorkControl, WorkError,
+    EdgeId, EdgeSpec, Graph, GroupId, GroupSpec, LayoutError, LayoutOutput, MarkerMetrics, NodeId,
+    NodeSpec, NoopWorkControl, Options, Point, PortSideHint, Rect, RoutePoint, Side, Size,
+    WidthPolicy, WorkControl, WorkError,
 };
 
 fn cards(count: u32) -> Graph {
@@ -21,6 +25,242 @@ fn cards(count: u32) -> Graph {
 
 fn edge(from: u32, to: u32) -> EdgeSpec {
     EdgeSpec::new(NodeId(from).into(), NodeId(to).into())
+}
+
+fn placement(
+    graph: &Graph,
+    options: &Options,
+    hints: CardGridOptions,
+) -> (LayoutOutput, Vec<[Vec<f64>; 2]>) {
+    placement_with_expansion(graph, options, hints, &[])
+}
+
+fn placement_with_expansion(
+    graph: &Graph,
+    options: &Options,
+    hints: CardGridOptions,
+    scope_expansion: &[f64],
+) -> (LayoutOutput, Vec<[Vec<f64>; 2]>) {
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut hierarchy = Hierarchy::new(graph, &mut work).unwrap();
+    place::group_items(&mut hierarchy, &mut work).unwrap();
+    let mut metrics = Metrics::new(options);
+    let projections = hierarchy.edges(graph, &mut metrics, &mut work).unwrap();
+    let demands = place::caption_demands(
+        graph,
+        &hierarchy,
+        &projections,
+        metrics,
+        options,
+        hints,
+        &mut work,
+    )
+    .unwrap();
+    place::place(
+        graph,
+        &hierarchy,
+        &projections,
+        &demands,
+        metrics,
+        options,
+        hints,
+        scope_expansion,
+        &mut work,
+    )
+    .unwrap()
+}
+
+#[test]
+fn classic_single_card_boundary_keeps_baseline_geometry() {
+    let mut graph = cards(1);
+    graph.nodes[0].size.width = 216.0;
+    graph.nodes[0].parent = Some(GroupId(0));
+    let mut group = GroupSpec::new(0);
+    group.title = Some(Size {
+        width: 96.0,
+        height: 18.0,
+    });
+    graph.groups.push(group);
+    let hints = CardGridOptions::default().with_geometry_profile(CardGridGeometryProfile::Classic);
+    let layout =
+        layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
+    assert_eq!(layout.groups[0].rect.width, 272.0);
+    assert_eq!(layout.groups[0].rect.height, 146.0);
+    assert_eq!(
+        layout.groups[0].title_center,
+        Some(Point { x: 136.0, y: 37.0 })
+    );
+    assert_eq!(
+        layout.bounds,
+        Size {
+            width: 272.0,
+            height: 146.0
+        }
+    );
+}
+
+#[test]
+fn corridor_expansion_is_local_to_the_requested_scope() {
+    let mut graph = cards(3);
+    graph.groups.extend([GroupSpec::new(0), GroupSpec::new(1)]);
+    graph.groups[0].padding.right = 60.0;
+    graph.nodes[0].parent = Some(GroupId(0));
+    graph.nodes[1].parent = Some(GroupId(0));
+    graph.nodes[2].parent = Some(GroupId(1));
+
+    let options = Options::default();
+    let hints = CardGridOptions::with_column_limits(Some(2), Some(2)).prefer_columns(true, true);
+    let (base, base_gutters) = placement(&graph, &options, hints);
+    let (expanded, expanded_gutters) = placement_with_expansion(&graph, &options, hints, &[12.0]);
+    let [first, second] = [base.groups[0].rect, expanded.groups[0].rect];
+    assert_eq!(second.width - first.width, 36.0);
+    assert_eq!(second.height - first.height, 24.0);
+    assert_eq!(base.groups[1].rect.width, expanded.groups[1].rect.width);
+    assert_eq!(base.groups[1].rect.height, expanded.groups[1].rect.height);
+    assert_eq!(expanded.bounds.width - base.bounds.width, 36.0);
+    assert_eq!(
+        base_gutters[0][0][0] - first.x,
+        expanded_gutters[0][0][0] - second.x
+    );
+    let card_gap =
+        |drawing: &LayoutOutput| drawing.nodes[1].x - drawing.nodes[0].x - drawing.nodes[0].width;
+    assert_eq!(card_gap(&expanded) - card_gap(&base), 12.0);
+}
+
+#[test]
+fn native_boundary_tracks_clear_the_inner_turn_and_card_halo() {
+    let mut graph = cards(2);
+    for node in &mut graph.nodes {
+        node.parent = Some(GroupId(0));
+    }
+    let mut group = GroupSpec::new(0);
+    group.title = Some(Size {
+        width: 96.0,
+        height: 18.0,
+    });
+    graph.groups.push(group);
+    let mut relation = edge(0, 1);
+    relation.end_marker = MarkerMetrics {
+        length: 5.5,
+        width: 5.5,
+    };
+    graph.edges.push(relation);
+
+    for (profile, separation) in [
+        (CardGridGeometryProfile::Native, 8.0),
+        (CardGridGeometryProfile::NativeHandDrawn, 10.0),
+    ] {
+        let mut options = Options::default();
+        options.spacing.edge = separation;
+        options.spacing.min_port_pitch = separation;
+        let hints = CardGridOptions::default().with_geometry_profile(profile);
+        let (drawing, gutters) = placement(&graph, &options, hints);
+        let boundary = drawing.groups[0].rect;
+        let [columns, rows] = &gutters[0];
+        let [first, last] = [drawing.nodes[0], drawing.nodes[1]];
+        let right_track = columns[columns.len() - 1];
+        let bottom_track = rows[rows.len() - 1];
+        let turn = profile.boundary_turn(separation);
+        let clearance = profile.node_clearance(separation);
+        assert_eq!(columns[0] - boundary.x, turn + separation);
+        assert_eq!(boundary.x + boundary.width - right_track, turn + separation);
+        assert!(rows[0] - boundary.y >= turn + separation);
+        assert_eq!(
+            boundary.y + boundary.height - bottom_track,
+            turn + separation
+        );
+        assert!(first.x - columns[0] >= clearance);
+        assert!(right_track - last.x - last.width >= clearance);
+        assert!(first.y - rows[0] >= clearance);
+        assert!(bottom_track - first.y - first.height >= clearance);
+    }
+}
+
+#[test]
+fn boundary_contacts_only_reserve_caption_room_on_the_shared_face() {
+    let mut graph = cards(3);
+    graph.nodes[0].seq = 1;
+    graph.nodes[1].seq = 2;
+    graph.nodes[2].seq = 0;
+    graph.nodes[0].parent = Some(GroupId(0));
+    graph.nodes[1].parent = Some(GroupId(0));
+    graph.nodes[2].parent = Some(GroupId(1));
+    graph.groups.extend([GroupSpec::new(0), GroupSpec::new(1)]);
+    let mut caption = edge(0, 1);
+    caption.label = Some(Size {
+        width: 104.0,
+        height: 20.0,
+    });
+    graph.edges.push(caption);
+    let mut options = Options::default();
+    options.spacing.edge = 8.0;
+    let hints = CardGridOptions::with_column_limits(Some(2), Some(2)).prefer_columns(true, true);
+    let gap = |graph: &Graph| {
+        let (drawing, _) = placement(graph, &options, hints);
+        drawing.nodes[1].x - drawing.nodes[0].x - drawing.nodes[0].width
+    };
+    let normal = gap(&graph);
+
+    graph.edges.push(edge(2, 0));
+    assert_eq!(gap(&graph), normal);
+
+    graph.nodes[2].seq = 3;
+    let caption_room = 104.0 + 2.0 * options.spacing.end_label_across;
+    assert_eq!(gap(&graph), normal + caption_room);
+
+    graph.edges[1].target_port = PortSideHint::Side(Side::Left);
+    assert_eq!(gap(&graph), normal);
+}
+
+#[test]
+fn blocked_vertical_exit_reserves_its_bypass_gutter() {
+    let mut graph = cards(7);
+    graph.groups.push(GroupSpec::new(0));
+    for node in &mut graph.nodes[3..] {
+        node.parent = Some(GroupId(0));
+    }
+    let mut caption = edge(3, 4);
+    caption.label = Some(Size {
+        width: 104.0,
+        height: 20.0,
+    });
+    graph.edges.push(caption);
+    let mut options = Options::default();
+    options.spacing.edge = 8.0;
+    let gap = |graph: &Graph| {
+        let (drawing, _) = placement(graph, &options, CardGridOptions::default());
+        drawing.nodes[4].x - drawing.nodes[3].x - drawing.nodes[3].width
+    };
+    let normal = gap(&graph);
+
+    let mut transit = edge(5, 0);
+    transit.source_port = PortSideHint::Side(Side::Top);
+    graph.edges.push(transit);
+    assert_eq!(gap(&graph), normal);
+
+    graph.edges[1].target = NodeId(2).into();
+    let caption_room = 104.0 + 2.0 * options.spacing.end_label_across;
+    assert_eq!(gap(&graph), normal + caption_room);
+}
+
+#[test]
+fn stacked_row_keeps_authored_order_when_targets_pull_the_other_way() {
+    let mut graph = cards(6);
+    for node in &mut graph.nodes[2..] {
+        node.parent = Some(GroupId(0));
+    }
+    graph.groups.push(GroupSpec::new(0));
+    graph
+        .edges
+        .extend([edge(0, 3), edge(0, 5), edge(1, 2), edge(1, 4)]);
+    let hints = CardGridOptions::default().compact_mixed_scopes(true);
+    let (drawing, _) = placement(&graph, &Options::default(), hints);
+    let [first, second] = [drawing.nodes[0], drawing.nodes[1]];
+    let boundary = drawing.groups[0].rect;
+    assert_eq!(first.y, second.y);
+    assert!(first.x + first.width <= second.x);
+    assert!(first.y + first.height < boundary.y);
 }
 
 #[test]

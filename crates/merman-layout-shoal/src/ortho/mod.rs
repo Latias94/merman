@@ -445,6 +445,7 @@ struct StageQuery<'a> {
     lower_bound: f64,
     prefer_channels: bool,
     may_use_frame: bool,
+    require_separation: bool,
 }
 
 impl OrthoRouter {
@@ -485,6 +486,16 @@ impl OrthoRouter {
         Self::with_blockers(obstacles, &[], edge_sep, max_ortho_grid_nodes, work)
     }
 
+    /// Sets the hard obstacle halo independently of the accepted-route spacing.
+    pub(crate) fn with_node_clearance(
+        obstacles: &[Rect],
+        node_clearance: f64,
+        max_ortho_grid_nodes: usize,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
+        Self::with_obstacles(obstacles, &[], node_clearance, max_ortho_grid_nodes, work)
+    }
+
     fn with_blockers(
         guides: &[Rect],
         blockers: &[Rect],
@@ -498,7 +509,16 @@ impl OrthoRouter {
                 "invalid orthogonal edge separation",
             ));
         }
-        let margin = edge_sep * 0.5;
+        Self::with_obstacles(guides, blockers, edge_sep / 2.0, max_ortho_grid_nodes, work)
+    }
+
+    fn with_obstacles(
+        guides: &[Rect],
+        blockers: &[Rect],
+        margin: f64,
+        max_ortho_grid_nodes: usize,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
         let obstacles = Obstacles::new(guides, blockers, margin, work)?;
         work.finish()?;
         Ok(Self {
@@ -553,6 +573,22 @@ impl OrthoRouter {
         self.route_with_preference(request, false, work)
     }
 
+    /// Finds an alternate span without using any occupied parallel interval.
+    pub(crate) fn route_clear_of_trails(
+        &mut self,
+        request: OrthoRequest,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Vec<RoutePoint>>> {
+        work.check()?;
+        let result = self.route_inner(request, false, true, work)?;
+        work.finish()?;
+        Ok(result)
+    }
+
+    pub(crate) fn set_trail_spacing(&mut self, spacing: f64) {
+        self.trails.spacing = spacing;
+    }
+
     fn route_with_preference(
         &mut self,
         request: OrthoRequest,
@@ -560,7 +596,7 @@ impl OrthoRouter {
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Vec<RoutePoint>>> {
         work.check()?;
-        let result = self.route_inner(request, prefer_channels, work)?;
+        let result = self.route_inner(request, prefer_channels, false, work)?;
         work.finish()?;
         Ok(result)
     }
@@ -569,6 +605,7 @@ impl OrthoRouter {
         &mut self,
         request: OrthoRequest,
         prefer_channels: bool,
+        require_separation: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Vec<RoutePoint>>> {
         let (start, end) = (at(request.start), at(request.end));
@@ -604,7 +641,13 @@ impl OrthoRouter {
         {
             return Ok(None);
         }
-        let quick = search::quick(request, [start_rays, end_rays], &self.trails, work)?;
+        let quick = search::quick(
+            request,
+            [start_rays, end_rays],
+            &self.trails,
+            require_separation,
+            work,
+        )?;
         let lower_bound = goal.lower_bound(start, request.start_side.map(Side::axis));
         let mut cutoff = quick.as_ref().map_or(f64::INFINITY, |p| p.cost);
         if let Some(path) = quick.as_ref().filter(|_| cutoff <= lower_bound) {
@@ -625,6 +668,7 @@ impl OrthoRouter {
             lower_bound,
             prefer_channels,
             may_use_frame: quick.is_none() || quick_contested,
+            require_separation,
         };
         let mut best = None;
         let mut compare_blockers = quick_contested;
@@ -818,7 +862,11 @@ impl OrthoRouter {
             q.request,
             q.goal,
             &self.trails,
-            (cutoff, expansion_limit, refining_grid),
+            (
+                cutoff,
+                expansion_limit,
+                refining_grid || q.require_separation,
+            ),
             work,
         )?
         else {

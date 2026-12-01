@@ -32,7 +32,10 @@ pub(in crate::architecture::shoal) fn seat_group_titles(
     let mut obstacles = Vec::new();
     for edge in &solved.edges {
         collect_shaft(&mut obstacles, &edge.points, corner, work)?;
-        obstacles.extend(edge.label.as_ref().map(label_rect));
+        if let Some(label) = &edge.label {
+            work.try_reserve_vec(&mut obstacles, 1)?;
+            obstacles.push(label_rect(label));
+        }
     }
     for wire in junction_wires.iter().flat_map(|wire| &wire.points) {
         collect_shaft(&mut obstacles, wire, corner, work)?;

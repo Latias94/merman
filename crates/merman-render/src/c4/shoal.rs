@@ -20,11 +20,13 @@ use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{Bounds, C4DiagramLayout, C4RelLayout};
 use crate::{Error, LayoutAdaptation, LayoutAdaptationObservation, LayoutExecution, Result};
 use kurbo::{Insets, Shape, Vec2};
+use merman_layout_shoal::card_grid::CardGridGeometryProfile;
 use merman_layout_shoal::{WidthPolicy, card_grid};
 use merman_model::families::c4::{C4DiagramModel, C4LayoutConfig, C4RowPreferences};
 use merman_render_core::graph_layout::shoal::{Placement, project_input, project_output};
 use merman_render_core::rough_svg::{
-    constrained_rough_edge_with_geometry, element_randomness, operation_randomness,
+    constrained_rough_edge_in_corridor, constrained_rough_edge_with_geometry, element_randomness,
+    operation_randomness,
 };
 use merman_render_core::theme_svg::marker::{CanonicalMarkerSpec, MarkerCasing};
 use merman_render_graph::c4::{
@@ -214,7 +216,7 @@ fn layout_c4_shoal_with_work(
     let conf = C4ConfigView::new(effective_config)
         .routed_layout_settings(native.is_some(), execution.presentation_config);
     let measurer = execution.text_measurer();
-    let mut node_indices = FxHashMap::default();
+    let mut node_indices: FxHashMap<_, _> = work.try_hash_map(shape_count)?;
     for (ordinal, shape) in model.shapes.iter().enumerate() {
         work.charge_adapter(shape.alias.len())?;
         if node_indices
@@ -240,7 +242,7 @@ fn layout_c4_shoal_with_work(
             .iter()
             .any(|relation| relation.from_alias == root_alias || relation.to_alias == root_alias);
     let mut group_ids = work.try_vec_with_capacity(boundary_count)?;
-    let mut group_indices = FxHashMap::default();
+    let mut group_indices: FxHashMap<_, _> = work.try_hash_map(boundary_count)?;
     for boundary in &model.boundaries {
         work.charge_adapter(boundary.alias.len())?;
         let alias = boundary.alias.as_str();
@@ -278,8 +280,14 @@ fn layout_c4_shoal_with_work(
             })
     };
 
-    let padding = conf.c4_shape_padding;
-    let spacing = conf.c4_shape_margin;
+    let (padding, spacing) = if native.is_some() {
+        (conf.c4_shape_padding, conf.c4_shape_margin)
+    } else {
+        (
+            conf.c4_shape_padding.max(C4_ROUNDED_RADIUS),
+            conf.c4_shape_margin.max(2.0 * C4_ROUNDED_RADIUS),
+        )
+    };
     let node_radius = native.map_or(C4_ROUNDED_RADIUS, |theme| theme.radius);
     let marker_glyph = native.and_then(|theme| theme.relation_marker());
     let authored_background = cluster_theme.has_authored_background();
@@ -326,6 +334,11 @@ fn layout_c4_shoal_with_work(
             "render.c4.shafts",
         )
     });
+    let profile = match (native.is_some(), conf.look.is_hand_drawn()) {
+        (false, _) => CardGridGeometryProfile::Classic,
+        (true, false) => CardGridGeometryProfile::Native,
+        (true, true) => CardGridGeometryProfile::NativeHandDrawn,
+    };
     let mut graph = MeasuredGraph {
         direction: Direction::Down,
         routing: route_style.routing_style(),
@@ -413,7 +426,11 @@ fn layout_c4_shoal_with_work(
                     parent(&boundary.parent_boundary)?
                 },
                 direction: None,
-                padding: Insets::uniform(padding),
+                padding: if profile == CardGridGeometryProfile::Classic {
+                    Insets::new(padding, padding + height, padding, padding)
+                } else {
+                    Insets::uniform(padding)
+                },
                 min_size: Size {
                     width: 2.0 * padding,
                     height: 2.0 * padding,
@@ -446,7 +463,14 @@ fn layout_c4_shoal_with_work(
     // Unwrapped captions share the built-in SVG measurement route. Dynamic ordinals
     // and authored offsets make a caption specific to its relationship.
     let reuse_captions = measure_ink_later && model.c4_type != "C4Dynamic";
-    let mut measured_captions = FxHashMap::<_, usize>::default();
+    let mut measured_captions: FxHashMap<_, usize> =
+        work.try_hash_map(if reuse_captions { relation_count } else { 0 })?;
+    let classic_label_outset = stroke_outset
+        + match paint_style {
+            RouteStyle::Rounded(radius) => radius,
+            _ => 0.0,
+        }
+        + f64::from(sketch.is_some());
     for (ordinal, rel) in model.rels.iter().enumerate() {
         let previous =
             if reuse_captions && !rel.wrap && rel.offset_x.is_none() && rel.offset_y.is_none() {
@@ -482,7 +506,14 @@ fn layout_c4_shoal_with_work(
                 Ok((layout, label))
             })?
         };
-        let label_size = label.as_ref().map(labels::RelationLabel::size);
+        let label_size = label.as_ref().map(|label| {
+            let mut size = label.size();
+            if profile == CardGridGeometryProfile::Classic {
+                size.width += 2.0 * classic_label_outset;
+                size.height += 2.0 * classic_label_outset;
+            }
+            size
+        });
         let source = endpoint(&rel.from_alias, "from")?;
         let target = endpoint(&rel.to_alias, "to")?;
         let (start, end) = super::c4_relation_markers(&rel.rel_type);
@@ -525,7 +556,19 @@ fn layout_c4_shoal_with_work(
         ..Default::default()
     };
     let mut options = input.options_for(&graph);
-    options.spacing.edge = (2.0 * stroke_outset).max(8.0);
+    if profile != CardGridGeometryProfile::Classic {
+        // Both neighboring shafts can move toward the same gap.
+        let painted_gap = (2.0 * stroke_outset + 3.0).max(6.0);
+        let track_spacing = 8.0 + profile.sketch_clearance().ceil();
+        let track_spacing = track_spacing.max(painted_gap + 2.0 * profile.sketch_clearance());
+        options.spacing.edge = track_spacing;
+        options.spacing.min_port_pitch = track_spacing;
+    }
+    let paint_clearance = if native.is_some() {
+        stroke_outset.max(profile.node_clearance(options.spacing.edge))
+    } else {
+        stroke_outset
+    };
     let measured = project_input(&graph, &input, work)?;
     let row_limit = |value: f64| (value.is_finite() && value >= 1.0).then_some(value as usize);
     let rows = if let Some(authored) = authored_rows {
@@ -543,7 +586,8 @@ fn layout_c4_shoal_with_work(
             row_limit(model.layout.c4_boundary_in_row),
         )
         .prefer_columns(true, true)
-    };
+    }
+    .with_geometry_profile(profile);
     let geometry = crate::layout_work::measure_layout_solve!(card_grid::layout_with_hints(
         &measured, &options, rows, work,
     ))
@@ -622,7 +666,7 @@ fn layout_c4_shoal_with_work(
                 id,
                 edge.points.iter().map(|p| (p.x, p.y)),
                 Vec2::ZERO,
-                stroke_outset,
+                paint_clearance,
                 paint_style,
                 meter,
                 &mut paint_scratch,
@@ -630,12 +674,22 @@ fn layout_c4_shoal_with_work(
             let mut rough_centerline = None;
             let rough = if let Some(randomness) = &sketch {
                 let randomness = element_randomness(randomness, "c4.relation", id);
-                let (d, geometry) = constrained_rough_edge_with_geometry(
-                    &painted.path.d,
-                    painted.markers,
-                    meter,
-                    &randomness,
-                )?;
+                let (d, geometry) = if profile == CardGridGeometryProfile::NativeHandDrawn {
+                    constrained_rough_edge_in_corridor(
+                        &painted.path.d,
+                        painted.markers,
+                        meter,
+                        &randomness,
+                        profile.sketch_clearance(),
+                    )
+                } else {
+                    constrained_rough_edge_with_geometry(
+                        &painted.path.d,
+                        painted.markers,
+                        meter,
+                        &randomness,
+                    )
+                }?;
                 let ink = geometry.bounding_box();
                 rough_centerline = Some(std::mem::replace(&mut painted.path.d, d));
                 painted.path.bounds = Bounds {
@@ -683,7 +737,7 @@ fn layout_c4_shoal_with_work(
         });
     }
     if check_placement {
-        let shafts = labels::ShaftIndex::new(&shafts, stroke_outset, work)?;
+        let shaft_index = labels::ShaftIndex::new(&shafts, stroke_outset, work)?;
         work.charge_adapter(solved.groups.len())?;
         for group in &mut solved.groups {
             let Some(title) = &mut group.title else {
@@ -701,16 +755,13 @@ fn layout_c4_shoal_with_work(
             };
             let candidates = [center, sides[0], sides[1]]
                 .map(|x| kurbo::Rect::from_center_size((x, title.y), (title.width, title.height)));
-            (title.x, group.title_struck) = shafts.title_position(candidates, work)?;
+            (title.x, group.title_struck) = shaft_index.title_position(candidates, work)?;
         }
         if check_labels {
             let wall_count = work.checked_mul(solved.groups.len(), 5)?;
             let obstacle_count = work.checked_add(solved.nodes.len(), wall_count)?;
             work.charge_adapter(obstacle_count)?;
-            let mut obstacles = Vec::new();
-            obstacles.try_reserve_exact(obstacle_count).map_err(|_| {
-                work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
-            })?;
+            let mut obstacles = work.try_vec_with_capacity(obstacle_count)?;
             obstacles.extend(solved.nodes.iter().map(|node| {
                 let ink =
                     kurbo::Rect::new(node.x, node.y, node.x + node.width, node.y + node.height)
@@ -744,7 +795,29 @@ fn layout_c4_shoal_with_work(
                 let half = width.max(bounds.max_x - bounds.min_x) / 2.0;
                 [center - half, center + half]
             });
-            if labels::reseat(&mut painted_routes, &shafts, obstacles, horizontal, work)? {
+            let scene_height = if native.is_some() {
+                // Solved bounds can already include a speculative caption position.
+                // Only visible cards, frames, and shafts define the available seat height.
+                work.charge_adapter(work.checked_add(obstacles.len(), shafts.len())?)?;
+                let [top, bottom] = obstacles
+                    .iter()
+                    .copied()
+                    .chain(shafts.iter().map(|shaft| shaft.bounds))
+                    .fold([f64::INFINITY, f64::NEG_INFINITY], |[top, bottom], r| {
+                        [top.min(r.y0), bottom.max(r.y1)]
+                    });
+                (bottom - top).max(0.0)
+            } else {
+                f64::INFINITY
+            };
+            if labels::reseat(
+                &mut painted_routes,
+                &shaft_index,
+                obstacles,
+                (horizontal, scene_height),
+                profile,
+                work,
+            )? {
                 labels::place_exterior(
                     &mut painted_routes,
                     &relations,
@@ -897,6 +970,197 @@ mod tests {
     use merman_core::{MermaidEngine, ParseOptions};
     use merman_model::presentation::RenderSemanticModel;
     use merman_render_graph::c4::measure_c4_relation_label;
+
+    #[test]
+    fn classic_c4_single_card_boundary_retains_its_viewport() {
+        let source = "---\nconfig:\n  layout: shoal\n  theme: default\n---\nC4Context\n\
+                      System_Boundary(b, \"Boundary\") {\nSystem(a, \"Card\")\n}\n";
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let options = crate::LayoutOptions::headless_svg_defaults();
+        let artifact = crate::family::prepare(parsed.presentation(), &options, session).unwrap();
+        let layout: C4DiagramLayout =
+            serde_json::from_value(artifact.layout_json().unwrap()["layout"]["C4Diagram"].clone())
+                .unwrap();
+        assert_eq!(layout.shapes[0].width, 216.0);
+        assert_eq!(
+            layout
+                .boundaries
+                .iter()
+                .find(|b| b.alias == "b")
+                .unwrap()
+                .width,
+            272.0
+        );
+        let svg = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+        let viewport = doc.root_element().attribute("viewBox").unwrap();
+        let expected = [-50.0, -10.0, 372.0, 226.5611111104];
+        assert_eq!(viewport.split_whitespace().count(), expected.len());
+        for (value, expected) in viewport.split_whitespace().zip(expected) {
+            assert!(
+                (value.parse::<f64>().unwrap() - expected).abs() < 1e-8,
+                "{viewport}"
+            );
+        }
+    }
+
+    #[test]
+    fn classic_c4_64_cards_stay_within_the_layout_work_ceiling() {
+        let source =
+            include_str!("../../../../fixtures/_verification/shoal-stress/mmd/c4_8b_64c.mmd");
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .with_resource_policy(crate::RenderResourcePolicy::constrained())
+            .begin_session()
+            .unwrap();
+        let options = crate::LayoutOptions::headless_svg_defaults();
+        let artifact = crate::family::prepare(parsed.presentation(), &options, session).unwrap();
+        let svg = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let (_, report) = svg.into_completion().into_output_and_report();
+        let units = report.session_report().layout_work_units();
+        assert!(
+            units <= 115_000,
+            "64-card C4 used {units} layout work units"
+        );
+    }
+
+    #[test]
+    fn c4_stress_routes_keep_parallel_tracks_and_unrelated_nodes_clear() {
+        // These pairs exercise an internal border bypass, a sketched border bypass,
+        // and two densely spaced sketched routes around an unequal boundary.
+        let cases = [
+            (
+                "S42",
+                include_str!(concat!(
+                    "../../../../fixtures/_verification/shoal-stress/mmd/",
+                    "S42_fitwidth_480_c4_mesh.mmd"
+                )),
+                [4, 8],
+            ),
+            (
+                "S57",
+                include_str!(concat!(
+                    "../../../../fixtures/_verification/shoal-stress/mmd/",
+                    "S57_c4_mixed_top_and_bounds_row4_handdrawn.mmd"
+                )),
+                [4, 8],
+            ),
+            (
+                "S74",
+                include_str!(concat!(
+                    "../../../../fixtures/_verification/shoal-stress/mmd/",
+                    "S74_c4_unequal_boundary_skip_8unlabeled_handdrawn.mmd"
+                )),
+                [5, 6],
+            ),
+        ];
+        let theme = crate::theme::ThemeCompiler::new()
+            .compile_preset(crate::theme::BuiltinPreset::Studio, None)
+            .unwrap();
+        for (case, source, [first, second]) in cases {
+            let parsed = MermaidEngine::new()
+                .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+                .unwrap()
+                .unwrap()
+                .into_presentation();
+            let RenderSemanticModel::C4(model) = parsed.model() else {
+                panic!("expected C4 presentation");
+            };
+            let config = &parsed.metadata().effective_config;
+            let session = RenderEnvironment::deterministic()
+                .begin_session_with_native_theme(crate::theme::NativeTheme::new(theme.clone()))
+                .unwrap();
+            let mut options = crate::LayoutOptions::headless_svg_defaults();
+            if case == "S42" {
+                options = options
+                    .with_adaptation(LayoutAdaptation::FitWidth)
+                    .with_container_size(480.0, 600.0);
+            }
+            let family = FamilyExecutionView::for_test(
+                &session,
+                DiagramFamilyId::C4,
+                GraphLayoutBackend::Shoal,
+            );
+            let execution = LayoutExecution::new(&options, family, Some(config));
+            let typography = C4TypographyThemePlan::resolve(family.native_theme(), config, model);
+            let cluster_theme =
+                C4ClusterThemePlan::resolve(family.native_theme(), &model.boundaries, config, true);
+            let (layout, geometry) = layout_c4_shoal(
+                model,
+                parsed.render_context().c4_row_preferences(),
+                config.as_value(),
+                &typography,
+                &cluster_theme,
+                &execution,
+            )
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+            let routes = &geometry.routed.relations;
+            let runs = |route: &C4RoutedRelation| {
+                let mut runs: Vec<(usize, f64, f64, f64)> = Vec::new();
+                for pair in route.points.windows(2) {
+                    let (a, b) = (&pair[0], &pair[1]);
+                    let (axis, fixed, start, end) = if a.y == b.y && a.x != b.x {
+                        (0, a.y, a.x, b.x)
+                    } else if a.x == b.x && a.y != b.y {
+                        (1, a.x, a.y, b.y)
+                    } else {
+                        continue;
+                    };
+                    if let Some((dir, at, lo, hi)) = runs.last_mut()
+                        && (*dir, *at) == (axis, fixed)
+                        && (*hi == start || *lo == start)
+                    {
+                        (*lo, *hi) = (lo.min(end), hi.max(end));
+                    } else {
+                        runs.push((axis, fixed, start.min(end), start.max(end)));
+                    }
+                }
+                runs
+            };
+            let other = runs(&routes[second]);
+            for (axis, across, start, end) in runs(&routes[first]) {
+                for &(direction, fixed, lo, hi) in &other {
+                    if axis == direction && end.min(hi) - start.max(lo) >= 12.0 {
+                        assert!(
+                            (across - fixed).abs() >= 6.0,
+                            "{case}: {first} and {second}"
+                        );
+                    }
+                }
+            }
+            if case == "S74" {
+                let node = layout
+                    .shapes
+                    .iter()
+                    .find(|node| node.alias == "c2")
+                    .unwrap();
+                let path = BezPath::from_svg(&routes[second].path).unwrap();
+                for segment in path.segments() {
+                    for step in 0..=64 {
+                        let point = segment.eval(f64::from(step) / 64.0);
+                        let dx = (node.x - point.x)
+                            .max(point.x - node.x - node.width)
+                            .max(0.0);
+                        let dy = (node.y - point.y)
+                            .max(point.y - node.y - node.height)
+                            .max(0.0);
+                        assert!(dx.hypot(dy) >= 4.0, "{case}: {second} at {point:?} near c2");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn c4_shoal_fit_width_uses_the_emitted_canvas_padding_and_preserves_authored_margins() {

@@ -2,9 +2,9 @@
 
 use super::{
     BlockShapeGeometry, HashMap, ObstacleOwner, OperationLayoutWorkControl, Point, Rect, Request,
-    Result, Side, Spacing, Terminal, WallSearch, across_coordinate, contact_work, face_span,
-    intersects, knot_point, minimum_pitch, normal, parallel_spacing, rect_bounds, runway,
-    separation,
+    Result, RouteClearance, Side, Spacing, Terminal, WallSearch, across_coordinate, contact_work,
+    face_span, intersects, knot_point, minimum_pitch, normal, parallel_spacing, rect_bounds,
+    runway, separation,
 };
 use merman_layout_shoal::geom::BoundsIndex;
 
@@ -98,11 +98,12 @@ struct FaceEndpoint {
 pub(super) fn spread_face_terminals(
     requests: &mut [Request],
     shapes: &[BlockShapeGeometry],
-    bounds: &[Rect],
+    bounds_by_node: &[Rect],
     walls: WallSearch<'_>,
-    margin: f64,
+    clearance: RouteClearance,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
+    let margin = clearance.margin;
     let count = work.checked_mul(requests.len(), 2)?;
     let levels = count.checked_ilog2().map_or(0, |n| n as usize + 1);
     work.charge_adapter(work.checked_mul(count, levels)?)?;
@@ -147,7 +148,7 @@ pub(super) fn spread_face_terminals(
     for face in endpoints.chunk_by(|a, b| a.node == b.node && a.side == b.side) {
         let [first, _, ..] = face else { continue };
         let shape = &shapes[first.node as usize];
-        let bounds = bounds[first.node as usize];
+        let bounds = bounds_by_node[first.node as usize];
         let [lo, hi] = face_span(bounds, first.side);
         let widest = face
             .iter()
@@ -200,7 +201,15 @@ pub(super) fn spread_face_terminals(
                 Terminal::new(shape, bounds, end.side, marker, margin, Some(across), false)
             {
                 terminal.align_runway(bounds, margin, depth);
-                if !terminal.clear(walls, end.node, margin, parallel_spacing(margin), work)? {
+                let placement = request.placement;
+                if !terminal.fit_runway(
+                    bounds,
+                    walls.with_exterior(placement, bounds_by_node),
+                    [end.node, placement.bodies[1 - end.slot]],
+                    clearance,
+                    parallel_spacing(margin),
+                    work,
+                )? {
                     continue;
                 }
                 requests[end.request].ends[end.slot] = terminal;

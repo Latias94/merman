@@ -5,9 +5,9 @@ use std::hash::{BuildHasherDefault, DefaultHasher};
 use std::sync::Arc;
 
 use super::{
-    BlockCssThemeBinding, BlockEdgeMarkerGeometry, BlockEdgeMarkerTheme, BlockRectangleKind,
-    BlockShapeBoundary, BlockShapeGeometry, MeasuredBlockEdge, SizedBlock,
-    calculate_block_position, filled_columns,
+    BlockEdgeMarkerGeometry, BlockEdgeMarkerTheme, BlockLayoutPolicy, BlockRectangleKind,
+    BlockShapeBoundary, BlockShapeGeometry, BlockTypographyThemePlan, MeasuredBlockEdge,
+    SizedBlock, calculate_block_position, filled_columns,
 };
 use indexmap::IndexMap;
 use merman_model::families::block::{BlockEdge, BlockEdgeThickness};
@@ -144,24 +144,29 @@ pub(super) struct Spacing {
     stroke: f64,
     native_radii: Option<(f64, f64)>,
     marker_theme: BlockEdgeMarkerTheme,
+    policy: BlockLayoutPolicy,
 }
 
 impl Spacing {
     pub(super) fn new(
         padding: f64,
         edge_spacing: f64,
-        css: &BlockCssThemeBinding,
         native_radii: Option<(f64, f64)>,
-        marker_theme: BlockEdgeMarkerTheme,
+        typography: &BlockTypographyThemePlan,
     ) -> Self {
-        let stroke = css.edge_stroke_width_px.unwrap_or(2.0).max(0.0);
+        let stroke = typography
+            .css_binding()
+            .edge_stroke_width_px
+            .unwrap_or(2.0)
+            .max(0.0);
         Self {
             padding,
             pitch: edge_spacing.max(stroke + 6.0),
             margin: stroke.max(super::SHOAL_CAPTION_OUTSET),
             stroke,
             native_radii,
-            marker_theme,
+            marker_theme: typography.edge_marker_theme(),
+            policy: typography.layout_policy(),
         }
     }
 }
@@ -587,14 +592,20 @@ impl Grid {
         work.charge(cuts.len().saturating_mul(search_work(cuts.len())))?;
         cuts.sort_unstable();
         cuts.dedup();
-        let mut best = None;
-        for cut in cuts {
+        let mut candidates = try_vec(cuts.len())?;
+        for cut in cuts.into_iter().map(f64::from_bits) {
             work.charge(1)?;
-            let cut = f64::from_bits(cut);
-            let Some(room) = self.column_room(rows, cut, records, work)? else {
-                continue;
-            };
-            let gap = Gap::column(parent, cut);
+            if let Some(room) = self.column_room(rows, cut, records, work)? {
+                candidates.push((Gap::column(parent, cut), room));
+            }
+        }
+        if let [only] = candidates.as_slice() {
+            // A mandatory cut needs no load comparison. Its use is metered when reserved.
+            return Ok(Some(*only));
+        }
+        let mut best = None;
+        for (gap, room) in candidates {
+            let cut = f64::from_bits(gap.cut);
             let tracks = uses.get(&gap).map_or(&[][..], Vec::as_slice);
             work.charge(tracks.len())?;
             let load = tracks
@@ -1083,7 +1094,10 @@ fn place_grid(
     if measured.is_empty() {
         return Ok(());
     }
-    let native_clearance = spacing.native_radii.map(|_| 2.0 * spacing.margin);
+    let native_clearance = spacing
+        .policy
+        .uses_native_corridors()
+        .then_some(2.0 * spacing.margin);
     let mut reservations = GapReservations::default();
     let mut channels = GridMap::<[usize; 2], EdgeChannels>::default();
     let mut loops = GridMap::<usize, LoopDemand>::default();
