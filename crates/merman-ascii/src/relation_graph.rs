@@ -139,13 +139,6 @@ pub(crate) use self::horizontal::*;
 // Keep the inferred `source_port`/`target_port` return type reachable to
 // sibling family modules even though callers do not name it directly.
 #[allow(unused_imports)]
-#[cfg_attr(
-    not(all(feature = "diagram-class", feature = "diagram-er")),
-    allow(
-        unused_imports,
-        reason = "Class and ER import different parts of the shared relation layout"
-    )
-)]
 pub(crate) use self::layered::LayeredRelationPhysicalPort;
 #[cfg_attr(
     not(all(feature = "diagram-class", feature = "diagram-er")),

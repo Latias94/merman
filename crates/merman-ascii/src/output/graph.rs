@@ -3,13 +3,14 @@
 //! N/G keys are reader identities, E keys identify individual relationships. Remaining authored
 //! properties stay with their owner in compact detail records without JSON roundtrips.
 
-use super::record::{
-    DetailRecord, RecordPart, RecordWriter, SemanticRecordWriter, sorted_map_entries,
-    write_plain_record, write_record,
-};
+#[cfg(feature = "diagram-state")]
+use super::record::{DetailRecord, RecordWriter, sorted_map_entries, write_plain_record};
+use super::record::{RecordPart, SemanticRecordWriter, write_record};
 use super::{AsciiDiagram, AsciiError, Result};
 use crate::AsciiSourceContext;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+use std::collections::BTreeSet;
 
 type Identities<'a> = BTreeMap<&'a str, String>;
 

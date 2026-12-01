@@ -1043,6 +1043,10 @@ fn build_semantic_document(
     unused_variables,
     reason = "Minimal feature builds without specialized diagram adapters fall through directly"
 )]
+#[allow(
+    clippy::needless_bool,
+    reason = "single-diagram slim feature sets leave only one active cfg branch before Ok(false)"
+)]
 fn try_write_typed_semantic_document(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -1728,7 +1732,7 @@ mod tests {
         )
     }
 
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-sequence"))]
+    #[cfg(feature = "diagram-sequence")]
     fn semantic_fallback_projection(
         model: &merman_model::presentation::RenderSemanticModel,
         metadata: &merman_model::presentation::PresentationMetadata,
