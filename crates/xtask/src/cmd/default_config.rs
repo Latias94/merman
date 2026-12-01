@@ -27,7 +27,8 @@ const DEFAULT_CONFIG_SHAPE_OUTPUT: &str =
 struct RuntimeProjectionPayload {
     version: String,
     values: JsonValue,
-    config_keys: Vec<String>,
+    config_paths: Vec<String>,
+    dictionary_paths: Vec<String>,
     undefined_paths: Vec<String>,
     function_paths: Vec<String>,
 }
@@ -36,7 +37,8 @@ struct RuntimeProjectionPayload {
 struct DefaultConfigProjection {
     version: String,
     values: JsonValue,
-    config_keys: BTreeSet<String>,
+    config_paths: BTreeSet<String>,
+    dictionary_paths: BTreeSet<String>,
     undefined_paths: BTreeSet<String>,
     function_paths: BTreeSet<String>,
 }
@@ -64,7 +66,8 @@ impl DefaultConfigProjection {
             ));
         }
 
-        let config_keys = unique_strings("configKeys", payload.config_keys)?;
+        let config_paths = unique_strings("configPaths", payload.config_paths)?;
+        let dictionary_paths = unique_strings("dictionaryPaths", payload.dictionary_paths)?;
         let undefined_paths = unique_strings("undefinedPaths", payload.undefined_paths)?;
         let function_paths = unique_strings("functionPaths", payload.function_paths)?;
         if !undefined_paths.is_disjoint(&function_paths) {
@@ -72,11 +75,33 @@ impl DefaultConfigProjection {
                 "a Mermaid runtime path cannot be both undefined and a function".to_string(),
             ));
         }
-        for path in undefined_paths.iter().chain(function_paths.iter()) {
-            let key = path.rsplit('.').next().unwrap_or_default();
-            if key.is_empty() || !config_keys.contains(key) {
+        for path in &config_paths {
+            if path
+                .split('.')
+                .any(|segment| segment.is_empty() || segment == "$ref")
+            {
                 return Err(XtaskError::DefaultConfigProjection(format!(
-                    "runtime shape path `{path}` is missing its leaf key from configKeys"
+                    "runtime config path `{path}` contains an invalid segment"
+                )));
+            }
+            let mut prefix = path.as_str();
+            while let Some((parent, _)) = prefix.rsplit_once('.') {
+                if !config_paths.contains(parent) {
+                    return Err(XtaskError::DefaultConfigProjection(format!(
+                        "runtime config path `{path}` is missing its parent path `{parent}`"
+                    )));
+                }
+                prefix = parent;
+            }
+        }
+        for path in dictionary_paths
+            .iter()
+            .chain(undefined_paths.iter())
+            .chain(function_paths.iter())
+        {
+            if !config_paths.contains(path) {
+                return Err(XtaskError::DefaultConfigProjection(format!(
+                    "runtime shape path `{path}` is missing from configPaths"
                 )));
             }
         }
@@ -84,7 +109,8 @@ impl DefaultConfigProjection {
         Ok(Self {
             version: payload.version,
             values: payload.values,
-            config_keys,
+            config_paths,
+            dictionary_paths,
             undefined_paths,
             function_paths,
         })
@@ -93,7 +119,8 @@ impl DefaultConfigProjection {
     fn shape_json(&self) -> JsonValue {
         json!({
             "baselineVersion": self.version,
-            "configKeys": self.config_keys,
+            "configPaths": self.config_paths,
+            "dictionaryPaths": self.dictionary_paths,
             "undefinedPaths": self.undefined_paths,
             "functionPaths": self.function_paths,
         })
@@ -239,25 +266,143 @@ const projectValue = (value, path = '') => {
   return value;
 };
 
-const configKeys = new Set();
-const collectKeys = (value) => {
+const configPaths = new Set();
+const dictionaryPaths = new Set();
+
+const collectRuntimePaths = (value, path = '') => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return;
   for (const key of Object.keys(value)) {
-    if (Array.isArray(value[key])) continue;
-    configKeys.add(key);
-    if (value[key] !== null && typeof value[key] === 'object') collectKeys(value[key]);
+    if (key === '$ref') continue;
+    const childPath = path ? `${path}.${key}` : key;
+    configPaths.add(childPath);
+    if (childPath === 'themeVariables') {
+      dictionaryPaths.add(childPath);
+    }
+    collectRuntimePaths(value[key], childPath);
   }
 };
-collectKeys(defaultConfig);
+collectRuntimePaths(defaultConfig);
+
+// Also project Mermaid's pinned TypeScript config schema (`config.type.d.ts`) so optional
+// diagram/root fields without runtime defaults (e.g. root `htmlLabels`, `BaseDiagramConfig`
+// `theme`/`look`/`layout`/`useWidth`, `timeline.padding`, `wardley-beta.*`, `railroad.*`)
+// and literal index-signature dictionaries are captured at their exact paths.
+const dtsSource = fs
+  .readFileSync('./node_modules/mermaid/dist/config.type.d.ts', 'utf8')
+  .replace(/\/\*[\s\S]*?\*\//g, '');
+
+const interfaces = new Map();
+const interfacePattern = /export interface (\w+)(?:\s+extends\s+(\w+))?\s*\{/g;
+let match;
+while ((match = interfacePattern.exec(dtsSource)) !== null) {
+  const [, name, base] = match;
+  let depth = 1;
+  let cursor = interfacePattern.lastIndex;
+  while (cursor < dtsSource.length && depth > 0) {
+    if (dtsSource[cursor] === '{') depth++;
+    else if (dtsSource[cursor] === '}') depth--;
+    cursor++;
+  }
+  interfaces.set(name, { base, body: dtsSource.slice(interfacePattern.lastIndex, cursor - 1) });
+}
+
+const parseInterfaceBody = (body) => {
+  const props = new Map();
+  let depth = 0;
+  let buffer = '';
+  let hasIndexSignature = false;
+  for (const ch of body) {
+    if (ch === '{') {
+      depth++;
+      buffer += ch;
+    } else if (ch === '}') {
+      depth--;
+      buffer += ch;
+    } else if (ch === ';' && depth === 0) {
+      const line = buffer.trim();
+      buffer = '';
+      if (!line) continue;
+      if (line.startsWith('[')) {
+        hasIndexSignature = true;
+        continue;
+      }
+      const propMatch = line.match(/^(?:'([^']+)'|(\w+))\??\s*:\s*([\s\S]+)$/);
+      if (propMatch) {
+        props.set(propMatch[1] || propMatch[2], propMatch[3].trim());
+      }
+    } else {
+      buffer += ch;
+    }
+  }
+  return { props, hasIndexSignature };
+};
+
+const resolveInterface = (name) => {
+  const definition = interfaces.get(name);
+  if (!definition) return { props: new Map(), hasIndexSignature: false };
+  const resolved = definition.base
+    ? resolveInterface(definition.base)
+    : { props: new Map(), hasIndexSignature: false };
+  const own = parseInterfaceBody(definition.body);
+  for (const [key, typeText] of own.props) {
+    resolved.props.set(key, typeText);
+  }
+  resolved.hasIndexSignature ||= own.hasIndexSignature;
+  return resolved;
+};
+
+// Absent from Mermaid's runtime defaultConfig: `altFontFamily` and `dompurifyConfig` are
+// non-admissible from source config, and `wardley-beta` is filtered in upstream Mermaid 12.4
+// directives (Merman frontmatter admits it via the built-in family catalog).
+const NON_DIRECTIVE_SCHEMA_ROOTS = new Set(['altFontFamily', 'dompurifyConfig', 'wardley-beta']);
+
+const collectSchemaPaths = (props, path = '') => {
+  for (const [key, typeText] of props) {
+    if (key === '$ref') continue;
+    const childPath = path ? `${path}.${key}` : key;
+    if (NON_DIRECTIVE_SCHEMA_ROOTS.has(childPath)) continue;
+    configPaths.add(childPath);
+    if (childPath === 'themeVariables') {
+      dictionaryPaths.add(childPath);
+      continue;
+    }
+    if (interfaces.has(typeText)) {
+      const nested = resolveInterface(typeText);
+      if (nested.hasIndexSignature) {
+        dictionaryPaths.add(childPath);
+      } else {
+        collectSchemaPaths(nested.props, childPath);
+      }
+    } else if (typeText.startsWith('{')) {
+      const nested = parseInterfaceBody(typeText.slice(1, -1));
+      if (nested.hasIndexSignature) {
+        dictionaryPaths.add(childPath);
+      } else {
+        collectSchemaPaths(nested.props, childPath);
+      }
+    }
+  }
+};
+collectSchemaPaths(resolveInterface('MermaidConfig').props);
+
+// `treemap` exists in runtime defaultConfig as a diagram section but is not yet declared in
+// `config.type.d.ts`; inherit `BaseDiagramConfig` fields consistently with all other diagrams.
+if (configPaths.has('treemap')) {
+  for (const key of resolveInterface('BaseDiagramConfig').props.keys()) {
+    configPaths.add(`treemap.${key}`);
+  }
+}
 
 const undefinedPaths = [];
 const functionPaths = [];
 const collectKinds = (value, path = '') => {
   if (value === null || typeof value !== 'object') return;
   for (const key of Object.keys(value)) {
+    if (key === '$ref') continue;
     const childPath = path ? `${path}.${key}` : key;
     if (typeof value[key] === 'undefined') undefinedPaths.push(childPath);
     else if (typeof value[key] === 'function') functionPaths.push(childPath);
-    else collectKinds(value[key], childPath);
+    else if (childPath !== 'themeVariables') collectKinds(value[key], childPath);
   }
 };
 collectKinds(defaultConfig);
@@ -265,7 +410,8 @@ collectKinds(defaultConfig);
 console.log(JSON.stringify({
   version: packageJson.version,
   values: projectValue(currentConfig),
-  configKeys: [...configKeys].sort(),
+  configPaths: [...configPaths].sort(),
+  dictionaryPaths: [...dictionaryPaths].sort(),
   undefinedPaths: undefinedPaths.sort(),
   functionPaths: functionPaths.sort(),
 }));
@@ -279,11 +425,18 @@ mod tests {
         RuntimeProjectionPayload {
             version: crate::cmd::PINNED_MERMAID_VERSION.to_string(),
             values: json!({ "flowchart": {}, "secure": ["secure"] }),
-            config_keys: vec![
+            config_paths: vec![
                 "flowchart".to_string(),
-                "messageFont".to_string(),
-                "nodeColors".to_string(),
+                "sankey".to_string(),
+                "sankey.nodeColors".to_string(),
                 "secure".to_string(),
+                "sequence".to_string(),
+                "sequence.messageFont".to_string(),
+                "themeVariables".to_string(),
+            ],
+            dictionary_paths: vec![
+                "sankey.nodeColors".to_string(),
+                "themeVariables".to_string(),
             ],
             undefined_paths: vec!["sankey.nodeColors".to_string()],
             function_paths: vec!["sequence.messageFont".to_string()],
@@ -300,21 +453,40 @@ mod tests {
 
         assert!(projection.values["flowchart"].is_object());
         assert!(projection.values.get("nodeColors").is_none());
-        assert!(projection.config_keys.contains("nodeColors"));
-        assert!(projection.config_keys.contains("messageFont"));
+        assert!(projection.config_paths.contains("sankey.nodeColors"));
+        assert!(projection.config_paths.contains("sequence.messageFont"));
+        assert!(projection.dictionary_paths.contains("sankey.nodeColors"));
+        assert!(projection.dictionary_paths.contains("themeVariables"));
         assert!(projection.undefined_paths.contains("sankey.nodeColors"));
         assert!(projection.function_paths.contains("sequence.messageFont"));
     }
 
     #[test]
-    fn runtime_projection_rejects_shape_paths_without_config_keys() {
+    fn runtime_projection_rejects_shape_paths_without_config_paths() {
         let mut payload = valid_payload();
-        payload.config_keys.retain(|key| key != "nodeColors");
+        payload
+            .config_paths
+            .retain(|path| path != "sankey.nodeColors");
 
         let error =
             DefaultConfigProjection::from_runtime(payload, crate::cmd::PINNED_MERMAID_VERSION)
-                .expect_err("missing shape leaf should fail");
-        assert!(error.to_string().contains("nodeColors"));
+                .expect_err("missing shape path should fail");
+        assert!(error.to_string().contains("sankey.nodeColors"));
+    }
+
+    #[test]
+    fn runtime_projection_rejects_orphan_nested_config_paths() {
+        let mut payload = valid_payload();
+        payload.config_paths.retain(|path| path != "sequence");
+
+        let error =
+            DefaultConfigProjection::from_runtime(payload, crate::cmd::PINNED_MERMAID_VERSION)
+                .expect_err("orphan nested path should fail");
+        assert!(
+            error
+                .to_string()
+                .contains("missing its parent path `sequence`")
+        );
     }
 
     #[test]
@@ -339,11 +511,36 @@ mod tests {
         assert!(values["sankey"].get("nodeColors").is_none());
 
         assert_eq!(shape["baselineVersion"], crate::cmd::PINNED_MERMAID_VERSION);
-        let config_keys = shape["configKeys"]
+        let config_paths = shape["configPaths"]
             .as_array()
-            .expect("configKeys should be an array");
-        assert!(config_keys.iter().any(|key| key == "nodeColors"));
-        assert!(config_keys.iter().any(|key| key == "messageFont"));
+            .expect("configPaths should be an array");
+        assert!(config_paths.iter().any(|path| path == "sankey.nodeColors"));
+        assert!(
+            config_paths
+                .iter()
+                .any(|path| path == "sequence.messageFont")
+        );
+        assert!(config_paths.iter().any(|path| path == "htmlLabels"));
+        assert!(
+            !config_paths
+                .iter()
+                .any(|path| path == "flowchart.securityLevel")
+        );
+        let dictionary_paths = shape["dictionaryPaths"]
+            .as_array()
+            .expect("dictionaryPaths should be an array");
+        for expected in [
+            "grid.placements",
+            "sankey.nodeColors",
+            "themeVariables",
+            "treeView.extensionIcons",
+            "treeView.filenameIcons",
+        ] {
+            assert!(
+                dictionary_paths.iter().any(|path| path == expected),
+                "missing dictionary path {expected}"
+            );
+        }
     }
 
     #[test]

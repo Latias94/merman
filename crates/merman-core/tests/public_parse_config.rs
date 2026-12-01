@@ -174,7 +174,29 @@ fn frontmatter_admits_ordinary_config_and_reserves_sanitizer_policy() {
     let site_config = json!({"secure": ["theme"]});
     let engine =
         MermaidEngine::new().with_site_config(SourcePresentationConfig::from_value(site_config));
-    let source = "---\nconfig:\n  dompurifyConfig: {}\n  extraOption: ignored\n  flowchart:\n    htmlLabels: false\n    examples:\n      - __proto__: {}\n        constructor: {}\n        dompurifyConfig: {}\n        caption: Keep me\n---\nflowchart TD\nA-->B";
+    let source = concat!(
+        "---\n",
+        "config:\n",
+        "  dompurifyConfig: {}\n",
+        "  extraOption: ignored\n",
+        "  flowchart:\n",
+        "    htmlLabels: false\n",
+        "    dompurifyConfig: {}\n",
+        "    examples: [{caption: Dropped}]\n",
+        "    subGraphTitleMargin:\n",
+        "      top: 4\n",
+        "      securityLevel: loose\n",
+        "  themeVariables:\n",
+        "    maxEdges: 1000\n",
+        "    examples:\n",
+        "      - __proto__: {}\n",
+        "        constructor: {}\n",
+        "        dompurifyConfig: {}\n",
+        "        caption: '#112233'\n",
+        "---\n",
+        "flowchart TD\n",
+        "A-->B",
+    );
     let parsed = engine
         .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .unwrap()
@@ -182,12 +204,38 @@ fn frontmatter_admits_ordinary_config_and_reserves_sanitizer_policy() {
     let metadata = parsed.metadata();
     assert_eq!(
         metadata.config.as_value(),
-        &json!({"flowchart": {"htmlLabels": false, "examples": [{"caption": "Keep me"}]}})
+        &json!({
+            "flowchart": {
+                "htmlLabels": false,
+                "subGraphTitleMargin": {"top": 4}
+            },
+            "themeVariables": {
+                "examples": [{"caption": "#112233"}]
+            }
+        })
     );
     assert!(metadata.effective_config.get("dompurifyConfig").is_none());
+    assert!(
+        metadata
+            .effective_config
+            .get_str("flowchart.dompurifyConfig")
+            .is_none()
+    );
+    assert!(
+        metadata
+            .effective_config
+            .get_str("flowchart.examples")
+            .is_none()
+    );
+    assert!(
+        metadata
+            .effective_config
+            .get_str("themeVariables.maxEdges")
+            .is_none()
+    );
     assert_eq!(
-        metadata.effective_config.as_value()["flowchart"]["examples"],
-        json!([{"caption": "Keep me"}])
+        metadata.effective_config.as_value()["themeVariables"]["examples"],
+        json!([{"caption": "#112233"}])
     );
 }
 
