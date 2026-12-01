@@ -3,7 +3,7 @@ use merman_model::OperationPhase;
 use merman_render_core::{
     Result,
     resources::OperationWorkMeter,
-    rough_svg::{controlled, ops_to_compact_svg_path_d, paths::compact_rough_outline},
+    rough_svg::{controlled, ops_to_compact_svg_path_d, paths::compact_rough_bez_outline},
     svg_output::SvgOutput,
 };
 use roughr::core::{OptionsBuilder, RoughRandomness};
@@ -37,15 +37,9 @@ impl HandDrawn<'_> {
             .build()
             .expect("valid ER hand-drawn outline options");
         let outline = controlled::generate(self.work_meter, OperationPhase::Emit, |control| {
-            let segments =
-                roughr::points_on_path::normalized_path_with_control(&base.to_svg(), control)?;
-            let outline = roughr::renderer::svg_normalized_segments_with_control::<f64>(
-                &segments,
-                &mut options,
-                control,
-            )?;
             // Use the same closed contour to fill, clip rows and stroke the table frame.
-            compact_rough_outline(outline, true, control)?.ok_or(WorkError::InvalidGeometry)
+            compact_rough_bez_outline(&base, true, &mut options, control)?
+                .ok_or(WorkError::InvalidGeometry)
         })?;
         let bounds = outline.bounds;
         Ok(Outline {

@@ -5,7 +5,7 @@ use merman_render_core::svg_css::SvgId;
 
 use kurbo::{Affine, BezPath, Circle, Ellipse, Rect, Shape};
 use merman_theme_contract::v2::Elevation;
-use roughr::core::{Options, OptionsBuilder};
+use roughr::core::OptionsBuilder;
 use roughr::work::{WorkControl, WorkError};
 
 use merman_render_core::{
@@ -13,7 +13,7 @@ use merman_render_core::{
     number_format::canonical_number as fmt,
     rough_svg::{
         RoughRandomness, controlled, element_randomness,
-        paths::{CompactRoughOutline, compact_rough_outline},
+        paths::{CompactRoughOutline, compact_rough_bez_outline},
     },
     svg_output::SvgOutput,
     theme_svg::elevation as elevation_svg,
@@ -151,11 +151,14 @@ pub(super) fn hand_drawn_shape_path(
                 .disable_multi_stroke(true)
                 .build()
                 .map_err(|_| WorkError::InvalidGeometry)?;
-            let Some(mut outer) = rough_subpath(&outer, true, &mut rough_options, control)? else {
+            let Some(mut outer) =
+                compact_rough_bez_outline(&outer, true, &mut rough_options, control)?
+            else {
                 return Ok(None);
             };
             if let Some((detail, close)) = detail
-                && let Some(detail) = rough_subpath(&detail, close, &mut rough_options, control)?
+                && let Some(detail) =
+                    compact_rough_bez_outline(&detail, close, &mut rough_options, control)?
             {
                 outer.d.push(' ');
                 outer.d.push_str(&detail.d);
@@ -164,23 +167,6 @@ pub(super) fn hand_drawn_shape_path(
             Ok(Some(outer))
         },
     )
-}
-
-fn rough_subpath(
-    path: &BezPath,
-    close: bool,
-    rough_options: &mut Options,
-    control: &mut impl WorkControl,
-) -> std::result::Result<Option<CompactRoughOutline>, WorkError> {
-    control.charge(path.elements().len())?;
-    let segments = roughr::points_on_path::normalized_path_with_control(&path.to_svg(), control)?;
-    let rough = roughr::renderer::svg_normalized_segments_with_control::<f64>(
-        &segments,
-        rough_options,
-        control,
-    )?;
-    // Join the single-pass segments so fill and stroke share the same contour.
-    compact_rough_outline(rough, close, control)
 }
 
 pub(super) fn write_node_depth(

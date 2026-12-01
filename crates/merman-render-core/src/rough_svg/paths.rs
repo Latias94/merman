@@ -11,9 +11,10 @@ use crate::svg_bounds::{
     CubicBezier, SvgPathBounds, svg_path_bounds_from_d, svg_path_bounds_include_cubic,
 };
 use crate::svg_edge_parity::svg_path_length_from_d;
-use kurbo::Rect;
+use kurbo::{PathEl, Rect};
 use merman_model::OperationPhase;
 use roughr::{
+    PathSegment,
     core::{OpSet, OpType, RoughRandomness},
     work::{WorkControl, WorkError},
 };
@@ -34,6 +35,118 @@ pub fn compact_rough_path_bounds(opset: &roughr::core::OpSet<f64>) -> Option<Svg
 pub struct CompactRoughOutline {
     pub d: String,
     pub bounds: SvgPathBounds,
+}
+
+/// Paint one pinned contour with the existing RoughJS pen and retain its emitted bounds.
+#[doc(hidden)]
+pub fn compact_rough_bez_outline(
+    path: &kurbo::BezPath,
+    close: bool,
+    options: &mut roughr::core::Options,
+    control: &mut impl WorkControl,
+) -> Result<Option<CompactRoughOutline>, WorkError> {
+    let elements = path.elements();
+    control.charge(elements.len())?;
+    let mut segments = Vec::new();
+    segments
+        .try_reserve_exact(elements.len())
+        .map_err(|_| WorkError::ArithmeticOverflow)?;
+    let mut current = kurbo::Point::ORIGIN;
+    let mut first = current;
+    for &element in elements {
+        let segment = match element {
+            PathEl::MoveTo(point) => {
+                first = point;
+                current = point;
+                PathSegment::MoveTo {
+                    abs: true,
+                    x: point.x,
+                    y: point.y,
+                }
+            }
+            PathEl::LineTo(point) => {
+                current = point;
+                PathSegment::LineTo {
+                    abs: true,
+                    x: point.x,
+                    y: point.y,
+                }
+            }
+            PathEl::QuadTo(control, end) => {
+                // Match the SVG path normalizer's exact operation order.
+                let from = current;
+                current = end;
+                PathSegment::CurveTo {
+                    abs: true,
+                    x1: from.x + 2.0 * (control.x - from.x) / 3.0,
+                    y1: from.y + 2.0 * (control.y - from.y) / 3.0,
+                    x2: end.x + 2.0 * (control.x - end.x) / 3.0,
+                    y2: end.y + 2.0 * (control.y - end.y) / 3.0,
+                    x: end.x,
+                    y: end.y,
+                }
+            }
+            PathEl::CurveTo(first, second, end) => {
+                current = end;
+                PathSegment::CurveTo {
+                    abs: true,
+                    x1: first.x,
+                    y1: first.y,
+                    x2: second.x,
+                    y2: second.y,
+                    x: end.x,
+                    y: end.y,
+                }
+            }
+            PathEl::ClosePath => {
+                current = first;
+                PathSegment::ClosePath { abs: true }
+            }
+        };
+        segments.push(segment);
+    }
+    let outline =
+        roughr::renderer::svg_normalized_segments_with_control::<f64>(&segments, options, control)?;
+    compact_rough_outline(outline, close, control)
+}
+
+#[cfg(test)]
+#[test]
+fn typed_outline_keeps_the_same_seeded_paint_as_normalized_svg() {
+    use roughr::core::{OptionsBuilder, RoughJsSeed, RoughMathRandom};
+
+    let path = kurbo::BezPath::from_svg("M0 0L40 0Q55 0 55 20C55 35 0 35 0 20Z").unwrap();
+    let pen = || {
+        OptionsBuilder::default()
+            .randomness(RoughRandomness::new(
+                RoughJsSeed::new(73.0),
+                RoughMathRandom::new(1),
+            ))
+            .roughness(0.7)
+            .preserve_vertices(true)
+            .disable_multi_stroke(true)
+            .build()
+            .unwrap()
+    };
+    let meter = OperationWorkMeter::new(Default::default());
+    let typed = controlled::generate(&meter, OperationPhase::Emit, |control| {
+        compact_rough_bez_outline(&path, true, &mut pen(), control)
+    })
+    .unwrap()
+    .unwrap();
+    let parsed = controlled::generate(&meter, OperationPhase::Emit, |control| {
+        let segments =
+            roughr::points_on_path::normalized_path_with_control(&path.to_svg(), control)?;
+        let outline = roughr::renderer::svg_normalized_segments_with_control::<f64>(
+            &segments,
+            &mut pen(),
+            control,
+        )?;
+        compact_rough_outline(outline, true, control)
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(typed.d, parsed.d);
 }
 
 /// Join the pinned endpoints and report the painted centerline before SVG serialization.
