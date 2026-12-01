@@ -835,6 +835,7 @@ pub(crate) fn layout_c4_shoal(
         shapes,
         relations,
     );
+    work.finish()?;
     Ok((
         layout,
         C4ShoalGeometry {

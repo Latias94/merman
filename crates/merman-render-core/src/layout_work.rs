@@ -10,7 +10,12 @@ use std::sync::Arc;
 const ADAPTER_BATCH: usize = 512;
 
 fn compute_adapter_batch_limit(meter: &OperationWorkMeter) -> usize {
-    if meter.control().is_cancelled() {
+    if meter.control().is_cancelled()
+        || meter.control().has_scheduled_cancellation()
+        || meter
+            .checkpoint(merman_model::OperationPhase::Layout)
+            .is_err()
+    {
         return 0;
     }
     match meter.policy().value(ResourceLimitId::MaxLayoutWorkUnits) {
@@ -50,14 +55,24 @@ impl OperationLayoutWorkControl {
 
     #[cfg(feature = "math-labels")]
     pub fn prepare_renderer_owned_math_label(
-        &self,
+        &mut self,
         renderer: &(dyn crate::math::MathRenderer + Send + Sync),
         request: crate::math::PrepareMathLabelRequest<'_>,
     ) -> Result<Option<Arc<crate::math::PreparedMathLabel>>> {
-        self.checkpoint()?;
-        renderer
-            .prepare_renderer_owned_label(request, &self.meter)
-            .map_err(Error::from)
+        let had_pending = self.pending_adapter != 0;
+        self.flush_adapter()?;
+        if !had_pending
+            && let Err(error) = self.meter.checkpoint(merman_model::OperationPhase::Layout)
+        {
+            return Err(self.record_rejection(error));
+        }
+        match renderer.prepare_renderer_owned_label(request, &self.meter) {
+            Ok(label) => {
+                self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+                Ok(label)
+            }
+            Err(error) => Err(self.record_rejection(error)),
+        }
     }
 
     #[cold]
@@ -77,6 +92,7 @@ impl OperationLayoutWorkControl {
     fn record_rejection(&mut self, error: OperationWorkError) -> Error {
         *self.rejection.borrow_mut() = Some(error.clone());
         self.rejected.set(true);
+        self.adapter_batch_limit = 0;
         Error::from(error)
     }
 
@@ -116,10 +132,10 @@ impl OperationLayoutWorkControl {
     pub fn finish(&mut self) -> Result<()> {
         let had_pending = self.pending_adapter != 0;
         self.flush_adapter()?;
-        if !had_pending {
-            self.meter
-                .checkpoint(merman_model::OperationPhase::Layout)
-                .map_err(|error| self.record_rejection(error))?;
+        if !had_pending
+            && let Err(error) = self.meter.checkpoint(merman_model::OperationPhase::Layout)
+        {
+            return Err(self.record_rejection(error));
         }
         Ok(())
     }
@@ -165,15 +181,12 @@ impl OperationLayoutWorkControl {
         }
         let combined = pending.checked_add(units);
         let fits = combined.is_some_and(|total| {
-            self.meter
-                .policy()
-                .value(ResourceLimitId::MaxLayoutWorkUnits)
-                .is_none_or(|max| {
-                    self.meter
-                        .used()
-                        .checked_add(total)
-                        .is_some_and(|next| next <= max)
-                })
+            self.meter.used().checked_add(total).is_some_and(|next| {
+                self.meter
+                    .policy()
+                    .value(ResourceLimitId::MaxLayoutWorkUnits)
+                    .is_none_or(|max| next <= max)
+            })
         });
         if fits && let Some(total) = combined {
             self.pending_adapter = 0;
@@ -1049,5 +1062,175 @@ mod adapter_batch_tests {
             assert_eq!(meter.used(), 0);
         }
         assert_eq!(meter.used(), 73);
+    }
+
+    #[cfg(feature = "math-labels")]
+    #[test]
+    fn math_label_preparation_interleaved_with_adapter_charges_cannot_exceed_limit() {
+        use crate::math::{MathRenderer, PrepareMathLabelRequest, PreparedMathLabel};
+        use crate::resources::OperationWorkError;
+        use crate::text::{TextStyle, WrapMode};
+        use merman_model::presentation::PresentationConfig;
+
+        #[derive(Debug)]
+        struct ChargingMathRenderer {
+            units: usize,
+        }
+
+        impl MathRenderer for ChargingMathRenderer {
+            fn prepare_renderer_owned_label(
+                &self,
+                _request: PrepareMathLabelRequest<'_>,
+                work: &Arc<OperationWorkMeter>,
+            ) -> std::result::Result<Option<Arc<PreparedMathLabel>>, OperationWorkError>
+            {
+                work.charge(self.units)?;
+                Ok(None)
+            }
+
+            fn render_html_label(
+                &self,
+                _text: &str,
+                _config: &PresentationConfig,
+            ) -> Option<String> {
+                None
+            }
+        }
+
+        let config = PresentationConfig::default();
+        let style = TextStyle::default();
+        let make_request = || {
+            PrepareMathLabelRequest::flowchart(
+                "$$x^2$$",
+                &config,
+                &style,
+                "#000",
+                None,
+                WrapMode::HtmlLike,
+            )
+        };
+
+        // Interleaving buffered 1-unit adapter visits with direct math-meter charges flushes
+        // pending visits first and recomputes adapter_batch_limit so the limit cannot be exceeded
+        // by even 1 unit.
+        let policy = RenderResourcePolicy::constrained()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 10)
+            .unwrap();
+        let meter = Arc::new(OperationWorkMeter::new(policy));
+        let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+
+        for _ in 0..3 {
+            work.charge_adapter(1).unwrap();
+        }
+        assert_eq!(meter.used(), 0);
+
+        let renderer = ChargingMathRenderer { units: 6 };
+        assert!(
+            work.prepare_renderer_owned_math_label(&renderer, make_request())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(meter.used(), 9);
+        assert_eq!(work.adapter_batch_limit, 1);
+
+        work.charge_adapter(1).unwrap();
+        assert_eq!(meter.used(), 10);
+
+        let Error::ResourceLimitExceeded(error) = work.charge_adapter(1).unwrap_err() else {
+            panic!("expected ResourceLimitExceeded at exact ceiling 10");
+        };
+        assert_eq!(error.cause, ResourceLimitCause::Ceiling);
+        assert_eq!((error.actual, error.max), (11, 10));
+        assert_eq!(meter.used(), 10);
+
+        // When math preparation itself rejects, the error is latched and adapter_batch_limit is
+        // cleared to 0 so subsequent adapter charges replay the rejection immediately.
+        let meter = Arc::new(OperationWorkMeter::new(policy));
+        let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+        for _ in 0..4 {
+            work.charge_adapter(1).unwrap();
+        }
+        let overflowing = ChargingMathRenderer { units: 7 };
+        let Error::ResourceLimitExceeded(first) = work
+            .prepare_renderer_owned_math_label(&overflowing, make_request())
+            .unwrap_err()
+        else {
+            panic!("expected ResourceLimitExceeded from math renderer");
+        };
+        assert_eq!((first.actual, first.max), (11, 10));
+        assert_eq!(meter.used(), 4);
+        assert_eq!(work.adapter_batch_limit, 0);
+
+        let Error::ResourceLimitExceeded(replayed) = work.charge_adapter(1).unwrap_err() else {
+            panic!("expected sticky ResourceLimitExceeded after math rejection");
+        };
+        assert_eq!(replayed, first);
+        assert_eq!(meter.used(), 4);
+    }
+
+    #[test]
+    fn expired_deadline_and_latched_terminal_trip_on_first_adapter_charge() {
+        // Already-expired deadline forces adapter_batch_limit = 0 and trips on first charge_adapter(1).
+        let control = OperationControl::new().with_deadline(std::time::Duration::ZERO);
+        let meter = Arc::new(OperationWorkMeter::new_with_control(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+            control,
+        ));
+        let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+        assert_eq!(work.adapter_batch_limit, 0);
+        let Error::Cancelled(cancelled) = work.charge_adapter(1).unwrap_err() else {
+            panic!("expected immediate DeadlineExceeded on first charge_adapter(1)");
+        };
+        assert_eq!(
+            cancelled,
+            OperationCancelled {
+                phase: OperationPhase::Layout,
+                reason: CancelReason::DeadlineExceeded,
+            }
+        );
+        assert_eq!(meter.used(), 0);
+
+        // Pre-latched resource terminal on the control also forces adapter_batch_limit = 0 and
+        // trips on the very first charge_adapter(1).
+        let policy = RenderResourcePolicy::constrained()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 5)
+            .unwrap();
+        let control = OperationControl::new();
+        let meter = Arc::new(OperationWorkMeter::new_with_control(
+            policy,
+            control.clone(),
+        ));
+        meter.charge(2).unwrap();
+        let _ = meter.charge(4).unwrap_err();
+        let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+        assert_eq!(work.adapter_batch_limit, 0);
+        let Error::ResourceLimitExceeded(error) = work.charge_adapter(1).unwrap_err() else {
+            panic!("expected latched ResourceLimitExceeded on first charge_adapter(1)");
+        };
+        assert_eq!(error.cause, ResourceLimitCause::Ceiling);
+        assert_eq!((error.actual, error.max), (6, 5));
+        assert_eq!(meter.used(), 2);
+    }
+
+    #[test]
+    fn unbounded_slow_charge_commits_pending_units_before_overflow_rejection() {
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        ));
+        let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+        let base = usize::MAX - 5;
+        work.charge_adapter(base).unwrap();
+        assert_eq!(meter.used(), base);
+
+        for _ in 0..3 {
+            work.charge_adapter(1).unwrap();
+        }
+        assert_eq!(meter.used(), base);
+
+        let Error::ResourceLimitExceeded(error) = work.charge_adapter(4).unwrap_err() else {
+            panic!("expected ArithmeticOverflow on usize wrap");
+        };
+        assert_eq!(error.cause, ResourceLimitCause::ArithmeticOverflow);
+        assert_eq!(meter.used(), base + 3);
     }
 }

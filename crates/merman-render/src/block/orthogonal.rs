@@ -54,6 +54,7 @@ struct EdgePlacement {
     index: usize,
     bodies: [u32; 2],
     enclosing_slot: Option<usize>,
+    shared_enclosure: Option<u32>,
     exterior_composites: [Option<u32>; 2],
     marker_theme: BlockEdgeMarkerTheme,
 }
@@ -1372,8 +1373,8 @@ fn inflate_bounds(bounds: Bounds, outset: f64) -> Bounds {
     }
 }
 
-fn overlaps_bounds(a: Bounds, b: Bounds) -> bool {
-    a.x[0] < b.x[1] && b.x[0] < a.x[1] && a.y[0] < b.y[1] && b.y[0] < a.y[1]
+fn touches_bounds(a: Bounds, b: Bounds) -> bool {
+    a.x[0] <= b.x[1] && b.x[0] <= a.x[1] && a.y[0] <= b.y[1] && b.y[0] <= a.y[1]
 }
 
 #[derive(Clone, Copy)]
@@ -1513,15 +1514,15 @@ impl BaseSpanObstacles {
                     title_node: None,
                 });
             }
+            // Keep zero-thickness guide shaft walls in `base_bvh` so marker blockers
+            // that enclose them retain guide-promotion symmetry in `subsumes_guide`.
             for &other in &base_other_walls {
-                if other.rect.width() > 0.0 && other.rect.height() > 0.0 {
-                    bvh_items.push(BaseBvhItem {
-                        rect: other.rect,
-                        is_node: false,
-                        guide: other.guide,
-                        title_node: other.title_node,
-                    });
-                }
+                bvh_items.push(BaseBvhItem {
+                    rect: other.rect,
+                    is_node: false,
+                    guide: other.guide,
+                    title_node: other.title_node,
+                });
             }
             Some(
                 Bvh::build_controlled(
@@ -1691,7 +1692,7 @@ impl BaseSpanObstacles {
                 let found = index.visit(|entry| -> Result<_> {
                     work.charge_adapter(1)?;
                     Ok(match entry {
-                        BvhEntry::Node(outer) => ControlFlow::Continue(overlaps_bounds(
+                        BvhEntry::Node(outer) => ControlFlow::Continue(touches_bounds(
                             bounds,
                             inflate_bounds(outer, node_outset),
                         )),
@@ -1763,6 +1764,7 @@ fn solve_requests(
     all_markers.extend(requests.iter().flat_map(Request::marker_walls).flatten());
     let has_composites = requests.iter().any(|request| {
         request.placement.enclosure().is_some()
+            || request.placement.shared_enclosure.is_some()
             || request.placement.exterior_composites != [None; 2]
     });
     let pitch = parallel_spacing(edge_sep / 2.0);
@@ -1777,32 +1779,36 @@ fn solve_requests(
         work,
     )?;
     if !has_composites {
-        return solve_batch(
+        let _ = solve_batch(
             requests,
             &base,
             &[],
             (edge_sep, route_style),
             prefer_node_clearance,
             None,
+            false,
             solved,
             work,
-        );
+        )?;
+        return Ok(());
     }
     let levels = requests.len().checked_ilog2().map_or(0, |n| n as usize + 1);
     work.charge_adapter(work.checked_mul(requests.len(), levels)?)?;
     let mut ordered = work.try_vec_with_capacity(requests.len())?;
     ordered.extend(requests.into_iter().enumerate());
+    let batch_key = |request: &Request| {
+        (
+            request.placement.enclosure(),
+            request.placement.shared_enclosure,
+            request.placement.exterior_composites,
+        )
+    };
     ordered.sort_unstable_by(|(ia, a), (ib, b)| {
-        (a.placement.enclosure(), a.placement.exterior_composites)
-            .cmp(&(b.placement.enclosure(), b.placement.exterior_composites))
-            .then_with(|| ia.cmp(ib))
+        batch_key(a).cmp(&batch_key(b)).then_with(|| ia.cmp(ib))
     });
     let mut iter = ordered.into_iter().peekable();
     while let Some((_, first)) = iter.next() {
-        let key = (
-            first.placement.enclosure(),
-            first.placement.exterior_composites,
-        );
+        let key = batch_key(&first);
         let mut ext_walls = [Wall {
             rect: Rect::ZERO,
             owner: ObstacleOwner::Node(0),
@@ -1817,31 +1823,88 @@ fn solve_requests(
         work.charge_adapter(ext_len)?;
         let mut batch = work.try_vec_with_capacity(1)?;
         batch.push(first);
-        while let Some((_, next)) = iter.next_if(|(_, req)| {
-            (req.placement.enclosure(), req.placement.exterior_composites) == key
-        }) {
+        while let Some((_, next)) = iter.next_if(|(_, req)| batch_key(req) == key) {
             work.try_reserve_vec(&mut batch, 1)?;
             batch.push(next);
         }
-        let frame = key.0.map(|body| {
-            let rect = frames[body as usize];
-            Obstacle {
-                x: rect.x0,
-                y: rect.y0,
-                width: rect.width(),
-                height: rect.height(),
+        if let Some(body) = key.0 {
+            let _ = solve_batch(
+                batch,
+                &base,
+                &ext_walls[..ext_len],
+                (edge_sep, route_style),
+                prefer_node_clearance,
+                Some(obstacle_of(frames[body as usize])),
+                false,
+                solved,
+                work,
+            )?;
+        } else if let Some(body) = key.1 {
+            // Try routing descendant-to-descendant edges inside their shared composite
+            // first so routes do not needlessly escape and re-enter the enclosing block;
+            // any request without an interior path falls back to unbounded routing.
+            let soft_rect = frames[body as usize];
+            work.charge_adapter(batch.len())?;
+            let mut interior = work.try_vec_with_capacity(batch.len())?;
+            let mut unbounded = Vec::new();
+            for request in batch {
+                let inside = request
+                    .ends
+                    .iter()
+                    .all(|end| soft_rect.contains(knot_point(end.anchor)))
+                    && request
+                        .label
+                        .is_none_or(|pass| containment::encloses(soft_rect, pass.bridge()));
+                if inside {
+                    interior.push(request);
+                } else {
+                    work.try_reserve_vec(&mut unbounded, 1)?;
+                    unbounded.push(request);
+                }
             }
-        });
-        solve_batch(
-            batch,
-            &base,
-            &ext_walls[..ext_len],
-            (edge_sep, route_style),
-            prefer_node_clearance,
-            frame,
-            solved,
-            work,
-        )?;
+            if !interior.is_empty() {
+                let unsolved = solve_batch(
+                    interior,
+                    &base,
+                    &ext_walls[..ext_len],
+                    (edge_sep, route_style),
+                    prefer_node_clearance,
+                    Some(obstacle_of(soft_rect)),
+                    true,
+                    solved,
+                    work,
+                )?;
+                if !unsolved.is_empty() {
+                    work.try_reserve_vec(&mut unbounded, unsolved.len())?;
+                    unbounded.extend(unsolved);
+                }
+            }
+            if !unbounded.is_empty() {
+                let _ = solve_batch(
+                    unbounded,
+                    &base,
+                    &ext_walls[..ext_len],
+                    (edge_sep, route_style),
+                    prefer_node_clearance,
+                    None,
+                    false,
+                    solved,
+                    work,
+                )?;
+            }
+        } else {
+            let _ = solve_batch(
+                batch,
+                &base,
+                &ext_walls[..ext_len],
+                (edge_sep, route_style),
+                prefer_node_clearance,
+                None,
+                false,
+                solved,
+                work,
+            )?;
+        }
     }
     Ok(())
 }
@@ -1857,9 +1920,10 @@ fn solve_batch(
     (edge_sep, route_style): (f64, RouteStyle),
     prefer_node_clearance: bool,
     frame: Option<Obstacle>,
+    return_unsolved: bool,
     solved: &mut [Option<SolvedRequest>],
     work: &mut OperationLayoutWorkControl,
-) -> Result<()> {
+) -> Result<Vec<Request>> {
     let pitch = parallel_spacing(edge_sep / 2.0);
     let extra = (pitch - edge_sep) / 2.0;
     // A detour should use the available channel instead of tracing the ink halo.
@@ -1901,7 +1965,8 @@ fn solve_batch(
         )
         .map_err(|error| work.map_shoal_error(error))?
         .into_iter();
-        let mut pending = if node_outset > 0.0 {
+        let keep_pending = node_outset > 0.0 || return_unsolved;
+        let mut pending = if keep_pending {
             work.try_vec_with_capacity(requests.len())?
         } else {
             Vec::new()
@@ -1923,16 +1988,16 @@ fn solve_batch(
                     solved[occurrence] = Some(route);
                     continue;
                 }
-                if node_outset > 0.0 {
+                if keep_pending {
                     pending.push(route.request);
                 }
-            } else if node_outset > 0.0 {
+            } else if keep_pending {
                 pending.push(request);
             }
         }
         requests = pending;
     }
-    Ok(())
+    Ok(requests)
 }
 
 #[cfg(test)]
@@ -2003,22 +2068,22 @@ pub(super) fn prepare_with_shafts(
                     index: *edge_indices.get(edge.id.as_str())?,
                     bodies: nodes,
                     enclosing_slot: None,
+                    shared_enclosure: None,
                     exterior_composites: [None; 2],
                     marker_theme,
                 })
             }),
     );
     let is_composite_body = |body: u32| is_composite(&layout.shape_geometries[body as usize]);
-    if placements
-        .iter()
-        .any(|placement| placement.bodies.into_iter().any(is_composite_body))
-    {
+    if layout.shape_geometries.iter().any(is_composite) {
         let ancestry = containment::ancestry(model, &bodies, &mut work)?;
         work.charge_adapter(placements.len())?;
         for placement in &mut placements {
             placement.enclosing_slot = containment::enclosing_slot(&ancestry, placement.bodies)
                 .filter(|&slot| is_composite_body(placement.bodies[slot]));
             if placement.enclosing_slot.is_none() && !placement.is_loop() {
+                placement.shared_enclosure =
+                    containment::shared_enclosure(&ancestry, placement.bodies, is_composite_body);
                 placement.exterior_composites = placement
                     .bodies
                     .map(|body| is_composite_body(body).then_some(body));
@@ -2059,7 +2124,7 @@ pub(super) fn prepare_with_shafts(
     let mut frames = Vec::new();
     if placements
         .iter()
-        .any(|placement| placement.enclosure().is_some())
+        .any(|placement| placement.enclosure().is_some() || placement.shared_enclosure.is_some())
     {
         work.charge_adapter(bounds.len())?;
         frames = work.try_vec_with_capacity(bounds.len())?;
@@ -2135,6 +2200,10 @@ pub(super) fn prepare_with_shafts(
         } = placement;
         let walls = walls.with_exterior(placement, &bounds);
         let frame = placement.enclosure().map(|body| frames[body as usize]);
+        let soft_frame = frame
+            .is_none()
+            .then(|| placement.shared_enclosure.map(|body| frames[body as usize]))
+            .flatten();
         if let (Some(frame), Some(label)) = (frame, label)
             && !containment::encloses(frame, label_box(label).inflate(margin, margin))
         {
@@ -2285,6 +2354,10 @@ pub(super) fn prepare_with_shafts(
                                 // one another. Otherwise the straight painter loses its diagonal.
                                 let backtracking = label.is_none()
                                     && backtracking_ends(start.anchor(), end.anchor()) > 0;
+                                let escapes = soft_frame.map_or(0, |frame| {
+                                    usize::from(!frame.contains(knot_point(start.anchor)))
+                                        + usize::from(!frame.contains(knot_point(end.anchor)))
+                                });
                                 let away =
                                     usize::from(facing[0].is_some_and(|side| side != start.side))
                                         + usize::from(
@@ -2293,7 +2366,7 @@ pub(super) fn prepare_with_shafts(
                                 let detours =
                                     usize::from(!start_elbows[p]) + usize::from(!end_elbows[p]);
                                 (
-                                    (backtracking, detours, away),
+                                    (backtracking, escapes, detours, away),
                                     score(start, end, label),
                                     a,
                                     b,

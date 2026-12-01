@@ -42,7 +42,7 @@ pub fn layout(
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
     render: &ClassRenderConfig,
     interface_text_layout: CreateTextLayoutPolicy,
-    work_control: &OperationLayoutWorkControl,
+    work_control: &mut OperationLayoutWorkControl,
     work: &OperationWorkMeter,
 ) -> Result<(ClassDiagramLayout, ClassPreparedLabels, GridPaint)> {
     let namespace_count = model.namespaces().len();
@@ -57,7 +57,6 @@ pub fn layout(
         padding: render.layout_settings().namespace_padding,
         relation_count: 0,
         work,
-        work_control,
     };
     let labels = measure_into(
         model,
@@ -247,7 +246,6 @@ struct GridMeasurement<'a, 'work> {
     padding: f64,
     relation_count: usize,
     work: &'work OperationWorkMeter,
-    work_control: &'work OperationLayoutWorkControl,
 }
 
 struct MeasuredRelation<'a> {
@@ -283,8 +281,8 @@ impl<'a> GridMeasurement<'a, '_> {
 }
 
 impl<'a> MeasurementTarget<'a> for GridMeasurement<'a, '_> {
-    fn grid_label_work(&self) -> Option<(&OperationWorkMeter, &OperationLayoutWorkControl)> {
-        Some((self.work, self.work_control))
+    fn grid_label_work(&self) -> Option<&OperationWorkMeter> {
+        Some(self.work)
     }
 
     fn namespace(
@@ -292,6 +290,7 @@ impl<'a> MeasurementTarget<'a> for GridMeasurement<'a, '_> {
         id: &'a str,
         parent: Option<&'a str>,
         (width, height): (f64, f64),
+        _work: Option<&OperationLayoutWorkControl>,
     ) -> Result<()> {
         self.push_item(
             id,
@@ -308,6 +307,7 @@ impl<'a> MeasurementTarget<'a> for GridMeasurement<'a, '_> {
         id: &'a str,
         parent: Option<&'a str>,
         (width, height): (f64, f64),
+        _work: Option<&OperationLayoutWorkControl>,
     ) -> Result<()> {
         self.push_item(id, parent, GridItemKind::Leaf(Size { width, height }))
     }
@@ -319,6 +319,7 @@ impl<'a> MeasurementTarget<'a> for GridMeasurement<'a, '_> {
         id: Cow<'a, str>,
         (width, height): (f64, f64),
         terminals: Option<RelationTerminals<'a>>,
+        _work: Option<&OperationLayoutWorkControl>,
     ) -> Result<()> {
         self.work.charge(from.len())?;
         self.work.charge(to.len())?;

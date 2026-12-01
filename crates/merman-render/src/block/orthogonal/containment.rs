@@ -59,6 +59,26 @@ pub(super) fn enclosing_slot(ranges: &[[usize; 2]], bodies: [u32; 2]) -> Option<
     }
 }
 
+/// Returns the deepest composite body that strictly encloses both endpoints.
+pub(super) fn shared_enclosure(
+    ranges: &[[usize; 2]],
+    bodies: [u32; 2],
+    is_composite: impl Fn(u32) -> bool,
+) -> Option<u32> {
+    let [[a, _], [b, _]] = bodies.map(|body| ranges[body as usize]);
+    let lo = a.min(b);
+    let hi = a.max(b);
+    ranges
+        .iter()
+        .enumerate()
+        .filter_map(|(body, &[start, end])| {
+            let body = u32::try_from(body).ok()?;
+            (start < lo && hi < end && is_composite(body)).then_some((end - start, body))
+        })
+        .min_by_key(|&(span, _)| span)
+        .map(|(_, body)| body)
+}
+
 pub(super) fn frame(shape: &BlockShapeGeometry, rect: Rect, margin: f64) -> Rect {
     let radius = match shape.boundary {
         BlockShapeBoundary::Rectangle { radius, .. } => radius,

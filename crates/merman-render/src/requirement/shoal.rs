@@ -219,6 +219,7 @@ pub(super) fn layout(
         max_x: solved.bounds.width,
         max_y: solved.bounds.height,
     });
+    work.finish()?;
     Ok(RequirementPreparedArtifact {
         prepared: GraphPrepared::from_shoal(
             RequirementDiagramLayout {

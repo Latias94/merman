@@ -159,6 +159,7 @@ pub(super) fn solve(
         ));
     }
     let routes = bindings.project(working, solved, view.edges.len(), visible_edges, &mut work)?;
+    work.finish()?;
     Ok(SwimlaneShoal { routes, placement })
 }
 

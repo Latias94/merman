@@ -585,7 +585,7 @@ impl ClassPreparedMath {
         measurer: &dyn TextMeasurer,
         (math_renderer, work): (
             Option<&(dyn MathRenderer + Send + Sync)>,
-            Option<&OperationLayoutWorkControl>,
+            Option<&mut OperationLayoutWorkControl>,
         ),
         max_width: f64,
     ) -> Result<Option<Self>> {
@@ -608,7 +608,7 @@ impl ClassPreparedMath {
         measurer: &dyn TextMeasurer,
         (math_renderer, work): (
             Option<&(dyn MathRenderer + Send + Sync)>,
-            Option<&OperationLayoutWorkControl>,
+            Option<&mut OperationLayoutWorkControl>,
         ),
         max_width: Option<f64>,
     ) -> Result<Option<Self>> {

@@ -41,7 +41,7 @@ fn class_html_and_fallback_plans_enforce_retained_limits_and_release_partial_pre
         for uses_elk_adapter in [false, true] {
             let measure = |policy| {
                 let meter = Arc::new(OperationWorkMeter::new(policy));
-                let work = super::OperationLayoutWorkControl::new(Arc::clone(&meter));
+                let mut work = super::OperationLayoutWorkControl::new(Arc::clone(&meter));
                 let result = super::measured::measure_class_diagram(
                     model,
                     &config,
@@ -50,7 +50,7 @@ fn class_html_and_fallback_plans_enforce_retained_limits_and_release_partial_pre
                     &render_config,
                     uses_elk_adapter,
                     CreateTextLayoutPolicy::NominalImages,
-                    Some(&work),
+                    Some(&mut work),
                 );
                 (result, meter)
             };
@@ -206,7 +206,7 @@ fn class_html_prepared_plans_release_on_mid_preparation_cancellation() {
         RenderResourcePolicy::unbounded_for_trusted_input(),
         control.clone(),
     ));
-    let work = super::OperationLayoutWorkControl::new(Arc::clone(&meter));
+    let mut work = super::OperationLayoutWorkControl::new(Arc::clone(&meter));
     let measurer = CancellingMeasurer {
         meter: Arc::clone(&meter),
         control,
@@ -219,7 +219,7 @@ fn class_html_prepared_plans_release_on_mid_preparation_cancellation() {
         &render_config,
         false,
         CreateTextLayoutPolicy::NominalImages,
-        Some(&work),
+        Some(&mut work),
     );
     assert!(matches!(
         result,
@@ -254,7 +254,7 @@ fn class_svg_prepared_labels_own_retained_bytes_and_release_partial_preparation(
     for uses_elk_adapter in [false, true] {
         let measure = |policy| {
             let meter = std::sync::Arc::new(OperationWorkMeter::new(policy));
-            let work = super::OperationLayoutWorkControl::new(std::sync::Arc::clone(&meter));
+            let mut work = super::OperationLayoutWorkControl::new(std::sync::Arc::clone(&meter));
             let result = super::measured::measure_class_diagram(
                 model,
                 &config,
@@ -263,7 +263,7 @@ fn class_svg_prepared_labels_own_retained_bytes_and_release_partial_preparation(
                 &render_config,
                 uses_elk_adapter,
                 CreateTextLayoutPolicy::NominalImages,
-                Some(&work),
+                Some(&mut work),
             );
             (result, meter)
         };
@@ -695,7 +695,7 @@ fn class_html_row_relative_fonts_are_applied_once() {
         font_size: 24.0,
         ..default_style()
     };
-    let context = super::ClassBoxMeasureCtx {
+    let mut context = super::ClassBoxMeasureCtx {
         source_css_cascade: false,
         measurer: &FontSizeMeasurer,
         mermaid_config: &config,
@@ -712,7 +712,7 @@ fn class_html_row_relative_fonts_are_applied_once() {
         hide_empty_members_box: false,
         capture_row_metrics: true,
     };
-    let (_, _, plan, _) = super::class_box_dimensions(&node, &node.id, &context).unwrap();
+    let (_, _, plan, _) = super::class_box_dimensions(&node, &node.id, &mut context).unwrap();
     let Some(super::ClassNodeLabelPlan::PreparedHtml(labels)) = plan else {
         panic!("expected prepared HTML labels");
     };
@@ -809,7 +809,7 @@ fn class_svg_math_title_keeps_math_renderer_width_in_box_geometry() {
     .expect("Class node");
     let config = merman_model::presentation::PresentationConfig::default();
     let text_style = default_style();
-    let context = super::ClassBoxMeasureCtx {
+    let mut context = super::ClassBoxMeasureCtx {
         source_css_cascade: false,
         measurer: &ClassMathGeometryMeasurer,
         mermaid_config: &config,
@@ -827,7 +827,7 @@ fn class_svg_math_title_keeps_math_renderer_width_in_box_geometry() {
         capture_row_metrics: false,
     };
 
-    let (width, _, _, _) = super::class_box_dimensions(&node, &node.id, &context).unwrap();
+    let (width, _, _, _) = super::class_box_dimensions(&node, &node.id, &mut context).unwrap();
 
     assert_eq!(width, 139.0);
 }

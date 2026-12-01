@@ -913,6 +913,7 @@ mod tests {
             index: occurrence,
             bodies: [0, 0],
             enclosing_slot: None,
+            shared_enclosure: None,
             exterior_composites: [None; 2],
             marker_theme: BlockEdgeMarkerTheme::CLASSIC,
         }

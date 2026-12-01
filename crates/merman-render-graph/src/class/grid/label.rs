@@ -49,7 +49,7 @@ pub(in crate::class) fn prepare_label_rect(
     render: &ClassRenderConfig,
     measurer: &dyn TextMeasurer,
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
-    work: &OperationLayoutWorkControl,
+    work: &mut OperationLayoutWorkControl,
     meter: &OperationWorkMeter,
 ) -> Result<(ClassGridLabel, Option<ClassPreparedMath>)> {
     meter.charge(raw_label.len().max(1))?;

@@ -125,14 +125,16 @@ pub(crate) fn layout(
         (solved, placement) = candidate;
     }
     drop(graph);
-    bindings.project(
+    let layout = bindings.project(
         view,
         &measurement,
         solved,
         placement,
         prepare_for_svg,
         &mut work,
-    )
+    )?;
+    work.finish()?;
+    Ok(layout)
 }
 
 /// Nodes and edge keys follow measured occurrence order. The keys carry the original semantic

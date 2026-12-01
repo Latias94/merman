@@ -29,6 +29,40 @@ fn a_marker_that_subsumes_a_guide_keeps_its_visibility_role() {
 }
 
 #[test]
+fn a_marker_that_subsumes_a_zero_thickness_guide_shaft_keeps_its_visibility_role() {
+    let meter = Arc::new(OperationWorkMeter::new(
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    ));
+    let mut work = OperationLayoutWorkControl::new(meter);
+    let marker = Wall::marker(
+        Rect::new(0.0, 0.0, 8.0, 8.0),
+        1,
+        0,
+        RoutePoint::new(0.0, 0.0, Axis::Horizontal),
+    );
+    for shaft_rect in [
+        // Strictly interior horizontal and vertical zero-thickness guide shafts.
+        Rect::new(1.0, 4.0, 7.0, 4.0),
+        Rect::new(4.0, 1.0, 4.0, 7.0),
+        // Zero-thickness guide shafts lying directly on the marker boundary.
+        Rect::new(0.0, 0.0, 8.0, 0.0),
+        Rect::new(8.0, 0.0, 8.0, 8.0),
+    ] {
+        let shaft = Wall {
+            rect: shaft_rect,
+            owner: ObstacleOwner::EdgeLabel(2),
+        };
+        let [guides, blockers] = span_obstacles(&[shaft], &[marker], 1.0, &mut work).unwrap();
+        assert_eq!(
+            guides.as_slice(),
+            &[marker.obstacle(0.0)],
+            "marker enclosing zero-thickness guide shaft {shaft_rect:?} must stay a guide"
+        );
+        assert!(blockers.is_empty(), "shaft={shaft_rect:?}");
+    }
+}
+
+#[test]
 fn wall_search_checks_halos_and_appended_fallbacks() {
     let meter = Arc::new(OperationWorkMeter::new(
         RenderResourcePolicy::unbounded_for_trusted_input(),
@@ -143,6 +177,7 @@ fn separation_route(
                 index: edge as usize,
                 bodies: [2 * edge, 2 * edge + 1],
                 enclosing_slot: None,
+                shared_enclosure: None,
                 exterior_composites: [None; 2],
                 marker_theme: BlockEdgeMarkerTheme::CLASSIC,
             },
@@ -1449,6 +1484,7 @@ fn tighter_batch_retry_keeps_first_pass_marker_walls() {
             index: occurrence,
             bodies,
             enclosing_slot: None,
+            shared_enclosure: None,
             exterior_composites: [None; 2],
             marker_theme: BlockEdgeMarkerTheme::CLASSIC,
         },
@@ -1673,6 +1709,7 @@ fn restoring_failed_routes_evicts_conflicts_without_stale_markers() {
                 occurrence,
                 bodies: [0, 1],
                 enclosing_slot: None,
+                shared_enclosure: None,
                 exterior_composites: [None; 2],
                 marker_theme: BlockEdgeMarkerTheme::CLASSIC,
             },
@@ -1766,4 +1803,151 @@ fn off_center_circle_anchors_clear_the_inflated_bounding_box() {
             .is_none()
         );
     }
+}
+
+#[test]
+fn descendant_edges_stay_inside_their_shared_composite_when_an_interior_route_exists() {
+    let source = "\
+block-beta
+  columns 1
+  block:Core[\"Processing Core\"]
+    columns 3
+    A[\"Ingest\"] Mid[\"Router\"] B[\"Sink\"]
+    C[\"Queue\"] D[\"Worker\"] E[\"Store\"]
+  end
+  A --> B
+  A --> E
+  C --> B
+";
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let (model, mut layout, typography, _) =
+        placed_with_spacing(source, Some(studio.family("block")), true);
+    let meter = Arc::new(OperationWorkMeter::new(
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    ));
+    let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+    assert!(routes.iter().all(Option::is_some));
+    let core_shape = layout
+        .shape_geometries
+        .iter()
+        .find(|shape| shape.id == "Core")
+        .unwrap();
+    let core_bounds = shape_box(core_shape);
+    for edge in &layout.edges {
+        for point in &edge.points {
+            assert!(
+                core_bounds.x0 <= point.x + 1e-6
+                    && point.x <= core_bounds.x1 + 1e-6
+                    && core_bounds.y0 <= point.y + 1e-6
+                    && point.y <= core_bounds.y1 + 1e-6,
+                "edge {} point ({}, {}) escaped enclosing composite Core {:?}",
+                edge.id,
+                point.x,
+                point.y,
+                core_bounds
+            );
+        }
+    }
+}
+
+#[test]
+fn narrow_channel_separates_collapsed_zero_gap_parallel_tracks() {
+    let margin = 2.0;
+    // Two 5-point routes with a short 24px bar collapsed at y = 0.0 inside a tight 13px channel
+    // (walls at y = -11..-6.5 and y = 6.5..11 -> +/-gap (+/-8.0) hits walls, +/-margin (+/-2.0) fits).
+    let mut tight = [
+        separation_route(
+            0,
+            &[
+                (-10.0, -3.5),
+                (0.0, -3.5),
+                (0.0, 0.0),
+                (24.0, 0.0),
+                (24.0, 3.5),
+            ],
+            [Side::Right, Side::Top],
+        ),
+        separation_route(1, &[(0.0, 0.0), (24.0, 0.0)], [Side::Right, Side::Left]),
+    ];
+    let walls = [
+        Wall {
+            rect: Rect::new(-5.0, -11.0, 30.0, -6.5),
+            owner: ObstacleOwner::Node(10),
+        },
+        Wall {
+            rect: Rect::new(-5.0, 6.5, 30.0, 11.0),
+            owner: ObstacleOwner::Node(11),
+        },
+    ];
+    let (_, _, _, meter) = placed("block\nA\n");
+    let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+    separation::separate(
+        &mut tight,
+        &walls,
+        (&[], &[]),
+        (RouteStyle::Rounded(10.0), margin),
+        &mut work,
+    )
+    .unwrap();
+    let moved_y = tight[0].as_ref().unwrap().points[2].y;
+    assert!(
+        moved_y.abs() >= margin,
+        "collapsed narrow-channel track should separate by at least margin ({margin}): y={moved_y}"
+    );
+
+    // Coincident gap=0.0 tracks that share an endpoint also separate cleanly.
+    let mut shared_end = [
+        separation_route(
+            0,
+            &[
+                (-20.0, -25.0),
+                (0.0, -25.0),
+                (0.0, 0.0),
+                (40.0, 0.0),
+                (40.0, 25.0),
+                (60.0, 25.0),
+            ],
+            [Side::Right, Side::Left],
+        ),
+        separation_route(1, &[(5.0, 0.0), (35.0, 0.0)], [Side::Right, Side::Left]),
+    ];
+    shared_end[1].as_mut().unwrap().request.placement.bodies[0] = 0;
+    let mut work = OperationLayoutWorkControl::new(meter);
+    separation::separate(
+        &mut shared_end,
+        &[],
+        (&[], &[]),
+        (RouteStyle::Rounded(10.0), margin),
+        &mut work,
+    )
+    .unwrap();
+    assert!(
+        shared_end[0].as_ref().unwrap().points[2].y.abs() >= minimum_pitch(margin),
+        "coincident track sharing an endpoint should move off y=0"
+    );
+}
+
+#[test]
+fn p10_block_orthogonal_work_stays_within_budget() {
+    let source = include_str!(
+        "../../../../../fixtures/_verification/shoal-stress/mmd/P10_block_6x6_24e.mmd"
+    );
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let (model, mut layout, typography, _) =
+        placed_with_spacing(source, Some(studio.family("block")), true);
+    let meter = Arc::new(OperationWorkMeter::new(
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    ));
+    let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+    assert_eq!(routes.len(), 26);
+    assert!(routes.iter().all(Option::is_some));
+    assert!(
+        meter.used() <= 120_000,
+        "P10 orthogonal work budget regressed: used={}",
+        meter.used()
+    );
 }

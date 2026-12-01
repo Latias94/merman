@@ -80,7 +80,7 @@ impl Shaft {
 fn clear(
     shafts: &Bvh<Shaft>,
     region: Rect,
-    blocks: impl Fn(Shaft) -> bool,
+    mut blocks: impl FnMut(Shaft) -> bool,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<bool> {
     Ok(shafts
@@ -214,33 +214,52 @@ pub(super) fn separate(
                 work,
             )?;
             let near_body = blocked[0] <= blocked[1];
-            if !near_body
-                && (knot < 2
-                    || knot >= count - 3
-                    || bar.span[1] - bar.span[0] < minimum_overlap + 2.0 * radius
-                    || clear(
-                        &index,
-                        bar_bounds.inflate(gap, gap),
-                        |other| {
-                            other.edge != edge
-                                && !same_endpoint(
-                                    placement,
-                                    solved[other.edge]
-                                        .as_ref()
-                                        .expect("indexed route")
-                                        .request
-                                        .placement,
-                                )
-                                && {
-                                    let [a, b] = other.points(solved);
-                                    Leg::between(a, b).is_some_and(|other| {
-                                        bar.visible_overlap(other, radius, gap) >= minimum_overlap
-                                    })
-                                }
-                        },
-                        work,
-                    )?)
-            {
+            let long_interior = !near_body
+                && knot >= 2
+                && knot < count - 3
+                && bar.span[1] - bar.span[0] >= minimum_overlap + 2.0 * radius;
+            let mut close_parallel = false;
+            let mut coincident = false;
+            if long_interior || bar.span[1] - bar.span[0] >= margin {
+                let query_pad = if long_interior { gap } else { margin };
+                let _ = clear(
+                    &index,
+                    bar_bounds.inflate(query_pad, query_pad),
+                    |other| {
+                        if other.edge == edge {
+                            return false;
+                        }
+                        let [a, b] = other.points(solved);
+                        let Some(other_leg) = Leg::between(a, b) else {
+                            return false;
+                        };
+                        if bar.axis == other_leg.axis
+                            && (bar.fixed - other_leg.fixed).abs() < margin
+                            && bar.overlap(other_leg) >= margin
+                        {
+                            coincident = true;
+                            return true;
+                        }
+                        if long_interior
+                            && !close_parallel
+                            && !same_endpoint(
+                                placement,
+                                solved[other.edge]
+                                    .as_ref()
+                                    .expect("indexed route")
+                                    .request
+                                    .placement,
+                            )
+                            && bar.visible_overlap(other_leg, radius, gap) >= minimum_overlap
+                        {
+                            close_parallel = true;
+                        }
+                        false
+                    },
+                    work,
+                )?;
+            }
+            if !near_body && !close_parallel && !coincident {
                 continue;
             }
             let mut faces = [blocked[0].next_down(), blocked[1].next_up()];
@@ -248,10 +267,21 @@ pub(super) fn separate(
                 faces.swap(0, 1);
             }
             let offsets = [-gap, gap, -pitch, pitch].map(|offset| bar.fixed + offset);
+            let tight_offsets = [-margin, margin].map(|offset| bar.fixed + offset);
+            let stays_inside = placement.enclosure().or_else(|| {
+                placement
+                    .shared_enclosure
+                    .filter(|&body| containment::encloses(frames[body as usize], bar_bounds))
+            });
             for fixed in faces
                 .into_iter()
                 .filter(|_| near_body)
                 .chain(offsets.into_iter().take(if gap == pitch { 2 } else { 4 }))
+                .chain(
+                    tight_offsets
+                        .into_iter()
+                        .filter(|_| coincident && margin > 0.0 && margin < gap),
+                )
             {
                 if fixed == bar.fixed
                     || !fixed.is_finite()
@@ -259,6 +289,7 @@ pub(super) fn separate(
                 {
                     continue;
                 }
+                let tight_shift = coincident && (fixed - bar.fixed).abs() < gap;
                 let across = |p: Point| {
                     if bar.axis == Axis::Horizontal {
                         p.y
@@ -269,7 +300,12 @@ pub(super) fn separate(
                 let arm = |at: Point| {
                     let old = bar.fixed - across(at);
                     let new = fixed - across(at);
-                    new.abs() >= old.abs().min(radius)
+                    let min_arm = if tight_shift {
+                        old.abs().min((margin * 0.5).min(radius))
+                    } else {
+                        old.abs().min(radius)
+                    };
+                    new.abs() >= min_arm
                         && new.is_sign_positive() == old.is_sign_positive()
                         && new != 0.0
                 };
@@ -288,8 +324,7 @@ pub(super) fn separate(
                 }
                 let swept = Rect::from_points(b, moved[1]);
                 let shifted = Rect::from_points(moved[0], moved[1]);
-                if placement
-                    .enclosure()
+                if stays_inside
                     .is_some_and(|body| !containment::encloses(frames[body as usize], swept))
                     || !walls.clear(
                         swept,
@@ -297,6 +332,7 @@ pub(super) fn separate(
                         |wall| {
                             intersects(swept, wall.rect.inflate(margin, margin))
                                 || (near_body
+                                    && !tight_shift
                                     && other_body(wall)
                                     && intersects(shifted, wall.rect.inflate(node_gap, node_gap)))
                         },
@@ -329,6 +365,18 @@ pub(super) fn separate(
                                         && (trial.meets(leg)
                                             || trial
                                                 .reduces_parallel_clearance(original, leg, gap));
+                                }
+                                if tight_shift {
+                                    let coincident_overlap = trial.axis == leg.axis
+                                        && (trial.fixed - leg.fixed).abs() < margin
+                                        && trial.overlap(leg) > 0.0;
+                                    return (trial.axis != leg.axis
+                                        && trial.meets(leg)
+                                        && !original.meets(leg))
+                                        || trial.reduces_parallel_clearance(original, leg, gap)
+                                        || (coincident_overlap
+                                            && (i == 1
+                                                || trial.overlap(leg) > original.overlap(leg)));
                                 }
                                 let overlap = trial.visible_overlap(leg, radius, gap);
                                 (trial.axis != leg.axis && trial.meets(leg) && !original.meets(leg))

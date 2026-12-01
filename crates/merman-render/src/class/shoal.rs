@@ -99,19 +99,7 @@ pub(crate) fn layout(
         if !edge_ports.is_empty() {
             let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
             let locked = fit_width.then_some(solved.direction);
-            let max_width = execution.container_width.max(1.0);
-            let refined = match solve(&measured, &edge_ports, locked, work) {
-                Ok((candidate_solved, _))
-                    if fit_width
-                        && candidate_solved.bounds.width > max_width.max(solved.bounds.width) =>
-                {
-                    // Port refinement in the settled direction genuinely overflowed the
-                    // container budget; fall back to full FitWidth adaptation.
-                    solve(&measured, &edge_ports, None, work)
-                }
-                result => result,
-            };
-            match refined {
+            match solve(&measured, &edge_ports, locked, work) {
                 Ok(result) => {
                     (solved, placement) = result;
                     seated = false;

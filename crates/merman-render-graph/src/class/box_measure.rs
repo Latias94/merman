@@ -14,7 +14,7 @@ pub(super) struct ClassBoxMeasureCtx<'a> {
     pub(super) measurer: &'a dyn TextMeasurer,
     pub(super) mermaid_config: &'a merman_model::presentation::PresentationConfig,
     pub(super) math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
-    pub(super) work: Option<&'a OperationLayoutWorkControl>,
+    pub(super) work: Option<&'a mut OperationLayoutWorkControl>,
     pub(super) label_ink: &'a str,
     pub(super) text_style: &'a TextStyle,
     pub(super) code_text_style: &'a TextStyle,
@@ -30,7 +30,7 @@ pub(super) struct ClassBoxMeasureCtx<'a> {
 
 impl ClassBoxMeasureCtx<'_> {
     fn prepare_html(
-        &self,
+        &mut self,
         (role, id, index): (&'static str, &str, Option<usize>),
         text: &str,
         style: &TextStyle,
@@ -47,7 +47,7 @@ impl ClassBoxMeasureCtx<'_> {
                 (role, &key, text),
                 (self.mermaid_config, style, ink),
                 self.measurer,
-                (self.math_renderer, self.work),
+                (self.math_renderer, self.work.as_deref_mut()),
                 Some(max_width),
             )?;
             if let Some(metrics) = math.as_ref().map(|math| math.label.metrics()).or_else(|| {
@@ -82,7 +82,7 @@ impl ClassBoxMeasureCtx<'_> {
 pub(super) fn class_box_dimensions(
     node: &ClassNode,
     id: &str,
-    ctx: &ClassBoxMeasureCtx<'_>,
+    ctx: &mut ClassBoxMeasureCtx<'_>,
 ) -> Result<(
     f64,
     f64,
@@ -92,6 +92,8 @@ pub(super) fn class_box_dimensions(
     let measurer = ctx.measurer;
     let mermaid_config = ctx.mermaid_config;
     let text_style = ctx.text_style;
+    let code_text_style = ctx.code_text_style;
+    let native_title_style = ctx.native_title_style;
     let html_calc_text_style = ctx.html_calc_text_style;
     let wrap_probe_font_size = ctx.wrap_probe_font_size;
     let wrap_mode = ctx.wrap_mode;
@@ -106,8 +108,8 @@ pub(super) fn class_box_dimensions(
     // Emulate that sizing logic deterministically using the same text measurer.
     let node_requires_math = class_node_requires_math(node);
     let use_html_labels = matches!(wrap_mode, WrapMode::HtmlLike) || node_requires_math;
-    let prepare_html_labels =
-        use_html_labels && (!node_requires_math || ctx.math_renderer.zip(ctx.work).is_some());
+    let prepare_html_labels = use_html_labels
+        && (!node_requires_math || ctx.math_renderer.zip(ctx.work.as_deref()).is_some());
     let svg_font_family = if !use_html_labels && ctx.native_title_style.is_some() {
         class_native_svg_font_family(node)
     } else {
@@ -228,7 +230,8 @@ pub(super) fn class_box_dimensions(
         }
     }
 
-    let measure_label = |text: &str,
+    let measure_label = |ctx: &mut ClassBoxMeasureCtx<'_>,
+                         text: &str,
                          css_style: &str,
                          base_style: &TextStyle,
                          (role, index): (&'static str, Option<usize>)|
@@ -247,7 +250,7 @@ pub(super) fn class_box_dimensions(
         };
         let effective_style = class_svg_text_with_family(&effective_style, svg_font_family);
         let style = effective_style.as_ref();
-        let calc_style = if ctx.native_title_style.is_some() {
+        let calc_style = if native_title_style.is_some() {
             style
         } else {
             html_calc_text_style
@@ -315,7 +318,7 @@ pub(super) fn class_box_dimensions(
     let mut annotation_group_height = 0.0;
     let mut annotation_prepared = None;
     if let Some(t) = node.annotation_text_for_render() {
-        let (m, prepared) = measure_label(&t, "", text_style, ("class-annotation", None))?;
+        let (m, prepared) = measure_label(ctx, &t, "", text_style, ("class-annotation", None))?;
         annotation_prepared = prepared;
         annotation_rect = label_rect(m, 0.0);
         if let Some(r) = annotation_rect {
@@ -427,67 +430,68 @@ pub(super) fn class_box_dimensions(
     let title_rect = label_rect(title_metrics, 0.0);
     let title_group_height = title_rect.map(|r| r.height()).unwrap_or(0.0);
     let capture_fallback_row_metrics = capture_row_metrics && !prepare_html_labels;
-    let measure_rows = |rows: &[merman_model::families::class::ClassMember],
-                        role: &'static str|
-     -> Result<_> {
-        let mut rows_rect: Option<Rect> = None;
-        let mut metrics_out: Option<Vec<merman_render_core::text::TextMetrics>> =
-            capture_fallback_row_metrics.then(|| Vec::with_capacity(rows.len()));
-        let mut prepared_out = prepare_html_labels.then(|| Vec::with_capacity(rows.len()));
-        let mut y_offset = 0.0;
-        for (index, row) in rows.iter().enumerate() {
-            let (metrics, prepared) = if use_html_labels {
-                measure_label(
-                    &class_member_create_text_input(row),
-                    row.css_style.as_str(),
-                    ctx.code_text_style,
-                    (role, Some(index)),
-                )?
-            } else if let Some(source) =
-                node_binding::class_generic_member_source(row, ["&lt;", "&gt;"])
-            {
-                let style = class_svg_row_text_style(ctx.code_text_style, &row.css_style, false);
-                let style = class_svg_text_with_family(&style, svg_font_family);
-                let probe_style = if ctx.native_title_style.is_some() {
-                    style.as_ref()
+    let mut measure_rows =
+        |rows: &[merman_model::families::class::ClassMember], role: &'static str| -> Result<_> {
+            let mut rows_rect: Option<Rect> = None;
+            let mut metrics_out: Option<Vec<merman_render_core::text::TextMetrics>> =
+                capture_fallback_row_metrics.then(|| Vec::with_capacity(rows.len()));
+            let mut prepared_out = prepare_html_labels.then(|| Vec::with_capacity(rows.len()));
+            let mut y_offset = 0.0;
+            for (index, row) in rows.iter().enumerate() {
+                let (metrics, prepared) = if use_html_labels {
+                    measure_label(
+                        ctx,
+                        &class_member_create_text_input(row),
+                        row.css_style.as_str(),
+                        code_text_style,
+                        (role, Some(index)),
+                    )?
+                } else if let Some(source) =
+                    node_binding::class_generic_member_source(row, ["&lt;", "&gt;"])
+                {
+                    let style = class_svg_row_text_style(code_text_style, &row.css_style, false);
+                    let style = class_svg_text_with_family(&style, svg_font_family);
+                    let probe_style = if native_title_style.is_some() {
+                        style.as_ref()
+                    } else {
+                        html_calc_text_style
+                    };
+                    let label = ClassSvgLabel::from_type_source(
+                        &source,
+                        measurer,
+                        &style,
+                        probe_style,
+                        wrap_probe_font_size,
+                        wrap_mode,
+                    );
+                    (label.type_metrics(measurer, &style), None)
                 } else {
-                    html_calc_text_style
+                    measure_label(
+                        ctx,
+                        &row.display_text_for_render(),
+                        row.css_style.as_str(),
+                        code_text_style,
+                        (role, Some(index)),
+                    )?
                 };
-                let label = ClassSvgLabel::from_type_source(
-                    &source,
-                    measurer,
-                    &style,
-                    probe_style,
-                    wrap_probe_font_size,
-                    wrap_mode,
-                );
-                (label.type_metrics(measurer, &style), None)
-            } else {
-                measure_label(
-                    &row.display_text_for_render(),
-                    row.css_style.as_str(),
-                    ctx.code_text_style,
-                    (role, Some(index)),
-                )?
-            };
-            if let Some(out) = metrics_out.as_mut() {
-                out.push(metrics);
-            }
-            if let (Some(out), Some(prepared)) = (prepared_out.as_mut(), prepared) {
-                out.push(prepared);
-            }
-            if let Some(r) = label_rect(metrics, y_offset) {
-                if let Some(ref mut cur) = rows_rect {
-                    cur.union(r);
-                } else {
-                    rows_rect = Some(r);
+                if let Some(out) = metrics_out.as_mut() {
+                    out.push(metrics);
                 }
+                if let (Some(out), Some(prepared)) = (prepared_out.as_mut(), prepared) {
+                    out.push(prepared);
+                }
+                if let Some(r) = label_rect(metrics, y_offset) {
+                    if let Some(ref mut cur) = rows_rect {
+                        cur.union(r);
+                    } else {
+                        rows_rect = Some(r);
+                    }
+                }
+                y_offset += metrics.height.max(0.0) + text_padding;
             }
-            y_offset += metrics.height.max(0.0) + text_padding;
-        }
 
-        Ok((rows_rect, metrics_out, prepared_out))
-    };
+            Ok((rows_rect, metrics_out, prepared_out))
+        };
 
     // Members group.
     let (members_rect, members_metrics_out, members_prepared_out) =

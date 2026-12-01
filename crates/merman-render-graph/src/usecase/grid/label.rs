@@ -82,7 +82,7 @@ impl<'a> GridLabels<'a> {
         source: &str,
         kind: UsecaseLabelType,
         foreground: &str,
-        control: &OperationLayoutWorkControl,
+        control: &mut OperationLayoutWorkControl,
     ) -> Result<()> {
         if source.is_empty() {
             return Ok(());
@@ -227,7 +227,7 @@ impl<'a> GridLabels<'a> {
         source: &str,
         foreground: &str,
         owner_bytes: usize,
-        control: &OperationLayoutWorkControl,
+        control: &mut OperationLayoutWorkControl,
     ) -> Result<Option<Arc<PreparedMathLabel>>> {
         let Some(renderer) = self
             .math_renderer
@@ -404,7 +404,7 @@ mod tests {
         let font = TextStyle::default();
         let measurer = DeterministicTextMeasurer::default();
         let mut labels = GridLabels::new(&config, &font, false, &measurer, None, &meter);
-        let control = OperationLayoutWorkControl::new(Arc::clone(&meter));
+        let mut control = OperationLayoutWorkControl::new(Arc::clone(&meter));
         for slot in 0..3 {
             labels
                 .measure(
@@ -412,7 +412,7 @@ mod tests {
                     "ordinary words",
                     UsecaseLabelType::Text,
                     "#000",
-                    &control,
+                    &mut control,
                 )
                 .unwrap();
         }
