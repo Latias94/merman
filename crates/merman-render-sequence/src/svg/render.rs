@@ -282,6 +282,9 @@ pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::Rooted
         defer_paint_bounds,
     )?;
 
+    let security_level_loose =
+        merman_render_core::config::ResolvedRootConfig::from_presentation(sanitize_config)
+            .is_security_level_loose();
     {
         let actor_ctx = SequenceActorRenderContext {
             rect_style: actor_rect_style,
@@ -289,7 +292,7 @@ pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::Rooted
             diagram_id,
             compat,
             native: native.is_some(),
-            security_level_loose: sanitize_config.get_str("securityLevel") == Some("loose"),
+            security_level_loose,
             nodes_by_id: &nodes_by_id,
             edges_by_id: &edges_by_id,
             math_sidecar: prepared.math_sidecar(),
@@ -416,7 +419,7 @@ pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::Rooted
         diagram_id,
         compat,
         native: native.is_some(),
-        security_level_loose: sanitize_config.get_str("securityLevel") == Some("loose"),
+        security_level_loose,
         nodes_by_id: &nodes_by_id,
         edges_by_id: &edges_by_id,
         math_sidecar: prepared.math_sidecar(),
@@ -462,11 +465,11 @@ pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::Rooted
         &mut out,
         model,
         &nodes_by_id,
-        sanitize_config,
         SequenceActorPopupOptions {
             is_neo: compat.is_neo,
             force_menus: settings.force_menus,
             mirror_actors: settings.mirror_actors,
+            security_level_loose,
             actor_text_style: &settings.actor_text_style,
         },
         prepared,

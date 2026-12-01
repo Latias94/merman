@@ -80,7 +80,7 @@ pub fn unsupported_html_style(
     control.checkpoint()?;
     // Requirement nodes use root htmlLabels independently of the shared edge-label mode.
     // Relationship labels contain only the relationship enum, not user-authored HTML.
-    if !RequirementConfigView::new(config.as_value())
+    if !RequirementConfigView::new(config)
         .layout_settings()
         .html_labels
     {

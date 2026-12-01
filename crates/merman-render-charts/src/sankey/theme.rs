@@ -88,12 +88,13 @@ impl SankeyStyle {
                 Some(typography.label_weight),
             )
         } else {
-            let font_family = config::config_font_family_css(config);
+            let root = config::ResolvedRootConfig::from_presentation(config);
+            let font_family = root.font_family_css(config::FontFamilyPolicy::ThemeThenRoot);
             let label_background = config::config_string(config, &["themeVariables", "mainBkg"])
-                .or_else(|| config::config_string(config, &["themeVariables", "background"]))
+                .or_else(|| root.theme_background().map(str::to_owned))
                 .unwrap_or_else(|| "#fff".to_owned());
             (
-                PreparedCommonCss::new(config, Some(&font_family)),
+                PreparedCommonCss::new(config, Some(font_family)),
                 label_background,
                 14.0,
                 None,

@@ -1,4 +1,8 @@
-use merman_render_core::config::{config_bool, config_f64, config_f64_css_px};
+use std::borrow::Cow;
+
+use merman_render_core::config::{
+    ConfigLookup, ResolvedRootConfig, config_bool, config_f64, value_at,
+};
 use merman_render_core::text::TextStyle;
 use serde_json::Value;
 
@@ -25,10 +29,8 @@ impl Default for TimelineFontSize {
 
 /// Resolve Mermaid's bounded Timeline color-scale count through the shared value-coercion helper so CSS,
 /// layout, and the typed terminal plan share JavaScript-compatible coercion and ceilings.
-pub(crate) fn timeline_theme_color_limit(effective_config: &Value) -> usize {
-    let raw = effective_config
-        .get("themeVariables")
-        .and_then(|variables| variables.get("THEME_COLOR_LIMIT"));
+pub(crate) fn timeline_theme_color_limit(effective_config: &(impl ConfigLookup + ?Sized)) -> usize {
+    let raw = value_at(effective_config, &["themeVariables", "THEME_COLOR_LIMIT"]);
     raw.map_or(DEFAULT_THEME_COLOR_LIMIT, |value| {
         // Render paths receive core-materialized configuration, where an over-limit value has
         // already failed admission. Keep direct adapter tests deterministic if they bypass that
@@ -38,25 +40,35 @@ pub(crate) fn timeline_theme_color_limit(effective_config: &Value) -> usize {
     })
 }
 
-pub(crate) struct TimelineConfigView<'a> {
-    effective_config: &'a Value,
+pub(crate) struct TimelineConfigView<'a, C: ConfigLookup + ?Sized = Value> {
+    effective_config: &'a C,
     timeline_config: &'a Value,
+    root: Cow<'a, ResolvedRootConfig>,
 }
 
-impl<'a> TimelineConfigView<'a> {
-    pub(crate) fn new(effective_config: &'a Value) -> Self {
+impl<'a, C: ConfigLookup + ?Sized> TimelineConfigView<'a, C> {
+    #[cfg(test)]
+    pub(crate) fn new(effective_config: &'a C) -> Self {
+        Self::with_root(
+            effective_config,
+            Cow::Owned(ResolvedRootConfig::from_config(effective_config)),
+        )
+    }
+
+    pub(crate) fn with_root(effective_config: &'a C, root: Cow<'a, ResolvedRootConfig>) -> Self {
         Self {
             effective_config,
             timeline_config: effective_config.get("timeline").unwrap_or(&Value::Null),
+            root,
         }
     }
 
     /// Neo's gradient stylesheet replaces both Classic and Redux section paint owners.
     pub(crate) fn uses_neo_gradient(&self) -> bool {
-        merman_render_core::config::config_diagram_look(self.effective_config).is_neo()
+        self.root.look().is_neo()
             && config_bool(self.effective_config, &["themeVariables", "useGradient"])
                 .unwrap_or(false)
-            && self.effective_config.get("theme").and_then(Value::as_str) != Some("neutral")
+            && self.root.theme() != Some("neutral")
     }
 
     pub(super) fn layout_settings_for(
@@ -72,7 +84,7 @@ impl<'a> TimelineConfigView<'a> {
             title_style,
             layout_font_size,
             theme_color_limit: timeline_theme_color_limit(self.effective_config),
-            is_neo: merman_render_core::config::config_diagram_look(self.effective_config).is_neo(),
+            is_neo: self.root.look().is_neo(),
             left_margin: config_f64(self.timeline_config, &["leftMargin"])
                 .unwrap_or(DEFAULT_LEFT_MARGIN)
                 .max(0.0),
@@ -91,16 +103,17 @@ impl<'a> TimelineConfigView<'a> {
         let text_style = self.text_style();
         let layout_font_size = self.root_font_size_px().unwrap_or(text_style.font_size);
         let node_text_style =
-            super::TimelineCssBinding::resolve(self.effective_config).node_text_style(&text_style);
+            super::TimelineCssBinding::resolve_with_root(self.effective_config, &self.root)
+                .node_text_style(&text_style);
         self.layout_settings_for(text_style, node_text_style, None, layout_font_size)
     }
 
     pub(super) fn root_font_size_px(&self) -> Option<f64> {
-        config_f64_css_px(self.effective_config, &["fontSize"]).map(|size| size.max(0.0))
+        self.root.root_font_size_css_px().map(|size| size.max(0.0))
     }
 
     pub(super) fn configured_font_size(&self) -> Option<TimelineFontSize> {
-        let value = self.effective_config.pointer("/themeVariables/fontSize")?;
+        let value = value_at(self.effective_config, &["themeVariables", "fontSize"])?;
         if let Some(size) = value.as_f64() {
             return (size.is_finite() && size >= 0.0).then(|| TimelineFontSize {
                 css: format!("{size}px"),

@@ -1,6 +1,9 @@
 use merman_model::presentation::PresentationConfig;
 
-use merman_render_core::{config, mermaid_style::font_family_css};
+use merman_render_core::{
+    config::{FontFamilyPolicy, ResolvedRootConfig},
+    mermaid_style::font_family_css,
+};
 use merman_theme_contract::v2::FamilyTheme;
 
 use super::config::{PacketBitOrder, PacketConfigView, PacketStyleSettings};
@@ -29,21 +32,21 @@ pub(super) struct PacketNativeTypography {
 }
 
 impl PacketStyle {
-    fn from_config(config: &PresentationConfig, packet: &PacketConfigView<'_>) -> Self {
+    fn from_config(root: &ResolvedRootConfig, packet: &PacketConfigView<'_>) -> Self {
         Self {
             css_binding: packet.style_settings(),
             bit_order: packet.bit_order(),
             use_max_width: packet.use_max_width(),
-            font_family_css: config::config_font_family_css(config).into_boxed_str(),
-            root_font_size_px: config::config_theme_font_size_css_or_root_number_px_opt(config)
-                .unwrap_or(16.0),
+            font_family_css: root.font_family_css(FontFamilyPolicy::ThemeThenRoot).into(),
+            root_font_size_px: root.theme_css_or_root_number_font_size_px_or(16.0),
             native_typography: None,
         }
     }
 
     pub fn resolve(native: Option<&FamilyTheme>, config: &PresentationConfig) -> Self {
+        let root = ResolvedRootConfig::from_presentation(config);
         let packet = PacketConfigView::new(config);
-        let mut plan = Self::from_config(config, &packet);
+        let mut plan = Self::from_config(&root, &packet);
         let Some(theme) = native else { return plan };
         let roles = &theme.roles;
         let css = &mut plan.css_binding;
@@ -60,17 +63,21 @@ impl PacketStyle {
         css.label_font_size = format!("{:.3}px", base_size * 12.0 / 14.0).into();
         css.title_font_size = format!("{base_size:.3}px").into();
         css.block_stroke_width = theme.form.stroke_width.to_string().into();
-        plan.root_font_size_px = config::configured_theme_font_size_css_or_root_number_px(config)
-            .filter(|(_, path)| config.explicit_config_owns_path(path))
+        plan.root_font_size_px = root
+            .theme_css_or_root_number_font_size_px()
+            .filter(|(_, path)| match *path {
+                "themeVariables.fontSize" => root.explicit().theme_font_size(),
+                "fontSize" => root.explicit().root_font_size(),
+                _ => false,
+            })
             .map_or(base_size, |(size, _)| size);
-        let explicit_font = config
-            .explicit_config_owns_path("fontFamily")
-            .then(|| config.get_str("fontFamily"))
-            .flatten()
-            .and_then(config::normalized_config_font_family);
+        let explicit_font = root.owned_root_font_family();
         let has_explicit_font = explicit_font.is_some();
         plan.font_family_css = explicit_font
-            .unwrap_or_else(|| font_family_css(typography.stack(typography.body_family)))
+            .map_or_else(
+                || font_family_css(typography.stack(typography.body_family)),
+                str::to_owned,
+            )
             .into_boxed_str();
         plan.native_typography = Some(Box::new(PacketNativeTypography {
             byte_font_family: (!has_explicit_font)

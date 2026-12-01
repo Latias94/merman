@@ -10,6 +10,7 @@ use merman_render_core::{
 use merman_theme_contract::v2::Color;
 
 #[cfg(feature = "layout-shoal")]
+#[cfg(test)]
 use merman_model::presentation::PresentationConfig;
 
 #[cfg(feature = "layout-shoal")]
@@ -248,7 +249,7 @@ pub(crate) fn prepare_shoal_rectangle_radii(
     shape: FlowchartShape,
     sources: RectangleRadiusSources,
     theme: &FlowchartPreparedTheme,
-    config: &PresentationConfig,
+    root: &merman_render_core::config::ResolvedRootConfig,
     class_defs: &FlowchartClassDefinitions<'_>,
     mut charge: impl FnMut(usize) -> Result<()>,
 ) -> Result<Option<(f64, f64)>> {
@@ -258,9 +259,7 @@ pub(crate) fn prepare_shoal_rectangle_radii(
             shape,
             FlowchartShape::Process | FlowchartShape::RoundedRectangle
         )
-        || config
-            .get_str("themeCSS")
-            .is_some_and(|css| !css.is_empty())
+        || root.has_theme_css()
     {
         return Ok(None);
     }
@@ -289,7 +288,7 @@ pub(crate) fn prepare_shoal_rectangle_radii(
         }),
         configured_radius: configured_rectangle_radius(
             compatibility,
-            config.explicit_config_owns_path("themeVariables.radius"),
+            root.explicit().theme_radius(),
         ),
         effect_filter_style: "",
     };
@@ -580,8 +579,8 @@ mod shoal_rectangle_radius_tests {
             inline,
             |declaration| sources.observe(declaration),
         );
-        prepare_shoal_rectangle_radii(shape, sources, &theme, &config, &classes, |_| Ok(()))
-            .unwrap()
+        let root = merman_render_core::config::ResolvedRootConfig::from_presentation(&config);
+        prepare_shoal_rectangle_radii(shape, sources, &theme, &root, &classes, |_| Ok(())).unwrap()
     }
 
     #[test]

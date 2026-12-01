@@ -1,6 +1,6 @@
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
-    config::config_f64,
+    config::{ConfigLookup, config_f64},
     text::{WrapMode, literal_label::FlowchartSvgWidthMode},
 };
 
@@ -12,6 +12,12 @@ pub(crate) enum LabelMinimum {
     Canonical { natural_decision: bool },
 }
 
+pub(crate) fn configured_min_node_width(config: &(impl ConfigLookup + ?Sized)) -> f64 {
+    config_f64(config, &["flowchart", "minNodeWidth"])
+        .unwrap_or(0.0)
+        .max(0.0)
+}
+
 /// The FlowDB minimum only reaches ordinary nodes that use `labelHelper`.
 /// Asset shapes set `node.width` before calling it; fixed-size symbols and label-derived
 /// circles opt out of it.
@@ -20,13 +26,30 @@ pub fn flowchart_node_label_min_width(
     layout_shape: Option<&str>,
     config: &PresentationConfig,
 ) -> f64 {
-    label_min_width(raw_label, layout_shape, config, LabelMinimum::Mermaid)
+    flowchart_node_label_min_width_with_value(
+        raw_label,
+        layout_shape,
+        configured_min_node_width(config),
+    )
 }
 
-pub(crate) fn label_min_width(
+pub(crate) fn flowchart_node_label_min_width_with_value(
     raw_label: &str,
     layout_shape: Option<&str>,
-    config: &PresentationConfig,
+    min_node_width: f64,
+) -> f64 {
+    label_min_width_with_value(
+        raw_label,
+        layout_shape,
+        min_node_width,
+        LabelMinimum::Mermaid,
+    )
+}
+
+pub(crate) fn label_min_width_with_value(
+    raw_label: &str,
+    layout_shape: Option<&str>,
+    min_node_width: f64,
     minimum: LabelMinimum,
 ) -> f64 {
     let shape = FlowchartShape::resolve(layout_shape.unwrap_or("squareRect"));
@@ -65,9 +88,7 @@ pub(crate) fn label_min_width(
     {
         return 0.0;
     }
-    config_f64(config, &["flowchart", "minNodeWidth"])
-        .unwrap_or(0.0)
-        .max(0.0)
+    min_node_width
 }
 
 pub fn flowchart_node_svg_width_mode(

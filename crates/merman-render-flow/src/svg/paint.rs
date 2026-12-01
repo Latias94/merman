@@ -264,6 +264,17 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
     } else {
         None
     };
+    let root = merman_render_core::config::ResolvedRootConfig::from_presentation(effective_config);
+    let effective_look_is_neo = root.look().is_neo();
+    let security_level_loose = root.is_security_level_loose();
+    let canvas = render::cluster::resolve_canvas_color(&root, services);
+    let min_node_width = crate::node_geometry::configured_min_node_width(effective_config);
+    let collapsed_agentflow_stroke_explicit = [
+        "themeVariables.flowContainerStroke",
+        "themeVariables.secondaryBorderColor",
+    ]
+    .into_iter()
+    .any(|path| effective_config.explicit_config_owns_path(path));
     let mut ctx = FlowchartRenderCtx {
         prepared_nodes,
         edge_slots,
@@ -274,14 +285,14 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
         ty,
         measurer: services.measurer,
         config: effective_config,
-        effective_look_is_neo: merman_render_core::config::mermaid_config_diagram_look(
-            effective_config,
-        )
-        .is_neo(),
+        root,
+        min_node_width,
+        collapsed_agentflow_stroke_explicit,
+        effective_look_is_neo,
         theme_css: effective_config.get_str("themeCSS").unwrap_or_default(),
         compatibility: &prepared_theme.compatibility,
         native: prepared_theme.native.as_ref(),
-        canvas: render::cluster::resolve_canvas_color(effective_config, services),
+        canvas,
         container_label_layers: std::cell::OnceCell::new(),
         palette,
         synthetic_lane_color_slot,
@@ -291,7 +302,7 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
         math_renderer: services.math_renderer,
         svg_label_sidecar: Some(svg_label_sidecar),
         icon_registry: services.icon_registry,
-        security_level_loose: effective_config.get_str("securityLevel") == Some("loose"),
+        security_level_loose,
         node_html_labels,
         edge_html_labels,
         swimlane_title_html_labels,

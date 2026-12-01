@@ -1,7 +1,7 @@
 use merman_model::families::radar::RadarDiagramModel;
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::config::{
-    config_css_number_or_string, config_f64_css_px, config_font_family_css,
+    ConfigLookup, FontFamilyPolicy, ResolvedRootConfig, config_css_number_or_string,
 };
 use merman_render_core::{
     mermaid_style::resolve_explicit_css_absolute_font_size_px, text::TextStyle,
@@ -50,11 +50,14 @@ pub(super) struct RadarTypographyThemePlan {
 }
 
 impl RadarTypographyThemePlan {
-    pub(super) fn classic(config: &serde_json::Value) -> Self {
+    pub(super) fn classic(config: &(impl ConfigLookup + ?Sized)) -> Self {
+        let root = ResolvedRootConfig::from_config(config);
         Self {
             css_binding: RadarCssBinding::resolve_styles(config),
             native: None,
-            font_family_css: config_font_family_css(config),
+            font_family_css: root
+                .font_family_css(FontFamilyPolicy::ThemeThenRoot)
+                .to_owned(),
             font_size_css: RadarCssBinding::font_size_css_or_default(config_css_number_or_string(
                 config,
                 &["themeVariables", "fontSize"],
@@ -63,12 +66,12 @@ impl RadarTypographyThemePlan {
     }
 
     pub(super) fn resolve(theme: Option<&FamilyTheme>, config: &PresentationConfig) -> Self {
-        let configured_size =
-            config_css_number_or_string(config.as_value(), &["themeVariables", "fontSize"]);
+        let root = ResolvedRootConfig::from_presentation(config);
+        let configured_size = config_css_number_or_string(config, &["themeVariables", "fontSize"]);
         let font_size_css = match theme {
-            Some(theme) if !config.explicit_config_owns_path("themeVariables.fontSize") => {
-                let size = if config.explicit_config_owns_path("fontSize") {
-                    config_f64_css_px(config.as_value(), &["fontSize"])
+            Some(theme) if !root.explicit().theme_font_size() => {
+                let size = if root.explicit().root_font_size() {
+                    root.root_font_size_css_px()
                         .unwrap_or(theme.typography.base_size_px)
                 } else {
                     theme.typography.base_size_px
@@ -77,7 +80,7 @@ impl RadarTypographyThemePlan {
             }
             _ => RadarCssBinding::font_size_css_or_default(configured_size),
         };
-        let mut css_binding = RadarCssBinding::resolve_styles(config.as_value());
+        let mut css_binding = RadarCssBinding::resolve_styles(config);
         if config.explicit_config_owns_path("radar.axisColor") {
             css_binding.axis_label_color = Some(css_binding.axis_color.clone());
         }
@@ -86,7 +89,8 @@ impl RadarTypographyThemePlan {
         let font_family_css = native
             .as_ref()
             .and_then(|native| native.body_family.as_deref())
-            .map_or_else(|| config_font_family_css(config), str::to_owned);
+            .unwrap_or_else(|| root.font_family_css(FontFamilyPolicy::ThemeThenRoot))
+            .to_owned();
         Self {
             css_binding,
             native,
@@ -157,7 +161,7 @@ impl RadarSeriesPaintPlan {
         model: &RadarDiagramModel,
         fallback_c_scale: &[&str; 12],
     ) -> Self {
-        let mut plan = Self::baseline(config.as_value(), fallback_c_scale);
+        let mut plan = Self::baseline(config, fallback_c_scale);
         if let Some(theme) = theme {
             let (ink, fill): (Vec<_>, Vec<_>) = (0..model.curves.len())
                 .map(|index| {
@@ -182,7 +186,10 @@ impl RadarSeriesPaintPlan {
         plan
     }
 
-    pub(super) fn baseline(config: &serde_json::Value, fallback_c_scale: &[&str; 12]) -> Self {
+    pub(super) fn baseline(
+        config: &(impl ConfigLookup + ?Sized),
+        fallback_c_scale: &[&str; 12],
+    ) -> Self {
         Self {
             colors: std::array::from_fn(|index| {
                 RadarCssBinding::configured_color(config, RADAR_COLOR_SCALE_KEYS[index])

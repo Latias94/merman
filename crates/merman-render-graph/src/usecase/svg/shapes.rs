@@ -21,7 +21,7 @@ pub(super) fn write_dagre_helper(
         fmt(node.x),
         fmt(node.y)
     );
-    if config_bool(config.as_value(), &["htmlLabels"]).unwrap_or(true) {
+    if config_bool(config, &["htmlLabels"]).unwrap_or(true) {
         out.push_str(r#"<foreignObject width="0" height="0"><div xmlns="http://www.w3.org/1999/xhtml" style="display:table-cell;white-space:nowrap;line-height:1.5;max-width:10px;text-align:center"><span class="nodeLabel"/></div></foreignObject>"#);
     } else {
         out.push_str(r#"<g><rect class="background" style="stroke: none"/><text y="-10.1" style=""><tspan class="text-outer-tspan row" x="0" y="-0.1em" dy="1.1em"/></text></g>"#);
@@ -34,7 +34,7 @@ pub(super) fn write_empty_edge_label(
     id: &str,
     config: &merman_model::presentation::PresentationConfig,
 ) {
-    let html = config_bool(config.as_value(), &["htmlLabels"]).unwrap_or(true);
+    let html = config_bool(config, &["htmlLabels"]).unwrap_or(true);
     let _ = write!(
         out,
         r#"<g class="edgeLabel"><g class="label" data-id="{}" transform="translate({},0)">"#,

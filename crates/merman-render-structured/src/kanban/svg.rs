@@ -4,7 +4,7 @@ use kurbo::Shape;
 use merman_model::{OperationPhase, presentation::PresentationConfig};
 use merman_render_core::{
     Bounds, Result,
-    config::config_diagram_look,
+    config::ResolvedRootConfig,
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
     root_svg::{self, RootViewportContext},
@@ -20,8 +20,7 @@ use super::{
     KANBAN_LABEL_FOREIGN_OBJECT_HEIGHT_PX, KANBAN_NATIVE_COLUMN_ACCENT_WIDTH_PX,
     KANBAN_NATIVE_COLUMN_TITLE_INSET_PX, KANBAN_SECTION_PADDING_PX, KanbanAppearance,
     KanbanCssBinding, KanbanItemLabelPositions, KanbanItemLayout, KanbanNativeStyle,
-    KanbanPreparedArtifact, KanbanPreparedLabelGeometry, config::security_level_is_loose,
-    task_body,
+    KanbanPreparedArtifact, KanbanPreparedLabelGeometry, task_body,
 };
 
 /// The operation's projected SVG identity, viewport, and work meter.
@@ -311,7 +310,8 @@ pub fn render_kanban_diagram_svg(
         KanbanAppearance::Native(style) => Some(style.as_ref()),
         _ => None,
     };
-    let security_level_loose = security_level_is_loose(effective_config);
+    let root = ResolvedRootConfig::from_presentation(effective_config);
+    let security_level_loose = root.is_security_level_loose();
     let diagram_id = context.diagram_id;
 
     let bounds = layout.bounds.clone().unwrap_or(Bounds {
@@ -355,7 +355,7 @@ pub fn render_kanban_diagram_svg(
     out.push_str("</style>");
     out.checkpoint()?;
     let label_min_height = KANBAN_LABEL_FOREIGN_OBJECT_HEIGHT_PX;
-    let data_look = config_diagram_look(effective_config);
+    let data_look = root.look();
     let data_look_attr = escape_attr(data_look.as_str());
 
     // Mermaid emits a single empty <g/> before the diagram content for kanban.

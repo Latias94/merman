@@ -91,13 +91,7 @@ pub(in crate::svg::render::node) fn render_collapsed_group_body(
         border: common
             .collapsed_palette_fill
             .and_then(|fill| {
-                if [
-                    "themeVariables.flowContainerStroke",
-                    "themeVariables.secondaryBorderColor",
-                ]
-                .into_iter()
-                .any(|path| ctx.config.explicit_config_owns_path(path))
-                {
+                if ctx.collapsed_agentflow_stroke_explicit {
                     return None;
                 }
                 adaptive_text_ink(fill, literal_fill(border)?)

@@ -2,7 +2,7 @@
 
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
-    config::{config_f64, config_string},
+    config::{HandDrawnSeedConfig, HandDrawnSeedPolicy, config_string},
     svg_css::{PreparedCommonNeoCss, PreparedLookDefs},
     text::TextStyle,
 };
@@ -219,7 +219,8 @@ impl UsecaseCssBinding {
                 .pointer("/usecase/colorScheme")
                 .and_then(Value::as_str)
                 == Some("rotate"),
-            hand_drawn_seed: config_f64(config, &["handDrawnSeed"]).unwrap_or(0.0),
+            hand_drawn_seed: HandDrawnSeedConfig::from_value(config.get("handDrawnSeed"))
+                .resolve_or_zero(HandDrawnSeedPolicy::CompatNumber),
             native_edge_style: None,
             marker_style: MarkerStyle::Classic,
             connector_width: 1.0,

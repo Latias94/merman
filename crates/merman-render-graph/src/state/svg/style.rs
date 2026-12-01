@@ -376,15 +376,15 @@ where
     let theme = style_plan.compatibility();
     let base_text_style = style_plan.base_text_style();
     let uses_structured_typography = style_plan.uses_structured_typography();
-    let ff = if uses_structured_typography {
-        base_text_style
+    let ff: std::borrow::Cow<'_, str> = if uses_structured_typography {
+        let raw = base_text_style
             .font_family
             .as_deref()
-            .unwrap_or(theme.font_family_css.as_str())
+            .unwrap_or(theme.font_family_css.as_str());
+        std::borrow::Cow::Owned(normalize_css_font_family(raw))
     } else {
-        theme.font_family_css.as_str()
+        std::borrow::Cow::Borrowed(theme.font_family_css.as_str())
     };
-    let ff = normalize_css_font_family(ff);
     let font_size = base_text_style.font_size;
     let font_weight_decl = if uses_structured_typography {
         base_text_style
@@ -789,8 +789,10 @@ where
     );
     let title_text_style = style_plan.title_text_style();
     if uses_structured_typography {
-        let title_ff =
-            normalize_css_font_family(title_text_style.font_family.as_deref().unwrap_or(&ff));
+        let title_ff: std::borrow::Cow<'_, str> = match title_text_style.font_family.as_deref() {
+            Some(family) => std::borrow::Cow::Owned(normalize_css_font_family(family)),
+            None => std::borrow::Cow::Borrowed(ff.as_ref()),
+        };
         let title_weight_decl = title_text_style
             .font_weight
             .as_deref()
@@ -894,12 +896,12 @@ where
         r#"#{} [data-look="neo"].icon-shape .icon-neo path{{stroke:{};filter:{};}}"#,
         id, neo_node_stroke, neo_drop_shadow
     );
-    let root_font_family = if uses_structured_typography {
-        ff.clone()
+    let root_font_family: &str = if uses_structured_typography {
+        ff.as_ref()
     } else {
-        theme.root_font_family_css.clone()
+        theme.root_font_family_css.as_str()
     };
-    write_mermaid_base_css_root_rule(css, id, &root_font_family)?;
+    write_mermaid_base_css_root_rule(css, id, root_font_family)?;
 
     css.checkpoint()?;
 

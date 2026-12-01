@@ -342,10 +342,9 @@ pub fn render_gantt_svg(
     let gap = layout.bar_height + layout.bar_gap;
     // Mermaid's Gantt renderer assigns this custom attribute before the final SVG cleanup.
     // Loose security skips DOMPurify, while every sanitized mode removes the attribute.
-    let preserve_task_text_height = effective_config
-        .get("securityLevel")
-        .and_then(serde_json::Value::as_str)
-        == Some("loose");
+    let preserve_task_text_height =
+        merman_render_core::config::ResolvedRootConfig::from_config(effective_config)
+            .is_security_level_loose();
     let local_time_zone = context.local_time_zone;
     let min_day_start_ms = start_of_day_ms(min_ms, local_time_zone).unwrap_or(min_ms);
     let min_in_day_offset_ms = (min_ms - min_day_start_ms).max(0);

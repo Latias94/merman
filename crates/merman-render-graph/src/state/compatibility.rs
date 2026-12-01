@@ -125,12 +125,18 @@ impl<T> StateResolvedValue<T> {
 
 struct StateCompatibilityResolver<'a> {
     config: &'a dyn ConfigLookup,
-    authored: Option<&'a PresentationConfig>,
+    root: merman_render_core::config::ResolvedRootConfig,
 }
 
 impl<'a> StateCompatibilityResolver<'a> {
     fn new(config: &'a dyn ConfigLookup, authored: Option<&'a PresentationConfig>) -> Self {
-        Self { config, authored }
+        let root = match authored {
+            Some(presentation) => {
+                merman_render_core::config::ResolvedRootConfig::from_presentation(presentation)
+            }
+            None => merman_render_core::config::ResolvedRootConfig::from_config(config),
+        };
+        Self { config, root }
     }
 
     fn get_path(&self, path: &str) -> Option<&'a Value> {
@@ -282,39 +288,13 @@ impl<'a> StateCompatibilityResolver<'a> {
     fn owned_font_family(&self) -> Option<String> {
         // Generated theme defaults must not hide an explicitly configured root font value.
         // Among explicit values, retain Mermaid's themeVariables-before-root precedence.
-        ["themeVariables.fontFamily", "fontFamily"]
-            .into_iter()
-            .filter(|path| self.path_is_owned(path))
-            .find_map(|path| {
-                let value = self.get_path(path)?.as_str()?;
-                let css = merman_render_core::config::normalize_css_font_family(value);
-                (!css.is_empty()).then_some(css)
-            })
+        self.root
+            .owned_theme_or_root_font_family()
+            .map(str::to_owned)
     }
 
     fn owned_font_size(&self) -> Option<f64> {
-        self.path_is_owned("themeVariables.fontSize")
-            .then(|| {
-                merman_render_core::config::config_f64_css_absolute_px(
-                    self.config,
-                    &["themeVariables", "fontSize"],
-                )
-            })
-            .flatten()
-            .filter(|size| *size >= 0.0)
-            .or_else(|| {
-                self.path_is_owned("fontSize")
-                    .then(|| {
-                        merman_render_core::config::config_f64_css_px(self.config, &["fontSize"])
-                    })
-                    .flatten()
-                    .filter(|size| *size >= 0.0)
-            })
-    }
-
-    fn path_is_owned(&self, path: &str) -> bool {
-        self.authored
-            .is_some_and(|config| config.explicit_config_owns_path(path))
+        self.root.owned_theme_or_root_font_size_px()
     }
 }
 
@@ -432,8 +412,10 @@ impl StateCompatibilityPlan {
         use merman_theme_contract::v2::Density;
 
         let resolver = StateCompatibilityResolver::new(config, Some(config));
-        let diagram_look = merman_render_core::config::config_diagram_look(config);
-        let html_labels = merman_render_core::config::config_effective_html_labels(config);
+        let diagram_look = resolver.root.look();
+        let html_labels = resolver
+            .root
+            .html_labels_with(merman_render_core::config::HtmlLabelsPolicy::Effective);
         let owns = |path| config.explicit_config_owns_path(path);
         let roles = &theme.roles;
         let canvas = background.unwrap_or_else(|| roles.canvas.first_color());
@@ -479,11 +461,18 @@ impl StateCompatibilityPlan {
             if let Some(font) = resolver.owned_font_family() {
                 (
                     font,
-                    merman_render_core::config::config_root_font_family_css(config),
+                    resolver
+                        .root
+                        .font_family_css(
+                            merman_render_core::config::FontFamilyPolicy::RootOnlyCssProperty,
+                        )
+                        .to_owned(),
                 )
             } else {
-                let font = merman_render_core::mermaid_style::font_family_css(
-                    typography.stack(typography.body_family),
+                let font = merman_render_core::config::normalize_css_font_family(
+                    &merman_render_core::mermaid_style::font_family_css(
+                        typography.stack(typography.body_family),
+                    ),
                 );
                 (font.clone(), font)
             };
@@ -566,15 +555,20 @@ impl StateCompatibilityPlan {
 
     fn resolve(resolver: StateCompatibilityResolver<'_>) -> Self {
         let config = resolver.config;
-        let diagram_look = merman_render_core::config::config_diagram_look(config);
+        let diagram_look = resolver.root.look();
         let look = StateCompatibilityLook::from_value(diagram_look.as_str());
-        let html_labels = merman_render_core::config::config_effective_html_labels(config);
-        let font_family_css = resolver
-            .owned_font_family()
-            .unwrap_or_else(|| merman_render_core::config::config_font_family_css(config));
-        let font_size_px = resolver.owned_font_size().unwrap_or_else(|| {
-            merman_render_core::config::config_theme_or_root_font_size_px(config, 16.0)
+        let html_labels = resolver
+            .root
+            .html_labels_with(merman_render_core::config::HtmlLabelsPolicy::Effective);
+        let font_family_css = resolver.owned_font_family().unwrap_or_else(|| {
+            resolver
+                .root
+                .font_family_css(merman_render_core::config::FontFamilyPolicy::ThemeThenRoot)
+                .to_owned()
         });
+        let font_size_px = resolver
+            .owned_font_size()
+            .unwrap_or_else(|| resolver.root.theme_or_root_font_size_px_or(16.0));
 
         let text_color = resolver.direct_string(&["themeVariables.textColor"], || {
             StateResolvedValue::constant("#333".to_string())

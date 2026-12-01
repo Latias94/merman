@@ -1,3 +1,7 @@
+use merman_render_core::config::{
+    ConfigLookup, FontFamilyPolicy, HandDrawnSeedPolicy, HtmlLabelsPolicy, ResolvedRootConfig,
+    value_at,
+};
 use serde_json::Value;
 use std::borrow::Cow;
 
@@ -38,7 +42,7 @@ impl BlockCssThemeBinding {
         merman_render_core::config::DiagramLook::from_raw(Some(&self.look)).is_hand_drawn()
     }
 
-    fn stroke_width(config: &Value) -> String {
+    fn stroke_width(config: &(impl ConfigLookup + ?Sized)) -> String {
         merman_render_core::config::config_css_number_or_string(
             config,
             &["themeVariables", "strokeWidth"],
@@ -66,7 +70,7 @@ impl BlockCssThemeBinding {
         }
     }
 
-    pub(super) fn palette_look(config: &Value) -> String {
+    pub(super) fn palette_look(config: &(impl ConfigLookup + ?Sized)) -> String {
         config
             .get("look")
             .and_then(|look| match look {
@@ -83,17 +87,15 @@ impl BlockCssThemeBinding {
             .unwrap_or_else(|| "classic".to_owned())
     }
 
-    pub(super) fn palette_arrays(config: &Value) -> Option<(&[Value], Option<&[Value]>)> {
-        if !matches!(
-            config.get("theme").and_then(Value::as_str),
-            Some("redux-color" | "redux-dark-color")
-        ) {
+    pub(super) fn palette_arrays<'a>(
+        config: &'a (impl ConfigLookup + ?Sized),
+        theme: Option<&str>,
+    ) -> Option<(&'a [Value], Option<&'a [Value]>)> {
+        if !matches!(theme, Some("redux-color" | "redux-dark-color")) {
             return None;
         }
         let colors = |key: &str| {
-            config
-                .get("themeVariables")?
-                .get(key)?
+            value_at(config, &["themeVariables", key])?
                 .as_array()
                 .filter(|colors| !colors.is_empty())
                 .map(Vec::as_slice)
@@ -101,9 +103,10 @@ impl BlockCssThemeBinding {
         Some((colors("borderColorArray")?, colors("bkgColorArray")))
     }
 
-    pub(super) fn node_text_color_source(config: &Value) -> (&'static str, Option<&str>) {
-        if let Some(color) = config
-            .pointer("/themeVariables/nodeTextColor")
+    pub(super) fn node_text_color_source(
+        config: &(impl ConfigLookup + ?Sized),
+    ) -> (&'static str, Option<&str>) {
+        if let Some(color) = value_at(config, &["themeVariables", "nodeTextColor"])
             .and_then(Value::as_str)
             .filter(|color| !color.is_empty())
         {
@@ -111,9 +114,7 @@ impl BlockCssThemeBinding {
         } else {
             (
                 "themeVariables.textColor",
-                config
-                    .pointer("/themeVariables/textColor")
-                    .and_then(Value::as_str),
+                value_at(config, &["themeVariables", "textColor"]).and_then(Value::as_str),
             )
         }
     }
@@ -139,7 +140,18 @@ impl BlockCssThemeBinding {
             .collect();
     }
 
-    pub(crate) fn resolve(config: &Value) -> merman_render_core::Result<Self> {
+    #[cfg(test)]
+    pub(crate) fn resolve(
+        config: &(impl ConfigLookup + ?Sized),
+    ) -> merman_render_core::Result<Self> {
+        let root = ResolvedRootConfig::from_config(config);
+        Self::resolve_with_root(config, &root)
+    }
+
+    pub(crate) fn resolve_with_root(
+        config: &(impl ConfigLookup + ?Sized),
+        root: &ResolvedRootConfig,
+    ) -> merman_render_core::Result<Self> {
         let token = |key: &str, fallback: &str| {
             merman_render_core::config::config_string(config, &["themeVariables", key])
                 .unwrap_or_else(|| fallback.to_owned())
@@ -169,7 +181,7 @@ impl BlockCssThemeBinding {
         let stroke_width = Self::stroke_width(config);
         let edge_stroke_width_px = Self::parse_stroke_width_px(&stroke_width);
         let palette_look = Self::palette_look(config);
-        let palette = Self::palette_arrays(config)
+        let palette = Self::palette_arrays(config, root.theme())
             .map(|(borders, backgrounds)| {
                 borders
                     .iter()
@@ -203,16 +215,14 @@ impl BlockCssThemeBinding {
             edge_label_background: token("edgeLabelBackground", "rgba(232,232,232, 0.8)"),
             cluster_bkg,
             cluster_border,
-            html_labels: merman_render_core::config::config_effective_html_labels(config),
+            html_labels: root.html_labels_with(HtmlLabelsPolicy::Effective),
             palette_look,
             palette,
-            root_font_family: merman_render_core::config::config_root_font_family_css(config),
-            look: config
-                .get("look")
-                .and_then(Value::as_str)
-                .unwrap_or("classic")
+            root_font_family: root
+                .font_family_css(FontFamilyPolicy::RootOnlyCssProperty)
                 .to_owned(),
-            hand_drawn_seed: config.get("handDrawnSeed").and_then(Value::as_f64),
+            look: root.look().serialized().to_owned(),
+            hand_drawn_seed: root.hand_drawn_seed_with(HandDrawnSeedPolicy::JsonNumber),
         })
     }
 }

@@ -11,7 +11,7 @@ use merman_model::{
 };
 use merman_render_core::{
     Bounds, Error, LayoutEdge, LayoutNode,
-    config::config_diagram_look,
+    config::ResolvedRootConfig,
     entities::decode_mermaid_entities_for_render_text,
     mermaid_style::resolve_explicit_css_absolute_font_size_px,
     number_format::canonicalize_number,
@@ -829,15 +829,14 @@ fn prepare_sequence_compact<'a>(
     let layout = prepared.layout();
     let compat = prepared.typography().compat_binding();
     let native = prepared.native();
-    if let Some(css) = config.get_str("themeCSS")
-        && has_authored_css(css, meter)?
-    {
+    let root = ResolvedRootConfig::from_presentation(config);
+    if has_authored_css(config.get_str("themeCSS").unwrap_or(""), meter)? {
         if !policy.allows_trusted_theme_css {
             return Err(Error::UntrustedThemeCss.into());
         }
         return Err(unsupported(meter, "authored-css"));
     }
-    if compat.actor_palette.enabled() || config_diagram_look(config).as_str() != "classic" {
+    if compat.actor_palette.enabled() || root.look().as_str() != "classic" {
         return Err(unsupported(meter, "sequence-look-or-palette"));
     }
     let elevation = native.map_or(&Elevation::Flat, |theme| &theme.elevation);

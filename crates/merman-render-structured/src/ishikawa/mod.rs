@@ -29,10 +29,12 @@ pub fn prepare_ishikawa_diagram(
     native: Option<&FamilyTheme>,
     measurer: &dyn TextMeasurer,
 ) -> Result<(IshikawaDiagramLayout, IshikawaTextThemePlan)> {
+    let root = merman_render_core::config::ResolvedRootConfig::from_presentation(config);
     let mut cfg = IshikawaConfigView::new(config).layout_settings();
-    let mut typography = theme::IshikawaTypographyPlan::resolve(config, cfg.font_size);
+    let mut typography =
+        theme::IshikawaTypographyPlan::resolve_with_root(config, &root, cfg.font_size);
     if let Some(theme) = native {
-        typography.apply_native(theme, config, &mut cfg);
+        typography.apply_native(theme, config, &root, &mut cfg);
     }
     let layout = layout_ishikawa_diagram_typed(
         model,
@@ -41,7 +43,7 @@ pub fn prepare_ishikawa_diagram(
         typography.text_style(""),
         measurer,
     )?;
-    let text_theme = IshikawaTextThemePlan::resolve(native, config, typography);
+    let text_theme = IshikawaTextThemePlan::resolve_with_root(native, config, &root, typography);
     Ok((layout, text_theme))
 }
 

@@ -1,7 +1,9 @@
+use std::borrow::Cow;
+
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::config::{
-    ConfigLookup, config_bool, config_diagram_look, config_f64, config_f64_css_px,
-    config_f64_explicit_css_absolute_px, config_string,
+    ConfigLookup, FontFamilyPolicy, HandDrawnSeedPolicy, HtmlLabelsPolicy, ResolvedRootConfig,
+    config_bool, config_f64, config_f64_explicit_css_absolute_px, config_string,
 };
 use merman_render_core::text::{TextStyle, WrapMode};
 use merman_theme_contract::v2::Density;
@@ -12,6 +14,7 @@ const DEFAULT_CLASS_HTML_CALC_FONT_FAMILY: &str = "\"trebuchet ms\", verdana, ar
 
 pub(super) struct ClassConfigView<'a, Config: ConfigLookup + ?Sized> {
     effective_config: &'a Config,
+    root: Cow<'a, ResolvedRootConfig>,
     flowchart_config: &'a Value,
     class_config: &'a Value,
     state_config: &'a Value,
@@ -22,6 +25,7 @@ impl<'a, Config: ConfigLookup + ?Sized> ClassConfigView<'a, Config> {
     pub(super) fn new(effective_config: &'a Config) -> Self {
         Self {
             effective_config,
+            root: Cow::Owned(ResolvedRootConfig::from_config(effective_config)),
             flowchart_config: effective_config.get("flowchart").unwrap_or(&Value::Null),
             class_config: effective_config.get("class").unwrap_or(&Value::Null),
             state_config: effective_config.get("state").unwrap_or(&Value::Null),
@@ -31,12 +35,17 @@ impl<'a, Config: ConfigLookup + ?Sized> ClassConfigView<'a, Config> {
         }
     }
 
-    fn root_bool(&self, key: &str) -> Option<bool> {
-        config_bool(self.effective_config, &[key])
-    }
-
-    fn flowchart_bool(&self, key: &str) -> Option<bool> {
-        config_bool(self.flowchart_config, &[key])
+    pub(super) fn with_root(effective_config: &'a Config, root: &'a ResolvedRootConfig) -> Self {
+        Self {
+            effective_config,
+            root: Cow::Borrowed(root),
+            flowchart_config: effective_config.get("flowchart").unwrap_or(&Value::Null),
+            class_config: effective_config.get("class").unwrap_or(&Value::Null),
+            state_config: effective_config.get("state").unwrap_or(&Value::Null),
+            theme_variables: effective_config
+                .get("themeVariables")
+                .unwrap_or(&Value::Null),
+        }
     }
 
     fn class_bool(&self, key: &str) -> Option<bool> {
@@ -127,9 +136,7 @@ impl<'a, Config: ConfigLookup + ?Sized> ClassConfigView<'a, Config> {
         TextStyle {
             font_family: config_string(self.effective_config, &["fontFamily"])
                 .or_else(|| Some(DEFAULT_CLASS_HTML_CALC_FONT_FAMILY.to_string())),
-            font_size: config_f64_css_px(self.effective_config, &["fontSize"])
-                .unwrap_or(16.0)
-                .max(1.0),
+            font_size: self.root.root_font_size_css_px().unwrap_or(16.0).max(1.0),
             font_weight: None,
             font_style: None,
         }
@@ -142,13 +149,12 @@ impl<'a, Config: ConfigLookup + ?Sized> ClassConfigView<'a, Config> {
     }
 
     fn render_diagram_html_labels(&self) -> bool {
-        self.root_bool("htmlLabels").unwrap_or(true)
+        self.root
+            .html_labels_with(HtmlLabelsPolicy::RootDefaultTrue)
     }
 
     fn render_edge_html_labels(&self) -> bool {
-        self.root_bool("htmlLabels")
-            .or_else(|| self.flowchart_bool("htmlLabels"))
-            .unwrap_or(true)
+        self.root.html_labels_with(HtmlLabelsPolicy::Effective)
     }
 
     fn render_font_size(&self) -> f64 {
@@ -168,7 +174,10 @@ impl<'a, Config: ConfigLookup + ?Sized> ClassConfigView<'a, Config> {
     }
 
     fn wrap_probe_font_size(&self) -> f64 {
-        self.root_compat_f64("fontSize").unwrap_or(16.0).max(1.0)
+        self.root
+            .root_font_size_number_px()
+            .unwrap_or(16.0)
+            .max(1.0)
     }
 
     fn render_class_padding(&self) -> f64 {
@@ -185,9 +194,7 @@ impl<'a, Config: ConfigLookup + ?Sized> ClassConfigView<'a, Config> {
     }
 
     fn diagram_look(&self) -> String {
-        config_diagram_look(self.effective_config)
-            .as_str()
-            .to_string()
+        self.root.look().as_str().to_string()
     }
 
     fn text_font_family(&self) -> Option<String> {
@@ -197,13 +204,18 @@ impl<'a, Config: ConfigLookup + ?Sized> ClassConfigView<'a, Config> {
     }
 
     pub(super) fn layout_font_family_css(&self) -> String {
-        let font_family = merman_render_core::config::normalize_css_font_family(
-            self.text_font_family().unwrap_or_default().as_str(),
-        );
-        if font_family.is_empty() {
+        if let Some((font, _)) = self
+            .root
+            .font_family_source(FontFamilyPolicy::RootThenTheme)
+        {
+            return font.to_owned();
+        }
+        if config_string(self.effective_config, &["fontFamily"]).is_some()
+            || self.theme_string("fontFamily").is_some()
+        {
             DEFAULT_CLASS_FONT_FAMILY.to_string()
         } else {
-            font_family
+            merman_render_core::config::MERMAID_DEFAULT_FONT_FAMILY_CSS.to_string()
         }
     }
 }
@@ -233,7 +245,8 @@ impl ClassRenderConfig {
         effective_config: &PresentationConfig,
         typography: &super::ClassTextThemePlan,
     ) -> Self {
-        let config = ClassConfigView::new(effective_config);
+        let root = ResolvedRootConfig::from_presentation(effective_config);
+        let config = ClassConfigView::with_root(effective_config, &root);
         let mut layout = config.layout_settings();
         typography
             .apply_layout_text_styles(&mut layout.text_style, &mut layout.html_calc_text_style);
@@ -252,15 +265,10 @@ impl ClassRenderConfig {
             // The unified Class renderer passes a fixed padding to setupViewPortForSVG.
             viewport_padding: 8.0,
             use_max_width: config.render_use_max_width(),
-            security_level_loose: effective_config
-                .get("securityLevel")
-                .and_then(Value::as_str)
-                == Some("loose"),
+            security_level_loose: root.is_security_level_loose(),
             look: config.diagram_look(),
             interface_wrapping_width: config.interface_wrapping_width(),
-            hand_drawn_seed: effective_config
-                .get("handDrawnSeed")
-                .and_then(Value::as_f64),
+            hand_drawn_seed: root.hand_drawn_seed_with(HandDrawnSeedPolicy::JsonNumber),
         }
     }
 
@@ -687,6 +695,10 @@ mod tests {
 
     #[test]
     fn class_layout_font_family_rejects_empty_or_unsafe_config_values() {
+        assert_eq!(
+            ClassConfigView::new(&json!({})).layout_font_family_css(),
+            merman_render_core::config::MERMAID_DEFAULT_FONT_FAMILY_CSS
+        );
         for font_family in ["", " ; ", "url(javascript:alert(1))"] {
             let cfg = json!({ "fontFamily": font_family });
             assert_eq!(

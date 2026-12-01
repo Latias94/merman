@@ -3,16 +3,18 @@
 use std::borrow::Cow;
 
 use merman_render_core::{
-    config::{self, ConfigLookup, DiagramLook, config_css_number_or_string, config_string},
+    config::{
+        self, ConfigLookup, DiagramLook, FontFamilyPolicy, HandDrawnSeedPolicy, HtmlLabelsPolicy,
+        ResolvedRootConfig, config_css_number_or_string, config_string,
+    },
     mermaid_style::font_family_css,
     svg_css::{PreparedCommonNeoCss, PreparedLookDefs},
 };
 use merman_theme_contract::v2::{Color, FamilyTheme};
 use serde_json::Value;
 
-use crate::layout_config::FlowchartConfigView;
-
 mod native;
+pub(crate) use native::default_curve_with_root;
 pub use native::{FlowchartNativeStyle, default_curve};
 
 /// Operation-local visual compatibility inputs. Raw CSS remains observable in SVG.
@@ -67,6 +69,14 @@ impl FlowchartCompatibilityBinding {
     }
 
     pub fn resolve(config: &(impl ConfigLookup + ?Sized)) -> Self {
+        let root = ResolvedRootConfig::from_config(config);
+        Self::resolve_with_root(config, &root)
+    }
+
+    pub(crate) fn resolve_with_root(
+        config: &(impl ConfigLookup + ?Sized),
+        root: &ResolvedRootConfig,
+    ) -> Self {
         let theme = |key: &str, fallback: &str| {
             config_string(config, &["themeVariables", key]).unwrap_or_else(|| fallback.to_owned())
         };
@@ -87,8 +97,8 @@ impl FlowchartCompatibilityBinding {
             .then(|| config::json_f64(&rounded_rect_radius))
             .flatten();
         Self {
-            look: config::config_diagram_look(config).into_static(),
-            hand_drawn_seed: config.get("handDrawnSeed").and_then(Value::as_f64),
+            look: root.look(),
+            hand_drawn_seed: root.hand_drawn_seed_with(HandDrawnSeedPolicy::JsonNumber),
             look_defs: PreparedLookDefs::new(config),
             rounded_rect_radius,
             rounded_rect_radius_truthy,
@@ -124,10 +134,12 @@ impl FlowchartCompatibilityBinding {
             ),
             cluster_border,
             drop_shadow: theme("dropShadow", "none"),
-            root_font_family: config::config_root_font_family_css(config),
+            root_font_family: root
+                .font_family_css(FontFamilyPolicy::RootOnlyCssProperty)
+                .to_owned(),
             root_font_weight: None,
             neo: PreparedCommonNeoCss::new(config),
-            html_labels: FlowchartConfigView::new(config).effective_html_labels(),
+            html_labels: root.html_labels_with(HtmlLabelsPolicy::Effective),
             node_stroke_width: config::config_f64(config, &["themeVariables", "strokeWidth"])
                 .filter(|value| value.is_finite() && *value >= 0.0 && *value <= f32::MAX as f64)
                 .map(|value| value as f32)
@@ -148,8 +160,9 @@ impl FlowchartCompatibilityBinding {
             })
     }
 
-    fn native(
+    fn native_with_root(
         config: &(impl ConfigLookup + ?Sized),
+        root: &ResolvedRootConfig,
         theme: &FamilyTheme,
         style: &FlowchartNativeStyle,
     ) -> Self {
@@ -160,8 +173,8 @@ impl FlowchartCompatibilityBinding {
         let width = style.form.stroke_width.to_string();
         let radius = style.form.radius;
         Self {
-            look: config::config_diagram_look(config).into_static(),
-            hand_drawn_seed: config.get("handDrawnSeed").and_then(Value::as_f64),
+            look: root.look(),
+            hand_drawn_seed: root.hand_drawn_seed_with(HandDrawnSeedPolicy::JsonNumber),
             look_defs: PreparedLookDefs::new(config),
             node_text_color: text_color.clone(),
             text_color,
@@ -186,7 +199,7 @@ impl FlowchartCompatibilityBinding {
             root_font_family: font_family_css(theme.typography.stack(theme.typography.body_family)),
             root_font_weight: Some(theme.typography.label_weight),
             agentflow_container_stroke: border.clone(),
-            html_labels: FlowchartConfigView::new(config).effective_html_labels(),
+            html_labels: root.html_labels_with(HtmlLabelsPolicy::Effective),
             node_stroke_width: style.form.stroke_width as f32,
             node_corner_radius: radius,
             node_corner_radius_configured: false,
@@ -213,16 +226,28 @@ impl FlowchartPreparedTheme {
         theme: Option<&FamilyTheme>,
         background: Option<Color>,
     ) -> Self {
+        let root = ResolvedRootConfig::from_config(config);
+        Self::resolve_with_root(config, &root, theme, background)
+    }
+
+    pub(crate) fn resolve_with_root(
+        config: &(impl ConfigLookup + ?Sized),
+        root: &ResolvedRootConfig,
+        theme: Option<&FamilyTheme>,
+        background: Option<Color>,
+    ) -> Self {
         if let Some(theme) = theme {
             let native = FlowchartNativeStyle::resolve(theme, background);
             return Self {
-                compatibility: FlowchartCompatibilityBinding::native(config, theme, &native),
+                compatibility: FlowchartCompatibilityBinding::native_with_root(
+                    config, root, theme, &native,
+                ),
                 native: Some(native),
             };
         }
         Self {
             native: None,
-            compatibility: FlowchartCompatibilityBinding::resolve(config),
+            compatibility: FlowchartCompatibilityBinding::resolve_with_root(config, root),
         }
     }
 }

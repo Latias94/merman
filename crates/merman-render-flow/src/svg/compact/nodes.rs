@@ -27,7 +27,7 @@ use crate::{
     bpmn,
     node_body::{CylinderBody, RectangleStyle, basic},
     node_geometry::{
-        HexagonGeometry, StadiumGeometry, flowchart_node_label_min_width,
+        HexagonGeometry, StadiumGeometry, flowchart_node_label_min_width_with_value,
         flowchart_node_svg_width_mode,
     },
     shapes::FlowchartShape,
@@ -417,10 +417,10 @@ impl Contours {
                         .label_width
                         .filter(|width| width.is_finite() && *width >= 0.0)
                         .ok_or_else(|| unsupported(meter, "flowchart-label-metrics"))?
-                        .max(flowchart_node_label_min_width(
+                        .max(flowchart_node_label_min_width_with_value(
                             label,
                             Some("stadium"),
-                            ctx.config,
+                            ctx.min_node_width,
                         ));
                     StadiumGeometry::from_label(width, label_height, ctx.node_padding, false)
                 };

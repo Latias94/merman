@@ -300,10 +300,10 @@ pub(crate) fn layout_c4_shoal(
     .then(|| {
         operation_randomness(
             execution.family.session().operation_context(),
-            effective_config
-                .get("handDrawnSeed")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0),
+            merman_render_core::config::HandDrawnSeedConfig::from_value(
+                effective_config.get("handDrawnSeed"),
+            )
+            .resolve_or_zero(merman_render_core::config::HandDrawnSeedPolicy::JsonNumber),
             "render.c4.shafts",
         )
     });

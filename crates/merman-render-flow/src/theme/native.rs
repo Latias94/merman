@@ -109,7 +109,27 @@ pub fn default_curve(
     model: &FlowchartModel,
     config: &PresentationConfig,
 ) -> Option<&'static str> {
-    if config.explicit_config_owns_path("flowchart.curve")
+    default_curve_with_explicit(
+        edge_style,
+        model,
+        config.explicit_config_owns_path("flowchart.curve"),
+    )
+}
+
+pub(crate) fn default_curve_with_root(
+    edge_style: EdgeStyle,
+    model: &FlowchartModel,
+    root: &merman_render_core::config::ResolvedRootConfig,
+) -> Option<&'static str> {
+    default_curve_with_explicit(edge_style, model, root.explicit().flowchart_curve())
+}
+
+fn default_curve_with_explicit(
+    edge_style: EdgeStyle,
+    model: &FlowchartModel,
+    curve_explicit: bool,
+) -> Option<&'static str> {
+    if curve_explicit
         || model
             .edge_defaults
             .as_ref()
