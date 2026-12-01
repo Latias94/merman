@@ -1177,18 +1177,50 @@ fn graph_document_admits_exact_cells_and_honors_cumulative_work_and_cancellation
     assert!(matches!(error, AsciiError::ResourceLimitExceeded(details)
         if details.limit == AsciiResourceLimitId::MaxDocumentCells));
 
-    let error = render(
-        source,
-        5,
-        AsciiRenderOptions::ascii(),
-        AsciiResourcePolicy::unbounded()
-            .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, 5_000)
-            .unwrap(),
-        &OperationControl::new(),
-    )
-    .unwrap_err();
+    let render_at_work = |max_width, limit| {
+        render(
+            source,
+            max_width,
+            AsciiRenderOptions::ascii(),
+            AsciiResourcePolicy::unbounded()
+                .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, limit)
+                .unwrap(),
+            &OperationControl::new(),
+        )
+    };
+    let mut rejected_work = 0usize;
+    let mut accepted_work = 1usize;
+    loop {
+        match render_at_work(5, accepted_work) {
+            Ok(_) => break,
+            Err(AsciiError::ResourceLimitExceeded(details))
+                if details.limit == AsciiResourceLimitId::MaxLayoutWorkUnits =>
+            {
+                rejected_work = accepted_work;
+                accepted_work = accepted_work.checked_mul(2).unwrap();
+            }
+            Err(error) => panic!("unexpected work probe error: {error}"),
+        }
+    }
+    while accepted_work - rejected_work > 1 {
+        let candidate = rejected_work + (accepted_work - rejected_work) / 2;
+        match render_at_work(5, candidate) {
+            Ok(_) => accepted_work = candidate,
+            Err(AsciiError::ResourceLimitExceeded(details))
+                if details.limit == AsciiResourceLimitId::MaxLayoutWorkUnits =>
+            {
+                rejected_work = candidate;
+            }
+            Err(error) => panic!("unexpected work probe error: {error}"),
+        }
+    }
+    let exact_work = render_at_work(5, accepted_work).unwrap();
+    assert_eq!(exact_work.text, baseline.text);
+    let error = render_at_work(5, accepted_work - 1).unwrap_err();
     assert!(matches!(error, AsciiError::ResourceLimitExceeded(details)
-        if details.limit == AsciiResourceLimitId::MaxLayoutWorkUnits));
+        if details.limit == AsciiResourceLimitId::MaxLayoutWorkUnits
+            && details.actual == accepted_work
+            && details.max == accepted_work - 1));
 
     // Find a late cooperative checkpoint through the public API, without assuming how many
     // checkpoints primary layout or bounded semantic serialization currently consume.

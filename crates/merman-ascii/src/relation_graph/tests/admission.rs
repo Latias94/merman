@@ -1,17 +1,14 @@
 use super::*;
 use crate::resource::LogicalExtent;
 
-fn plan_relation_label_batch<'a>(
-    raw_labels: &[&'a str],
-    deferred: &DeferredTextRegistry<'a>,
+fn plan_relation_label_batch(
+    raw_labels: &[&str],
     resources: &ResourceContext,
-) -> Result<RelationGraphLabelBatchPlan<'a>> {
+) -> Result<RelationGraphLabelBatchPlan> {
     let labels = raw_labels
         .iter()
         .copied()
-        .map(|raw| {
-            RelationGraphLabelPlan::try_new(raw, TerminalWidthProfile::Unicode, deferred, resources)
-        })
+        .map(|raw| RelationGraphLabelPlan::try_new(raw, TerminalWidthProfile::Unicode, resources))
         .collect::<Result<Vec<_>>>()?;
     RelationGraphLabelBatchPlan::try_new(labels, resources)
 }
@@ -131,75 +128,54 @@ fn render_plan_rejects_aggregate_n_minus_one_before_materializing_regions() -> R
 }
 
 #[test]
-fn relation_label_batch_admits_exact_replay_work_and_rolls_back_n_minus_one() -> Result<()> {
-    const PRIOR_WORK: usize = 7;
-    const PRIOR_DOCUMENT: usize = 11;
+fn relation_label_batch_admits_exact_output_bytes_and_rolls_back_n_minus_one() -> Result<()> {
     let raw_labels = ["plain", " north<br>south ", "\u{1b}right", "   "];
     let unbounded = AsciiResourcePolicy::for_profile(
         merman_model::resources::ResourceProfile::UnboundedForTrustedInput,
     );
 
     let measured_resources = ResourceContext::new(unbounded);
-    let mut measured_registry = DeferredTextRegistry::new();
-    let measured_plan =
-        plan_relation_label_batch(&raw_labels, &measured_registry, &measured_resources)?;
-    let planning_work = measured_resources.layout_work_used();
-    let measured = measured_plan.materialize(false, &mut measured_registry, &measured_resources)?;
-    let materialization_work = measured_resources
-        .layout_work_used()
-        .checked_sub(planning_work)
-        .expect("materialization work should extend planning work");
+    let measured_plan = plan_relation_label_batch(&raw_labels, &measured_resources)?;
+    let measured = measured_plan.materialize(false, &measured_resources)?;
     assert_eq!(measured.iter().flatten().count(), raw_labels.len());
-    assert!(materialization_work > 1);
 
-    let exact_total = PRIOR_WORK + planning_work + materialization_work;
+    let total_plain_bytes: usize = measured
+        .iter()
+        .flatten()
+        .flat_map(|label| label.lines().iter())
+        .map(|line| line.plain_bytes())
+        .sum();
     let exact_policy = unbounded
-        .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, exact_total)
-        .expect("the exact aggregate replay-work limit should be valid");
+        .with_limit(AsciiResourceLimitId::MaxOutputBytes, total_plain_bytes)
+        .expect("exact output byte limit should be valid");
     let exact_resources = ResourceContext::new(exact_policy);
-    exact_resources.charge_usage(PRIOR_WORK, PRIOR_DOCUMENT)?;
-    let mut exact_registry = DeferredTextRegistry::new();
-    let exact_plan = plan_relation_label_batch(&raw_labels, &exact_registry, &exact_resources)?;
-    assert_eq!(
-        exact_resources.layout_work_used(),
-        PRIOR_WORK + planning_work,
-    );
-    let exact = exact_plan.materialize(false, &mut exact_registry, &exact_resources)?;
+    let exact_plan = plan_relation_label_batch(&raw_labels, &exact_resources)?;
+    let exact = exact_plan.materialize(false, &exact_resources)?;
     assert_eq!(exact.iter().flatten().count(), raw_labels.len());
-    assert_eq!(exact_resources.layout_work_used(), exact_total);
-    assert_eq!(exact_resources.document_cells_used(), PRIOR_DOCUMENT);
 
     let below_policy = unbounded
-        .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, exact_total - 1)
-        .expect("the aggregate N-1 replay-work limit should be valid");
+        .with_limit(AsciiResourceLimitId::MaxOutputBytes, total_plain_bytes - 1)
+        .expect("N-1 output byte limit should be valid");
     let below_resources = ResourceContext::new(below_policy);
-    below_resources.charge_usage(PRIOR_WORK, PRIOR_DOCUMENT)?;
-    let mut below_registry = DeferredTextRegistry::new();
-    let below_plan = plan_relation_label_batch(&raw_labels, &below_registry, &below_resources)?;
-    assert_eq!(
-        below_resources.layout_work_used(),
-        PRIOR_WORK + planning_work,
-    );
+    let below_plan = plan_relation_label_batch(&raw_labels, &below_resources)?;
     let before = (
         below_resources.layout_work_used(),
         below_resources.document_cells_used(),
-        below_registry.entry_count(),
     );
     let error = below_plan
-        .materialize(false, &mut below_registry, &below_resources)
-        .expect_err("the aggregate N-1 replay-work budget must reject the whole batch");
+        .materialize(false, &below_resources)
+        .expect_err("the aggregate N-1 output-byte budget must reject the whole batch");
     assert!(matches!(
         error,
         AsciiError::ResourceLimitExceeded(details)
-            if details.limit == AsciiResourceLimitId::MaxLayoutWorkUnits
-                && details.actual == exact_total
-                && details.max == exact_total - 1
+            if details.limit == AsciiResourceLimitId::MaxOutputBytes
+                && details.actual == total_plain_bytes
+                && details.max == total_plain_bytes - 1
     ));
     assert_eq!(
         (
             below_resources.layout_work_used(),
             below_resources.document_cells_used(),
-            below_registry.entry_count(),
         ),
         before,
     );
@@ -539,7 +515,6 @@ fn relation_document_admits_exact_extent_before_materializing() {
     let boxes = admission_test_boxes();
     let default_options = AsciiRenderOptions::ascii();
     let default_resources = test_resources(AsciiResourcePolicy::default());
-    let mut deferred = DeferredTextRegistry::new();
     let rows = vec![
         test_summary_row(
             "A",
@@ -547,7 +522,6 @@ fn relation_document_admits_exact_extent_before_materializing() {
             "B",
             None,
             default_options.terminal_width_profile,
-            &mut deferred,
             &default_resources,
         )
         .expect("summary row should plan"),
@@ -595,7 +569,6 @@ fn relation_document_rejects_n_minus_one_before_materializing() {
     let boxes = admission_test_boxes();
     let options = AsciiRenderOptions::ascii();
     let mut resources = test_resources(policy_with_grid_limit(89));
-    let mut deferred = DeferredTextRegistry::new();
     let rows = vec![
         test_summary_row(
             "A",
@@ -603,7 +576,6 @@ fn relation_document_rejects_n_minus_one_before_materializing() {
             "B",
             None,
             options.terminal_width_profile,
-            &mut deferred,
             &resources,
         )
         .expect("summary row should plan"),

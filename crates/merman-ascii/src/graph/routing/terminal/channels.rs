@@ -1,7 +1,4 @@
-use super::{
-    FrameSegment, NodeAttachments, Position, SearchGeometry, TerminalPort, axis_mask,
-    direction_mask,
-};
+use super::{NodeAttachments, Position, SearchGeometry, TerminalPort, axis_mask, direction_mask};
 use crate::error::Result;
 use crate::graph::layout::{CanvasCoord, charge_sort_work};
 use crate::graph::routing::layout_allocation_failed;
@@ -19,6 +16,23 @@ pub(super) struct ChannelPoint {
     row: usize,
 }
 
+impl ChannelPoint {
+    #[inline]
+    pub(super) const fn new(column: usize, row: usize) -> Self {
+        Self { column, row }
+    }
+
+    #[inline]
+    pub(super) const fn column(self) -> usize {
+        self.column
+    }
+
+    #[inline]
+    pub(super) const fn row(self) -> usize {
+        self.row
+    }
+}
+
 /// An implicit orthogonal graph: only the axes are stored, never their Cartesian product.
 /// All port pairs in one search share the same scene and terminal escape coordinates.
 pub(super) struct ChannelAxes {
@@ -27,6 +41,7 @@ pub(super) struct ChannelAxes {
 }
 
 impl ChannelAxes {
+    #[cfg(test)]
     pub(super) fn new(
         obstacles: RouteObstacles<'_>,
         starts: &[TerminalPort],
@@ -35,10 +50,25 @@ impl ChannelAxes {
         resources: &ResourceContext,
         execution: AsciiExecution<'_>,
     ) -> Result<Self> {
+        Self::new_for_groups(obstacles, None, starts, ends, bounds, resources, execution)
+    }
+
+    pub(super) fn new_for_groups(
+        obstacles: RouteObstacles<'_>,
+        groups: Option<super::CompoundRouteGeometry<'_>>,
+        starts: &[TerminalPort],
+        ends: &[TerminalPort],
+        bounds: CanvasCoord,
+        resources: &ResourceContext,
+        execution: AsciiExecution<'_>,
+    ) -> Result<Self> {
         execution.checkpoint(OperationPhase::Layout)?;
-        let (x, y) = obstacles
-            .scene
-            .routing_channel_coordinates(obstacles.routes, resources)?;
+        let (x, y) = obstacles.scene.routing_channel_coordinates_for_route(
+            obstacles.routes,
+            Some(obstacles.owner),
+            groups,
+            resources,
+        )?;
         let mut axes = Self { x, y };
         axes.push(CanvasCoord { x: 0, y: 0 }, resources, execution)?;
         axes.push(bounds, resources, execution)?;
@@ -101,6 +131,34 @@ impl ChannelAxes {
         })
     }
 
+    #[inline]
+    pub(super) fn state_count(&self) -> Option<usize> {
+        self.x
+            .len()
+            .checked_mul(self.y.len())
+            .and_then(|points| points.checked_mul(4))
+    }
+
+    #[inline]
+    pub(super) fn neighbor_unchecked(
+        &self,
+        point: ChannelPoint,
+        heading: StepDirection,
+    ) -> Option<ChannelPoint> {
+        let mut next = point;
+        let adjacent = match heading {
+            StepDirection::Left => point.column.checked_sub(1),
+            StepDirection::Right => point.column.checked_add(1),
+            StepDirection::Up => point.row.checked_sub(1),
+            StepDirection::Down => point.row.checked_add(1),
+        }?;
+        match heading {
+            StepDirection::Left | StepDirection::Right => next.column = adjacent,
+            StepDirection::Up | StepDirection::Down => next.row = adjacent,
+        }
+        self.coord(next).map(|_| next)
+    }
+
     pub(super) fn neighbor(
         &self,
         point: ChannelPoint,
@@ -110,21 +168,7 @@ impl ChannelAxes {
     ) -> Result<Option<ChannelPoint>> {
         execution.checkpoint(OperationPhase::Layout)?;
         resources.charge_layout_work(1)?;
-        let mut next = point;
-        let adjacent = match heading {
-            StepDirection::Left => point.column.checked_sub(1),
-            StepDirection::Right => point.column.checked_add(1),
-            StepDirection::Up => point.row.checked_sub(1),
-            StepDirection::Down => point.row.checked_add(1),
-        };
-        let Some(adjacent) = adjacent else {
-            return Ok(None);
-        };
-        match heading {
-            StepDirection::Left | StepDirection::Right => next.column = adjacent,
-            StepDirection::Up | StepDirection::Down => next.row = adjacent,
-        }
-        Ok(self.coord(next).map(|_| next))
+        Ok(self.neighbor_unchecked(point, heading))
     }
 }
 
@@ -202,59 +246,145 @@ pub(super) fn segment_cost(
     resources: &mut ResourceContext,
     execution: AsciiExecution<'_>,
 ) -> Result<Option<SegmentCost>> {
-    execution.checkpoint(OperationPhase::Layout)?;
-    resources.charge_layout_work(1)?;
     let attachments = Some(NodeAttachments {
         start: geometry.start.attachment,
         end: geometry.end.attachment,
     });
-    let corner = direction_mask(from.heading.opposite()) | direction_mask(heading);
-    if !geometry.obstacles.scene.route_cell_is_clear(
-        geometry.obstacles.routes,
-        geometry.obstacles.owner,
-        attachments,
-        from.coord,
-        corner,
+    segment_cost_with_attachments(
+        geometry.bounds,
+        geometry.obstacles,
+        geometry.groups,
+        from,
+        to,
+        heading,
+        |_| attachments,
         resources,
-    )? {
+        execution,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn segment_cost_with_attachments(
+    bounds: CanvasCoord,
+    obstacles: RouteObstacles<'_>,
+    groups: super::CompoundRouteGeometry<'_>,
+    from: Position,
+    to: CanvasCoord,
+    heading: StepDirection,
+    mut resolve_attachments: impl FnMut(CanvasCoord) -> Option<NodeAttachments>,
+    resources: &mut ResourceContext,
+    execution: AsciiExecution<'_>,
+) -> Result<Option<SegmentCost>> {
+    execution.checkpoint(OperationPhase::Layout)?;
+    let corner = direction_mask(from.heading.opposite()) | direction_mask(heading);
+    let mut pending_work = 1usize;
+    if let Some(miss_work) = obstacles
+        .scene
+        .route_cell_fast_clear_uncongested(from.coord, corner)
+    {
+        pending_work = pending_work
+            .checked_add(miss_work)
+            .ok_or_else(|| resources.work_overflow())?;
+    } else {
+        resources.charge_layout_work(pending_work)?;
+        pending_work = 0;
+        if !obstacles.scene.route_cell_is_clear(
+            obstacles.routes,
+            obstacles.owner,
+            resolve_attachments(from.coord),
+            from.coord,
+            corner,
+            resources,
+        )? {
+            return Ok(None);
+        }
+    }
+    let check_group_per_step = groups.has_group_endpoint();
+    if !check_group_per_step
+        && from.coord != to
+        && !groups.allows_segment(from.coord, to, resources, execution)?
+    {
+        if pending_work > 0 {
+            resources.charge_layout_work(pending_work)?;
+        }
         return Ok(None);
     }
     let mut cost = SegmentCost {
         length: 0,
         shared: 0,
     };
+    let axis = axis_mask(heading);
     let mut previous = from.coord;
+    let mut step_index = 0usize;
     while previous != to {
-        execution.checkpoint(OperationPhase::Layout)?;
-        resources.charge_layout_work(1)?;
-        let Some(next) = super::unit_neighbor(previous, heading, geometry.bounds) else {
+        if step_index > 0 && step_index.is_multiple_of(64) {
+            execution.checkpoint(OperationPhase::Layout)?;
+            if pending_work > 0 {
+                resources.charge_layout_work(pending_work)?;
+                pending_work = 0;
+            }
+        }
+        step_index += 1;
+        pending_work = pending_work
+            .checked_add(1)
+            .ok_or_else(|| resources.work_overflow())?;
+        let Some(next) = super::unit_neighbor(previous, heading, bounds) else {
+            if pending_work > 0 {
+                resources.charge_layout_work(pending_work)?;
+            }
             return Ok(None);
         };
-        if geometry
-            .groups
-            .segment(previous, next, resources, execution)?
-            == FrameSegment::Blocked
-            || !geometry.obstacles.scene.route_cell_is_clear(
-                geometry.obstacles.routes,
-                geometry.obstacles.owner,
-                attachments,
+        if !check_group_per_step
+            && let Some(miss_work) = obstacles
+                .scene
+                .route_cell_fast_clear_uncongested(next, axis)
+        {
+            pending_work = pending_work
+                .checked_add(miss_work)
+                .ok_or_else(|| resources.work_overflow())?;
+            cost.length = cost
+                .length
+                .checked_add(1)
+                .ok_or_else(|| resources.work_overflow())?;
+            previous = next;
+            continue;
+        }
+        if pending_work > 0 {
+            resources.charge_layout_work(pending_work)?;
+            pending_work = 0;
+        }
+        let next_attachments = resolve_attachments(next);
+        if (check_group_per_step && !groups.allows_segment(previous, next, resources, execution)?)
+            || !obstacles.scene.route_cell_is_clear(
+                obstacles.routes,
+                obstacles.owner,
+                next_attachments,
                 next,
-                axis_mask(heading),
+                axis,
                 resources,
             )?
         {
             return Ok(None);
         }
-        let congestion = geometry.obstacles.scene.route_cell_congestion(
-            geometry.obstacles.routes,
-            geometry.obstacles.owner,
-            attachments,
+        let congestion = obstacles.scene.route_cell_congestion(
+            obstacles.routes,
+            obstacles.owner,
+            next_attachments,
             next,
             resources,
         )?;
-        cost.shared = resources.checked_work_add(cost.shared, congestion)?;
-        cost.length = resources.checked_work_add(cost.length, 1)?;
+        cost.shared = cost
+            .shared
+            .checked_add(congestion)
+            .ok_or_else(|| resources.work_overflow())?;
+        cost.length = cost
+            .length
+            .checked_add(1)
+            .ok_or_else(|| resources.work_overflow())?;
         previous = next;
+    }
+    if pending_work > 0 {
+        resources.charge_layout_work(pending_work)?;
     }
     Ok(Some(cost))
 }

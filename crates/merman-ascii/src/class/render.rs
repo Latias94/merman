@@ -17,8 +17,7 @@ use crate::relation_graph::{
 use crate::resource::AsciiResourceLimitId;
 use crate::resource::{AsciiResourceLimitPhase, LogicalExtent, ResourceContext};
 use crate::safe_text::{
-    ComposedTextPlan, DeferredTextLine, DeferredTextPart, DeferredTextRegistry, charge_text_layout,
-    grapheme_safe_trim, terminal_single_line_text_requires_normalization,
+    SafeLineBuilder, SafeTextLine, charge_text_layout, grapheme_safe_trim,
     terminal_text_requires_normalization,
 };
 use crate::text::display_width_with_profile;
@@ -466,7 +465,6 @@ impl<'a> RelationLayout<'a> {
         top: RelationRouteEndpoint<'a>,
         bottom: RelationRouteEndpoint<'a>,
         width_profile: TerminalWidthProfile,
-        deferred_text: &mut DeferredTextRegistry<'a>,
         resources: &ResourceContext,
     ) -> Result<Self> {
         resources.transaction(|resources| {
@@ -475,25 +473,21 @@ impl<'a> RelationLayout<'a> {
             self.top_endpoint_label = self.top_endpoint_label.try_with_endpoint_ref(
                 self.top.disclosure_id(),
                 width_profile,
-                deferred_text,
                 resources,
             )?;
             self.bottom_endpoint_label = self.bottom_endpoint_label.try_with_endpoint_ref(
                 self.bottom.disclosure_id(),
                 width_profile,
-                deferred_text,
                 resources,
             )?;
             self.top_endpoint_label = self.top_endpoint_label.try_with_facade_member(
                 top.facade_member,
                 width_profile,
-                deferred_text,
                 resources,
             )?;
             self.bottom_endpoint_label = self.bottom_endpoint_label.try_with_facade_member(
                 bottom.facade_member,
                 width_profile,
-                deferred_text,
                 resources,
             )?;
             Ok(self)
@@ -506,12 +500,11 @@ impl ClassEndpointLabels {
         authored: Option<RelationGraphLabel>,
         raw: Option<&str>,
         width_profile: TerminalWidthProfile,
-        deferred_text: &mut DeferredTextRegistry<'_>,
         resources: &ResourceContext,
     ) -> Result<Self> {
         let authored = match authored {
             Some(label) if raw.is_some_and(authored_endpoint_label_uses_reserved_syntax) => Some(
-                frame_authored_endpoint_label(&label, width_profile, deferred_text, resources)?,
+                frame_authored_endpoint_label(&label, width_profile, resources)?,
             ),
             authored => authored,
         };
@@ -531,11 +524,10 @@ impl ClassEndpointLabels {
         self.rendered()
     }
 
-    fn try_with_endpoint_ref<'a>(
+    fn try_with_endpoint_ref(
         mut self,
-        authored_ref: Option<&'a str>,
+        authored_ref: Option<&str>,
         width_profile: TerminalWidthProfile,
-        deferred_text: &mut DeferredTextRegistry<'a>,
         resources: &ResourceContext,
     ) -> Result<Self> {
         self.endpoint_ref = authored_ref
@@ -544,7 +536,6 @@ impl ClassEndpointLabels {
                     "endpointRef(bytes=",
                     authored_ref,
                     width_profile,
-                    deferred_text,
                     resources,
                 )
             })
@@ -553,22 +544,15 @@ impl ClassEndpointLabels {
         Ok(self)
     }
 
-    fn try_with_facade_member<'a>(
+    fn try_with_facade_member(
         mut self,
-        facade_member: Option<&'a str>,
+        facade_member: Option<&str>,
         width_profile: TerminalWidthProfile,
-        deferred_text: &mut DeferredTextRegistry<'a>,
         resources: &ResourceContext,
     ) -> Result<Self> {
         self.facade_member = facade_member
             .map(|facade_member| {
-                framed_endpoint_provenance(
-                    "member(bytes=",
-                    facade_member,
-                    width_profile,
-                    deferred_text,
-                    resources,
-                )
+                framed_endpoint_provenance("member(bytes=", facade_member, width_profile, resources)
             })
             .transpose()?;
         self.rebuild(width_profile, resources)?;
@@ -627,15 +611,13 @@ fn authored_endpoint_label_uses_reserved_syntax(raw: &str) -> bool {
     .any(|reserved| raw.contains(reserved))
 }
 
-fn framed_endpoint_provenance<'a>(
+fn framed_endpoint_provenance(
     prefix: &'static str,
-    value: &'a str,
+    value: &str,
     width_profile: TerminalWidthProfile,
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &ResourceContext,
 ) -> Result<RelationGraphLabel> {
-    let framed =
-        deferred_text.try_register_framed_value(prefix, value, width_profile, resources)?;
+    let framed = SafeTextLine::try_framed_value(prefix, value, width_profile, resources)?;
     let mut lines = Vec::new();
     lines
         .try_reserve_exact(1)
@@ -644,10 +626,9 @@ fn framed_endpoint_provenance<'a>(
     RelationGraphLabel::try_from_lines(lines, width_profile, resources)
 }
 
-fn frame_authored_endpoint_label<'a>(
+fn frame_authored_endpoint_label(
     label: &RelationGraphLabel,
     width_profile: TerminalWidthProfile,
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &ResourceContext,
 ) -> Result<RelationGraphLabel> {
     let mut lines = Vec::new();
@@ -655,14 +636,13 @@ fn frame_authored_endpoint_label<'a>(
         .try_reserve_exact(label.line_count().max(1))
         .map_err(|_| layout_allocation_failed())?;
     for line in label.lines() {
-        let typed_label =
-            deferred_text.try_register_parts(width_profile, resources, 5, |push| {
-                push(DeferredTextPart::Static("endpointLabel=[bytes="))?;
-                push(DeferredTextPart::Decimal(line.plain_bytes()))?;
-                push(DeferredTextPart::Static(" "))?;
-                push(DeferredTextPart::QuotedLine(line))?;
-                push(DeferredTextPart::Static("]"))
-            })?;
+        let typed_label = SafeTextLine::try_build(width_profile, resources, |builder| {
+            builder.push_static("endpointLabel=[bytes=")?;
+            builder.push_decimal(line.plain_bytes())?;
+            builder.push_static(" ")?;
+            builder.push_quoted_line(line)?;
+            builder.push_static("]")
+        })?;
         lines.push(typed_label);
     }
     RelationGraphLabel::try_from_lines(lines, width_profile, resources)
@@ -712,21 +692,18 @@ fn render_class_diagram_impl(
         charset,
         direction,
     };
-    let mut deferred_text = DeferredTextRegistry::new();
     validate_class_namespace_ownership(model, &mut resources)?;
     execution.checkpoint(merman_model::OperationPhase::Layout)?;
     resources = execution.resource_context(&resources, merman_model::OperationPhase::Layout);
     let endpoint_index = ClassEndpointIndex::new(model, &mut resources)?;
     validate_class_references(model, &endpoint_index, &mut resources)?;
-    let relation_labels =
-        prepare_class_relation_labels(model, options, &mut deferred_text, &resources)?;
+    let relation_labels = prepare_class_relation_labels(model, options, &resources)?;
     if has_renderable_namespaces(model) {
         let rendered = render_namespaced_class_diagram(
             model,
             settings,
             &endpoint_index,
             &relation_labels,
-            &mut deferred_text,
             &mut resources,
             execution,
         )?;
@@ -734,14 +711,7 @@ fn render_class_diagram_impl(
         return Ok(rendered);
     }
 
-    let boxes = render_class_boxes(
-        model,
-        settings,
-        &endpoint_index,
-        &mut deferred_text,
-        &mut resources,
-        execution,
-    )?;
+    let boxes = render_class_boxes(model, settings, &endpoint_index, &mut resources, execution)?;
     if boxes.is_empty() {
         if model.relations().len() != 0 {
             return Err(AsciiError::UnsupportedFeature {
@@ -749,11 +719,10 @@ fn render_class_diagram_impl(
                 feature: "relationships with missing endpoint classes",
             });
         }
-        return relation_graph::render_stacked_boxes_with_deferred_options_with_execution(
+        return relation_graph::render_stacked_boxes_with_options_with_execution(
             &boxes,
             options,
             &mut resources,
-            &deferred_text,
             execution,
         );
     }
@@ -785,7 +754,6 @@ fn render_class_diagram_impl(
         &endpoint_index,
         &box_by_id,
         options.terminal_width_profile,
-        &mut deferred_text,
         &mut resources,
     )?);
     for layout in &mut layouts {
@@ -805,7 +773,6 @@ fn render_class_diagram_impl(
                 lines,
                 options,
                 &mut resources,
-                &deferred_text,
                 execution,
             );
         }
@@ -820,15 +787,13 @@ fn render_class_diagram_impl(
                 lines,
                 options,
                 &mut resources,
-                &deferred_text,
                 execution,
             );
         }
-        return relation_graph::render_stacked_boxes_with_deferred_options_with_execution(
+        return relation_graph::render_stacked_boxes_with_options_with_execution(
             &boxes,
             options,
             &mut resources,
-            &deferred_text,
             execution,
         );
     }
@@ -839,26 +804,17 @@ fn render_class_diagram_impl(
             &layouts,
             settings,
             &mut resources,
-            &mut deferred_text,
             execution,
         )?;
         return render_class_document_lines_with_execution(
             lines,
             options,
             &mut resources,
-            &deferred_text,
             execution,
         );
     }
 
-    let rendered = render_class_components(
-        &boxes,
-        &layouts,
-        settings,
-        &mut resources,
-        &mut deferred_text,
-        execution,
-    )?;
+    let rendered = render_class_components(&boxes, &layouts, settings, &mut resources, execution)?;
     execution.checkpoint(merman_model::OperationPhase::Emit)?;
     Ok(rendered)
 }
@@ -929,11 +885,10 @@ fn validate_class_references(
     Ok(())
 }
 
-fn render_class_boxes<'a>(
-    model: &'a ClassTopologyView<'_>,
+fn render_class_boxes(
+    model: &ClassTopologyView<'_>,
     settings: ClassRenderSettings<'_>,
     endpoint_index: &ClassEndpointIndex<'_>,
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &mut ResourceContext,
     execution: AsciiExecution<'_>,
 ) -> Result<Vec<RenderedClassBox>> {
@@ -957,7 +912,6 @@ fn render_class_boxes<'a>(
             class.node,
             settings.options,
             settings.charset,
-            deferred_text,
             resources,
         )?);
     }
@@ -967,7 +921,6 @@ fn render_class_boxes<'a>(
             interface,
             settings.options,
             settings.charset,
-            deferred_text,
             resources,
         )?);
     }
@@ -977,7 +930,6 @@ fn render_class_boxes<'a>(
             note,
             settings.options,
             settings.charset,
-            deferred_text,
             resources,
         )?);
     }
@@ -987,7 +939,6 @@ fn render_class_boxes<'a>(
             namespace,
             Vec::new(),
             settings,
-            deferred_text,
             resources,
             execution,
         )?);
@@ -995,12 +946,11 @@ fn render_class_boxes<'a>(
     Ok(boxes)
 }
 
-fn render_class_components<'text>(
+fn render_class_components(
     boxes: &[RenderedClassBox],
-    layouts: &[RelationLayout<'text>],
+    layouts: &[RelationLayout<'_>],
     settings: ClassRenderSettings<'_>,
     resources: &mut ResourceContext,
-    deferred_text: &mut DeferredTextRegistry<'text>,
     execution: AsciiExecution<'_>,
 ) -> Result<String> {
     let adapter = ClassRelationComponentAdapter {
@@ -1008,24 +958,22 @@ fn render_class_components<'text>(
         width_profile: settings.options.terminal_width_profile,
         transform: settings.direction.transform(),
     };
-    relation_graph::render_relation_components_with_deferred_with_execution(
+    relation_graph::render_relation_components_with_execution(
         boxes,
         layouts,
         settings.options,
         resources,
         &adapter,
-        deferred_text,
         execution,
     )
 }
 
-fn render_class_component_lines<'text>(
+fn render_class_component_lines(
     boxes: &[RenderedClassBox],
     _box_by_id: &RenderedClassBoxIndex<'_>,
-    layouts: &[RelationLayout<'text>],
+    layouts: &[RelationLayout<'_>],
     settings: ClassRenderSettings<'_>,
     resources: &mut ResourceContext,
-    deferred_text: &mut DeferredTextRegistry<'text>,
     execution: AsciiExecution<'_>,
 ) -> Result<Vec<RelationGraphLine>> {
     let adapter = ClassRelationComponentAdapter {
@@ -1039,7 +987,6 @@ fn render_class_component_lines<'text>(
         settings.options,
         resources,
         &adapter,
-        deferred_text,
         execution,
     )
 }
@@ -1048,24 +995,16 @@ fn render_class_document_lines_with_execution(
     lines: Vec<RelationGraphLine>,
     options: &AsciiRenderOptions,
     resources: &mut ResourceContext,
-    deferred_text: &DeferredTextRegistry<'_>,
     execution: AsciiExecution<'_>,
 ) -> Result<String> {
-    relation_graph::render_lines_with_deferred_options_with_execution(
-        &lines,
-        options,
-        resources,
-        deferred_text,
-        execution,
-    )
+    relation_graph::render_lines_with_options_with_execution(&lines, options, resources, execution)
 }
 
-fn render_horizontal_class_component_lines<'text>(
+fn render_horizontal_class_component_lines(
     boxes: &[RenderedClassBox],
-    layouts: &[RelationLayout<'text>],
+    layouts: &[RelationLayout<'_>],
     settings: ClassRenderSettings<'_>,
     resources: &mut ResourceContext,
-    deferred_text: &mut DeferredTextRegistry<'text>,
     execution: AsciiExecution<'_>,
 ) -> Result<Vec<RelationGraphLine>> {
     let adapter = ClassRelationComponentAdapter {
@@ -1080,38 +1019,31 @@ fn render_horizontal_class_component_lines<'text>(
         settings.options,
         resources,
         &adapter,
-        deferred_text,
         execution,
     )
 }
 
-fn render_class_box<'a>(
-    class: &'a ClassNode,
+fn render_class_box(
+    class: &ClassNode,
     options: &AsciiRenderOptions,
     charset: ClassCharset,
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &mut ResourceContext,
 ) -> Result<RenderedClassBox> {
-    let sections = class_sections(
-        class,
-        options.terminal_width_profile,
-        deferred_text,
-        resources,
-    )?;
+    let sections = class_sections(class, options.terminal_width_profile, resources)?;
     render_box_sections(class.id.clone(), sections, options, charset, resources)
 }
 
-fn render_interface_box<'a>(
-    interface: ClassInterfaceRenderView<'a>,
+fn render_interface_box(
+    interface: ClassInterfaceRenderView<'_>,
     options: &AsciiRenderOptions,
     charset: ClassCharset,
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &mut ResourceContext,
 ) -> Result<RenderedClassBox> {
-    let display_plan =
-        ComposedTextPlan::try_new_html_decoded(&interface.interface.label, resources)?;
-    let disclose_label =
-        authored_display_projection_is_lossy(&display_plan, &interface.interface.label, resources)?;
+    let (display_line, disclose_label) = SafeTextLine::try_from_html_decoded(
+        &interface.interface.label,
+        options.terminal_width_profile,
+        resources,
+    )?;
     let header_capacity = 2usize
         .checked_add(usize::from(disclose_label))
         .ok_or_else(|| work_overflow(resources))?;
@@ -1119,18 +1051,14 @@ fn render_interface_box<'a>(
     header
         .try_reserve_exact(header_capacity)
         .map_err(|_| layout_allocation_failed())?;
-    header.push(deferred_text.try_register(
-        ComposedTextPlan::try_new(resources, 1, |push| push("<<interface>>"))?,
+    header.push(SafeTextLine::try_from_raw(
+        "<<interface>>",
         options.terminal_width_profile,
         resources,
     )?);
-    header.push(deferred_text.try_register(
-        display_plan,
-        options.terminal_width_profile,
-        resources,
-    )?);
+    header.push(display_line);
     if disclose_label {
-        header.push(deferred_text.try_register_framed_value(
+        header.push(SafeTextLine::try_framed_value(
             "interfaceLabel(bytes=",
             &interface.interface.label,
             options.terminal_width_profile,
@@ -1151,14 +1079,13 @@ fn render_interface_box<'a>(
     )
 }
 
-fn render_note_box<'a>(
-    note: ClassNoteRenderView<'a>,
+fn render_note_box(
+    note: ClassNoteRenderView<'_>,
     options: &AsciiRenderOptions,
     charset: ClassCharset,
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &mut ResourceContext,
 ) -> Result<RenderedClassBox> {
-    let label = deferred_text.try_register_present_label_lines_with_authored_disclosure(
+    let label = SafeTextLine::try_present_label_lines_with_authored_disclosure(
         &note.note.text,
         "authored(bytes=",
         options.terminal_width_profile,
@@ -1172,8 +1099,8 @@ fn render_note_box<'a>(
     lines
         .try_reserve_exact(capacity)
         .map_err(|_| layout_allocation_failed())?;
-    lines.push(deferred_text.try_register(
-        ComposedTextPlan::try_new(resources, 1, |push| push("note"))?,
+    lines.push(SafeTextLine::try_from_raw(
+        "note",
         options.terminal_width_profile,
         resources,
     )?);
@@ -1189,12 +1116,12 @@ fn render_note_box<'a>(
 
 fn render_box_sections(
     id: String,
-    sections: Vec<Vec<DeferredTextLine>>,
+    sections: Vec<Vec<SafeTextLine>>,
     options: &AsciiRenderOptions,
     charset: ClassCharset,
     resources: &mut ResourceContext,
 ) -> Result<RenderedClassBox> {
-    relation_graph::RelationGraphBox::from_deferred_sections(
+    relation_graph::RelationGraphBox::from_safe_sections(
         id,
         &sections,
         options.box_border_padding,
@@ -1219,15 +1146,13 @@ fn class_box_style(charset: ClassCharset) -> RelationGraphBoxStyle {
     }
 }
 
-fn class_sections<'a>(
-    class: &'a ClassNode,
+fn class_sections(
+    class: &ClassNode,
     width_profile: TerminalWidthProfile,
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &ResourceContext,
-) -> Result<Vec<Vec<DeferredTextLine>>> {
-    let display_plan = ComposedTextPlan::try_new_html_decoded(&class.text, resources)?;
-    let disclose_display =
-        authored_display_projection_is_lossy(&display_plan, &class.text, resources)?;
+) -> Result<Vec<Vec<SafeTextLine>>> {
+    let (display_line, disclose_display) =
+        SafeTextLine::try_from_html_decoded(&class.text, width_profile, resources)?;
     let disclose_identity =
         class.text != class.id || terminal_text_requires_normalization(&class.id, resources)?;
     let header_capacity = class
@@ -1242,16 +1167,19 @@ fn class_sections<'a>(
         .try_reserve_exact(header_capacity)
         .map_err(|_| layout_allocation_failed())?;
     for annotation in &class.annotations {
-        let plan = ComposedTextPlan::try_new(resources, 1, |push| {
-            push("<<")?;
-            push(annotation)?;
-            push(">>")
-        })?;
-        header.push(deferred_text.try_register(plan, width_profile, resources)?);
+        header.push(SafeTextLine::try_from_raw_fragments(
+            width_profile,
+            resources,
+            |push| {
+                push("<<")?;
+                push(annotation)?;
+                push(">>")
+            },
+        )?);
     }
-    header.push(deferred_text.try_register(display_plan, width_profile, resources)?);
+    header.push(display_line);
     if disclose_display {
-        header.push(deferred_text.try_register_framed_value(
+        header.push(SafeTextLine::try_framed_value(
             "text(bytes=",
             &class.text,
             width_profile,
@@ -1259,7 +1187,7 @@ fn class_sections<'a>(
         )?);
     }
     if disclose_identity {
-        header.push(deferred_text.try_register_framed_value(
+        header.push(SafeTextLine::try_framed_value(
             "id(bytes=",
             &class.id,
             width_profile,
@@ -1278,11 +1206,7 @@ fn class_sections<'a>(
         .try_reserve_exact(class.members.len())
         .map_err(|_| layout_allocation_failed())?;
     for member in &class.members {
-        let line = deferred_text.try_register(
-            ClassMemberTextPlan::try_new(member, resources)?.into_text(),
-            width_profile,
-            resources,
-        )?;
+        let line = build_class_member_line(member, width_profile, resources)?;
         if line.width() > 0 {
             members.push(line);
         }
@@ -1296,11 +1220,7 @@ fn class_sections<'a>(
         .try_reserve_exact(class.methods.len())
         .map_err(|_| layout_allocation_failed())?;
     for method in &class.methods {
-        let line = deferred_text.try_register(
-            ClassMemberTextPlan::try_new(method, resources)?.into_text(),
-            width_profile,
-            resources,
-        )?;
+        let line = build_class_member_line(method, width_profile, resources)?;
         if line.width() > 0 {
             methods.push(line);
         }
@@ -1312,44 +1232,26 @@ fn class_sections<'a>(
     Ok(sections)
 }
 
-fn authored_display_projection_is_lossy(
-    display_plan: &ComposedTextPlan<'_>,
-    authored: &str,
-    resources: &ResourceContext,
-) -> Result<bool> {
-    Ok(display_plan.source_differs_from(authored, resources)?
-        || terminal_single_line_text_requires_normalization(authored, resources)?)
-}
-
 #[cfg(test)]
-fn member_text_with_probe(
+fn member_text(member: &ClassMember, resources: &ResourceContext) -> Result<String> {
+    build_class_member_line(member, TerminalWidthProfile::Unicode, resources)
+        .map(|line| line.as_str().to_string())
+}
+
+fn build_class_member_line(
     member: &ClassMember,
+    width_profile: TerminalWidthProfile,
     resources: &ResourceContext,
-    before_materialize: impl FnOnce(),
-) -> Result<String> {
+) -> Result<SafeTextLine> {
     resources.transaction(|resources| {
-        let plan = ClassMemberTextPlan::try_new(member, resources)?;
-        plan.materialize(resources, before_materialize)
-    })
-}
-
-#[derive(Debug)]
-struct ClassMemberTextPlan<'a> {
-    text: ComposedTextPlan<'a>,
-}
-
-impl<'a> ClassMemberTextPlan<'a> {
-    fn try_new(member: &'a ClassMember, resources: &ResourceContext) -> Result<Self> {
         if !member.display_text.is_empty() {
-            let producer_work_per_pass = 1 + usize::from(!member.classifier.is_empty());
-            let text = ComposedTextPlan::try_new(resources, producer_work_per_pass, |push| {
+            return SafeTextLine::try_from_raw_fragments(width_profile, resources, |push| {
                 push(&member.display_text)?;
                 if !member.classifier.is_empty() {
                     push(&member.classifier)?;
                 }
                 Ok(())
-            })?;
-            return Ok(Self { text });
+            });
         }
 
         let callable = member.member_type == "method"
@@ -1389,7 +1291,8 @@ impl<'a> ClassMemberTextPlan<'a> {
                 generic_materialization_scan_work(resources, plan)?,
             )
         })?;
-        let text = ComposedTextPlan::try_new(resources, canonical_scan_work, |push| {
+        resources.charge_layout_work(canonical_scan_work)?;
+        SafeTextLine::try_from_raw_fragments(width_profile, resources, |push| {
             push(&member.visibility)?;
             id.try_visit(&mut *push)?;
             if let Some(parameters) = parameters {
@@ -1402,23 +1305,8 @@ impl<'a> ClassMemberTextPlan<'a> {
                 return_type.try_visit(&mut *push)?;
             }
             push(&member.classifier)
-        })?;
-
-        Ok(Self { text })
-    }
-
-    #[cfg(test)]
-    fn materialize(
-        self,
-        resources: &ResourceContext,
-        before_materialize: impl FnOnce(),
-    ) -> Result<String> {
-        self.text.materialize(resources, before_materialize)
-    }
-
-    fn into_text(self) -> ComposedTextPlan<'a> {
-        self.text
-    }
+        })
+    })
 }
 
 fn plan_canonical_generic_types<'a>(
@@ -1536,10 +1424,9 @@ fn relation_layout<'a>(
     })
 }
 
-fn prepare_class_relation_labels<'a>(
-    model: &'a ClassTopologyView<'_>,
+fn prepare_class_relation_labels(
+    model: &ClassTopologyView<'_>,
     options: &AsciiRenderOptions,
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &ResourceContext,
 ) -> Result<Vec<ClassRelationLabels>> {
     resources.transaction(|resources| {
@@ -1556,7 +1443,6 @@ fn prepare_class_relation_labels<'a>(
             plans.push(RelationGraphLabelPlan::try_new(
                 &relation.source.title,
                 options.terminal_width_profile,
-                deferred_text,
                 resources,
             )?);
             plans.push(
@@ -1568,7 +1454,6 @@ fn prepare_class_relation_labels<'a>(
                         RelationGraphLabelPlan::try_new_present(
                             label,
                             options.terminal_width_profile,
-                            deferred_text,
                             resources,
                         )
                     })
@@ -1583,7 +1468,6 @@ fn prepare_class_relation_labels<'a>(
                         RelationGraphLabelPlan::try_new_present(
                             label,
                             options.terminal_width_profile,
-                            deferred_text,
                             resources,
                         )
                     })
@@ -1592,7 +1476,6 @@ fn prepare_class_relation_labels<'a>(
         }
         let labels = RelationGraphLabelBatchPlan::try_new(plans, resources)?.materialize(
             options.color_mode == crate::color::AsciiColorMode::Html,
-            deferred_text,
             resources,
         )?;
         let mut labels = labels.into_iter();
@@ -1606,14 +1489,12 @@ fn prepare_class_relation_labels<'a>(
                 labels.next().ok_or_else(layout_allocation_failed)?,
                 relation.source.relation_title_1.as_deref(),
                 options.terminal_width_profile,
-                deferred_text,
                 resources,
             )?;
             let right_endpoint = ClassEndpointLabels::from_authored(
                 labels.next().ok_or_else(layout_allocation_failed)?,
                 relation.source.relation_title_2.as_deref(),
                 options.terminal_width_profile,
-                deferred_text,
                 resources,
             )?;
             prepared.push(ClassRelationLabels {
@@ -1681,7 +1562,6 @@ fn note_relation_layouts<'a>(
     endpoint_index: &ClassEndpointIndex<'a>,
     box_by_id: &RenderedClassBoxIndex<'_>,
     width_profile: TerminalWidthProfile,
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &mut ResourceContext,
 ) -> Result<Vec<RelationLayout<'a>>> {
     note_relation_layouts_for_notes(
@@ -1689,7 +1569,6 @@ fn note_relation_layouts<'a>(
         endpoint_index,
         box_by_id,
         width_profile,
-        deferred_text,
         resources,
     )
 }
@@ -1699,7 +1578,6 @@ fn note_relation_layouts_for_notes<'a>(
     endpoint_index: &ClassEndpointIndex<'a>,
     box_by_id: &RenderedClassBoxIndex<'_>,
     width_profile: TerminalWidthProfile,
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &mut ResourceContext,
 ) -> Result<Vec<RelationLayout<'a>>> {
     let notes = notes;
@@ -1718,7 +1596,6 @@ fn note_relation_layouts_for_notes<'a>(
             let bottom_endpoint_label = ClassEndpointLabels::default().try_with_endpoint_ref(
                 target.into_layout_endpoint().disclosure_id(),
                 width_profile,
-                deferred_text,
                 resources,
             )?;
             layouts.push(RelationLayout {
@@ -1749,7 +1626,6 @@ fn external_namespace_note_summary_rows<'a>(
     model: &'a ClassTopologyView<'_>,
     endpoint_index: &ClassEndpointIndex<'a>,
     width_profile: TerminalWidthProfile,
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &ResourceContext,
 ) -> Result<Vec<RelationGraphSummaryRow>> {
     let mut rows = Vec::new();
@@ -1772,24 +1648,19 @@ fn external_namespace_note_summary_rows<'a>(
         let declaration_ordinal = declaration_index
             .checked_add(1)
             .ok_or_else(|| work_overflow(resources))?;
-        let source = deferred_text.try_register_parts(width_profile, resources, 7, |push| {
-            push(DeferredTextPart::Static("note(index="))?;
-            push(DeferredTextPart::Decimal(declaration_ordinal))?;
-            push(DeferredTextPart::Static(", text(bytes="))?;
-            push(DeferredTextPart::Decimal(note.text.len()))?;
-            push(DeferredTextPart::Static(")="))?;
-            push(DeferredTextPart::QuotedText(&note.note.text))?;
-            push(DeferredTextPart::Static(")"))
+        let source = SafeTextLine::try_build(width_profile, resources, |builder| {
+            builder.push_static("note(index=")?;
+            builder.push_decimal(declaration_ordinal)?;
+            builder.push_static(", text(bytes=")?;
+            builder.push_decimal(note.text.len())?;
+            builder.push_static(")=")?;
+            builder.push_quoted_text(&note.note.text)?;
+            builder.push_static(")")
         })?;
-        let connector = deferred_text.try_register(
-            ComposedTextPlan::try_new(resources, 1, |push| push(".."))?,
-            width_profile,
-            resources,
-        )?;
+        let connector = SafeTextLine::try_from_raw("..", width_profile, resources)?;
         let target = class_summary_endpoint(
             target_endpoint.into_layout_endpoint(),
             width_profile,
-            deferred_text,
             resources,
         )?;
         rows.push(RelationGraphSummaryRow::new(
@@ -2015,7 +1886,6 @@ fn plan_parallel_vertical_relations<'plan, 'text>(
     charset: ClassCharset,
     width_profile: TerminalWidthProfile,
     resources: &mut ResourceContext,
-    deferred_text: &mut DeferredTextRegistry<'text>,
 ) -> Result<RelationRegionPlan<'plan>> {
     let first = layouts
         .first()
@@ -2070,7 +1940,6 @@ fn plan_parallel_vertical_relations<'plan, 'text>(
                 layout,
                 resources,
                 width_profile,
-                deferred_text,
             )?);
         }
         return Ok(RelationRegionPlan::Summary(
@@ -2274,16 +2143,14 @@ fn parallel_class_lane_rows(
     Ok(rows)
 }
 
-fn class_relation_summary_row<'a>(
-    layout: &RelationLayout<'a>,
+fn class_relation_summary_row(
+    layout: &RelationLayout<'_>,
     resources: &ResourceContext,
     width_profile: TerminalWidthProfile,
-    deferred_text: &mut DeferredTextRegistry<'a>,
 ) -> Result<RelationGraphSummaryRow> {
-    let source = class_summary_endpoint(layout.top, width_profile, deferred_text, resources)?;
-    let connector =
-        class_relation_summary_connector(layout, width_profile, resources, deferred_text)?;
-    let target = class_summary_endpoint(layout.bottom, width_profile, deferred_text, resources)?;
+    let source = class_summary_endpoint(layout.top, width_profile, resources)?;
+    let connector = class_relation_summary_connector(layout, width_profile, resources)?;
+    let target = class_summary_endpoint(layout.bottom, width_profile, resources)?;
     let label = layout
         .label
         .as_ref()
@@ -2294,87 +2161,80 @@ fn class_relation_summary_row<'a>(
     ))
 }
 
-fn class_summary_endpoint<'a>(
-    endpoint: RelationEndpoint<'a>,
+fn class_summary_endpoint(
+    endpoint: RelationEndpoint<'_>,
     width_profile: TerminalWidthProfile,
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &ResourceContext,
-) -> Result<DeferredTextLine> {
+) -> Result<SafeTextLine> {
     if endpoint.authored_id != endpoint.resolved_id {
         if let Some(identity) = endpoint.interface_identity {
-            return deferred_text.try_register_parts(width_profile, resources, 16, |push| {
-                push(DeferredTextPart::Static("id(bytes="))?;
-                push(DeferredTextPart::Decimal(endpoint.render_id.len()))?;
-                push(DeferredTextPart::Static(")="))?;
-                push(DeferredTextPart::QuotedText(endpoint.render_id))?;
-                push(DeferredTextPart::Static(" targetRef(bytes="))?;
-                push(DeferredTextPart::Decimal(endpoint.authored_id.len()))?;
-                push(DeferredTextPart::Static(")="))?;
-                push(DeferredTextPart::QuotedText(endpoint.authored_id))?;
-                push_interface_identity(push, identity)
+            return SafeTextLine::try_build(width_profile, resources, |builder| {
+                builder.push_static("id(bytes=")?;
+                builder.push_decimal(endpoint.render_id.len())?;
+                builder.push_static(")=")?;
+                builder.push_quoted_text(endpoint.render_id)?;
+                builder.push_static(" targetRef(bytes=")?;
+                builder.push_decimal(endpoint.authored_id.len())?;
+                builder.push_static(")=")?;
+                builder.push_quoted_text(endpoint.authored_id)?;
+                push_interface_identity(builder, identity)
             });
         }
-        return deferred_text.try_register_parts(width_profile, resources, 8, |push| {
-            push(DeferredTextPart::Static("id(bytes="))?;
-            push(DeferredTextPart::Decimal(endpoint.render_id.len()))?;
-            push(DeferredTextPart::Static(")="))?;
-            push(DeferredTextPart::QuotedText(endpoint.render_id))?;
-            push(DeferredTextPart::Static(" targetRef(bytes="))?;
-            push(DeferredTextPart::Decimal(endpoint.authored_id.len()))?;
-            push(DeferredTextPart::Static(")="))?;
-            push(DeferredTextPart::QuotedText(endpoint.authored_id))
+        return SafeTextLine::try_build(width_profile, resources, |builder| {
+            builder.push_static("id(bytes=")?;
+            builder.push_decimal(endpoint.render_id.len())?;
+            builder.push_static(")=")?;
+            builder.push_quoted_text(endpoint.render_id)?;
+            builder.push_static(" targetRef(bytes=")?;
+            builder.push_decimal(endpoint.authored_id.len())?;
+            builder.push_static(")=")?;
+            builder.push_quoted_text(endpoint.authored_id)
         });
     }
 
     if let Some(identity) = endpoint.interface_identity {
-        return deferred_text.try_register_parts(width_profile, resources, 12, |push| {
-            push(DeferredTextPart::Static("id(bytes="))?;
-            push(DeferredTextPart::Decimal(endpoint.render_id.len()))?;
-            push(DeferredTextPart::Static(")="))?;
-            push(DeferredTextPart::QuotedText(endpoint.render_id))?;
-            push_interface_identity(push, identity)
+        return SafeTextLine::try_build(width_profile, resources, |builder| {
+            builder.push_static("id(bytes=")?;
+            builder.push_decimal(endpoint.render_id.len())?;
+            builder.push_static(")=")?;
+            builder.push_quoted_text(endpoint.render_id)?;
+            push_interface_identity(builder, identity)
         });
     }
 
-    deferred_text.try_register_framed_value(
-        "id(bytes=",
-        endpoint.render_id,
-        width_profile,
-        resources,
-    )
+    SafeTextLine::try_framed_value("id(bytes=", endpoint.render_id, width_profile, resources)
 }
 
-fn push_interface_identity<'part, 'text>(
-    push: &mut dyn FnMut(DeferredTextPart<'part, 'text>) -> Result<()>,
-    identity: ClassInterfaceIdentity<'text>,
+fn push_interface_identity(
+    builder: &mut SafeLineBuilder<'_>,
+    identity: ClassInterfaceIdentity<'_>,
 ) -> Result<()> {
-    push(DeferredTextPart::Static(" interfaceRef(id(bytes="))?;
-    push(DeferredTextPart::Decimal(identity.render_id.len()))?;
-    push(DeferredTextPart::Static(")="))?;
-    push(DeferredTextPart::QuotedText(identity.render_id))?;
-    push(DeferredTextPart::Static(" label(bytes="))?;
-    push(DeferredTextPart::Decimal(identity.authored_label.len()))?;
-    push(DeferredTextPart::Static(")="))?;
-    push(DeferredTextPart::QuotedText(identity.authored_label))?;
-    push(DeferredTextPart::Static(" target(bytes="))?;
-    push(DeferredTextPart::Decimal(identity.authored_target.len()))?;
-    push(DeferredTextPart::Static(")="))?;
-    push(DeferredTextPart::QuotedText(identity.authored_target))?;
-    push(DeferredTextPart::Static(" ordinal="))?;
-    push(DeferredTextPart::Decimal(identity.declaration_ordinal))
+    builder.push_static(" interfaceRef(id(bytes=")?;
+    builder.push_decimal(identity.render_id.len())?;
+    builder.push_static(")=")?;
+    builder.push_quoted_text(identity.render_id)?;
+    builder.push_static(" label(bytes=")?;
+    builder.push_decimal(identity.authored_label.len())?;
+    builder.push_static(")=")?;
+    builder.push_quoted_text(identity.authored_label)?;
+    builder.push_static(" target(bytes=")?;
+    builder.push_decimal(identity.authored_target.len())?;
+    builder.push_static(")=")?;
+    builder.push_quoted_text(identity.authored_target)?;
+    builder.push_static(" ordinal=")?;
+    builder.push_decimal(identity.declaration_ordinal)
 }
 
-fn class_relation_summary_row_for_reason<'a>(
-    layout: &RelationLayout<'a>,
+fn class_relation_summary_row_for_reason(
+    layout: &RelationLayout<'_>,
     reason: relation_graph::LayeredRelationSummaryReason,
     resources: &ResourceContext,
     width_profile: TerminalWidthProfile,
-    deferred_text: &mut DeferredTextRegistry<'a>,
 ) -> Result<RelationGraphSummaryRow> {
     match reason {
         relation_graph::LayeredRelationSummaryReason::RouteCollision
         | relation_graph::LayeredRelationSummaryReason::OverlayCollision => {
-            class_relation_summary_row(layout, resources, width_profile, deferred_text)
+            class_relation_summary_row(layout, resources, width_profile)
         }
     }
 }
@@ -2383,8 +2243,7 @@ fn class_relation_summary_connector(
     layout: &RelationLayout<'_>,
     width_profile: TerminalWidthProfile,
     resources: &ResourceContext,
-    deferred_text: &mut DeferredTextRegistry<'_>,
-) -> Result<DeferredTextLine> {
+) -> Result<SafeTextLine> {
     let top_lines = layout
         .top_endpoint_label
         .as_ref()
@@ -2393,64 +2252,57 @@ fn class_relation_summary_connector(
         .bottom_endpoint_label
         .as_ref()
         .map(RelationGraphLabel::shared_lines);
-    let producer_work = top_lines.as_ref().map_or(0, |lines| lines.len())
-        + bottom_lines.as_ref().map_or(0, |lines| lines.len())
-        + 5;
-    deferred_text.try_register_parts(width_profile, resources, producer_work, |push| {
+    SafeTextLine::try_build(width_profile, resources, |builder| {
         if let Some(lines) = top_lines.as_ref() {
-            push(DeferredTextPart::Static(
-                layout.top_endpoint_role.summary_open(false),
-            ))?;
-            visit_endpoint_label_summary_parts(lines, push)?;
-            push(DeferredTextPart::Static("] "))?;
+            builder.push_static(layout.top_endpoint_role.summary_open(false))?;
+            visit_endpoint_label_summary_parts(lines, builder)?;
+            builder.push_static("] ")?;
         }
 
         if let Some(marker) = layout.top_marker {
-            push(DeferredTextPart::Static(match marker {
+            builder.push_static(match marker {
                 RelationMarker::Extension => "<|",
                 RelationMarker::Dependency => "<",
                 RelationMarker::Aggregation => "o",
                 RelationMarker::Composition => "*",
                 RelationMarker::Lollipop => "()",
-            }))?;
+            })?;
         }
-        push(DeferredTextPart::Static(match layout.line {
+        builder.push_static(match layout.line {
             RelationLine::Solid => "--",
             RelationLine::Dotted => "..",
-        }))?;
+        })?;
         if let Some(marker) = layout.bottom_marker {
-            push(DeferredTextPart::Static(match marker {
+            builder.push_static(match marker {
                 RelationMarker::Extension => "|>",
                 RelationMarker::Dependency => ">",
                 RelationMarker::Aggregation => "o",
                 RelationMarker::Composition => "*",
                 RelationMarker::Lollipop => "()",
-            }))?;
+            })?;
         }
 
         if let Some(lines) = bottom_lines.as_ref() {
-            push(DeferredTextPart::Static(
-                layout.bottom_endpoint_role.summary_open(true),
-            ))?;
-            visit_endpoint_label_summary_parts(lines, push)?;
-            push(DeferredTextPart::Static("]"))?;
+            builder.push_static(layout.bottom_endpoint_role.summary_open(true))?;
+            visit_endpoint_label_summary_parts(lines, builder)?;
+            builder.push_static("]")?;
         }
         Ok(())
     })
 }
 
-fn visit_endpoint_label_summary_parts<'line, 'text>(
-    lines: &'line std::rc::Rc<Vec<DeferredTextLine>>,
-    push: &mut dyn FnMut(DeferredTextPart<'line, 'text>) -> Result<()>,
+fn visit_endpoint_label_summary_parts(
+    lines: &[SafeTextLine],
+    builder: &mut SafeLineBuilder<'_>,
 ) -> Result<()> {
     for (line_index, line) in lines.iter().enumerate() {
         if line_index > 0 {
-            push(DeferredTextPart::Static(", "))?;
+            builder.push_static(", ")?;
         }
-        push(DeferredTextPart::Static("bytes="))?;
-        push(DeferredTextPart::Decimal(line.plain_bytes()))?;
-        push(DeferredTextPart::Static(" "))?;
-        push(DeferredTextPart::QuotedLine(line))?;
+        builder.push_static("bytes=")?;
+        builder.push_decimal(line.plain_bytes())?;
+        builder.push_static(" ")?;
+        builder.push_quoted_line(line)?;
     }
     Ok(())
 }
@@ -2499,7 +2351,7 @@ fn class_layered_error(error: LayeredRelationError) -> AsciiError {
     }
 }
 
-impl<'relation> relation_graph::RelationComponentAdapter<'relation, RelationLayout<'relation>>
+impl<'relation> relation_graph::RelationComponentAdapter<RelationLayout<'relation>>
     for ClassRelationComponentAdapter
 {
     fn direction_transform(&self) -> relation_graph::DirectionTransform {
@@ -2700,7 +2552,6 @@ impl<'relation> relation_graph::RelationComponentAdapter<'relation, RelationLayo
         layouts: Vec<&'plan RelationLayout<'relation>>,
         options: &AsciiRenderOptions,
         resources: &mut ResourceContext,
-        deferred: &mut DeferredTextRegistry<'relation>,
     ) -> Result<RelationRegionPlan<'plan>> {
         plan_parallel_vertical_relations(
             boxes,
@@ -2709,7 +2560,6 @@ impl<'relation> relation_graph::RelationComponentAdapter<'relation, RelationLayo
             self.charset,
             self.width_profile,
             resources,
-            deferred,
         )
     }
 
@@ -2718,15 +2568,8 @@ impl<'relation> relation_graph::RelationComponentAdapter<'relation, RelationLayo
         layout: &RelationLayout<'relation>,
         reason: relation_graph::LayeredRelationSummaryReason,
         resources: &ResourceContext,
-        deferred: &mut DeferredTextRegistry<'relation>,
     ) -> Result<RelationGraphSummaryRow> {
-        class_relation_summary_row_for_reason(
-            layout,
-            reason,
-            resources,
-            self.width_profile,
-            deferred,
-        )
+        class_relation_summary_row_for_reason(layout, reason, resources, self.width_profile)
     }
 
     fn layered_error(&self, error: LayeredRelationError) -> AsciiError {
@@ -2923,7 +2766,7 @@ fn self_loop_rows_for_class_layout(
         for line in label.lines() {
             let mut disclosed = crate::text::StyledLine::with_resources(width_profile, resources);
             disclosed.try_push_role_text(prefix, AsciiColorRole::EdgeLabel)?;
-            disclosed.try_push_deferred_text(line, AsciiColorRole::EdgeLabel)?;
+            disclosed.try_push_safe_line(line, AsciiColorRole::EdgeLabel)?;
             label_lines.push(RelationGraphLine::from_styled(disclosed));
         }
     }
@@ -3149,7 +2992,7 @@ fn preflight_class_member_text(
     member: &ClassMember,
     resources: &mut ResourceContext,
 ) -> Result<()> {
-    ClassMemberTextPlan::try_new(member, resources)?;
+    build_class_member_line(member, TerminalWidthProfile::Unicode, resources)?;
     Ok(())
 }
 
@@ -3235,12 +3078,10 @@ mod tests {
         materialized: &Cell<bool>,
     ) -> (Result<String>, (usize, usize), (usize, usize)) {
         let mut resources = ResourceContext::new(policy);
-        let mut deferred = DeferredTextRegistry::new();
         let relation_box = render_class_box(
             class,
             options,
             ClassCharset::for_options(options),
-            &mut deferred,
             &mut resources,
         )
         .expect("class section fixture should plan before final output admission");
@@ -3254,13 +3095,10 @@ mod tests {
             resources.layout_work_used(),
             resources.document_cells_used(),
         );
-        let result = relation_graph::render_lines_with_deferred_probe(
-            &lines,
-            options,
-            &mut resources,
-            &deferred,
-            || materialized.set(true),
-        );
+        let result =
+            relation_graph::render_lines_with_probe(&lines, options, &mut resources, || {
+                materialized.set(true)
+            });
         let after = (
             resources.layout_work_used(),
             resources.document_cells_used(),
@@ -3268,11 +3106,10 @@ mod tests {
         (result, before, after)
     }
 
-    fn render_deferred_class_box(
+    fn render_safe_class_box(
         relation_box: RenderedClassBox,
         options: &AsciiRenderOptions,
         resources: &mut ResourceContext,
-        deferred: &DeferredTextRegistry<'_>,
     ) -> String {
         let lines = relation_graph::stacked_box_lines(
             std::slice::from_ref(&relation_box),
@@ -3280,7 +3117,7 @@ mod tests {
             resources,
         )
         .expect("class box rows should render");
-        relation_graph::render_lines_with_deferred_options(&lines, options, resources, deferred)
+        relation_graph::render_lines_with_options(&lines, options, resources)
             .expect("class box text should materialize")
     }
 
@@ -3293,7 +3130,6 @@ mod tests {
         let options = AsciiRenderOptions::unicode();
         let policy = unbounded_policy();
         let mut resources = ResourceContext::new(policy);
-        let mut deferred = DeferredTextRegistry::new();
         let relation_box = render_interface_box(
             ClassInterfaceRenderView {
                 interface: &interface,
@@ -3301,11 +3137,10 @@ mod tests {
             },
             &options,
             ClassCharset::for_options(&options),
-            &mut deferred,
             &mut resources,
         )
         .expect("interface label should plan");
-        render_deferred_class_box(relation_box, &options, &mut resources, &deferred)
+        render_safe_class_box(relation_box, &options, &mut resources)
     }
 
     fn render_namespace_label(label: &str) -> String {
@@ -3330,7 +3165,6 @@ mod tests {
             direction: RelationDirection::TopDown,
         };
         let mut resources = ResourceContext::new(policy);
-        let mut deferred = DeferredTextRegistry::new();
         let relation_box = render_namespace_container_box(
             NamespaceTopologyView {
                 namespace: &namespace,
@@ -3338,12 +3172,11 @@ mod tests {
             },
             Vec::new(),
             settings,
-            &mut deferred,
             &mut resources,
             execution,
         )
         .expect("namespace label should plan");
-        render_deferred_class_box(relation_box, &options, &mut resources, &deferred)
+        render_safe_class_box(relation_box, &options, &mut resources)
     }
 
     fn render_class_identity_fixture(model: &ClassDiagram) -> String {
@@ -3626,21 +3459,13 @@ mod tests {
             charset,
             direction,
         };
-        let mut deferred = DeferredTextRegistry::new();
         let endpoint_index =
             ClassEndpointIndex::new(&model, &mut resources).expect("class endpoints should plan");
-        let boxes = render_class_boxes(
-            &model,
-            settings,
-            &endpoint_index,
-            &mut deferred,
-            &mut resources,
-            execution,
-        )
-        .expect("class summary boxes should plan");
-        let relation_labels =
-            prepare_class_relation_labels(&model, options, &mut deferred, &resources)
-                .expect("class summary labels should plan as one batch");
+        let boxes =
+            render_class_boxes(&model, settings, &endpoint_index, &mut resources, execution)
+                .expect("class summary boxes should plan");
+        let relation_labels = prepare_class_relation_labels(&model, options, &resources)
+            .expect("class summary labels should plan as one batch");
         let mut layouts = Vec::new();
         layouts
             .try_reserve_exact(model.relations().len())
@@ -3670,20 +3495,16 @@ mod tests {
             options,
             &mut resources,
             &adapter,
-            &mut deferred,
         )
         .expect("class summary should plan");
         let before = (
             resources.layout_work_used(),
             resources.document_cells_used(),
         );
-        let result = relation_graph::render_lines_with_deferred_probe(
-            &lines,
-            options,
-            &mut resources,
-            &deferred,
-            || materialized.set(true),
-        );
+        let result =
+            relation_graph::render_lines_with_probe(&lines, options, &mut resources, || {
+                materialized.set(true)
+            });
         let after = (
             resources.layout_work_used(),
             resources.document_cells_used(),
@@ -3818,9 +3639,8 @@ mod tests {
         let options = AsciiRenderOptions::ascii();
         let policy = unbounded_policy();
         let resources = ResourceContext::new(policy);
-        let mut deferred = DeferredTextRegistry::new();
         let topology = model.topology_view();
-        let labels = prepare_class_relation_labels(&topology, &options, &mut deferred, &resources)
+        let labels = prepare_class_relation_labels(&topology, &options, &resources)
             .expect("the authored endpoint label should plan");
         let authored_only = labels[0]
             .left_endpoint
@@ -3832,7 +3652,6 @@ mod tests {
             .try_with_endpoint_ref(
                 Some(AUTHORED_REF),
                 options.terminal_width_profile,
-                &mut deferred,
                 &resources,
             )
             .expect("authored endpoint label plus provenance should plan");
@@ -3840,7 +3659,6 @@ mod tests {
             .try_with_endpoint_ref(
                 Some(AUTHORED_REF),
                 options.terminal_width_profile,
-                &mut deferred,
                 &resources,
             )
             .expect("generated endpoint provenance should plan");
@@ -3868,27 +3686,24 @@ mod tests {
         )
         .expect("generated endpoint provenance rows should materialize");
         let mut authored_only_resources = ResourceContext::new(policy);
-        let authored_only_output = relation_graph::render_lines_with_deferred_options(
+        let authored_only_output = relation_graph::render_lines_with_options(
             &authored_only_lines,
             &options,
             &mut authored_only_resources,
-            &deferred,
         )
         .expect("authored endpoint slot should render");
         let mut authored_resources = ResourceContext::new(policy);
-        let authored_output = relation_graph::render_lines_with_deferred_options(
+        let authored_output = relation_graph::render_lines_with_options(
             &authored_lines,
             &options,
             &mut authored_resources,
-            &deferred,
         )
         .expect("authored endpoint label should render");
         let mut generated_resources = ResourceContext::new(policy);
-        let generated_output = relation_graph::render_lines_with_deferred_options(
+        let generated_output = relation_graph::render_lines_with_options(
             &generated_lines,
             &options,
             &mut generated_resources,
-            &deferred,
         )
         .expect("generated endpoint provenance should render");
 
@@ -4238,12 +4053,10 @@ mod tests {
             .expect("Service method should remain available");
         let unbounded = AsciiResourcePolicy::default();
         let measured = ResourceContext::new(unbounded);
-        let materialized = Cell::new(false);
-        let rendered = member_text_with_probe(member, &measured, || materialized.set(true))
-            .expect("unbounded generic member should render");
+        let rendered =
+            member_text(member, &measured).expect("unbounded generic member should render");
         let exact_work = measured.layout_work_used();
         assert!(exact_work > 1);
-        assert!(materialized.get());
         assert!(
             rendered.contains("compute<Array<Array<T>>>") && rendered.contains("Map<Key,Value>")
         );
@@ -4252,21 +4065,16 @@ mod tests {
             .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, exact_work)
             .expect("exact generic-member work limit should be valid");
         let exact_resources = ResourceContext::new(exact_policy);
-        let exact_materialized = Cell::new(false);
-        member_text_with_probe(member, &exact_resources, || exact_materialized.set(true))
+        member_text(member, &exact_resources)
             .expect("exact generic-member work should permit materialization");
-        assert!(exact_materialized.get());
         assert_eq!(exact_resources.layout_work_used(), exact_work);
 
         let below_policy = unbounded
             .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, exact_work - 1)
             .expect("max-minus-one generic-member work limit should be valid");
         let below_resources = ResourceContext::new(below_policy);
-        let below_materialized = Cell::new(false);
-        let error =
-            member_text_with_probe(member, &below_resources, || below_materialized.set(true))
-                .expect_err("max-minus-one generic-member work must reject before materialization");
-        assert!(!below_materialized.get());
+        let error = member_text(member, &below_resources)
+            .expect_err("max-minus-one generic-member work must reject before materialization");
         assert!(matches!(
             error,
             AsciiError::ResourceLimitExceeded(details)
@@ -4302,10 +4110,8 @@ mod tests {
         resources
             .charge_usage(3, 5)
             .expect("test checkpoint should fit");
-        let materialized = Cell::new(false);
-        let error = member_text_with_probe(member, &resources, || materialized.set(true))
+        let error = member_text(member, &resources)
             .expect_err("opening parenthesis plus combining mark exceeds two bytes");
-        assert!(!materialized.get());
         assert!(matches!(
             error,
             AsciiError::ResourceLimitExceeded(details)

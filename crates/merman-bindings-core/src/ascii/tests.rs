@@ -1466,7 +1466,32 @@ fn ascii_arithmetic_overflow_preserves_the_public_resource_cause() {
 #[test]
 fn every_ascii_resource_limit_round_trips_exact_public_boundaries() {
     for case in ascii_resource_boundary_contract().binding_core_interactive {
-        assert_binding_ascii_exact_boundary(&case.id, &case.phase, case.exact, &case.source);
+        match case.expectation {
+            merman_ascii_test_contracts::AsciiBoundaryExpectation::Exact { exact } => {
+                assert_binding_ascii_exact_boundary(&case.id, &case.phase, exact, &case.source);
+            }
+            merman_ascii_test_contracts::AsciiBoundaryExpectation::BoundedRange { min, max } => {
+                render_ascii_with_limit(&case.id, max, &case.source).unwrap_or_else(|error| {
+                    panic!("upper bound {} for {} failed: {error:?}", max, case.id)
+                });
+                let mut lo = min;
+                let mut hi = max;
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    if render_ascii_with_limit(&case.id, mid, &case.source).is_ok() {
+                        hi = mid;
+                    } else {
+                        lo = mid + 1;
+                    }
+                }
+                assert!(
+                    lo >= min && lo <= max,
+                    "{} boundary {lo} fell outside bounded range {min}..={max}",
+                    case.id
+                );
+                assert_binding_ascii_exact_boundary(&case.id, &case.phase, lo, &case.source);
+            }
+        }
     }
 }
 

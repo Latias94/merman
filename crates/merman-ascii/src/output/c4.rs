@@ -1,17 +1,16 @@
-//! Complete C4 records over the shared canonical and presentation model envelope.
+//! Complete C4 records over the borrowed canonical and presentation model.
 //!
 //! Reading keys follow each source-ordered collection, including the synthetic global boundary.
 //! Endpoint aliases resolve directly, with shapes preceding boundaries. Text records retain the
-//! string/wrapped-string distinction; every other JSON value stays complete in borrowed details.
+//! string/wrapped-string distinction; non-string typed values stay complete in details.
 
-use super::record::{RecordWriter, details, write_plain_record};
-use super::{AsciiDiagram, AsciiError, RawValue, Result, SemanticFallbackWriter};
+use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
+use super::{AsciiDiagram, AsciiError, Result};
+use crate::AsciiSourceContext;
 use crate::resource::{AsciiResourceLimitId, ResourceContext};
-use merman_model::families::c4::C4DiagramModel;
-use serde::Deserialize;
-use std::collections::{BTreeMap, HashMap};
-
-type Fields<'a> = BTreeMap<String, &'a RawValue>;
+use merman_model::families::c4::{C4DiagramModel, C4Text};
+use serde_json::Value;
+use std::collections::HashMap;
 
 #[derive(Default)]
 struct AliasKeys {
@@ -26,26 +25,21 @@ struct Identities<'a> {
 
 pub(super) fn write_if_c4(
     model: &AsciiDiagram<'_>,
-    bytes: &[u8],
-    lines: &mut SemanticFallbackWriter<'_>,
+    source: AsciiSourceContext<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
 ) -> Result<bool> {
     let AsciiDiagram::C4(model) = model else {
         return Ok(false);
     };
     lines.admit_node(0)?;
-    lines.semantic_resources.charge_layout_work(bytes.len())?;
-    let mut root: Fields<'_> = serde_json::from_slice(bytes).map_err(|_| invalid_projection())?;
-    let shapes = take_array(&mut root, "shapes", model.shapes.len(), lines)?;
-    let boundaries = take_array(&mut root, "boundaries", model.boundaries.len(), lines)?;
-    let relations = take_array(&mut root, "rels", model.rels.len(), lines)?;
     let identities = Identities::new(model, lines)?;
 
-    if let Some(view) = crate::c4::view_name(&model.c4_type) {
+    let known_view = crate::c4::view_name(&model.c4_type);
+    if let Some(view) = known_view {
         let mut record = RecordWriter::new(lines)?;
-        record.text("C4 view=", false)?;
-        record.text(view, true)?;
+        record.plain("C4 view=")?;
+        record.quoted(view)?;
         record.finish()?;
-        root.remove("c4Type");
     }
     write_plain_record(
         "Keys: S shapes; B boundaries (including global); E relationships. Each collection keeps source order. Relationship endpoints use literal aliases; shapes precede boundaries.",
@@ -55,80 +49,174 @@ pub(super) fn write_if_c4(
         "Relationships name authored source then target. rel_b has a source head; birel has both heads; other known relations have a target head. Dynamic render numbers follow final relationship order.",
         lines,
     )?;
-    for (index, (shape, raw)) in model.shapes.iter().zip(shapes).enumerate() {
+
+    for (index, shape) in model.shapes.iter().enumerate() {
+        lines.admit_node(1)?;
         let key = format!("S{}", index + 1);
-        let mut fields: Fields<'_> = decode(raw, lines)?;
         let mut record = RecordWriter::new(lines)?;
-        record.text(&format!("{key} [shape] alias="), false)?;
-        record.text(&shape.alias, true)?;
-        fields.remove("alias");
-        if fields.remove("parentBoundary").is_some() {
-            write_parent(&shape.parent_boundary, &identities, &mut record)?;
-        }
+        record.plain(&format!("{key} [shape] alias="))?;
+        record.quoted(&shape.alias)?;
+        write_parent(&shape.parent_boundary, &identities, &mut record)?;
         record.finish()?;
-        write_text_fields(
-            &key,
-            &["typeC4Shape", "label", "type", "techn", "descr"],
-            &mut fields,
-            lines,
-        )?;
-        details(&key, &fields, lines)?;
+        let type_c4_emitted = write_c4_text(&key, "typeC4Shape", &shape.type_c4_shape, lines)?;
+        let label_emitted = write_c4_text(&key, "label", &shape.label, lines)?;
+        let ty_emitted = match shape.ty.as_ref() {
+            Some(value) => write_c4_text(&key, "type", value, lines)?,
+            None => true,
+        };
+        let techn_emitted = match shape.techn.as_ref() {
+            Some(value) => write_c4_text(&key, "techn", value, lines)?,
+            None => true,
+        };
+        let descr_emitted = match shape.descr.as_ref() {
+            Some(value) => write_c4_text(&key, "descr", value, lines)?,
+            None => true,
+        };
+        lines.details(&key, |details| {
+            details.field_opt_str_some("bgColor", shape.bg_color.as_deref())?;
+            details.field_opt_str_some("borderColor", shape.border_color.as_deref())?;
+            if !descr_emitted {
+                details.field_json_some("descr", shape.descr.as_ref())?;
+            }
+            details.field_opt_str_some("fontColor", shape.font_color.as_deref())?;
+            if !label_emitted {
+                details.field_json("label", &shape.label)?;
+            }
+            details.field_json_some("legendSprite", shape.legend_sprite.as_ref())?;
+            details.field_json_some("legendText", shape.legend_text.as_ref())?;
+            details.field_json_some("link", shape.link.as_ref())?;
+            details.field_json_some("shadowing", shape.shadowing.as_ref())?;
+            details.field_json_some("shape", shape.shape.as_ref())?;
+            details.field_json_some("sprite", shape.sprite.as_ref())?;
+            details.field_json_some("tags", shape.tags.as_ref())?;
+            if !techn_emitted {
+                details.field_json_some("techn", shape.techn.as_ref())?;
+            }
+            if !ty_emitted {
+                details.field_json_some("type", shape.ty.as_ref())?;
+            }
+            if !type_c4_emitted {
+                details.field_json("typeC4Shape", &shape.type_c4_shape)?;
+            }
+            details.field_bool("wrap", shape.wrap)
+        })?;
         identities.disclose_overlap(&shape.alias, 'S', index + 1, lines)?;
     }
-    for (index, (boundary, raw)) in model.boundaries.iter().zip(boundaries).enumerate() {
+
+    for (index, boundary) in model.boundaries.iter().enumerate() {
+        lines.admit_node(1)?;
         let key = format!("B{}", index + 1);
-        let mut fields: Fields<'_> = decode(raw, lines)?;
         let mut record = RecordWriter::new(lines)?;
-        record.text(&format!("{key} [boundary] alias="), false)?;
-        record.text(&boundary.alias, true)?;
-        fields.remove("alias");
-        if fields.remove("parentBoundary").is_some() {
-            write_parent(&boundary.parent_boundary, &identities, &mut record)?;
-        }
+        record.plain(&format!("{key} [boundary] alias="))?;
+        record.quoted(&boundary.alias)?;
+        write_parent(&boundary.parent_boundary, &identities, &mut record)?;
         record.finish()?;
-        write_text_fields(
-            &key,
-            &["label", "type", "techn", "descr"],
-            &mut fields,
-            lines,
-        )?;
-        details(&key, &fields, lines)?;
+        let label_emitted = write_c4_text(&key, "label", &boundary.label, lines)?;
+        let ty_emitted = match boundary.ty.as_ref() {
+            Some(value) => write_c4_text(&key, "type", value, lines)?,
+            None => true,
+        };
+        let techn_emitted = match boundary.techn.as_ref() {
+            Some(value) => write_value_text(&key, "techn", value, lines)?,
+            None => true,
+        };
+        let descr_emitted = match boundary.descr.as_ref() {
+            Some(value) => write_c4_text(&key, "descr", value, lines)?,
+            None => true,
+        };
+        lines.details(&key, |details| {
+            details.field_opt_str_some("bgColor", boundary.bg_color.as_deref())?;
+            details.field_opt_str_some("borderColor", boundary.border_color.as_deref())?;
+            if !descr_emitted {
+                details.field_json_some("descr", boundary.descr.as_ref())?;
+            }
+            details.field_opt_str_some("fontColor", boundary.font_color.as_deref())?;
+            if !label_emitted {
+                details.field_json("label", &boundary.label)?;
+            }
+            details.field_json_some("legendSprite", boundary.legend_sprite.as_ref())?;
+            details.field_json_some("legendText", boundary.legend_text.as_ref())?;
+            details.field_json_some("link", boundary.link.as_ref())?;
+            details.field_opt_str_some("nodeType", boundary.node_type.as_deref())?;
+            details.field_json_some("shadowing", boundary.shadowing.as_ref())?;
+            details.field_json_some("shape", boundary.shape.as_ref())?;
+            details.field_json_some("sprite", boundary.sprite.as_ref())?;
+            details.field_json_some("tags", boundary.tags.as_ref())?;
+            if !techn_emitted {
+                details.field_json_some("techn", boundary.techn.as_ref())?;
+            }
+            if !ty_emitted {
+                details.field_json_some("type", boundary.ty.as_ref())?;
+            }
+            details.field_opt_bool_some("wrap", boundary.wrap)
+        })?;
         identities.disclose_overlap(&boundary.alias, 'B', index + 1, lines)?;
     }
-    for (index, (relation, raw)) in model.rels.iter().zip(relations).enumerate() {
+
+    for (index, relation) in model.rels.iter().enumerate() {
+        lines.admit_node(1)?;
         let key = format!("E{}", index + 1);
-        let mut fields: Fields<'_> = decode(raw, lines)?;
         let mut record = RecordWriter::new(lines)?;
-        record.text(&format!("{key} [relationship] type="), false)?;
-        record.text(&relation.rel_type, true)?;
-        record.text(" source=", false)?;
+        record.plain(&format!("{key} [relationship] type="))?;
+        record.quoted(&relation.rel_type)?;
+        record.plain(" source=")?;
         identities.reference(&relation.from_alias, false, &mut record)?;
-        record.text(" target=", false)?;
+        record.plain(" target=")?;
         identities.reference(&relation.to_alias, false, &mut record)?;
-        record.text(" heads=", false)?;
-        record.text(
-            match relation.rel_type.as_str() {
-                "rel_b" => "source",
-                "birel" => "both",
-                "rel" | "rel_u" | "rel_d" | "rel_l" | "rel_r" => "target",
-                _ => "unspecified",
-            },
-            false,
-        )?;
+        record.plain(" heads=")?;
+        record.plain(match relation.rel_type.as_str() {
+            "rel_b" => "source",
+            "birel" => "both",
+            "rel" | "rel_u" | "rel_d" | "rel_l" | "rel_r" => "target",
+            _ => "unspecified",
+        })?;
         if model.c4_type == "C4Dynamic" {
-            record.text(&format!(" render-number={}", index + 1), false)?;
+            record.plain(&format!(" render-number={}", index + 1))?;
         }
         record.finish()?;
-        for name in ["type", "from", "to"] {
-            fields.remove(name);
-        }
-        write_text_fields(&key, &["label", "techn", "descr"], &mut fields, lines)?;
-        details(&key, &fields, lines)?;
+        let label_emitted = write_c4_text(&key, "label", &relation.label, lines)?;
+        let techn_emitted = match relation.techn.as_ref() {
+            Some(value) => write_c4_text(&key, "techn", value, lines)?,
+            None => true,
+        };
+        let descr_emitted = match relation.descr.as_ref() {
+            Some(value) => write_c4_text(&key, "descr", value, lines)?,
+            None => true,
+        };
+        lines.details(&key, |details| {
+            if !descr_emitted {
+                details.field_json_some("descr", relation.descr.as_ref())?;
+            }
+            if !label_emitted {
+                details.field_json("label", &relation.label)?;
+            }
+            details.field_opt_str_some("lineColor", relation.line_color.as_deref())?;
+            details.field_json_some("link", relation.link.as_ref())?;
+            details.field_json_some("offsetX", relation.offset_x.as_ref())?;
+            details.field_json_some("offsetY", relation.offset_y.as_ref())?;
+            details.field_json_some("sprite", relation.sprite.as_ref())?;
+            details.field_json_some("tags", relation.tags.as_ref())?;
+            if !techn_emitted {
+                details.field_json_some("techn", relation.techn.as_ref())?;
+            }
+            details.field_opt_str_some("textColor", relation.text_color.as_deref())?;
+            details.field_bool("wrap", relation.wrap)
+        })?;
     }
-    // Unknown c4Type values, model/source titles, accessibility, layout, wrap, source
-    // configuration, and future metadata remain complete raw fields. Known view names above
-    // have a one-to-one mapping to the discriminator; authored strings are never rewritten.
-    details("c4", &root, lines)?;
+
+    lines.details("c4", |details| {
+        details.field_opt_str("accDescr", model.acc_descr.as_deref())?;
+        details.field_opt_str("accTitle", model.acc_title.as_deref())?;
+        if known_view.is_none() {
+            details.field_str("c4Type", &model.c4_type)?;
+        }
+        details.field_json("layout", &model.layout)?;
+        details.field_source_config(source, false)?;
+        details.field_source_title(source, false)?;
+        details.field_opt_str("title", model.title.as_deref())?;
+        details.field_str("type", source.diagram_type)?;
+        details.field_bool("wrap", model.wrap)
+    })?;
     Ok(true)
 }
 
@@ -137,58 +225,81 @@ fn write_parent(
     identities: &Identities<'_>,
     record: &mut RecordWriter<'_, '_>,
 ) -> Result<()> {
-    record.text(" parentBoundary=", false)?;
+    record.plain(" parentBoundary=")?;
     if alias.is_empty() {
-        record.text("[] (root) alias=", false)?;
-        record.text(alias, true)
+        record.plain("[] (root) alias=")?;
+        record.quoted(alias)
     } else {
         identities.reference(alias, true, record)
     }
 }
 
-/// C4Text accepts wrapped or direct JSON of any type. Consume a field only after rendering
-/// its complete ordinary-text representation; typed values and extended wrappers stay raw.
-fn write_text_fields(
-    key: &str,
-    names: &[&str],
-    fields: &mut Fields<'_>,
-    lines: &mut SemanticFallbackWriter<'_>,
-) -> Result<()> {
-    for &name in names {
-        let Some(raw) = fields.get(name).copied() else {
-            continue;
-        };
-        let (text, wrapped): (String, bool) = match raw.get().trim_start().as_bytes().first() {
-            Some(b'"') => (decode(raw, lines)?, false),
-            Some(b'{') => {
-                let wrapper: Fields<'_> = decode(raw, lines)?;
-                let Some(text) = wrapper.get("text").copied().filter(|_| wrapper.len() == 1) else {
-                    continue;
-                };
-                if !text.get().trim_start().starts_with('"') {
-                    continue;
-                }
-                (decode(text, lines)?, true)
-            }
-            _ => continue,
-        };
-        let mut record = RecordWriter::new(lines)?;
-        record.text(&format!("{key} {name}="), false)?;
-        if wrapped {
-            record.text("{text:", false)?;
-        }
-        record.text(&text, true)?;
-        if wrapped {
-            record.text("}", false)?;
-        }
-        record.finish()?;
-        fields.remove(name);
+fn extract_ordinary_text_from_value(value: &Value) -> Option<(&str, bool)> {
+    match value {
+        Value::String(text) => Some((text.as_str(), false)),
+        Value::Object(map) if map.len() == 1 => map
+            .get("text")
+            .and_then(Value::as_str)
+            .map(|text| (text, true)),
+        _ => None,
     }
-    Ok(())
+}
+
+fn write_c4_text(
+    key: &str,
+    name: &str,
+    value: &C4Text,
+    lines: &mut SemanticRecordWriter<'_>,
+) -> Result<bool> {
+    let extracted = match value {
+        C4Text::String(text) => Some((text.as_str(), false)),
+        C4Text::Wrapped {
+            text: Value::String(text),
+        } => Some((text.as_str(), true)),
+        C4Text::Value(inner) => extract_ordinary_text_from_value(inner),
+        C4Text::Wrapped { .. } => None,
+    };
+    let Some((text, wrapped)) = extracted else {
+        return Ok(false);
+    };
+    write_text_record(key, name, text, wrapped, lines)?;
+    Ok(true)
+}
+
+fn write_value_text(
+    key: &str,
+    name: &str,
+    value: &Value,
+    lines: &mut SemanticRecordWriter<'_>,
+) -> Result<bool> {
+    let Some((text, wrapped)) = extract_ordinary_text_from_value(value) else {
+        return Ok(false);
+    };
+    write_text_record(key, name, text, wrapped, lines)?;
+    Ok(true)
+}
+
+fn write_text_record(
+    key: &str,
+    name: &str,
+    text: &str,
+    wrapped: bool,
+    lines: &mut SemanticRecordWriter<'_>,
+) -> Result<()> {
+    let mut record = RecordWriter::new(lines)?;
+    record.plain(&format!("{key} {name}="))?;
+    if wrapped {
+        record.plain("{text:")?;
+    }
+    record.quoted(text)?;
+    if wrapped {
+        record.plain("}")?;
+    }
+    record.finish()
 }
 
 impl<'a> Identities<'a> {
-    fn new(model: &'a C4DiagramModel, lines: &SemanticFallbackWriter<'_>) -> Result<Self> {
+    fn new(model: &'a C4DiagramModel, lines: &SemanticRecordWriter<'_>) -> Result<Self> {
         let resources = lines.semantic_resources.clone();
         let count = resources.checked_work_add(model.shapes.len(), model.boundaries.len())?;
         resources.charge_layout_work(count)?;
@@ -245,14 +356,14 @@ impl<'a> Identities<'a> {
         };
         self.write_keys(prefix, keys, record)?;
         if keys.is_empty() {
-            record.text(" (unresolved)", false)?;
+            record.plain(" (unresolved)")?;
         } else if keys.len() > 1 {
-            record.text(" (ambiguous)", false)?;
+            record.plain(" (ambiguous)")?;
         }
-        record.text(" alias=", false)?;
-        record.text(alias, true)?;
+        record.plain(" alias=")?;
+        record.quoted(alias)?;
         if use_shapes && !boundaries.is_empty() {
-            record.text(" shadowed-boundaries=", false)?;
+            record.plain(" shadowed-boundaries=")?;
             self.write_keys('B', boundaries, record)?;
         }
         Ok(())
@@ -265,14 +376,14 @@ impl<'a> Identities<'a> {
         record: &mut RecordWriter<'_, '_>,
     ) -> Result<()> {
         self.resources.charge_layout_work(keys.len())?;
-        record.text("[", false)?;
+        record.plain("[")?;
         for (position, number) in keys.iter().enumerate() {
             if position > 0 {
-                record.text(",", false)?;
+                record.plain(",")?;
             }
-            record.text(&format!("{prefix}{number}"), false)?;
+            record.plain(&format!("{prefix}{number}"))?;
         }
-        record.text("]", false)
+        record.plain("]")
     }
 
     fn disclose_overlap(
@@ -280,10 +391,12 @@ impl<'a> Identities<'a> {
         alias: &str,
         prefix: char,
         number: usize,
-        lines: &mut SemanticFallbackWriter<'_>,
+        lines: &mut SemanticRecordWriter<'_>,
     ) -> Result<()> {
         self.resources.charge_layout_work(alias.len().max(1))?;
-        let keys = self.by_alias.get(alias).ok_or_else(invalid_projection)?;
+        let Some(keys) = self.by_alias.get(alias) else {
+            return Ok(());
+        };
         let first = keys
             .shapes
             .first()
@@ -291,56 +404,24 @@ impl<'a> Identities<'a> {
             .or_else(|| keys.boundaries.first().map(|&number| ('B', number)));
         let overlap = !keys.shapes.is_empty() && !keys.boundaries.is_empty();
         let duplicate = keys.shapes.len() > 1 || keys.boundaries.len() > 1;
-        // Emit each alias diagnostic once, even if many declarations share that alias.
         if first != Some((prefix, number)) || !(overlap || duplicate) {
             return Ok(());
         }
         let mut record = RecordWriter::new(lines)?;
-        record.text(&format!("{prefix}{number} identity diagnostic: "), false)?;
+        record.plain(&format!("{prefix}{number} identity diagnostic: "))?;
         if duplicate {
-            record.text("duplicate alias within a collection; ", false)?;
+            record.plain("duplicate alias within a collection; ")?;
         }
         if overlap {
-            record.text("shape lookup precedes boundary lookup; ", false)?;
+            record.plain("shape lookup precedes boundary lookup; ")?;
         }
-        record.text("shapes=", false)?;
+        record.plain("shapes=")?;
         self.write_keys('S', &keys.shapes, &mut record)?;
-        record.text(" boundaries=", false)?;
+        record.plain(" boundaries=")?;
         self.write_keys('B', &keys.boundaries, &mut record)?;
-        record.text(" alias=", false)?;
-        record.text(alias, true)?;
+        record.plain(" alias=")?;
+        record.quoted(alias)?;
         record.finish()
-    }
-}
-
-fn decode<'a, T: Deserialize<'a>>(
-    raw: &'a RawValue,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<T> {
-    lines.admit_node(1)?;
-    lines
-        .semantic_resources
-        .charge_layout_work(raw.get().len())?;
-    serde_json::from_str(raw.get()).map_err(|_| invalid_projection())
-}
-
-fn take_array<'a>(
-    fields: &mut Fields<'a>,
-    name: &str,
-    expected: usize,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<Vec<&'a RawValue>> {
-    let values: Vec<_> = decode(fields.remove(name).ok_or_else(invalid_projection)?, lines)?;
-    if values.len() != expected {
-        return Err(invalid_projection());
-    }
-    Ok(values)
-}
-
-fn invalid_projection() -> AsciiError {
-    AsciiError::UnsupportedFeature {
-        diagram_type: "c4",
-        feature: "invalid serialized semantic projection",
     }
 }
 

@@ -6,8 +6,9 @@ use crate::mermaid_style::{
     visit_style_declaration_boundaries_with_checkpoints,
 };
 use crate::svg_scan::{
-    SvgTagScanner, checkpoint_loop, decode_xml_style_text_with_checkpoints, end_tag_name,
-    find_tag_end_with_checkpoints, find_with_checkpoints, start_tag_name, trim_with_checkpoints,
+    SvgTagScanner, checkpoint_loop, decode_xml_style_text_with_checkpoints_dyn, end_tag_name,
+    find_pattern_with_checkpoints_dyn, find_tag_end_with_checkpoints_dyn, start_tag_name,
+    trim_with_checkpoints_dyn, with_dyn_checkpoint,
 };
 use crate::text::html_wrap::HtmlWhiteSpace;
 use crate::text::{TextStyle, resolve_css_font_weight, xhtml_font_default};
@@ -249,13 +250,49 @@ struct SelectorBudget {
     projection_unbounded: bool,
 }
 
-fn checked_charge<E>(
+type DynCheckpoint<'a> = &'a mut dyn FnMut() -> Result<(), ()>;
+type DynSelectorLimit<'a> = &'a mut dyn FnMut(usize, usize) -> Result<(), ()>;
+
+#[inline(always)]
+fn with_dyn_cascade_hooks<T, E>(
+    checkpoint: &mut impl FnMut() -> Result<(), E>,
+    selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
+    run: impl FnOnce(DynCheckpoint<'_>, DynSelectorLimit<'_>) -> Result<T, ()>,
+) -> Result<T, E> {
+    let error: std::cell::Cell<Option<E>> = std::cell::Cell::new(None);
+    let mut dyn_checkpoint = || -> Result<(), ()> {
+        match checkpoint() {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                error.set(Some(err));
+                Err(())
+            }
+        }
+    };
+    let mut dyn_selector_limit = |actual: usize, limit: usize| -> Result<(), ()> {
+        match selector_limit(actual, limit) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                error.set(Some(err));
+                Err(())
+            }
+        }
+    };
+    match run(&mut dyn_checkpoint, &mut dyn_selector_limit) {
+        Ok(value) => Ok(value),
+        Err(()) => Err(error
+            .into_inner()
+            .expect("cascade operation failed without error")),
+    }
+}
+
+fn checked_charge(
     used: &mut usize,
     exhausted: &mut bool,
     additional: usize,
     maximum: usize,
-    selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-) -> Result<bool, E> {
+    selector_limit: DynSelectorLimit<'_>,
+) -> Result<bool, ()> {
     if *exhausted {
         return Ok(false);
     }
@@ -270,22 +307,22 @@ fn checked_charge<E>(
 }
 
 impl SelectorBudget {
-    fn reject_admission<E>(
+    fn reject_admission(
         &mut self,
         actual: usize,
         maximum: usize,
-        selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<bool, E> {
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<bool, ()> {
         self.admission_exhausted = true;
         selector_limit(actual, maximum)?;
         Ok(false)
     }
 
-    fn charge_stylesheet_bytes<E>(
+    fn charge_stylesheet_bytes(
         &mut self,
         additional: usize,
-        selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<bool, E> {
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<bool, ()> {
         checked_charge(
             &mut self.stylesheet_bytes,
             &mut self.admission_exhausted,
@@ -295,11 +332,11 @@ impl SelectorBudget {
         )
     }
 
-    fn charge_selector_bytes<E>(
+    fn charge_selector_bytes(
         &mut self,
         additional: usize,
-        selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<bool, E> {
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<bool, ()> {
         checked_charge(
             &mut self.selector_bytes,
             &mut self.admission_exhausted,
@@ -309,10 +346,7 @@ impl SelectorBudget {
         )
     }
 
-    fn charge_qualified_rule<E>(
-        &mut self,
-        selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<bool, E> {
+    fn charge_qualified_rule(&mut self, selector_limit: DynSelectorLimit<'_>) -> Result<bool, ()> {
         checked_charge(
             &mut self.qualified_rules,
             &mut self.admission_exhausted,
@@ -322,10 +356,7 @@ impl SelectorBudget {
         )
     }
 
-    fn charge_branch<E>(
-        &mut self,
-        selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<bool, E> {
+    fn charge_branch(&mut self, selector_limit: DynSelectorLimit<'_>) -> Result<bool, ()> {
         checked_charge(
             &mut self.branches,
             &mut self.admission_exhausted,
@@ -335,11 +366,11 @@ impl SelectorBudget {
         )
     }
 
-    fn charge_rules<E>(
+    fn charge_rules(
         &mut self,
         additional: usize,
-        selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<bool, E> {
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<bool, ()> {
         checked_charge(
             &mut self.rules,
             &mut self.admission_exhausted,
@@ -349,11 +380,11 @@ impl SelectorBudget {
         )
     }
 
-    fn charge_components<E>(
+    fn charge_components(
         &mut self,
         additional: usize,
-        selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<bool, E> {
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<bool, ()> {
         checked_charge(
             &mut self.components,
             &mut self.admission_exhausted,
@@ -363,11 +394,11 @@ impl SelectorBudget {
         )
     }
 
-    fn charge_declarations<E>(
+    fn charge_declarations(
         &mut self,
         additional: usize,
-        selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<bool, E> {
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<bool, ()> {
         checked_charge(
             &mut self.declarations,
             &mut self.admission_exhausted,
@@ -377,13 +408,13 @@ impl SelectorBudget {
         )
     }
 
-    fn charge_posting_group<E>(
+    fn charge_posting_group(
         &mut self,
         additional: usize,
         universal_additional: usize,
         current_universal: usize,
-        selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<bool, E> {
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<bool, ()> {
         if self.postings_exhausted {
             return Ok(false);
         }
@@ -403,11 +434,11 @@ impl SelectorBudget {
         Ok(true)
     }
 
-    fn charge_match_work<E>(
+    fn charge_match_work(
         &mut self,
         additional: usize,
-        selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<bool, E> {
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<bool, ()> {
         checked_charge(
             &mut self.match_work,
             &mut self.matching_exhausted,
@@ -417,11 +448,11 @@ impl SelectorBudget {
         )
     }
 
-    fn check_ancestry_depth<E>(
+    fn check_ancestry_depth(
         &mut self,
         actual: usize,
-        selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<bool, E> {
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<bool, ()> {
         if self.matching_exhausted {
             return Ok(false);
         }
@@ -446,12 +477,12 @@ pub struct CascadeIndex {
 }
 
 impl CascadeIndex {
-    fn with_postings<E>(
+    fn with_postings(
         rules: Vec<Rule>,
         budget: SelectorBudget,
-        checkpoint: &mut impl FnMut() -> Result<(), E>,
-        selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<Self, E> {
+        checkpoint: DynCheckpoint<'_>,
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<Self, ()> {
         let mut index = Self {
             rules,
             id_postings: HashMap::new(),
@@ -575,17 +606,29 @@ impl CascadeIndex {
         candidates
     }
 
+    #[inline(always)]
     pub fn new<E>(
         svg: &str,
         checkpoint: &mut impl FnMut() -> Result<(), E>,
         selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
     ) -> Result<Self, E> {
+        with_dyn_cascade_hooks(checkpoint, selector_limit, |checkpoint, selector_limit| {
+            Self::new_dyn(svg, checkpoint, selector_limit)
+        })
+    }
+
+    #[inline(never)]
+    fn new_dyn(
+        svg: &str,
+        checkpoint: DynCheckpoint<'_>,
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<Self, ()> {
         let mut rules = Vec::new();
         let mut source_order = 0usize;
         let mut budget = SelectorBudget::default();
         let mut scanner = SvgTagScanner::new(svg);
         let mut style_index = 0usize;
-        while let Some(tag) = scanner.next_with_checkpoints(checkpoint)? {
+        while let Some(tag) = scanner.next_with_checkpoints_dyn(checkpoint)? {
             checkpoint_loop(style_index, checkpoint)?;
             style_index = style_index.saturating_add(1);
             if start_tag_name(tag.raw()) != Some("style") || tag.is_self_closing() {
@@ -593,7 +636,7 @@ impl CascadeIndex {
             }
             let content_start = scanner.cursor();
             let mut close_tag = None;
-            while let Some(candidate) = scanner.next_with_checkpoints(checkpoint)? {
+            while let Some(candidate) = scanner.next_with_checkpoints_dyn(checkpoint)? {
                 if end_tag_name(candidate.raw()) == Some("style") {
                     close_tag = Some(candidate);
                     break;
@@ -604,7 +647,8 @@ impl CascadeIndex {
             if !budget.charge_stylesheet_bytes(css.len(), selector_limit)? {
                 break;
             }
-            let Some(logical_css) = decode_xml_style_text_with_checkpoints(css, checkpoint)? else {
+            let Some(logical_css) = decode_xml_style_text_with_checkpoints_dyn(css, checkpoint)?
+            else {
                 continue;
             };
             if !parse_stylesheet(
@@ -622,11 +666,23 @@ impl CascadeIndex {
         Self::with_postings(rules, budget, checkpoint, selector_limit)
     }
 
+    #[inline(always)]
     pub fn source_element<E>(
         tag: &str,
         namespace: Namespace,
         checkpoint: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<SourceElement, E> {
+        with_dyn_checkpoint(checkpoint, |checkpoint| {
+            Self::source_element_dyn(tag, namespace, checkpoint)
+        })
+    }
+
+    #[inline(never)]
+    fn source_element_dyn(
+        tag: &str,
+        namespace: Namespace,
+        checkpoint: DynCheckpoint<'_>,
+    ) -> Result<SourceElement, ()> {
         let source_name = start_tag_name(tag).unwrap_or("div");
         let local_name = if namespace == Namespace::Xhtml {
             source_name.to_ascii_lowercase()
@@ -697,12 +753,12 @@ impl CascadeIndex {
         })
     }
 
-    fn candidate_rules_for_path<E>(
+    fn candidate_rules_for_path(
         &mut self,
         path: &[SourceElement],
-        checkpoint: &mut impl FnMut() -> Result<(), E>,
-        selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<Vec<usize>, E> {
+        checkpoint: DynCheckpoint<'_>,
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<Vec<usize>, ()> {
         let element = path.last().expect("source path is non-empty");
         let may_collect_candidates = self
             .budget
@@ -775,6 +831,7 @@ impl CascadeIndex {
     /// This reuses the bounded source matcher; it does not interpret additional CSS properties.
     /// The writer's HTML glyph filter cannot stand in for unprojected effects on its
     /// original HTML ancestors, or for a stylesheet overriding the paragraph itself.
+    #[inline(always)]
     pub fn permits_html_text_filter<E>(
         &mut self,
         ancestors: &[SourceElement],
@@ -783,13 +840,33 @@ impl CascadeIndex {
         checkpoint: &mut impl FnMut() -> Result<(), E>,
         selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
     ) -> Result<bool, E> {
+        with_dyn_cascade_hooks(checkpoint, selector_limit, |checkpoint, selector_limit| {
+            self.permits_html_text_filter_dyn(
+                ancestors,
+                foreign_object,
+                inner,
+                checkpoint,
+                selector_limit,
+            )
+        })
+    }
+
+    #[inline(never)]
+    fn permits_html_text_filter_dyn(
+        &mut self,
+        ancestors: &[SourceElement],
+        foreign_object: &str,
+        inner: &str,
+        checkpoint: DynCheckpoint<'_>,
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<bool, ()> {
         let mut path = ancestors.to_vec();
         let mut scanner = SvgTagScanner::new(inner);
         let mut first = Some(foreign_object);
         loop {
             let (raw, namespace) = if let Some(tag) = first.take() {
                 (tag, Namespace::Svg)
-            } else if let Some(tag) = scanner.next_with_checkpoints(checkpoint)? {
+            } else if let Some(tag) = scanner.next_with_checkpoints_dyn(checkpoint)? {
                 (tag.raw(), Namespace::Xhtml)
             } else {
                 break;
@@ -801,7 +878,7 @@ impl CascadeIndex {
             if start_tag_name(raw).is_none() {
                 continue;
             }
-            let element = Self::source_element(raw, namespace, checkpoint)?;
+            let element = Self::source_element_dyn(raw, namespace, checkpoint)?;
             if namespace == Namespace::Svg
                 && (element
                     .attributes
@@ -849,6 +926,7 @@ impl CascadeIndex {
 
     // An unparsed declaration or conservative selector guard may also affect the original HTML
     // through inheritance. Check that source path before projecting any filtered fallback.
+    #[inline(always)]
     pub fn permits_source_projection<E>(
         &mut self,
         ancestors: &[SourceElement],
@@ -857,6 +935,26 @@ impl CascadeIndex {
         checkpoint: &mut impl FnMut() -> Result<(), E>,
         selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
     ) -> Result<bool, E> {
+        with_dyn_cascade_hooks(checkpoint, selector_limit, |checkpoint, selector_limit| {
+            self.permits_source_projection_dyn(
+                ancestors,
+                foreign_object,
+                inner,
+                checkpoint,
+                selector_limit,
+            )
+        })
+    }
+
+    #[inline(never)]
+    fn permits_source_projection_dyn(
+        &mut self,
+        ancestors: &[SourceElement],
+        foreign_object: &str,
+        inner: &str,
+        checkpoint: DynCheckpoint<'_>,
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<bool, ()> {
         let mut path = Vec::new();
         for element in ancestors {
             path.push(element.clone());
@@ -864,7 +962,7 @@ impl CascadeIndex {
                 return Ok(false);
             }
         }
-        path.push(Self::source_element(
+        path.push(Self::source_element_dyn(
             foreign_object,
             Namespace::Svg,
             checkpoint,
@@ -874,7 +972,7 @@ impl CascadeIndex {
         }
         let base_depth = path.len();
         let mut scanner = SvgTagScanner::new(inner);
-        while let Some(tag) = scanner.next_with_checkpoints(checkpoint)? {
+        while let Some(tag) = scanner.next_with_checkpoints_dyn(checkpoint)? {
             if let Some(name) = end_tag_name(tag.raw()) {
                 if path.len() > base_depth
                     && path
@@ -884,7 +982,7 @@ impl CascadeIndex {
                     path.pop();
                 }
             } else if start_tag_name(tag.raw()).is_some() {
-                path.push(Self::source_element(
+                path.push(Self::source_element_dyn(
                     tag.raw(),
                     Namespace::Xhtml,
                     checkpoint,
@@ -902,12 +1000,12 @@ impl CascadeIndex {
         Ok(true)
     }
 
-    fn source_projection_path_is_bounded<E>(
+    fn source_projection_path_is_bounded(
         &mut self,
         path: &[SourceElement],
-        checkpoint: &mut impl FnMut() -> Result<(), E>,
-        selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<bool, E> {
+        checkpoint: DynCheckpoint<'_>,
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<bool, ()> {
         for index in self.candidate_rules_for_path(path, checkpoint, selector_limit)? {
             let rule = &self.rules[index];
             if (rule.projection_only || rule.projection_uncertain)
@@ -919,6 +1017,7 @@ impl CascadeIndex {
         Ok(!self.budget.matching_exhausted)
     }
 
+    #[inline(always)]
     pub fn permits_in_place_fallback<E>(
         &mut self,
         ancestors: &[SourceElement],
@@ -926,6 +1025,19 @@ impl CascadeIndex {
         checkpoint: &mut impl FnMut() -> Result<(), E>,
         selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
     ) -> Result<bool, E> {
+        with_dyn_cascade_hooks(checkpoint, selector_limit, |checkpoint, selector_limit| {
+            self.permits_in_place_fallback_dyn(ancestors, fragment, checkpoint, selector_limit)
+        })
+    }
+
+    #[inline(never)]
+    fn permits_in_place_fallback_dyn(
+        &mut self,
+        ancestors: &[SourceElement],
+        fragment: &str,
+        checkpoint: DynCheckpoint<'_>,
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<bool, ()> {
         if self.budget.projection_unbounded
             || self.budget.admission_exhausted
             || self.budget.postings_exhausted
@@ -934,7 +1046,7 @@ impl CascadeIndex {
         }
         let mut path = ancestors.to_vec();
         let mut scanner = SvgTagScanner::new(fragment);
-        while let Some(tag) = scanner.next_with_checkpoints(checkpoint)? {
+        while let Some(tag) = scanner.next_with_checkpoints_dyn(checkpoint)? {
             if end_tag_name(tag.raw()).is_some() {
                 path.pop();
                 continue;
@@ -942,7 +1054,11 @@ impl CascadeIndex {
             if start_tag_name(tag.raw()).is_none() {
                 continue;
             }
-            path.push(Self::source_element(tag.raw(), Namespace::Svg, checkpoint)?);
+            path.push(Self::source_element_dyn(
+                tag.raw(),
+                Namespace::Svg,
+                checkpoint,
+            )?);
             let candidates = self.candidate_rules_for_path(&path, checkpoint, selector_limit)?;
             if self.budget.matching_exhausted {
                 return Ok(false);
@@ -1003,6 +1119,7 @@ impl CascadeIndex {
         Ok(true)
     }
 
+    #[inline(always)]
     pub fn inline_text_css_residual<E>(
         &mut self,
         ancestors: &[SourceElement],
@@ -1010,6 +1127,19 @@ impl CascadeIndex {
         checkpoint: &mut impl FnMut() -> Result<(), E>,
         selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
     ) -> Result<bool, E> {
+        with_dyn_cascade_hooks(checkpoint, selector_limit, |checkpoint, selector_limit| {
+            self.inline_text_css_residual_dyn(ancestors, fragment, checkpoint, selector_limit)
+        })
+    }
+
+    #[inline(never)]
+    fn inline_text_css_residual_dyn(
+        &mut self,
+        ancestors: &[SourceElement],
+        fragment: &str,
+        checkpoint: DynCheckpoint<'_>,
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<bool, ()> {
         if self.budget.projection_unbounded
             || self.budget.admission_exhausted
             || self.budget.postings_exhausted
@@ -1018,7 +1148,7 @@ impl CascadeIndex {
         }
         let mut path = ancestors.to_vec();
         let mut scanner = SvgTagScanner::new(fragment);
-        while let Some(tag) = scanner.next_with_checkpoints(checkpoint)? {
+        while let Some(tag) = scanner.next_with_checkpoints_dyn(checkpoint)? {
             if end_tag_name(tag.raw()).is_some() {
                 path.pop();
                 continue;
@@ -1026,7 +1156,11 @@ impl CascadeIndex {
             let Some(name) = start_tag_name(tag.raw()) else {
                 continue;
             };
-            path.push(Self::source_element(tag.raw(), Namespace::Svg, checkpoint)?);
+            path.push(Self::source_element_dyn(
+                tag.raw(),
+                Namespace::Svg,
+                checkpoint,
+            )?);
             if name == "tspan" {
                 let candidates =
                     self.candidate_rules_for_path(&path, checkpoint, selector_limit)?;
@@ -1056,14 +1190,14 @@ impl CascadeIndex {
         Ok(false)
     }
 
-    fn resolve_path<E>(
+    fn resolve_path(
         &mut self,
         path: &[SourceElement],
         inherited: Option<&ResolvedStyle>,
         root_font_size: f64,
-        checkpoint: &mut impl FnMut() -> Result<(), E>,
-        selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<ResolvedStyle, E> {
+        checkpoint: DynCheckpoint<'_>,
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<ResolvedStyle, ()> {
         let element = path.last().expect("source path is non-empty");
         let parent = inherited.cloned().unwrap_or_else(default_style);
         let mut specified: HashMap<String, Specified> = HashMap::new();
@@ -1275,6 +1409,7 @@ impl CascadeIndex {
         })
     }
 
+    #[inline(always)]
     pub fn resolve_foreign_object<E>(
         &mut self,
         svg_ancestors: &[SourceElement],
@@ -1283,6 +1418,26 @@ impl CascadeIndex {
         checkpoint: &mut impl FnMut() -> Result<(), E>,
         selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
     ) -> Result<ResolvedForeignObject, E> {
+        with_dyn_cascade_hooks(checkpoint, selector_limit, |checkpoint, selector_limit| {
+            self.resolve_foreign_object_dyn(
+                svg_ancestors,
+                foreign_object_tag,
+                html,
+                checkpoint,
+                selector_limit,
+            )
+        })
+    }
+
+    #[inline(never)]
+    fn resolve_foreign_object_dyn(
+        &mut self,
+        svg_ancestors: &[SourceElement],
+        foreign_object_tag: &str,
+        html: &str,
+        checkpoint: DynCheckpoint<'_>,
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<ResolvedForeignObject, ()> {
         let next_depth = svg_ancestors.len().saturating_add(1);
         let mut path = Vec::new();
         if self
@@ -1290,7 +1445,7 @@ impl CascadeIndex {
             .check_ancestry_depth(next_depth, selector_limit)?
         {
             path.extend_from_slice(svg_ancestors);
-            path.push(Self::source_element(
+            path.push(Self::source_element_dyn(
                 foreign_object_tag,
                 Namespace::Svg,
                 checkpoint,
@@ -1328,6 +1483,7 @@ impl CascadeIndex {
         )
     }
 
+    #[inline(always)]
     pub(crate) fn resolve_label_for_layout<E>(
         html: &str,
         style: &TextStyle,
@@ -1335,12 +1491,25 @@ impl CascadeIndex {
         white_space: HtmlWhiteSpace,
         checkpoint: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<Option<ResolvedForeignObject>, E> {
+        with_dyn_checkpoint(checkpoint, |checkpoint| {
+            Self::resolve_label_for_layout_dyn(html, style, text_geometry, white_space, checkpoint)
+        })
+    }
+
+    #[inline(never)]
+    fn resolve_label_for_layout_dyn(
+        html: &str,
+        style: &TextStyle,
+        text_geometry: HtmlTextGeometryDeclarations,
+        white_space: HtmlWhiteSpace,
+        checkpoint: DynCheckpoint<'_>,
+    ) -> Result<Option<ResolvedForeignObject>, ()> {
         let mut limit_hit = false;
         let mut selector_limit = |_, _| {
             limit_hit = true;
             Ok(())
         };
-        let mut cascade = Self::new("", checkpoint, &mut selector_limit)?;
+        let mut cascade = Self::new_dyn("", checkpoint, &mut selector_limit)?;
         let mut base = default_style();
         base.font_size = style.font_size;
         if let Some(font_family) = &style.font_family {
@@ -1354,7 +1523,7 @@ impl CascadeIndex {
         // createText sets 1.5 on the outer div and installs authored styles on its span.
         // A nested paragraph or div establishes its own line-height strut.
         base.line_box_floor = style.font_size * 1.5;
-        let root = Self::source_element("<span>", Namespace::Xhtml, checkpoint)?;
+        let root = Self::source_element_dyn("<span>", Namespace::Xhtml, checkpoint)?;
         let resolved = cascade.resolve_html_content(
             html,
             vec![root],
@@ -1367,15 +1536,15 @@ impl CascadeIndex {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn resolve_html_content<E>(
+    fn resolve_html_content(
         &mut self,
         html: &str,
         mut path: Vec<SourceElement>,
         mut computed_styles: Vec<ResolvedStyle>,
         root_font_size: f64,
-        checkpoint: &mut impl FnMut() -> Result<(), E>,
-        selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<ResolvedForeignObject, E> {
+        checkpoint: DynCheckpoint<'_>,
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<ResolvedForeignObject, ()> {
         let base_depth = path.len();
         let mut node_path = (0..base_depth).collect::<Vec<_>>();
         let mut next_node_id = base_depth;
@@ -1401,7 +1570,9 @@ impl CascadeIndex {
         };
         let mut cursor = 0usize;
         let mut iteration = 0usize;
-        while let Some(relative) = find_with_checkpoints(&html[cursor..], "<", checkpoint)? {
+        while let Some(relative) =
+            find_pattern_with_checkpoints_dyn(&html[cursor..], "<", false, checkpoint)?
+        {
             checkpoint_loop(iteration, checkpoint)?;
             iteration = iteration.saturating_add(1);
             let start = cursor + relative;
@@ -1446,7 +1617,7 @@ impl CascadeIndex {
                 }
             }
             cursor = start;
-            let Some(end) = find_tag_end_with_checkpoints(html, start, checkpoint)? else {
+            let Some(end) = find_tag_end_with_checkpoints_dyn(html, start, checkpoint)? else {
                 break;
             };
             let end = end + 1;
@@ -1536,7 +1707,7 @@ impl CascadeIndex {
                         .budget
                         .check_ancestry_depth(next_depth, selector_limit)?
                 {
-                    let element = Self::source_element(tag, Namespace::Xhtml, checkpoint)?;
+                    let element = Self::source_element_dyn(tag, Namespace::Xhtml, checkpoint)?;
                     if !is_void_html_element(&element.local_name) && !self_closing {
                         path.push(element);
                         node_path.push(next_node_id);
@@ -1783,11 +1954,11 @@ impl HtmlList {
         }
     }
 
-    fn finish<E>(
+    fn finish(
         self,
         fragments: &mut [HtmlTextFragment],
-        checkpoint: &mut impl FnMut() -> Result<(), E>,
-    ) -> Result<(), E> {
+        checkpoint: DynCheckpoint<'_>,
+    ) -> Result<(), ()> {
         for (index, (slot, preceding_items)) in self.deferred.into_iter().enumerate() {
             checkpoint_loop(index, checkpoint)?;
             if let HtmlTextFragment::Text { text, .. } = &mut fragments[slot] {
@@ -1864,10 +2035,10 @@ fn terminal_line_break(style: Option<&ResolvedStyle>) -> HtmlTextFragment {
     }))
 }
 
-fn parse_tag_attributes<E>(
+fn parse_tag_attributes(
     tag: &str,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<Vec<SourceAttribute>, E> {
+    checkpoint: DynCheckpoint<'_>,
+) -> Result<Vec<SourceAttribute>, ()> {
     let mut attributes = Vec::new();
     let mut cursor = 1usize;
     let mut iteration = 0usize;
@@ -2454,14 +2625,14 @@ impl<'i> AtRuleParser<'i> for FallbackStylesheetParser {
     }
 }
 
-fn parse_stylesheet<E>(
+fn parse_stylesheet(
     css: &str,
     rules: &mut Vec<Rule>,
     source_order: &mut usize,
     budget: &mut SelectorBudget,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-    selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-) -> Result<bool, E> {
+    checkpoint: DynCheckpoint<'_>,
+    selector_limit: DynSelectorLimit<'_>,
+) -> Result<bool, ()> {
     let css = css.trim();
     let css = css.strip_prefix("<![CDATA[").unwrap_or(css);
     let css = css.strip_suffix("]]>").unwrap_or(css);
@@ -2478,7 +2649,7 @@ fn parse_stylesheet<E>(
         if !budget.charge_qualified_rule(selector_limit)? {
             return Ok(false);
         }
-        let selector = trim_with_checkpoints(&parsed.selector, checkpoint)?;
+        let selector = trim_with_checkpoints_dyn(&parsed.selector, checkpoint)?;
         if !budget.charge_selector_bytes(selector.len(), selector_limit)? {
             return Ok(false);
         }
@@ -2602,10 +2773,7 @@ fn parse_stylesheet<E>(
 /// Removes CSS comments without treating comment-looking text inside a quoted
 /// value as syntax. Keeping this pass local lets the fallback retain its
 /// operation checkpoints while accepting Mermaid's CDATA-wrapped styles.
-fn strip_css_comments<E>(
-    css: &str,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<String, E> {
+fn strip_css_comments(css: &str, checkpoint: DynCheckpoint<'_>) -> Result<String, ()> {
     let mut output = String::with_capacity(css.len());
     let mut cursor = 0usize;
     let mut quote = None;
@@ -2633,7 +2801,9 @@ fn strip_css_comments<E>(
             }
             '/' if tail.as_bytes().get(1) == Some(&b'*') => {
                 let content = &tail[2..];
-                let Some(end) = find_with_checkpoints(content, "*/", checkpoint)? else {
+                let Some(end) =
+                    find_pattern_with_checkpoints_dyn(content, "*/", false, checkpoint)?
+                else {
                     break;
                 };
                 cursor += 2 + end + 2;
@@ -2651,12 +2821,12 @@ fn strip_css_comments<E>(
     Ok(output)
 }
 
-fn split_selector_branches<'a, E>(
+fn split_selector_branches<'a>(
     selector: &'a str,
     budget: &mut SelectorBudget,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-    selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
-) -> Result<Option<Vec<&'a str>>, E> {
+    checkpoint: DynCheckpoint<'_>,
+    selector_limit: DynSelectorLimit<'_>,
+) -> Result<Option<Vec<&'a str>>, ()> {
     let mut result = Vec::new();
     let mut start = 0usize;
     let mut quote = None;
@@ -2947,10 +3117,7 @@ fn validate_attribute_fragment(fragment: &str) -> bool {
     }
 }
 
-fn parse_branch<E>(
-    selector: &str,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<BranchParse, E> {
+fn parse_branch(selector: &str, checkpoint: DynCheckpoint<'_>) -> Result<BranchParse, ()> {
     if selector.is_empty() {
         return Ok(BranchParse::Invalid);
     }
@@ -3125,10 +3292,7 @@ fn parse_branch<E>(
 // Removing these structural restrictions yields necessary conditions, never a style match.
 // Keep the guard in the same bounded index, and reject projection when it can match a generated
 // terminal. Other pseudo classes, pseudo elements, escapes and selector-list functions stay closed.
-fn projection_guard<E>(
-    selector: &str,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<Option<Branch>, E> {
+fn projection_guard(selector: &str, checkpoint: DynCheckpoint<'_>) -> Result<Option<Branch>, ()> {
     if selector.contains('\\') {
         return Ok(None);
     }
@@ -3244,11 +3408,11 @@ fn flush_selector_token(
     Ok(())
 }
 
-fn parse_compound<E>(
+fn parse_compound(
     token: &str,
     component_count: &mut usize,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<CompoundParse, E> {
+    checkpoint: DynCheckpoint<'_>,
+) -> Result<CompoundParse, ()> {
     let mut rest = token.trim();
     let mut local_name = None;
     let mut id = None;
@@ -3369,10 +3533,10 @@ fn find_attribute_selector_end(value: &str) -> Option<usize> {
     None
 }
 
-fn parse_attribute_selector<E>(
+fn parse_attribute_selector(
     source: &str,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<AttributeParse, E> {
+    checkpoint: DynCheckpoint<'_>,
+) -> Result<AttributeParse, ()> {
     let mut parser = Parser::new(source);
     let parsed = parser.parse_entirely(|input| {
         let name = input.expect_ident_cloned()?.to_ascii_lowercase();
@@ -3435,11 +3599,11 @@ fn is_css_identifier_character(character: char) -> bool {
         || !character.is_ascii()
 }
 
-fn matches_branch<E>(
+fn matches_branch(
     branch: &Branch,
     path: &[SourceElement],
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<bool, E> {
+    checkpoint: DynCheckpoint<'_>,
+) -> Result<bool, ()> {
     let rightmost = branch.compounds.len() - 1;
     if !matches_compound(
         &branch.compounds[rightmost],
@@ -3548,10 +3712,7 @@ fn derived_inline_overrides(element: &SourceElement, declaration: &Declaration) 
         .any(|inline| inline.property == declaration.property && inline.important)
 }
 
-fn parse_declarations<E>(
-    style: &str,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<Vec<Declaration>, E> {
+fn parse_declarations(style: &str, checkpoint: DynCheckpoint<'_>) -> Result<Vec<Declaration>, ()> {
     Ok(parse_declarations_with_limit(style, usize::MAX, checkpoint)?.declarations)
 }
 
@@ -3582,11 +3743,11 @@ fn parse_fragment_paint_declaration(raw: &str, order: usize) -> Option<Declarati
     })
 }
 
-fn parse_declarations_with_limit<E>(
+fn parse_declarations_with_limit(
     style: &str,
     maximum: usize,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<ParsedDeclarations, E> {
+    checkpoint: DynCheckpoint<'_>,
+) -> Result<ParsedDeclarations, ()> {
     let mut declarations = Vec::new();
     let mut unparsed = false;
     let mut order = 0usize;
@@ -3832,7 +3993,7 @@ mod tests {
 
     #[test]
     fn fallback_paint_fragments_preserve_importance_and_reject_external_urls() {
-        let mut checkpoint = || Ok::<(), Infallible>(());
+        let mut checkpoint = || Ok(());
         let local = parse_declarations_with_limit(
             "clip-path:url(#clip)!important;mask:url('#mask');filter:url(#shadow);fill:blue",
             MAX_SELECTOR_DECLARATIONS_PER_RULE,
@@ -4448,10 +4609,11 @@ mod tests {
                     .unwrap(),
                 ];
                 assert_eq!(
-                    cascade
-                        .candidate_rules_for_path(&path, &mut checkpoint, &mut selector_limit)
-                        .unwrap()
-                        .len(),
+                    with_dyn_cascade_hooks(&mut checkpoint, &mut selector_limit, |cp, sl| {
+                        cascade.candidate_rules_for_path(&path, cp, sl)
+                    })
+                    .unwrap()
+                    .len(),
                     1
                 );
                 work.push(cascade.budget.match_work);
@@ -4492,7 +4654,9 @@ mod tests {
                 .unwrap(),
         ];
         assert_eq!(
-            cascade.candidate_rules_for_path(&path, &mut checkpoint, &mut selector_limit),
+            with_dyn_cascade_hooks(&mut checkpoint, &mut selector_limit, |cp, sl| {
+                cascade.candidate_rules_for_path(&path, cp, sl)
+            }),
             Err("selector budget exceeded")
         );
     }
@@ -4526,13 +4690,13 @@ mod tests {
                 cascade.budget.match_work = MAX_SELECTOR_MATCH_WORK;
             }
             let mut checkpoints = 0usize;
-            let result = cascade.candidate_rules_for_path(
-                &path,
+            let result = with_dyn_cascade_hooks(
                 &mut || {
                     checkpoints += 1;
                     Err("cancelled")
                 },
                 &mut selector_limit,
+                |cp, sl| cascade.candidate_rules_for_path(&path, cp, sl),
             );
             if exhausted {
                 assert_eq!(result, Err("selector budget exceeded"));
@@ -4547,7 +4711,7 @@ mod tests {
     #[test]
     fn selector_match_work_budget_accepts_the_boundary_and_rejects_the_next_unit() {
         let mut budget = SelectorBudget::default();
-        let mut ignore_limit = |_, _| Ok::<(), Infallible>(());
+        let mut ignore_limit = |_, _| Ok(());
         assert!(
             budget
                 .charge_match_work(MAX_SELECTOR_MATCH_WORK, &mut ignore_limit)
@@ -4559,7 +4723,7 @@ mod tests {
             !budget
                 .charge_match_work(1, &mut |actual, maximum| {
                     observed = Some((actual, maximum));
-                    Ok::<(), Infallible>(())
+                    Ok(())
                 })
                 .unwrap()
         );
@@ -4572,7 +4736,7 @@ mod tests {
     #[test]
     fn selector_ancestry_budget_accepts_the_boundary_and_rejects_the_next_level() {
         let mut budget = SelectorBudget::default();
-        let mut ignore_limit = |_, _| Ok::<(), Infallible>(());
+        let mut ignore_limit = |_, _| Ok(());
         assert!(
             budget
                 .check_ancestry_depth(MAX_SELECTOR_ANCESTRY_DEPTH, &mut ignore_limit)
@@ -4584,7 +4748,7 @@ mod tests {
             !budget
                 .check_ancestry_depth(MAX_SELECTOR_ANCESTRY_DEPTH + 1, &mut |actual, maximum| {
                     observed = Some((actual, maximum));
-                    Ok::<(), Infallible>(())
+                    Ok(())
                 },)
                 .unwrap()
         );
@@ -4607,7 +4771,7 @@ mod tests {
                 usize::MAX - 1,
                 &mut |actual, maximum| {
                     observed = Some((actual, maximum));
-                    Ok::<(), Infallible>(())
+                    Ok(())
                 },
             )
             .unwrap()
@@ -4620,7 +4784,7 @@ mod tests {
     #[test]
     fn selector_component_floor_also_bounds_unadmitted_branches() {
         let selector = std::iter::repeat_n("a:", 33).collect::<Vec<_>>().join(" ");
-        let mut checkpoint = || Ok::<(), Infallible>(());
+        let mut checkpoint = || Ok(());
         let parsed = parse_branch(&selector, &mut checkpoint).unwrap();
         assert!(matches!(parsed, BranchParse::LimitExceeded(65)));
     }
@@ -4673,8 +4837,8 @@ mod tests {
         let mut rules = Vec::new();
         let mut source_order = 0usize;
         let mut budget = SelectorBudget::default();
-        let mut checkpoint = || Ok::<(), Infallible>(());
-        let mut selector_limit = |_, _| Ok::<(), Infallible>(());
+        let mut checkpoint = || Ok(());
+        let mut selector_limit = |_, _| Ok(());
 
         assert!(
             parse_stylesheet(

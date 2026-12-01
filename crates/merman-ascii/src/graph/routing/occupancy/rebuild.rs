@@ -127,8 +127,7 @@ mod tests {
     use crate::graph::routing::path::StepDirection;
     use crate::graph::routing::plan::{
         LabelAnchor, MarkerAnchor, MarkerAnchors, NodeAttachment, NodeAttachments, PlannedCellId,
-        PlannedRouteCell, PlannedRouteCellKind, PlannedRouteLabel, PlannedRoutePaint,
-        PlannedRouteSegment, RoutePlan,
+        PlannedRouteCell, PlannedRouteCellKind, PlannedRouteLabel, PlannedRoutePaint, RoutePlan,
     };
     use crate::resource::{AsciiResourceLimitId, AsciiResourcePolicy};
 
@@ -149,7 +148,6 @@ mod tests {
                 coord: CanvasCoord { x, y },
                 ch: '-',
                 kind: PlannedRouteCellKind::EdgeLine,
-                segment: PlannedRouteSegment::Direct,
                 stroke: GraphEdgeStroke::Normal,
                 directions: 0,
                 unicode: false,
@@ -422,11 +420,7 @@ mod tests {
                 RoutedLabelText::new("tag").unwrap(),
                 RoutedLabelPlacement::new(1, start.y + 3, 3),
             );
-            label.anchor = LabelAnchor::Segment {
-                start,
-                end,
-                route_segment: None,
-            };
+            label.anchor = LabelAnchor::Segment { start, end };
             route.plan.labels.push(label);
         }
         let mut scene =

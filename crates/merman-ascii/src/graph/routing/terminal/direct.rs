@@ -40,30 +40,18 @@ pub(in crate::graph::routing) fn plan_direct_route(
     let to = EndpointGeometry::for_request(request, MarkerEndpoint::End, resources)?;
     let starts = central_ports(from, request, resources, execution)?;
     let ends = central_ports(to, request, resources, execution)?;
+    let protected_min = obstacles.scene.protected_min_extent();
     let mut extent = obstacles.scene.occupied_extent();
-    let mut first = CanvasCoord {
-        x: request.from.x.min(request.to.x),
-        y: request.from.y.min(request.to.y),
+    extent.x = extent.x.max(request.from.right()).max(request.to.right());
+    extent.y = extent.y.max(request.from.bottom()).max(request.to.bottom());
+    let first = CanvasCoord {
+        x: protected_min.x.min(request.from.x).min(request.to.x),
+        y: protected_min.y.min(request.from.y).min(request.to.y),
     };
-    resources.charge_layout_work(request.graph_layout.nodes.len())?;
-    for node in &request.graph_layout.nodes {
-        resources.checkpoint()?;
-        first.x = first.x.min(node.x);
-        first.y = first.y.min(node.y);
-        extent.x = extent.x.max(node.right());
-        extent.y = extent.y.max(node.bottom());
-    }
-    resources.charge_layout_work(request.graph_layout.groups.len())?;
-    for group in &request.graph_layout.groups {
-        resources.checkpoint()?;
-        first.x = first.x.min(group.x);
-        first.y = first.y.min(group.y);
-        extent.x = extent.x.max(group.right());
-        extent.y = extent.y.max(group.bottom());
-    }
     let right = resources.checked_grid_add(extent.x, 2)?;
     let bottom = resources.checked_grid_add(extent.y, 2)?;
     let forward = forward_route_direction(request, resources)?;
+    let collecting_blockers = obstacles.scene.is_collecting_blockers();
     let preferred_starts = preferred_ports(
         from, request, obstacles, forward, true, resources, execution,
     )?;
@@ -87,12 +75,36 @@ pub(in crate::graph::routing) fn plan_direct_route(
                     start: start.attachment,
                     end: end.attachment,
                 };
-                let groups = CompoundRouteGeometry {
-                    layout: request.graph_layout,
-                    from: request.from,
-                    to: request.to,
-                    attachments: Some(attachments),
-                };
+                let cand_port_reuse = (
+                    obstacles.scene.target_port_usage(end.attachment),
+                    if request.edge.start_marker != GraphEdgeMarker::Open {
+                        obstacles.scene.source_port_usage(start.attachment)
+                    } else {
+                        0
+                    },
+                );
+                let cand_non_forward = forward.is_some()
+                    && !crate::graph::routing::contacts_follow_direction(
+                        forward,
+                        Some(attachments),
+                    );
+                let cand_pair_key = (cand_port_reuse, cand_non_forward);
+                if !collecting_blockers && let Some((incumbent, incumbent_plan)) = best.as_ref() {
+                    let inc_non_forward = forward.is_some()
+                        && !crate::graph::routing::contacts_follow_direction(
+                            forward,
+                            incumbent_plan.attachments,
+                        );
+                    if cand_pair_key > (incumbent.port_reuse(), inc_non_forward) {
+                        continue;
+                    }
+                }
+                let groups = CompoundRouteGeometry::new(
+                    request.graph_layout,
+                    request.from,
+                    request.to,
+                    Some(attachments),
+                );
                 let (s, e) = (start.berth, end.berth);
                 let middle_x = resources.checked_grid_add(s.x.min(e.x), s.x.abs_diff(e.x) / 2)?;
                 let middle_y = resources.checked_grid_add(s.y.min(e.y), s.y.abs_diff(e.y) / 2)?;
@@ -126,6 +138,7 @@ pub(in crate::graph::routing) fn plan_direct_route(
                 } else {
                     [None; 2]
                 };
+                let mut tried_straight = false;
                 for points in [
                     [s, CanvasCoord { x: e.x, y: s.y }, e, e],
                     [s, CanvasCoord { x: s.x, y: e.y }, e, e],
@@ -197,6 +210,36 @@ pub(in crate::graph::routing) fn plan_direct_route(
                 {
                     execution.checkpoint(OperationPhase::Layout)?;
                     resources.charge_layout_work(1)?;
+                    let Some(candidate_len) = direct_path_validated_length(
+                        points,
+                        start.attachment.outward,
+                        end.attachment.outward.opposite(),
+                    ) else {
+                        continue;
+                    };
+                    let is_straight = (s.x == e.x && points[1].x == s.x && points[2].x == s.x)
+                        || (s.y == e.y && points[1].y == s.y && points[2].y == s.y);
+                    if is_straight {
+                        if tried_straight && !collecting_blockers {
+                            continue;
+                        }
+                        tried_straight = true;
+                    }
+                    if !collecting_blockers && let Some((incumbent, incumbent_plan)) = best.as_ref()
+                    {
+                        let inc_non_forward = forward.is_some()
+                            && !crate::graph::routing::contacts_follow_direction(
+                                forward,
+                                incumbent_plan.attachments,
+                            );
+                        if cand_pair_key == (incumbent.port_reuse(), inc_non_forward)
+                            && (candidate_len > incumbent.total_cost()
+                                || (candidate_len == incumbent.total_cost()
+                                    && incumbent.has_no_tie_breaker_penalties()))
+                        {
+                            continue;
+                        }
+                    }
                     let mut clear = true;
                     for (from, to) in [
                         (start.attachment.contact, s),
@@ -328,6 +371,50 @@ fn central_ports(
         }
     }
     Ok(central)
+}
+
+/// O(1) pre-validation and exact berth-to-berth cell count of a 4-point orthogonal channel
+/// without allocating a `Vec<CanvasCoord>` or charging expansion work for reversed/dominated routes.
+fn direct_path_validated_length(
+    points: [CanvasCoord; 4],
+    departure: StepDirection,
+    arrival: StepDirection,
+) -> Option<usize> {
+    let mut length = 1usize;
+    let mut first = None;
+    let mut last = None;
+    for pair in points.windows(2) {
+        let (from, to) = (pair[0], pair[1]);
+        if from == to {
+            continue;
+        }
+        if from.x != to.x && from.y != to.y {
+            return None;
+        }
+        let heading = if from.x < to.x {
+            StepDirection::Right
+        } else if from.x > to.x {
+            StepDirection::Left
+        } else if from.y < to.y {
+            StepDirection::Down
+        } else {
+            StepDirection::Up
+        };
+        if last.is_some_and(|previous: StepDirection| previous.opposite() == heading) {
+            return None;
+        }
+        first.get_or_insert(heading);
+        last = Some(heading);
+        let span = from.x.abs_diff(to.x).checked_add(from.y.abs_diff(to.y))?;
+        length = length.checked_add(span)?;
+    }
+    if first.is_some_and(|heading| heading != departure)
+        || last.is_some_and(|heading| heading != arrival)
+        || (first.is_none() && departure != arrival)
+    {
+        return None;
+    }
+    Some(length)
 }
 
 pub(in crate::graph::routing) fn direct_path<const N: usize>(

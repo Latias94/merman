@@ -3,176 +3,193 @@
 //! Task keys match source model indices, independently of section grouping or task order.
 //! Dependencies stay literal typed rules in details; compatibility raw fields are never parsed.
 
-use super::record::{RecordWriter, details, write_plain_record};
-use super::{AsciiDiagram, AsciiError, RawValue, Result, SemanticFallbackWriter};
+use super::record::{RecordWriter, SemanticRecordWriter, sorted_map_entries, write_plain_record};
+use super::{AsciiDiagram, Result};
+use crate::AsciiSourceContext;
 use merman_model::time::LocalTimeZone;
-use serde::Deserialize;
-use std::collections::BTreeMap;
-
-type Fields<'a> = BTreeMap<String, &'a RawValue>;
 
 pub(super) fn write_if_gantt(
     model: &AsciiDiagram<'_>,
-    bytes: &[u8],
-    lines: &mut SemanticFallbackWriter<'_>,
+    source: AsciiSourceContext<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
 ) -> Result<bool> {
     let AsciiDiagram::Gantt(model) = model else {
         return Ok(false);
     };
     lines.admit_node(0)?;
-    lines.semantic_resources.charge_layout_work(bytes.len())?;
-    let mut root: Fields<'_> = serde_json::from_slice(bytes).map_err(|_| invalid_projection())?;
-    let tasks: Vec<&RawValue> =
-        decode(root.remove("tasks").ok_or_else(invalid_projection)?, lines)?;
-    if tasks.len() != model.tasks().len() {
-        return Err(invalid_projection());
-    }
-
     write_plain_record(
         "Keys: T1..Tn follow source task order. Dependencies retain literal IDs in typed constraints; raw fields are compatibility data.",
         lines,
     )?;
     let utc = LocalTimeZone::utc();
-    for (index, (task, raw)) in model.tasks().zip(tasks).enumerate() {
-        let mut fields: Fields<'_> = decode(raw, lines)?;
+    for (index, task) in model.tasks().enumerate() {
+        lines.admit_node(1)?;
         let key = format!("T{}", index + 1);
         let mut record = RecordWriter::new(lines)?;
-        record.text(&key, false)?;
-        record.text(" [task] id=", false)?;
-        record.text(&task.id, true)?;
-        record.text(" label=", false)?;
-        record.text(&task.task, true)?;
-        record.text(" section=", false)?;
-        record.text(&task.section, true)?;
-        record.text(" sectionIndex=", false)?;
+        record.plain(&key)?;
+        record.plain(" [task] id=")?;
+        record.quoted(&task.id)?;
+        record.plain(" label=")?;
+        record.quoted(&task.task)?;
+        record.plain(" section=")?;
+        record.quoted(&task.section)?;
+        record.plain(" sectionIndex=")?;
         match task.section_index {
-            Some(index) => record.text(&index.to_string(), false)?,
-            None => record.text("null", false)?,
+            Some(section_index) => record.plain(&section_index.to_string())?,
+            None => record.plain("null")?,
         }
-        record.text(&format!(" order={}", task.order), false)?;
+        record.plain(&format!(" order={}", task.order))?;
         record.finish()?;
-        for name in ["id", "task", "section", "sectionIndex", "order"] {
-            fields.remove(name);
-        }
 
         let mut record = RecordWriter::new(lines)?;
-        record.text(&key, false)?;
-        record.text(" interval (UTC): ", false)?;
-        record.text(&crate::gantt::format_date(task.start_ms, &utc), false)?;
-        record.text(" -> ", false)?;
-        record.text(&crate::gantt::format_date(task.end_ms, &utc), false)?;
+        record.plain(&key)?;
+        record.plain(" interval (UTC): ")?;
+        record.plain(&crate::gantt::format_date(task.start_ms, &utc))?;
+        record.plain(" -> ")?;
+        record.plain(&crate::gantt::format_date(task.end_ms, &utc))?;
         if let Some(render_end) = task.render_end_ms {
-            record.text(" renderEnd=", false)?;
-            record.text(&crate::gantt::format_date(render_end, &utc), false)?;
+            record.plain(" renderEnd=")?;
+            record.plain(&crate::gantt::format_date(render_end, &utc))?;
         }
         record.finish()?;
-        // Exact endpoints, typed rules, flags, classes, processing state, previous ID, raw
-        // compatibility data, and future task fields remain complete borrowed JSON.
-        details(&key, &fields, lines)?;
+
+        lines.details(&key, |details| {
+            details.field_bool("active", task.active)?;
+            details.field_str_slice("classes", &task.classes)?;
+            details.field_bool("crit", task.crit)?;
+            details.field_bool("done", task.done)?;
+            details.field_json("endConstraint", &task.end_constraint)?;
+            details.field_int("endTime", task.end_ms)?;
+            details.field_bool("manualEndTime", task.manual_end_time)?;
+            details.field_bool("milestone", task.milestone)?;
+            details.field_opt_str("prevTaskId", task.prev_task_id.as_deref())?;
+            details.field_bool("processed", task.processed)?;
+            details.field_json("raw", &task.raw)?;
+            details.field_opt_int("renderEndTime", task.render_end_ms)?;
+            details.field_json("startConstraint", &task.start_constraint)?;
+            details.field_int("startTime", task.start_ms)?;
+            details.field_str("type", &task.task_type)?;
+            details.field_bool("vert", task.vert)
+        })?;
     }
-    // These typed maps use randomized HashMap iteration. Sort their borrowed keys so fresh
-    // canonical and full parses retain identical records, including arbitrary authored IDs.
-    for name in ["links", "clickEvents"] {
-        let raw = root.remove(name).ok_or_else(invalid_projection)?;
-        let fields: Fields<'_> = decode(raw, lines)?;
+
+    let meta = model.metadata();
+    // Sort HashMap keys so fresh canonical and full parses emit identical records.
+    {
+        let links = sorted_map_entries(meta.links, &lines.semantic_resources)?;
         let mut record = RecordWriter::new(lines)?;
-        record.text("gantt ", false)?;
-        record.text(name, false)?;
-        record.text(": {", false)?;
-        for (index, (key, value)) in fields.iter().enumerate() {
+        record.plain("gantt links: {")?;
+        for (index, (key, value)) in links.into_iter().enumerate() {
             if index > 0 {
-                record.text(",", false)?;
+                record.plain(",")?;
             }
-            record.text(key, true)?;
-            record.text(":", false)?;
-            record.text(value.get(), false)?;
+            record.quoted(key)?;
+            record.plain(":")?;
+            record.json_str(value)?;
         }
-        record.text("}", false)?;
+        record.plain("}")?;
         record.finish()?;
     }
-    // Keep every remaining metadata field, including null/default values, repeated occurrences,
-    // interaction data, source configuration/title, and any future envelope fields.
-    details("gantt", &root, lines)?;
-    Ok(true)
-}
-
-fn decode<'a, T: Deserialize<'a>>(
-    raw: &'a RawValue,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<T> {
-    lines.admit_node(1)?;
-    lines
-        .semantic_resources
-        .charge_layout_work(raw.get().len())?;
-    serde_json::from_str(raw.get()).map_err(|_| invalid_projection())
-}
-
-fn invalid_projection() -> AsciiError {
-    AsciiError::UnsupportedFeature {
-        diagram_type: "gantt",
-        feature: "invalid serialized semantic projection",
+    {
+        let events = sorted_map_entries(meta.click_events, &lines.semantic_resources)?;
+        let mut record = RecordWriter::new(lines)?;
+        record.plain("gantt clickEvents: {")?;
+        for (index, (key, value)) in events.into_iter().enumerate() {
+            if index > 0 {
+                record.plain(",")?;
+            }
+            record.quoted(key)?;
+            record.plain(":")?;
+            record.json_value(value)?;
+        }
+        record.plain("}")?;
+        record.finish()?;
     }
+
+    lines.details("gantt", |details| {
+        details.field_opt_str("accDescr", meta.acc_descr.as_deref())?;
+        details.field_opt_str("accTitle", meta.acc_title.as_deref())?;
+        details.field_str("axisFormat", meta.axis_format)?;
+        details.field_str("dateFormat", meta.date_format)?;
+        details.field_str("displayMode", meta.display_mode)?;
+        details.field_str_slice("excludes", meta.excludes)?;
+        details.field_str_slice("includes", meta.includes)?;
+        details.field_bool("inclusiveEndDates", meta.inclusive_end_dates)?;
+        details.field_str_slice("sections", meta.sections)?;
+        details.field_source_config(source, false)?;
+        details.field_source_title(source, false)?;
+        details.field_opt_str("tickInterval", meta.tick_interval.as_deref())?;
+        details.field_opt_str("title", meta.title.as_deref())?;
+        details.field_str("todayMarker", meta.today_marker)?;
+        details.field_bool("topAxis", meta.top_axis)?;
+        details.field_str("type", source.diagram_type)?;
+        details.field_str("weekday", meta.weekday)?;
+        details.field_str("weekend", meta.weekend)
+    })?;
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::AsciiError;
     use crate::operation::AsciiExecution;
-    use crate::{AsciiRenderOptions, AsciiSourceContext};
-    use crate::{AsciiResourceLimitId, AsciiResourcePolicy, TerminalWidthProfile};
-    use merman_model::families::gantt::{GanttDiagramModel, GanttTerminalView};
+    use crate::{
+        AsciiRenderOptions, AsciiResourceLimitId, AsciiResourcePolicy, TerminalWidthProfile,
+    };
+    use merman_model::families::gantt::{GanttDiagramModel, GanttTask, GanttTerminalView};
     use merman_model::{MermaidConfig, OperationControl, OperationPhase};
 
-    const ENVELOPE: &[u8] = br#"{
+    const MODEL_JSON: &[u8] = br#"{
         "title":"Schedule","accTitle":"Accessible","accDescr":"Plan\nDetails",
         "dateFormat":"YYYY-MM-DD","axisFormat":"%d","tickInterval":"1day",
         "todayMarker":"off","includes":["2026-01-03"],"excludes":["weekends"],
-        "inclusiveEndDates":true,"displayMode":"compact","topAxis":true,
+        "inclusiveEndDates":true,"topAxis":true,
         "weekday":"monday","weekend":"friday","sections":["A","B","A"],
         "tasks":[{
             "id":"T2","task":"  exact \"label\"\nnext  ","section":"A",
             "sectionIndex":2,"type":"A","order":7,"startTime":1,"endTime":2,
-            "renderEndTime":null,
             "startConstraint":{"kind":"after","dependencyIds":["a b","a-b","a_b"]},
             "endConstraint":{"kind":"until","dependencyIds":["missing"]},
             "raw":{"data":"T2,after raw-start,until raw-end",
                 "startTime":{"type":"prevTaskEnd","id":"compat"},
-                "endTime":{"data":"until raw-end"}},
-            "futureTask":{"opaque":"\ud800","number":1e+09}
+                "endTime":{"data":"until raw-end"}}
         }],
         "links":{"T2":"https://example.com/task"},
         "clickEvents":{"T2":{"function_name":"onTask","function_args":["T2"],
-            "raw_function_args":"'T2'"}},
-        "type":"gantt","sourceConfig":{"gantt":{"displayMode":"compact"}},
-        "sourceTitle":"Source title","futureRoot":{"opaque":"\ud800","number":1e+09}
+            "raw_function_args":"'T2'"}}
     }"#;
 
-    fn render(bytes: &[u8], policy: &AsciiResourcePolicy) -> Result<String> {
-        let model: GanttDiagramModel = serde_json::from_slice(bytes).unwrap();
+    fn render(policy: &AsciiResourcePolicy) -> Result<String> {
+        let model: GanttDiagramModel = serde_json::from_slice(MODEL_JSON).unwrap();
         let config =
             MermaidConfig::from_value(serde_json::json!({"gantt": {"displayMode": "compact"}}));
+        let source = AsciiSourceContext {
+            diagram_type: "gantt",
+            config: &config,
+            semantic_config: &config,
+            title: Some("Source title"),
+        };
         let execution = AsciiExecution::for_test(policy);
         let mut lines =
-            SemanticFallbackWriter::new(execution, usize::MAX, TerminalWidthProfile::Unicode);
+            SemanticRecordWriter::new(execution, usize::MAX, TerminalWidthProfile::Unicode);
         assert!(write_if_gantt(
             &AsciiDiagram::Gantt(GanttTerminalView::from_model(&model, &config)),
-            bytes,
+            source,
             &mut lines,
         )?);
         Ok(lines.finish().into_text())
     }
 
     #[test]
-    fn complete_envelope_preserves_literal_rules_metadata_and_unknown_raw_tokens() {
-        let output = render(ENVELOPE, &AsciiResourcePolicy::default()).unwrap();
+    fn complete_records_preserve_literal_rules_and_metadata() {
+        let output = render(&AsciiResourcePolicy::default()).unwrap();
         assert!(output.contains(
             r#"T1 [task] id="T2" label="  exact \"label\"\nnext  " section="A" sectionIndex=2 order=7"#,
         ));
         for text in [
             r#"startConstraint:{"kind":"after","dependencyIds":["a b","a-b","a_b"]}"#,
             r#"endConstraint:{"kind":"until","dependencyIds":["missing"]}"#,
-            r#"futureTask:{"opaque":"\ud800","number":1e+09}"#,
-            r#"futureRoot:{"opaque":"\ud800","number":1e+09}"#,
             r#"sections:["A","B","A"]"#,
             r#"gantt links: {"T2":"https://example.com/task"}"#,
             r#"sourceConfig:{"gantt":{"displayMode":"compact"}}"#,
@@ -211,37 +228,13 @@ mod tests {
     }
 
     #[test]
-    fn projection_work_is_admitted_before_deserialization() {
-        let model = GanttDiagramModel::default();
-        let config = MermaidConfig::empty_object();
-        let policy = AsciiResourcePolicy::unbounded()
-            .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, 1)
-            .unwrap();
-        let execution = AsciiExecution::for_test(&policy);
-        let mut lines = SemanticFallbackWriter::new(execution, 80, TerminalWidthProfile::Unicode);
-        let error = write_if_gantt(
-            &AsciiDiagram::Gantt(GanttTerminalView::from_model(&model, &config)),
-            b"invalid JSON",
-            &mut lines,
-        )
-        .expect_err("work admission must reject the input before attempting to decode it");
-        assert!(matches!(
-            error,
-            AsciiError::ResourceLimitExceeded(details)
-                if details.limit == AsciiResourceLimitId::MaxLayoutWorkUnits
-        ));
-    }
-
-    #[test]
     fn record_output_limit_and_cancellation_remain_terminal() {
-        let length = render(ENVELOPE, &AsciiResourcePolicy::unbounded())
-            .unwrap()
-            .len();
+        let length = render(&AsciiResourcePolicy::unbounded()).unwrap().len();
         for limit in [length, length - 1] {
             let policy = AsciiResourcePolicy::unbounded()
                 .with_limit(AsciiResourceLimitId::MaxOutputBytes, limit)
                 .unwrap();
-            let result = render(ENVELOPE, &policy);
+            let result = render(&policy);
             if limit == length {
                 assert_eq!(result.unwrap().len(), length);
             } else {
@@ -252,17 +245,23 @@ mod tests {
                 ));
             }
         }
-        let model: GanttDiagramModel = serde_json::from_slice(ENVELOPE).unwrap();
+        let model: GanttDiagramModel = serde_json::from_slice(MODEL_JSON).unwrap();
         let config = MermaidConfig::empty_object();
+        let source = AsciiSourceContext {
+            diagram_type: "gantt",
+            config: &config,
+            semantic_config: &config,
+            title: None,
+        };
         let control = OperationControl::new();
         control.cancel_after_checkpoints(0);
         let policy = AsciiResourcePolicy::default();
         let execution = AsciiExecution::new(&control, &policy);
-        let mut lines = SemanticFallbackWriter::new(execution, 80, TerminalWidthProfile::Unicode);
+        let mut lines = SemanticRecordWriter::new(execution, 80, TerminalWidthProfile::Unicode);
         assert!(matches!(
             write_if_gantt(
                 &AsciiDiagram::Gantt(GanttTerminalView::from_model(&model, &config)),
-                ENVELOPE,
+                source,
                 &mut lines,
             ),
             Err(AsciiError::Cancelled(cancelled)) if cancelled.phase == OperationPhase::Semantic
@@ -270,9 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn primary_peak_output_admits_topology_projection_and_records_together() {
-        use merman_model::families::gantt::GanttTask;
-
+    fn primary_peak_output_admits_topology_and_records_together() {
         let data = GanttDiagramModel {
             tasks: vec![GanttTask {
                 id: "long".into(),
@@ -285,7 +282,6 @@ mod tests {
             ..Default::default()
         };
         let config = MermaidConfig::empty_object();
-        let model = AsciiDiagram::Gantt(GanttTerminalView::from_model(&data, &config));
         let source = AsciiSourceContext {
             diagram_type: "gantt",
             config: &config,
@@ -305,14 +301,8 @@ mod tests {
         let text = render(AsciiResourcePolicy::unbounded()).unwrap();
         let topology_bytes = text.split_once("\n\nGantt records").unwrap().0.len();
         let policy = AsciiResourcePolicy::unbounded();
-        let projection = super::super::semantic_fallback_projection(
-            &model,
-            source,
-            AsciiExecution::for_test(&policy),
-        )
-        .unwrap_or_else(|_| panic!("valid Gantt projection"));
-        let peak = topology_bytes + projection.len() + text.len();
-        for limit in [text.len(), peak - 1, peak] {
+        let peak = topology_bytes + text.len();
+        for limit in [peak - 1, peak] {
             let policy = policy
                 .with_limit(AsciiResourceLimitId::MaxOutputBytes, limit)
                 .unwrap();

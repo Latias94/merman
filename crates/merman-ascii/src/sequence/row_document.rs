@@ -239,15 +239,13 @@ fn finish_sequence_lines(
         return Ok(String::new());
     }
 
-    let deferred = crate::safe_text::DeferredTextRegistry::new();
     // Prepared row widths have already been admitted. Color encoding must preserve that
     // geometry, including trailing blank cells retained by control-frame materialization.
-    crate::canvas::finish_styled_line_iter_with_deferred_resources_with_execution(
+    crate::canvas::finish_styled_line_iter_with_resources_with_execution(
         lines.iter(),
         options,
         false,
         resources,
-        &deferred,
         checkpoints.execution(),
     )
 }
