@@ -9,6 +9,23 @@ pub enum AsciiColorMode {
     Html,
 }
 
+impl std::str::FromStr for AsciiColorMode {
+    type Err = crate::options::AsciiOptionParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "plain" | "none" => Ok(Self::Plain),
+            "ansi16" | "ansi-16" | "ansi_16" => Ok(Self::Ansi16),
+            "ansi256" | "ansi-256" | "ansi_256" => Ok(Self::Ansi256),
+            "truecolor" | "true-color" | "true_color" => Ok(Self::TrueColor),
+            "html" => Ok(Self::Html),
+            _ => Err(crate::options::AsciiOptionParseError::new(
+                "expected `plain`, `ansi16`, `ansi256`, `truecolor`, or `html`",
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AsciiRgb {
     pub r: u8,
@@ -180,26 +197,234 @@ impl AsciiColorTheme {
         let connector = rgb(roles.stroke_connector);
         let guide = rgb(roles.stroke_guide);
         let border = rgb(roles.stroke_border);
+        let status_info = rgb(roles.status_info);
+        let edge_arrow = mix_rgb(connector, text, 35);
+        let junction = mix_rgb(connector, border, 40);
+        let sequence_frame = mix_rgb(guide, border, 50);
 
         Self {
             surface: rgb(roles.surface_node),
             text,
             muted_text: rgb(roles.text_muted),
             title,
-            section: title,
+            section: status_info,
             diagnostic: rgb(roles.status_warn),
-            status_emphasis: rgb(roles.status_info),
+            status_emphasis: rgb(roles.status_success),
             node_border: border,
             group_border: guide,
             edge_line: connector,
-            edge_arrow: connector,
+            edge_arrow,
             edge_label: text,
-            junction: connector,
+            junction,
             sequence_lifeline: guide,
             sequence_activation: rgb(roles.surface_emphasis),
-            sequence_frame: guide,
+            sequence_frame,
             chart_axis: connector,
             chart_series: std::array::from_fn(|index| rgb(data.ink(index))),
+        }
+    }
+
+    /// Maps a Mermaid theme name (`dark`, `forest`, `neutral`, `default`, `base`, `neo`,
+    /// `neo-dark`, `redux`, `redux-dark`, `mc`) into a terminal palette.
+    #[must_use]
+    pub fn from_mermaid_theme_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "dark" | "neo-dark" | "redux-dark" => Some(Self::default_dark()),
+            "forest" => Some(Self::default_forest()),
+            "neutral" => Some(Self::default_neutral()),
+            "default" | "base" | "neo" | "redux" | "mc" => Some(Self::default_light()),
+            _ => None,
+        }
+    }
+
+    /// Derives a terminal palette from explicit Mermaid `theme`, `darkMode`, or `themeVariables`
+    /// config entries. Returns `None` when the config carries no explicit Mermaid color intent.
+    #[must_use]
+    pub fn from_mermaid_config(config: &merman_model::MermaidConfig) -> Option<Self> {
+        let explicit_theme = config
+            .get_str("theme")
+            .and_then(Self::from_mermaid_theme_name);
+        let explicit_dark_mode = config
+            .get_bool("darkMode")
+            .or_else(|| config.get_bool("themeVariables.darkMode"));
+
+        let var_color = |key: &str| {
+            let path = format!("themeVariables.{key}");
+            config.get_str(&path).and_then(AsciiRgb::parse_css)
+        };
+
+        let background = var_color("background")
+            .or_else(|| var_color("mainBkg"))
+            .or_else(|| var_color("primaryColor"));
+        let text = var_color("primaryTextColor").or_else(|| var_color("textColor"));
+        let title = var_color("titleColor").or_else(|| var_color("textColor"));
+        let line = var_color("lineColor");
+        let border = var_color("primaryBorderColor").or_else(|| var_color("nodeBorder"));
+        let group_border = var_color("clusterBorder").or_else(|| var_color("secondaryBorderColor"));
+        let muted = var_color("secondaryTextColor").or_else(|| var_color("tertiaryTextColor"));
+        let section = var_color("secondaryColor").or_else(|| var_color("clusterBkg"));
+        let lifeline = var_color("actorLineColor");
+        let activation =
+            var_color("activationBkgColor").or_else(|| var_color("activationBorderColor"));
+        let series_overrides: [Option<AsciiRgb>; CHART_SERIES_COLORS] = [
+            var_color("cScale0"),
+            var_color("cScale1"),
+            var_color("cScale2"),
+            var_color("cScale3"),
+            var_color("cScale4"),
+            var_color("cScale5"),
+            var_color("cScale6"),
+            var_color("cScale7"),
+        ];
+
+        let has_var_overrides = background.is_some()
+            || text.is_some()
+            || title.is_some()
+            || line.is_some()
+            || border.is_some()
+            || group_border.is_some()
+            || muted.is_some()
+            || section.is_some()
+            || lifeline.is_some()
+            || activation.is_some()
+            || series_overrides.iter().any(Option::is_some);
+
+        let is_non_default_theme = config
+            .get_str("theme")
+            .is_some_and(|name| !name.trim().eq_ignore_ascii_case("default"));
+
+        if !is_non_default_theme && explicit_dark_mode.is_none() && !has_var_overrides {
+            return None;
+        }
+
+        let infer_dark = explicit_dark_mode.unwrap_or_else(|| {
+            if let Some(bg) = background {
+                is_dark_rgb(bg)
+            } else {
+                false
+            }
+        });
+
+        let mut theme = explicit_theme.unwrap_or_else(|| {
+            if infer_dark {
+                Self::default_dark()
+            } else {
+                Self::default_light()
+            }
+        });
+        if explicit_theme.is_none() && explicit_dark_mode == Some(true) {
+            theme = Self::default_dark();
+        } else if explicit_theme.is_none() && explicit_dark_mode == Some(false) {
+            theme = Self::default_light();
+        }
+
+        if let Some(bg) = background {
+            theme.surface = bg;
+        }
+        if let Some(fg) = text {
+            theme.text = fg;
+            theme.edge_label = fg;
+        }
+        if let Some(t) = title {
+            theme.title = t;
+        }
+        if let Some(m) = muted {
+            theme.muted_text = m;
+        }
+        if let Some(s) = section {
+            theme.section = s;
+        }
+        if let Some(b) = border {
+            theme.node_border = b;
+            theme.sequence_frame = b;
+        }
+        if let Some(gb) = group_border {
+            theme.group_border = gb;
+        }
+        if let Some(l) = line {
+            theme.edge_line = l;
+            theme.edge_arrow = mix_rgb(l, theme.text, 30);
+            theme.junction = l;
+            theme.chart_axis = l;
+            if lifeline.is_none() {
+                theme.sequence_lifeline = l;
+            }
+        }
+        if let Some(ll) = lifeline {
+            theme.sequence_lifeline = ll;
+        }
+        if let Some(act) = activation {
+            theme.sequence_activation = act;
+        }
+        for (slot, override_color) in theme.chart_series.iter_mut().zip(series_overrides) {
+            if let Some(color) = override_color {
+                *slot = color;
+            }
+        }
+        Some(theme)
+    }
+
+    pub const fn default_forest() -> Self {
+        Self {
+            surface: AsciiRgb::from_hex24(0xf0fdf4),
+            text: AsciiRgb::from_hex24(0x14532d),
+            muted_text: AsciiRgb::from_hex24(0x4d7c0f),
+            title: AsciiRgb::from_hex24(0x15803d),
+            section: AsciiRgb::from_hex24(0x0f766e),
+            diagnostic: AsciiRgb::from_hex24(0xb45309),
+            status_emphasis: AsciiRgb::from_hex24(0x16a34a),
+            node_border: AsciiRgb::from_hex24(0x22c55e),
+            group_border: AsciiRgb::from_hex24(0x86efac),
+            edge_line: AsciiRgb::from_hex24(0x166534),
+            edge_arrow: AsciiRgb::from_hex24(0x14532d),
+            edge_label: AsciiRgb::from_hex24(0x14532d),
+            junction: AsciiRgb::from_hex24(0x15803d),
+            sequence_lifeline: AsciiRgb::from_hex24(0x4d7c0f),
+            sequence_activation: AsciiRgb::from_hex24(0x16a34a),
+            sequence_frame: AsciiRgb::from_hex24(0x22c55e),
+            chart_axis: AsciiRgb::from_hex24(0x166534),
+            chart_series: [
+                AsciiRgb::from_hex24(0x15803d),
+                AsciiRgb::from_hex24(0x0f766e),
+                AsciiRgb::from_hex24(0x4d7c0f),
+                AsciiRgb::from_hex24(0xb45309),
+                AsciiRgb::from_hex24(0x0369a1),
+                AsciiRgb::from_hex24(0x7c3aed),
+                AsciiRgb::from_hex24(0xbe123c),
+                AsciiRgb::from_hex24(0x3f6212),
+            ],
+        }
+    }
+
+    pub const fn default_neutral() -> Self {
+        Self {
+            surface: AsciiRgb::from_hex24(0xfafafa),
+            text: AsciiRgb::from_hex24(0x171717),
+            muted_text: AsciiRgb::from_hex24(0x525252),
+            title: AsciiRgb::from_hex24(0x262626),
+            section: AsciiRgb::from_hex24(0x404040),
+            diagnostic: AsciiRgb::from_hex24(0xa16207),
+            status_emphasis: AsciiRgb::from_hex24(0x15803d),
+            node_border: AsciiRgb::from_hex24(0x737373),
+            group_border: AsciiRgb::from_hex24(0xa3a3a3),
+            edge_line: AsciiRgb::from_hex24(0x525252),
+            edge_arrow: AsciiRgb::from_hex24(0x262626),
+            edge_label: AsciiRgb::from_hex24(0x171717),
+            junction: AsciiRgb::from_hex24(0x525252),
+            sequence_lifeline: AsciiRgb::from_hex24(0x737373),
+            sequence_activation: AsciiRgb::from_hex24(0x404040),
+            sequence_frame: AsciiRgb::from_hex24(0x737373),
+            chart_axis: AsciiRgb::from_hex24(0x525252),
+            chart_series: [
+                AsciiRgb::from_hex24(0x262626),
+                AsciiRgb::from_hex24(0x525252),
+                AsciiRgb::from_hex24(0x737373),
+                AsciiRgb::from_hex24(0x404040),
+                AsciiRgb::from_hex24(0x64748b),
+                AsciiRgb::from_hex24(0x475569),
+                AsciiRgb::from_hex24(0x334155),
+                AsciiRgb::from_hex24(0x1e293b),
+            ],
         }
     }
 
@@ -387,6 +612,11 @@ const fn mix_channel(foreground: u8, background: u8, fg: u16, bg: u16) -> u8 {
     (((foreground as u16 * fg) + (background as u16 * bg) + 50) / 100) as u8
 }
 
+/// Approximate perceived luminance check (BT.601 luma < 128) for inferring dark backgrounds.
+const fn is_dark_rgb(color: AsciiRgb) -> bool {
+    (299 * color.r as u32 + 587 * color.g as u32 + 114 * color.b as u32) < 128_000
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,5 +729,90 @@ mod tests {
             Some(AsciiRgb::new(1, 2, 3))
         );
         assert_eq!(AsciiRgb::parse_css("transparent"), None);
+    }
+
+    #[test]
+    fn mermaid_config_maps_dark_forest_neutral_and_theme_variables() {
+        use merman_model::MermaidConfig;
+
+        assert_eq!(
+            AsciiColorTheme::from_mermaid_config(&MermaidConfig::default()),
+            None,
+            "default empty MermaidConfig should not override caller palette"
+        );
+
+        let dark = MermaidConfig::from_value(serde_json::json!({ "theme": "dark" }));
+        assert_eq!(
+            AsciiColorTheme::from_mermaid_config(&dark),
+            Some(AsciiColorTheme::default_dark())
+        );
+
+        let forest = MermaidConfig::from_value(serde_json::json!({ "theme": "forest" }));
+        assert_eq!(
+            AsciiColorTheme::from_mermaid_config(&forest),
+            Some(AsciiColorTheme::default_forest())
+        );
+
+        let neutral = MermaidConfig::from_value(serde_json::json!({ "theme": "neutral" }));
+        assert_eq!(
+            AsciiColorTheme::from_mermaid_config(&neutral),
+            Some(AsciiColorTheme::default_neutral())
+        );
+
+        let custom = MermaidConfig::from_value(serde_json::json!({
+            "theme": "dark",
+            "themeVariables": {
+                "primaryTextColor": "#f8fafc",
+                "lineColor": "#38bdf8",
+                "primaryBorderColor": "#818cf8",
+                "cScale0": "#22c55e",
+                "badColor": "not-a-color"
+            }
+        }));
+        let resolved = AsciiColorTheme::from_mermaid_config(&custom).unwrap();
+        assert_eq!(
+            resolved.color_for(AsciiColorRole::Text),
+            AsciiRgb::from_hex24(0xf8fafc)
+        );
+        assert_eq!(
+            resolved.color_for(AsciiColorRole::EdgeLine),
+            AsciiRgb::from_hex24(0x38bdf8)
+        );
+        assert_eq!(
+            resolved.color_for(AsciiColorRole::NodeBorder),
+            AsciiRgb::from_hex24(0x818cf8)
+        );
+        assert_eq!(
+            resolved.color_for(AsciiColorRole::ChartSeries(0)),
+            AsciiRgb::from_hex24(0x22c55e)
+        );
+
+        let dark_mode_only = MermaidConfig::from_value(serde_json::json!({ "darkMode": true }));
+        assert_eq!(
+            AsciiColorTheme::from_mermaid_config(&dark_mode_only),
+            Some(AsciiColorTheme::default_dark())
+        );
+    }
+
+    #[test]
+    fn v2_projection_differentiates_section_arrow_junction_and_sequence_frame() {
+        use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+
+        let theme = ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Studio, None)
+            .unwrap();
+        let terminal = AsciiColorTheme::from_resolved_v2(&theme);
+        assert_ne!(
+            terminal.color_for(AsciiColorRole::EdgeArrow),
+            terminal.color_for(AsciiColorRole::EdgeLine)
+        );
+        assert_ne!(
+            terminal.color_for(AsciiColorRole::Junction),
+            terminal.color_for(AsciiColorRole::EdgeLine)
+        );
+        assert_ne!(
+            terminal.color_for(AsciiColorRole::SequenceFrame),
+            terminal.color_for(AsciiColorRole::SequenceLifeline)
+        );
     }
 }

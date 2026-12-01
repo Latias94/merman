@@ -721,3 +721,45 @@ fn divider_inside_nested_fragment_respects_frame_depth_inset() {
         );
     }
 }
+
+#[test]
+fn zenuml_preserves_ansi_and_html_colors_and_escapes_untrusted_esc() {
+    let source = "zenuml\nA as \"Alpha\u{1b}[31m\"\nB as \"Beta\"\nA->B: Ping\n";
+    let plain = render(
+        source,
+        AsciiRenderOptions::ascii().with_color_mode(AsciiColorMode::Plain),
+        AsciiViewportPolicy::unrestricted(),
+    )
+    .unwrap();
+    let ansi = render(
+        source,
+        AsciiRenderOptions::ascii().with_color_mode(AsciiColorMode::TrueColor),
+        AsciiViewportPolicy::unrestricted(),
+    )
+    .unwrap();
+    let html = render(
+        source,
+        AsciiRenderOptions::ascii().with_color_mode(AsciiColorMode::Html),
+        AsciiViewportPolicy::unrestricted(),
+    )
+    .unwrap();
+
+    assert_eq!(ansi.emitted_extent, plain.emitted_extent);
+    assert_eq!(html.emitted_extent, plain.emitted_extent);
+    assert!(
+        ansi.text.contains("\u{1b}[38;2;"),
+        "expected ANSI TrueColor SGR:\n{}",
+        ansi.text
+    );
+    assert!(
+        ansi.text.contains("\\u{1B}[31m"),
+        "untrusted ESC must stay escaped:\n{}",
+        ansi.text
+    );
+    assert!(
+        html.text.contains("<span style=\""),
+        "expected HTML color spans:\n{}",
+        html.text
+    );
+    assert!(!html.text.contains('\u{1b}'));
+}

@@ -17,11 +17,7 @@ pub(crate) fn render_primary(
 }
 
 /// Composes reading records when the caller has already executed [`super::preflight_semantic_model`].
-#[cfg(any(
-    feature = "diagram-gantt",
-    feature = "diagram-git-graph",
-    feature = "diagram-zenuml"
-))]
+#[cfg(any(feature = "diagram-gantt", feature = "diagram-git-graph"))]
 pub(crate) fn render_primary_preflighted(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -34,7 +30,12 @@ pub(crate) fn render_primary_preflighted(
 
 /// Composes a topology already encoded in `options.color_mode` (e.g. ANSI SGR or HTML spans)
 /// ahead of the structured reading records without double-escaping the topology.
-#[cfg(any(feature = "diagram-agentflow", feature = "diagram-requirement"))]
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-architecture",
+    feature = "diagram-c4",
+    feature = "diagram-requirement"
+))]
 pub(crate) fn render_primary_encoded_topology(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -43,6 +44,19 @@ pub(crate) fn render_primary_encoded_topology(
     topology: Option<&str>,
 ) -> Result<String> {
     render_primary_impl(model, source, options, execution, topology, true, false)
+}
+
+/// Composes an already-encoded topology when the caller has already executed
+/// [`super::preflight_semantic_model`].
+#[cfg(feature = "diagram-zenuml")]
+pub(crate) fn render_primary_encoded_topology_preflighted(
+    model: &AsciiDiagram<'_>,
+    source: AsciiSourceContext<'_>,
+    options: &AsciiRenderOptions,
+    execution: AsciiExecution<'_>,
+    topology: Option<&str>,
+) -> Result<String> {
+    render_primary_impl(model, source, options, execution, topology, true, true)
 }
 
 fn render_primary_impl(

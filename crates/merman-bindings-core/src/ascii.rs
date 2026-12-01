@@ -16,6 +16,7 @@ pub(crate) struct CachedAsciiEngine {
     resource_profile: merman::model::resources::ResourceProfile,
 }
 
+#[derive(Clone)]
 pub(crate) struct AsciiOperationConfig {
     runtime_policy: merman::model::runtime::RuntimePolicy,
     parse_options: merman::ParseOptions,
@@ -25,6 +26,11 @@ pub(crate) struct AsciiOperationConfig {
     resources: merman::model::resources::InputResourcePolicy,
     site_config: Option<merman::MermaidConfig>,
     theme: Option<merman::theme::ThemeSelection>,
+    #[allow(
+        dead_code,
+        reason = "Consumed when Mermaid theme fallback is wired in render.rs"
+    )]
+    has_explicit_palette: bool,
 }
 
 impl CachedAsciiEngine {
@@ -89,6 +95,7 @@ impl AsciiOperationConfig {
             resources,
             site_config,
             theme,
+            has_explicit_palette,
         })
     }
 
@@ -123,16 +130,9 @@ fn ascii_viewport_from_json(
     let Some(ascii) = options.ascii.as_ref() else {
         return Ok(merman::ascii::AsciiViewportPolicy::default());
     };
-    let overflow = match ascii.overflow.as_deref().map(option_key).as_deref() {
-        None | Some("allow") => merman::ascii::OverflowPolicy::Allow,
-        Some("fallback") => merman::ascii::OverflowPolicy::Fallback,
-        Some("error") => merman::ascii::OverflowPolicy::Error,
-        Some(_) => {
-            return Err(invalid_ascii_option(
-                "ascii.overflow",
-                "expected `allow`, `fallback`, or `error`",
-            ));
-        }
+    let overflow = match ascii.overflow.as_deref() {
+        None => merman::ascii::OverflowPolicy::Allow,
+        Some(value) => parse_ascii_enum(value, "ascii.overflow")?,
     };
     let trim = if ascii.trim_trailing_spaces.unwrap_or(false) {
         merman::ascii::AsciiTrimPolicy::TrimTrailingSpaces
@@ -169,53 +169,26 @@ fn ascii_options_from_json(
 
     let mut render_options = merman::ascii::AsciiRenderOptions::unicode();
     if let Some(profile) = ascii.layout_profile.as_deref() {
-        render_options.layout_profile = match option_key(profile).as_str() {
-            "canonical" => merman::ascii::AsciiLayoutProfile::Canonical,
-            "compact" => merman::ascii::AsciiLayoutProfile::Compact,
-            "auto" => merman::ascii::AsciiLayoutProfile::Auto,
-            _ => {
-                return Err(invalid_ascii_option(
-                    "ascii.layout_profile",
-                    "expected `canonical`, `compact`, or `auto`",
-                ));
-            }
-        };
+        render_options.layout_profile = parse_ascii_enum(profile, "ascii.layout_profile")?;
     }
     if let Some(presentation) = ascii.graph_presentation.as_deref() {
-        render_options.graph_presentation = match option_key(presentation).as_str() {
-            "strict" => merman::ascii::AsciiGraphPresentation::Strict,
-            "adaptive" => merman::ascii::AsciiGraphPresentation::Adaptive,
-            _ => {
-                return Err(invalid_ascii_option(
-                    "ascii.graph_presentation",
-                    "expected `strict` or `adaptive`",
-                ));
-            }
-        };
+        render_options.graph_presentation =
+            parse_ascii_enum(presentation, "ascii.graph_presentation")?;
     }
     if let Some(space) = ascii.graph_routing_space.as_deref() {
-        render_options.graph_routing_space = match option_key(space).as_str() {
-            "expand" => merman::ascii::AsciiGraphRoutingSpace::Expand,
-            "fixed" => merman::ascii::AsciiGraphRoutingSpace::Fixed,
-            _ => {
-                return Err(invalid_ascii_option(
-                    "ascii.graph_routing_space",
-                    "expected `expand` or `fixed`",
-                ));
-            }
-        };
+        render_options.graph_routing_space = parse_ascii_enum(space, "ascii.graph_routing_space")?;
     }
     if let Some(charset) = ascii.charset.as_deref() {
-        render_options.charset = ascii_charset(charset)?;
+        render_options.charset = parse_ascii_enum(charset, "ascii.charset")?;
     }
     if let Some(profile) = ascii.width_profile.as_deref() {
-        render_options.terminal_width_profile = ascii_width_profile(profile)?;
+        render_options.terminal_width_profile = parse_ascii_enum(profile, "ascii.width_profile")?;
     }
     if let Some(direction) = ascii.default_direction.as_deref() {
-        render_options.default_direction = ascii_direction(direction)?;
+        render_options.default_direction = parse_ascii_enum(direction, "ascii.default_direction")?;
     }
     if let Some(color_mode) = ascii.color_mode.as_deref() {
-        render_options.color_mode = ascii_color_mode(color_mode)?;
+        render_options.color_mode = parse_ascii_enum(color_mode, "ascii.color_mode")?;
     }
     if let Some(theme) = ascii_theme(ascii)? {
         render_options.color_theme = theme;
@@ -338,59 +311,13 @@ fn optional_ascii_color(
         })
 }
 
-fn ascii_charset(value: &str) -> Result<merman::ascii::AsciiCharset, BindingError> {
-    match option_key(value).as_str() {
-        "ascii" => Ok(merman::ascii::AsciiCharset::Ascii),
-        "unicode" => Ok(merman::ascii::AsciiCharset::Unicode),
-        _ => Err(invalid_ascii_option(
-            "ascii.charset",
-            "expected `ascii` or `unicode`",
-        )),
-    }
-}
-
-fn ascii_width_profile(value: &str) -> Result<merman::ascii::TerminalWidthProfile, BindingError> {
-    match option_key(value).as_str() {
-        "unicode" => Ok(merman::ascii::TerminalWidthProfile::Unicode),
-        "cjk" => Ok(merman::ascii::TerminalWidthProfile::Cjk),
-        _ => Err(invalid_ascii_option(
-            "ascii.width_profile",
-            "expected `unicode` or `cjk`",
-        )),
-    }
-}
-
-fn ascii_direction(value: &str) -> Result<merman::ascii::AsciiDirection, BindingError> {
-    match option_key(value).as_str() {
-        "lr" | "leftright" | "left-right" | "left_right" => {
-            Ok(merman::ascii::AsciiDirection::LeftRight)
-        }
-        "td" | "tb" | "topdown" | "top-down" | "top_down" => {
-            Ok(merman::ascii::AsciiDirection::TopDown)
-        }
-        _ => Err(invalid_ascii_option(
-            "ascii.default_direction",
-            "expected `lr`, `leftRight`, `left-right`, `td`, `topDown`, or `top-down`",
-        )),
-    }
-}
-
-fn ascii_color_mode(value: &str) -> Result<merman::ascii::AsciiColorMode, BindingError> {
-    match option_key(value).as_str() {
-        "plain" | "none" => Ok(merman::ascii::AsciiColorMode::Plain),
-        "ansi16" | "ansi-16" | "ansi_16" => Ok(merman::ascii::AsciiColorMode::Ansi16),
-        "ansi256" | "ansi-256" | "ansi_256" => Ok(merman::ascii::AsciiColorMode::Ansi256),
-        "truecolor" | "true-color" | "true_color" => Ok(merman::ascii::AsciiColorMode::TrueColor),
-        "html" => Ok(merman::ascii::AsciiColorMode::Html),
-        _ => Err(invalid_ascii_option(
-            "ascii.color_mode",
-            "expected `plain`, `ansi16`, `ansi256`, `truecolor`, or `html`",
-        )),
-    }
-}
-
-fn option_key(value: &str) -> String {
-    value.trim().to_ascii_lowercase()
+fn parse_ascii_enum<T>(value: &str, field: &'static str) -> Result<T, BindingError>
+where
+    T: std::str::FromStr<Err = merman::ascii::AsciiOptionParseError>,
+{
+    value
+        .parse::<T>()
+        .map_err(|err| invalid_ascii_option(field, err.expected()))
 }
 
 fn invalid_ascii_option(field: &'static str, message: &'static str) -> BindingError {

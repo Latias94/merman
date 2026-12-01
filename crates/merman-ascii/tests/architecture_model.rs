@@ -449,3 +449,48 @@ fn large_sibling_group_separates_in_near_linear_work() {
     assert_eq!(output.projection, AsciiProjection::Diagrammatic);
     assert!(output.text.contains("S0") && output.text.contains("S47"));
 }
+
+#[test]
+fn architecture_preserves_ansi_and_html_colors_and_escapes_untrusted_esc() {
+    let mut parsed = parse(BASIC);
+    let merman_model::SemanticDiagramModel::Architecture(model) = &mut parsed.model else {
+        panic!("expected architecture model");
+    };
+    model.nodes[0].title = Some("Gateway\u{1b}[31m".to_string());
+
+    let context = RuntimePolicy::deterministic().begin_operation().unwrap();
+    let run = |mode| {
+        AsciiRenderer::new(AsciiRenderOptions::ascii().with_color_mode(mode))
+            .unwrap()
+            .render_parsed_report(
+                &parsed,
+                AsciiViewportPolicy::unrestricted(),
+                &OperationControl::new(),
+                &context,
+                AsciiResourcePolicy::default(),
+            )
+            .unwrap()
+    };
+    let plain = run(AsciiColorMode::Plain);
+    let ansi = run(AsciiColorMode::TrueColor);
+    let html = run(AsciiColorMode::Html);
+
+    assert_eq!(ansi.emitted_extent, plain.emitted_extent);
+    assert_eq!(html.emitted_extent, plain.emitted_extent);
+    assert!(
+        ansi.text.contains("\u{1b}[38;2;"),
+        "expected ANSI TrueColor SGR:\n{}",
+        ansi.text
+    );
+    assert!(
+        ansi.text.contains("\\u{1B}[31m"),
+        "untrusted ESC must stay escaped:\n{}",
+        ansi.text
+    );
+    assert!(
+        html.text.contains("<span style=\""),
+        "expected HTML color spans:\n{}",
+        html.text
+    );
+    assert!(!html.text.contains('\u{1b}'));
+}

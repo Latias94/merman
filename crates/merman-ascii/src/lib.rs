@@ -181,7 +181,7 @@ pub use error::{AsciiError, Result};
 pub use model::{AsciiDiagram, AsciiSourceContext};
 pub use options::{
     AsciiCharset, AsciiDirection, AsciiGraphPresentation, AsciiGraphRoutingSpace,
-    AsciiLayoutProfile, AsciiRenderOptions, TerminalWidthProfile,
+    AsciiLayoutProfile, AsciiOptionParseError, AsciiRenderOptions, TerminalWidthProfile,
 };
 pub use output::{
     ASCII_OUTPUT_SCHEMA_VERSION, AsciiExtent, AsciiFallbackCapability, AsciiFallbackReason,

@@ -38,7 +38,9 @@ pub struct BindingEngine {
     #[cfg(any(feature = "svg", feature = "ascii"))]
     base_theme: Option<merman::theme::ThemeSelection>,
     #[cfg(feature = "ascii")]
-    ascii: crate::ascii::CachedAsciiEngine,
+    ascii_config: crate::ascii::AsciiOperationConfig,
+    #[cfg(feature = "ascii")]
+    ascii: OnceLock<crate::ascii::CachedAsciiEngine>,
     services: BindingEngineServices,
 }
 
@@ -217,7 +219,9 @@ impl BindingEngine {
             #[cfg(any(feature = "svg", feature = "ascii"))]
             base_theme: options.theme.clone(),
             #[cfg(feature = "ascii")]
-            ascii: configs.ascii.materialize(),
+            ascii_config: configs.ascii,
+            #[cfg(feature = "ascii")]
+            ascii: OnceLock::new(),
             services,
         })
     }
@@ -226,6 +230,12 @@ impl BindingEngine {
     fn render_engine(&self) -> &crate::render::CachedRenderEngine {
         self.render
             .get_or_init(|| self.render_config.clone().materialize(&self.services))
+    }
+
+    #[cfg(feature = "ascii")]
+    fn ascii_engine(&self) -> &crate::ascii::CachedAsciiEngine {
+        self.ascii
+            .get_or_init(|| self.ascii_config.clone().materialize())
     }
 
     pub(crate) fn prepare_request_overlay(
@@ -664,16 +674,8 @@ impl BindingEngine {
         source: &[u8],
         control: OperationControl,
     ) -> Result<Vec<u8>, BindingError> {
-        #[cfg(feature = "ascii")]
-        {
-            self.ascii.render_ascii(source, control)
-        }
-
-        #[cfg(not(feature = "ascii"))]
-        {
-            let _ = (source, control);
-            Err(common::feature_required_error("ASCII rendering", "ascii"))
-        }
+        let _ = (source, control);
+        Err(common::feature_required_error("ASCII rendering", "ascii"))
     }
 
     #[cfg(feature = "ascii")]
@@ -682,7 +684,7 @@ impl BindingEngine {
         source: &[u8],
         control: OperationControl,
     ) -> Result<merman::ascii::AsciiOutput, BindingError> {
-        self.ascii.render_ascii_output(source, control)
+        self.ascii_engine().render_ascii_output(source, control)
     }
 
     pub fn layout_json(&self, source: &[u8]) -> Result<Vec<u8>, BindingError> {
