@@ -225,11 +225,11 @@ fn clear_bvh(
 
 fn check_bvh(
     bvh: &Bvh<Occupied>,
-    (ink, paint): (Bounds, Paint),
+    ink: Bounds,
     gap: f64,
     terminals: &[usize],
     ignore: impl Fn(Owner) -> bool,
-    allow_crossings: bool,
+    wire_clear: impl Fn(&Occupied) -> Option<usize>,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<usize>> {
     if !ink.finite() {
@@ -248,8 +248,7 @@ fn check_bvh(
                 Owner::Body(slot) if terminals.contains(&slot) => !ink.overlaps_strictly(it.bounds),
                 Owner::Body(_) => !guarded.overlaps_strictly(it.bounds),
                 Owner::Header => !ink.overlaps(it.bounds),
-                Owner::Wire(_) if !allow_crossings => !ink.overlaps(it.bounds),
-                Owner::Wire(_) => match wire_clearance((ink, paint), it, gap) {
+                Owner::Wire(_) => match wire_clear(it) {
                     Some(c) => {
                         crossings = crossings.saturating_add(c);
                         true
@@ -360,11 +359,21 @@ impl Proposal {
             .map(|l| (l[1].x - l[0].x).abs() + (l[1].y - l[0].y).abs())
             .sum()
     }
+
+    pub(super) fn excessive_detour(&self) -> bool {
+        let [a, b] = self.contacts.map(|c| c.at);
+        let direct = (a.x - b.x).abs() + (a.y - b.y).abs();
+        let length = self.length();
+        length > 3.0 * direct && length - direct > 140.0
+    }
 }
 
 pub(super) struct Handoffs {
     pub(super) accepted: Vec<bool>,
     pub(super) used_margins: Vec<[f64; 2]>,
+    pub(super) next_margins: Vec<[f64; 2]>,
+    pub(super) blocked_exits: usize,
+    pub(super) long_exits: usize,
     pub(super) outside: [Option<f64>; 2],
 }
 
@@ -380,7 +389,7 @@ impl Handoffs {
     }
 }
 
-/// Monotonic generation marker separating live-scene phases (e.g. aprons vs. handoff commit).
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct LiveMark(u32);
 
@@ -410,6 +419,7 @@ pub(super) struct LaneScene<'a> {
     pub(super) nodes: &'a [Rect],
     pub(super) spacing: &'a Spacing,
     base: Bvh<Occupied>,
+    wire_pairs: Vec<Option<[usize; 2]>>,
     wire_gen: Vec<u32>,
     next_gen: u32,
     live: Vec<LiveEntry>,
@@ -430,11 +440,17 @@ impl<'a> LaneScene<'a> {
     ) -> LayoutResult<Self> {
         work.charge(wires.len())?;
         let base = build_base_bvh(ctx, graph, nodes, lanes, frames, (wires, deferred), work)?;
+        let mut wire_pairs = reserved(wires.len())?;
+        for wire in wires {
+            work.visit(1)?;
+            wire_pairs.push(super::route::items(wire, graph).map(|[a, b]| [a.min(b), a.max(b)]));
+        }
         Ok(Self {
             graph,
             nodes,
             spacing: &ctx.options.spacing,
             base,
+            wire_pairs,
             wire_gen: filled(wires.len(), 0)?,
             next_gen: 0,
             live: Vec::new(),
@@ -458,6 +474,7 @@ impl<'a> LaneScene<'a> {
         self.wire_gen.get(id).copied().unwrap_or(0) != 0
     }
 
+    #[cfg(test)]
     pub(super) fn live_mark(&self) -> LiveMark {
         LiveMark(self.next_gen)
     }
@@ -745,23 +762,23 @@ impl<'a> LaneScene<'a> {
 
     /// Checks a wire footprint `(ink, paint)` against the unified scene (static bodies/headers +
     /// non-replaced base wires + all active live wires), returning crossing count if clear.
-    pub(super) fn route_clearance(
+    fn route_clearance(
         &self,
-        (ink, paint): (Bounds, Paint),
+        ink: Bounds,
         terminals: &[usize],
         ignore: impl Fn(Owner) -> bool,
-        allow_crossings: bool,
+        wire_clear: impl Fn(&Occupied) -> Option<usize>,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<usize>> {
         let gap = self.spacing.edge;
         let ignored_base = |o| ignore(o) || matches!(o, Owner::Wire(id) if self.is_wire_live(id));
         let Some(mut crossings) = check_bvh(
             &self.base,
-            (ink, paint),
+            ink,
             gap,
             terminals,
             ignored_base,
-            allow_crossings,
+            &wire_clear,
             work,
         )?
         else {
@@ -775,12 +792,7 @@ impl<'a> LaneScene<'a> {
                 if ignore(it.owner) {
                     return ControlFlow::Continue(());
                 }
-                let c = if allow_crossings {
-                    wire_clearance((ink, paint), it, gap)
-                } else {
-                    (!ink.overlaps(it.bounds)).then_some(0)
-                };
-                match c {
+                match wire_clear(it) {
                     Some(c) => {
                         crossings = crossings.saturating_add(c);
                         ControlFlow::Continue(())
@@ -807,11 +819,30 @@ impl<'a> LaneScene<'a> {
         if a == b || bounds.has_area() {
             return Ok(None);
         }
+        let paint = Paint::segment(a, b, ends);
+        let pair = self.wire_pairs.get(wire_id).copied().flatten();
         self.route_clearance(
-            (bounds, Paint::segment(a, b, ends)),
+            bounds,
             &terminals,
             |o| o == Owner::Wire(wire_id),
-            true,
+            |it| {
+                if let Owner::Wire(other) = it.owner
+                    && pair.is_some()
+                    && self.wire_pairs[other] == pair
+                    && let (Paint::Shaft(s), Paint::Shaft(o)) = (paint, it.paint)
+                    && s.axis != o.axis
+                    && bounds.overlaps(it.bounds)
+                    && !s
+                        .ends
+                        .iter()
+                        .flatten()
+                        .any(|&(node, _)| o.ends.iter().flatten().any(|&(other, _)| other == node))
+                {
+                    // Rounded corners can turn a bend touching a sibling shaft into a cross.
+                    return None;
+                }
+                wire_clearance((bounds, paint), it, self.spacing.edge)
+            },
             work,
         )
     }
@@ -837,7 +868,13 @@ impl<'a> LaneScene<'a> {
             at: contact.at,
         };
         if self
-            .route_clearance((fp, paint), &terminals, ignore, true, work)?
+            .route_clearance(
+                fp,
+                &terminals,
+                ignore,
+                |it| wire_clearance((fp, paint), it, self.spacing.edge),
+                work,
+            )?
             .is_none()
         {
             return Ok(None);
@@ -846,6 +883,7 @@ impl<'a> LaneScene<'a> {
     }
 
     /// Checks a footprint strictly against live wires committed strictly after `mark`.
+    #[cfg(test)]
     pub(super) fn live_clearance_since(
         &self,
         mark: LiveMark,
@@ -884,7 +922,13 @@ impl<'a> LaneScene<'a> {
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
         Ok(self
-            .route_clearance((ink, Paint::Box), terminals, ignore, false, work)?
+            .route_clearance(
+                ink,
+                terminals,
+                ignore,
+                |it| (!ink.overlaps(it.bounds)).then_some(0),
+                work,
+            )?
             .is_some())
     }
 
@@ -973,51 +1017,6 @@ impl<'a> LaneScene<'a> {
             },
             work,
         )
-    }
-
-    /// Counts active wires (across both base and live layers) sharing the same terminal contact.
-    pub(super) fn shared_contacts(
-        &self,
-        id: usize,
-        slots: [usize; 2],
-        contacts: [Contact; 2],
-        work: &mut Work<'_>,
-    ) -> LayoutResult<usize> {
-        let mut shared = 0_usize;
-        for (end, c) in contacts.into_iter().enumerate() {
-            let at = Bounds::between(c.at, c.at);
-            let _ = self.base.visit::<LayoutError>(|e| {
-                work.visit(1)?;
-                Ok(match e {
-                    BvhEntry::Node(n) => ControlFlow::Continue(at.overlaps(n)),
-                    BvhEntry::Item(it) => {
-                        if it.owner != Owner::Wire(id)
-                            && !matches!(it.owner, Owner::Wire(w) if self.is_wire_live(w))
-                            && let Paint::Shaft(s) = it.paint
-                            && s.leaves_marker(it.bounds, (slots[end], end), c.at)
-                        {
-                            shared = shared.saturating_add(1);
-                        }
-                        ControlFlow::<(), bool>::Continue(true)
-                    }
-                })
-            })?;
-            let _ = self.visit_live(
-                at,
-                0,
-                |it| {
-                    if it.owner != Owner::Wire(id)
-                        && let Paint::Shaft(s) = it.paint
-                        && s.leaves_marker(it.bounds, (slots[end], end), c.at)
-                    {
-                        shared = shared.saturating_add(1);
-                    }
-                    ControlFlow::Continue(())
-                },
-                work,
-            )?;
-        }
-        Ok(shared)
     }
 
     pub(super) fn contact(
@@ -1221,6 +1220,7 @@ impl<'a> LaneScene<'a> {
             nodes,
             spacing,
             base,
+            wire_pairs: Vec::new(),
             wire_gen: filled(wire_count, 0)?,
             next_gen: 0,
             live: Vec::new(),
@@ -1406,18 +1406,28 @@ impl AlignmentConflictIndex {
             return Ok(false);
         }
         for fp in straight.footprints() {
-            if check_bvh(&self.bvh, fp, spacing.edge, &[], inactive, false, work)?.is_none() {
+            if check_bvh(
+                &self.bvh,
+                fp.0,
+                spacing.edge,
+                &[],
+                inactive,
+                |it| (!fp.0.overlaps(it.bounds)).then_some(0),
+                work,
+            )?
+            .is_none()
+            {
                 return Ok(false);
             }
         }
         for &b in tail_boxes.iter().flatten() {
             if check_bvh(
                 &self.bvh,
-                (b, Paint::Box),
+                b,
                 spacing.edge,
                 &[],
                 inactive,
-                false,
+                |it| (!b.overlaps(it.bounds)).then_some(0),
                 work,
             )?
             .is_none()

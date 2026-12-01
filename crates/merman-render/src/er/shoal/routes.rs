@@ -13,11 +13,13 @@ use std::ops::ControlFlow::{Break, Continue};
 use super::{ErPreparedLabels, GroupLevel};
 
 const CAPTION_MARKER_GAP: f64 = 12.0;
+const NATIVE_VERTICAL_CAPTION_MARKER_GAP: f64 = 4.0;
 const PARALLEL_JITTER_LIMIT: f64 = 3.0;
 
 pub(super) fn reserve_caption_space(
     graph: &mut MeasuredGraph,
     levels: &[GroupLevel],
+    compact_vertical: bool,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
     work.charge_adapter(graph.edges.len())?;
@@ -50,10 +52,13 @@ pub(super) fn reserve_caption_space(
                 target = graph.groups[b as usize].parent;
             }
         };
-        // The solver seats the padded box against the marker runways. Only the measured
-        // label is painted, so the spacing survives even when its anchor is near a port.
+        // Shoal already reserves the terminal runway. Pad the measured caption only for
+        // the extra space between its painted box and the marker.
         match direction {
             Direction::Left | Direction::Right => label.width += 2.0 * CAPTION_MARKER_GAP,
+            Direction::Down | Direction::Up if compact_vertical => {
+                label.height += 2.0 * NATIVE_VERTICAL_CAPTION_MARKER_GAP;
+            }
             Direction::Down | Direction::Up => label.height += 2.0 * CAPTION_MARKER_GAP,
         }
     }
@@ -633,7 +638,7 @@ mod tests {
             },
             end_marker: Marker::default(),
         };
-        let mut graph = MeasuredGraph {
+        let graph = MeasuredGraph {
             direction: Direction::Down,
             routing: RoutingStyle::Orthogonal,
             node_spacing: 10.0,
@@ -671,17 +676,20 @@ mod tests {
             RenderResourcePolicy::constrained(),
         )));
         let levels = super::super::group_levels(&graph, &[0, 1, 2], &mut work).unwrap();
-        reserve_caption_space(&mut graph, &levels, &mut work).unwrap();
-        let boxes: Vec<_> = graph.edges.iter().map(|edge| edge.label.unwrap()).collect();
         let horizontal = Size {
             width: 114.0,
             height: 20.0,
         };
-        let vertical = Size {
-            width: 90.0,
-            height: 44.0,
-        };
-        assert_eq!(boxes, [horizontal, horizontal, vertical]);
+        for (compact_vertical, height) in [(false, 44.0), (true, 28.0)] {
+            let mut graph = graph.clone();
+            reserve_caption_space(&mut graph, &levels, compact_vertical, &mut work).unwrap();
+            let boxes: Vec<_> = graph.edges.iter().map(|edge| edge.label.unwrap()).collect();
+            let vertical = Size {
+                width: 90.0,
+                height,
+            };
+            assert_eq!(boxes, [horizontal, horizontal, vertical]);
+        }
     }
 
     fn relationship(points: &[(f64, f64)], label: Option<LayoutLabel>) -> SolvedEdge {

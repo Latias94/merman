@@ -1,4 +1,4 @@
-//! Declarative end-wall apron routing and lateral margin planning for non-adjacent swimlane edges.
+//! Declarative end-wall apron routing and lateral margin planning for cross-lane edges.
 
 use super::route::{Lanes, runway};
 use super::scene::{LaneScene, Proposal, build_knots, fits_runway};
@@ -543,7 +543,7 @@ impl MarginPlanner<'_> {
     }
 }
 
-/// Connects non-adjacent lanes (`|from - to| > 1`) via end-wall aprons (`axes.start`/`axes.finish`).
+/// Connects lanes via end-wall aprons (`axes.start`/`axes.finish`).
 /// Prefers direct end-face exits (0 extra cross-axis width, 0 foreign-lane crossings).
 pub(super) fn route_apron(
     scene: &LaneScene<'_>,
@@ -826,13 +826,15 @@ pub(super) fn route_apron(
         return Ok(Some(best.proposal));
     }
 
-    let chosen_wall = if planner.assess_wall(ApronWall::Finish, needed_margins)
-        < planner.assess_wall(ApronWall::Start, needed_margins)
-    {
-        ApronWall::Finish
-    } else {
-        ApronWall::Start
-    };
-    planner.request_wall(chosen_wall, needed_margins)?;
+    if can_retry {
+        let chosen_wall = if planner.assess_wall(ApronWall::Finish, needed_margins)
+            < planner.assess_wall(ApronWall::Start, needed_margins)
+        {
+            ApronWall::Finish
+        } else {
+            ApronWall::Start
+        };
+        planner.request_wall(chosen_wall, needed_margins)?;
+    }
     Ok(None)
 }

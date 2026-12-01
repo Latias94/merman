@@ -479,6 +479,9 @@ impl NodeSpec {
 pub struct GroupSpec {
     pub parent: Option<GroupId>,
     pub direction: Option<Direction>,
+    /// Component packing for this scope under [`crate::WidthPolicy::Natural`].
+    /// Defaults to [`crate::Options::packing`].
+    pub packing: Option<crate::PackingPolicy>,
     /// Optional direction for this scope when FitWidth turns the root vertical.
     pub width_turn_direction: Option<Direction>,
     /// Align flow-relative child shapes to the enclosing scope while routing in this scope.

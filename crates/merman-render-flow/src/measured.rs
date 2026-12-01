@@ -86,12 +86,9 @@ pub struct MeasuredNode {
 }
 
 #[cfg(feature = "layout-shoal")]
-impl MeasuredNode {
-    fn widen_decision(&mut self, padding: f64) {
-        let (w, h) = (self.label.width + padding, self.label.height + padding);
-        self.width = w + 1.6 * h;
-        self.height = w / 1.6 + h;
-    }
+pub(crate) fn decision_dimensions(width: f64, height: f64, padding: f64) -> (f64, f64) {
+    let (w, h) = (width + padding, height + padding);
+    (w + 1.6 * h, w / 1.6 + h)
 }
 
 pub struct FlowchartMeasurement<'a> {
@@ -423,17 +420,16 @@ impl<'a> FlowchartMeasurement<'a> {
                 node,
                 owner,
                 direction,
-                (
-                    LabelMinimum::Canonical {
-                        natural_decision: decision,
-                    },
-                    Some(theme),
-                ),
+                (LabelMinimum::canonical(theme.native.is_some()), Some(theme)),
                 charge,
                 |_| {},
             )?;
             if decision {
-                node.widen_decision(self.settings.node_padding);
+                (node.width, node.height) = decision_dimensions(
+                    node.label.width,
+                    node.label.height,
+                    self.settings.node_padding,
+                );
             }
             return Ok((node, None));
         }
@@ -562,7 +558,18 @@ impl<'a> FlowchartMeasurement<'a> {
             label_min_width_with_value(
                 raw_label,
                 node.layout_shape.as_deref(),
-                self.min_node_width,
+                LabelMinimum::dimension_floor(
+                    self.effective_config,
+                    self.min_node_width,
+                    theme.is_some_and(|theme| theme.native.is_some())
+                        // Along a flat row these widths add to the flow depth. Vertical
+                        // ranks and compound scopes use box width for branch and boundary
+                        // clearance, including clearance from narrower sibling boxes.
+                        && matches!(direction, "LR" | "RL")
+                        && self.model.subgraphs.is_empty()
+                        && self.settings.node_wrap_mode != WrapMode::HtmlLike
+                        && crate::shapes::is_flowchart_process_shape(shape),
+                ),
                 minimum,
             ),
             None,

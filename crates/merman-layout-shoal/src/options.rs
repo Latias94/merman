@@ -90,6 +90,7 @@ pub enum PackingPolicy {
     BalancedAspect {
         target_ratio: f64,
     },
+    /// Place disconnected components in one strip across the flow axis.
     Strip,
     FitWidth {
         max_width: f64,

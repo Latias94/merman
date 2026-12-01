@@ -79,6 +79,26 @@ impl ClassMarkerPaintSpec {
         dx.hypot(dy)
     }
 
+    fn transverse_paint_width(self) -> f64 {
+        let stroke = f64::from(self.stroke_width);
+        let half_stroke = stroke * 0.5;
+        let join = match self.ty {
+            // At y = 1 and y = 13 the two diamond edges rise by 6 over runs of 8 and 9.
+            // Intersecting their offset lines gives the transverse projection of the miter.
+            0 | 2 => half_stroke * (10.0 + 9.0_f64.hypot(6.0)) / 17.0,
+            1 => {
+                let run = 17.0_f64;
+                half_stroke * (run.hypot(6.0) + 6.0) / run
+            }
+            // Dependency tips can reach the SVG miter limit. The lollipop has no joins.
+            3 => 4.0 * stroke,
+            _ => half_stroke,
+        };
+        let casing = half_stroke + CLASS_RELATION_CASING_OUTSET;
+        let shape = self.glyph.bounds();
+        (shape.max_y - shape.min_y) + 2.0 * join.max(casing)
+    }
+
     pub(super) fn key(self) -> u32 {
         marker_bit(self.ty, usize::from(!self.start), self.margin)
     }
@@ -234,11 +254,13 @@ pub fn class_canonical_marker(
     } else {
         (shape.max_x - ref_x, ref_x - paint.min_x)
     };
-    merman_render_core::route_types::Marker {
-        trim,
-        depth,
-        width: 2.0 * (ref_y - paint.min_y).max(paint.max_y - ref_y),
-    }
+    // Neo's margin variants keep their existing reservation for terminal labels and dense fans.
+    let width = if neo {
+        2.0 * (ref_y - paint.min_y).max(paint.max_y - ref_y)
+    } else {
+        spec.transverse_paint_width()
+    };
+    merman_render_core::route_types::Marker { trim, depth, width }
 }
 
 pub(super) fn class_marker_name(ty: i32, is_start: bool) -> Option<&'static str> {
@@ -327,6 +349,16 @@ mod tests {
     use super::*;
     use std::fmt;
     use std::ops::Range;
+
+    #[test]
+    fn canonical_class_diamonds_keep_paint_clearance_and_neo_fan_spacing() {
+        for ty in [0, 2] {
+            for start in [false, true] {
+                assert_eq!(class_canonical_marker(ty, start, false).width, 15.0);
+            }
+        }
+        assert_eq!(class_canonical_marker(0, true, true).width, 28.0);
+    }
 
     #[test]
     fn relation_marker_paint_specs_match_the_emitted_coordinate_contract() {

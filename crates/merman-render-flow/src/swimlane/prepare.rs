@@ -134,6 +134,7 @@ struct MeasureContext<'a> {
     direction: SwimlaneDirection,
     settings: &'a FlowchartLayoutSettings,
     minimum: LabelMinimum,
+    native: bool,
     title_html_labels: bool,
     svg_label_sidecar: Option<&'a FlowchartSvgLabelSidecarBuilder>,
     edge_style_plan: &'a FlowchartEdgeStylePlan,
@@ -204,7 +205,15 @@ fn measure_content_node(
         label_min_width_with_value(
             label,
             node.layout_shape.as_deref(),
-            ctx.min_node_width,
+            LabelMinimum::dimension_floor(
+                ctx.config,
+                ctx.min_node_width,
+                ctx.native
+                    && wrap_mode != WrapMode::HtmlLike
+                    && crate::shapes::is_flowchart_process_shape(
+                        node.layout_shape.as_deref().unwrap_or("squareRect"),
+                    ),
+            ),
             ctx.minimum,
         ),
         None,
@@ -237,6 +246,23 @@ fn measure_content_node(
         ctx.svg_label_sidecar.zip(owner),
         |units| ctx.work_meter.charge(units).map_err(Into::into),
     )?;
+    #[cfg(feature = "layout-shoal")]
+    let (width, height) = if ctx.native
+        && wrap_mode != WrapMode::HtmlLike
+        && node
+            .layout_shape
+            .as_deref()
+            .and_then(crate::shapes::FlowchartShape::resolve)
+            == Some(crate::shapes::FlowchartShape::Diamond)
+    {
+        crate::measured::decision_dimensions(
+            metrics.width,
+            metrics.height,
+            ctx.settings.node_padding,
+        )
+    } else {
+        (width, height)
+    };
 
     Ok(WorkingNode {
         id: node.id.clone(),
@@ -454,6 +480,8 @@ pub fn prepare_working_layout(
         || config_view.layout_settings(),
         |sidecar| sidecar.layout_settings(effective_config.as_value()),
     );
+    let native =
+        canonical && svg_label_sidecar.is_some_and(|sidecar| sidecar.native_density().is_some());
     let measure_ctx = MeasureContext {
         model,
         config: effective_config,
@@ -464,12 +492,11 @@ pub fn prepare_working_layout(
         direction,
         settings: &settings,
         minimum: if canonical {
-            LabelMinimum::Canonical {
-                natural_decision: false,
-            }
+            LabelMinimum::canonical(native && settings.node_wrap_mode != WrapMode::HtmlLike)
         } else {
             LabelMinimum::Mermaid
         },
+        native,
         title_html_labels: swimlane_title_html_labels,
         svg_label_sidecar,
         edge_style_plan,

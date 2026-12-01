@@ -572,7 +572,69 @@ fn snap_to_faces(edge: &mut EdgeGeometry, source: Rect, target: Rect) -> LayoutR
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{NodeSpec, NoopWorkControl, Spacing, layout};
+    use crate::{GroupId, GroupSpec, NodeSpec, NoopWorkControl, Spacing, layout};
+
+    #[test]
+    fn scope_packing_overrides_only_the_natural_group() {
+        let size = Size {
+            width: 40.0,
+            height: 30.0,
+        };
+        for (direction, inherited_width) in [(Direction::Down, 40.0), (Direction::Right, 136.0)] {
+            let groups = (0..2)
+                .map(|seq| GroupSpec {
+                    direction: Some(direction),
+                    ..GroupSpec::new(seq)
+                })
+                .collect();
+            let mut graph = Graph {
+                nodes: (0..6)
+                    .map(|seq| NodeSpec {
+                        parent: Some(GroupId(seq / 3)),
+                        ..NodeSpec::new(size, seq)
+                    })
+                    .collect(),
+                groups,
+                ..Default::default()
+            };
+            let options = Options {
+                spacing: Spacing {
+                    component: 8.0,
+                    ..Default::default()
+                },
+                packing: PackingPolicy::FitWidth {
+                    max_width: inherited_width,
+                },
+                ..Default::default()
+            };
+            let mut fit_width = options;
+            fit_width.width_policy = WidthPolicy::FitWidth {
+                max_width: 44.0,
+                allow_turn: false,
+                turn_breakpoint: 640.0,
+                fold_wide_ranks: false,
+            };
+            let fitted = layout(&graph, &fit_width).unwrap();
+            assert_eq!(graph.groups[0].packing, None);
+            graph.groups[0].packing = Some(PackingPolicy::Strip);
+
+            let out = layout(&graph, &options).unwrap();
+            let steps = |nodes: &[Rect]| {
+                nodes
+                    .windows(2)
+                    .map(|pair| (pair[1].x - pair[0].x, pair[1].y - pair[0].y))
+                    .collect::<Vec<_>>()
+            };
+            let (across, inherited) = match direction {
+                Direction::Down => ((48.0, 0.0), (0.0, 38.0)),
+                Direction::Right => ((0.0, 38.0), (48.0, 0.0)),
+                _ => unreachable!(),
+            };
+            assert_eq!(steps(&out.nodes[..3]), [across; 2]);
+            assert_eq!(steps(&out.nodes[3..]), [inherited; 2]);
+            assert_eq!(layout(&graph, &fit_width).unwrap(), fitted);
+        }
+    }
 
     #[test]
     fn width_limited_shelves_advance_past_zero_height_rows() {

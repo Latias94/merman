@@ -1,6 +1,6 @@
 //! Swimlane margin planning, cross-lane handoff routing, and same-lane alignment orchestrator.
 
-use super::apron::{ApronState, route_apron};
+use super::apron::{ApronState, apron_padding, route_apron};
 use super::scene::{
     AlignmentConflictBuilder, Handoffs, LaneScene, OuterRail, Owner, Proposal, doubles_back,
     fits_runway, inflate, marker_fp,
@@ -18,11 +18,7 @@ pub(super) struct Lanes<'a> {
     pub(super) axes: Axes,
     pub(super) owners: &'a [usize],
     pub(super) rects: Vec<(Rect, Option<Point>)>,
-    pub(super) feedback: &'a LaneReservations,
-}
-
-pub(super) struct LaneReservations {
-    rails: Vec<[Option<(Side, f64)>; 2]>,
+    pub(super) feedback: &'a [Option<usize>],
 }
 
 pub(super) fn items(wire: &Wire, graph: &Graph) -> Option<[usize; 2]> {
@@ -49,71 +45,77 @@ pub(super) fn items(wire: &Wire, graph: &Graph) -> Option<[usize; 2]> {
     .then_some([a, b])
 }
 
-/// Reserve side-rail padding ONLY for same-lane feedback edges on the single side chosen.
-/// Non-adjacent handoffs (`|lane - peer| > 1`) NEVER inflate bilateral lane padding here.
-pub(super) fn reserve_feedback(
+/// A crosswise segment can pass through an open cell, but a lane with a title or
+/// contents owns its full shell. Inside the bank its two end walls align with
+/// the other lanes, so any shortcut between lanes on either side would enter it.
+pub(super) struct ClosedLanes(Vec<usize>);
+
+impl ClosedLanes {
+    pub(super) fn new(ctx: &Pass<'_>, owners: &[usize], work: &mut Work<'_>) -> LayoutResult<Self> {
+        let ids = &ctx.graph.lane_order;
+        work.charge(ids.len())?;
+        let mut prefix = filled(ids.len(), 0)?;
+        for &lane in owners {
+            work.visit(1)?;
+            prefix[lane] = 1;
+        }
+        let mut count = 0;
+        for (closed, &id) in prefix.iter_mut().zip(ids) {
+            work.visit(1)?;
+            count += usize::from(*closed > 0 || ctx.graph.groups[id.0 as usize].title.is_some());
+            *closed = count;
+        }
+        Ok(Self(prefix))
+    }
+
+    pub(super) fn between(&self, a: usize, b: usize) -> bool {
+        let (lo, hi) = (a.min(b), a.max(b));
+        lo < hi && self.0[lo] < self.0[hi - 1]
+    }
+}
+
+/// Record the nearer wall for ranked feedback before coordinates are finalized. Routing
+/// decides whether to use it and how much padding to retain after testing the actual scene.
+pub(super) fn feedback_preferences(
     placement: LanePlacement<'_>,
     graph: &Graph,
-    (wires, deferred, owners): (&[Wire], &[bool], &[usize]),
-    shells: &mut [Shell],
-    options: &Options,
+    wires: &[Wire],
+    owners: &[usize],
+    deferred: &[bool],
     work: &mut Work<'_>,
-) -> LayoutResult<(LaneReservations, bool)> {
-    let axes = Axes::new(graph.direction);
-    work.charge(wires.len() + shells.len())?;
-    let mut feedback = filled(wires.len(), [None; 2])?;
-    let pitch = options
-        .spacing
-        .port_pitch
-        .max(options.spacing.edge)
-        .max(1.0);
-    let mut next_rail = filled(shells.len(), [pitch * 0.5; 2])?;
-    let (mut alts, mut widened, mut occ) = (Vec::new(), false, 0);
+) -> LayoutResult<Vec<Option<usize>>> {
+    work.charge(wires.len())?;
+    let mut preferences = filled(wires.len(), None)?;
     let mut reversed = placement.reversed_edges().peekable();
+    let mut active = 0;
     for (id, wire) in wires.iter().enumerate() {
         work.visit(1)?;
         if !wire.flat() || deferred.get(id).copied().unwrap_or(false) {
             continue;
         }
-        let is_rev = reversed.next_if_eq(&occ).is_some();
-        occ += 1;
-        let Some(slots @ [a, b]) = items(wire, graph) else {
-            continue;
-        };
-        let [lane, peer] = slots.map(|s| owners[s]);
-        if lane != peer || !is_rev {
-            continue;
-        }
-        let [s, e] = wire.spec.marker_runways();
-        let stem = runway(s.max(e), &options.spacing)?;
-        let near = usize::from(placement.nearer_after(lane, [a, b]));
-        let mut sides = [near, 1 - near].into_iter().filter(|&i| {
-            wire.ends
-                .iter()
-                .all(|end| named(end.port()).is_none_or(|h| h == axes.cross[i]))
-        });
-        let Some(i) = sides.next() else { continue };
-        let side = axes.cross[i];
-        let at = &mut next_rail[lane][i];
-        feedback[id][0] = Some((side, *at));
-        let req = finite(*at + stem + pitch * 0.5)?;
-        widened |= shells[lane].padding[side as usize] < req;
-        shells[lane].reserve(side, req);
-        *at = finite(*at + pitch)?;
-        if let Some(alt) = sides.next() {
-            push(&mut alts, (id, lane, alt, stem))?;
+        let is_reversed = reversed.next_if_eq(&active).is_some();
+        active += 1;
+        if is_reversed
+            && let Some(slots @ [a, b]) = items(wire, graph)
+            && owners[a] == owners[b]
+        {
+            preferences[id] = Some(usize::from(placement.nearer_after(owners[a], slots)));
         }
     }
-    for (id, lane, i, stem) in alts {
-        work.visit(1)?;
-        let at = &mut next_rail[lane][i];
-        let side = axes.cross[i];
-        if finite(*at + stem + pitch * 0.5)? <= shells[lane].padding[side as usize] {
-            feedback[id][1] = Some((side, *at));
-            *at = finite(*at + pitch)?;
-        }
+    Ok(preferences)
+}
+
+fn prefer_route(best: &mut Option<Proposal>, next: Option<Proposal>) {
+    if let Some(next) = next
+        && best.as_ref().is_none_or(|old| {
+            next.crossings
+                .cmp(&old.crossings)
+                .then_with(|| next.length().total_cmp(&old.length()))
+                .is_lt()
+        })
+    {
+        *best = Some(next);
     }
-    Ok((LaneReservations { rails: feedback }, widened))
 }
 
 fn route_handoff(
@@ -121,7 +123,7 @@ fn route_handoff(
     id: usize,
     wire: &Wire,
     slots: [usize; 2],
-    (lanes, allow_outer): (&Lanes<'_>, bool),
+    lanes: &Lanes<'_>,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<Proposal>> {
     let [a, b] = slots.map(|s| scene.nodes[s].center());
@@ -158,32 +160,20 @@ fn route_handoff(
                 y: target.at.y,
             }
         };
-        if let Some(cand) = scene.propose(
+        let cand = scene.propose(
             id,
             wire,
             (slots, slots.map(|s| scene.nodes[s])),
             ([source, target], &[turn]),
             None,
             work,
-        )? {
-            if cand.crossings == 0 {
-                return Ok(Some(cand));
-            }
-            if best.as_ref().is_none_or(|o| cand.crossings < o.crossings) {
-                best = Some(cand);
-            }
+        )?;
+        if cand.as_ref().is_some_and(|p| p.crossings == 0) {
+            return Ok(cand);
         }
+        prefer_route(&mut best, cand);
     }
-    if best.is_some() {
-        return Ok(best);
-    }
-    if let Some(b) = route_bypass(scene, id, wire, slots, (lanes, false), work)? {
-        return Ok(Some(b));
-    }
-    if allow_outer {
-        return route_bypass(scene, id, wire, slots, (lanes, true), work);
-    }
-    Ok(None)
+    Ok(best)
 }
 
 fn route_bypass(
@@ -200,7 +190,7 @@ fn route_bypass(
     let end_spans = rects.map(|r| axes.cross.map(|s| cross(axes.start, face(r, s, 0.0))));
     let inset = scene.spacing.edge.max(1.0) * 0.5;
     let runways = wire.spec.marker_runways();
-    let mut best: Option<((usize, usize), Proposal)> = None;
+    let mut best: Option<Proposal> = None;
     for lane in owners {
         for (i, (side, inward)) in [(axes.cross[0], 1.0), (axes.cross[1], -1.0)]
             .into_iter()
@@ -256,80 +246,144 @@ fn route_bypass(
                 continue;
             };
             cand.outer = outer;
-            let shared = scene.shared_contacts(id, slots, contacts, work)?;
-            let score = (shared.saturating_add(cand.crossings), cand.crossings);
-            if best.as_ref().is_none_or(|(os, op)| {
-                score
-                    .cmp(os)
-                    .then_with(|| cand.length().total_cmp(&op.length()))
-                    .is_lt()
-            }) {
-                best = Some((score, cand));
-            }
+            prefer_route(&mut best, Some(cand));
         }
     }
-    Ok(best.map(|(_, c)| c))
+    Ok(best)
 }
 
 fn route_feedback(
     scene: &LaneScene<'_>,
-    id: usize,
-    wire: &Wire,
+    (id, wire): (usize, &Wire),
     slots: [usize; 2],
     lanes: &Lanes<'_>,
+    (side_used, pending_used, needed, can_retry): (
+        [usize; 2],
+        &mut [usize; 2],
+        &mut [f64; 2],
+        bool,
+    ),
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<Proposal>> {
     let axes = lanes.axes;
-    let shell = lanes.rects[lanes.owners[slots[0]]].0;
-    for (side, inset) in lanes.feedback.rails[id].into_iter().flatten() {
+    let lane = lanes.owners[slots[0]];
+    let shell = lanes.rects[lane].0;
+    let spacing = scene.spacing;
+    let pitch = spacing.port_pitch.max(spacing.edge).max(1.0);
+    let runways = wire.spec.marker_runways();
+    let guards = [runway(runways[0], spacing)?, runway(runways[1], spacing)?];
+    let rects = slots.map(|s| scene.nodes[s]);
+    let near = lanes.feedback[id].unwrap_or_else(|| {
+        let coords = rects.map(|r| cross(axes.start, r.center()));
+        usize::from(coords[0].midpoint(coords[1]) > cross(axes.start, shell.center()))
+    });
+    let mut best = None;
+    let mut pending: Option<(usize, usize, f64, Proposal)> = None;
+    for i in [near, 1 - near] {
+        work.visit(1)?;
+        let side = axes.cross[i];
         let [Some(source), Some(target)] = [
             scene.contact(wire, 0, slots[0], side),
             scene.contact(wire, 1, slots[1], side),
         ] else {
             continue;
         };
+        let contacts = [source, target];
+        let inward = if i == 0 { 1.0 } else { -1.0 };
         let border = cross(axes.start, face(shell, side, 0.0));
-        let track = border + if side == axes.cross[0] { inset } else { -inset };
-        let corners = [source, target].map(|c| axes.physical(track, axes.along(c.at)));
-        if let Some(cand) = scene.propose(
-            id,
-            wire,
-            (slots, slots.map(|s| scene.nodes[s])),
-            ([source, target], &corners),
-            None,
-            work,
-        )? {
-            return Ok(Some(cand));
+        let inset = finite(spacing.edge * 0.5 + side_used[i] as f64 * pitch)?;
+        let reach = contacts
+            .into_iter()
+            .zip(guards)
+            .map(|(c, guard)| inward * (cross(axes.start, c.at) - border) - guard)
+            .fold(f64::INFINITY, f64::min);
+        if reach <= inset && !can_retry {
+            continue;
+        }
+        let offset = inset.min(reach - 0.5);
+        let track = finite(border + inward * offset)?;
+        let corners = contacts.map(|c| axes.physical(track, axes.along(c.at)));
+        let Some(mut candidate) =
+            scene.propose(id, wire, (slots, rects), (contacts, &corners), None, work)?
+        else {
+            continue;
+        };
+        let padding = apron_padding(runways[0].max(runways[1]), inset, spacing)?;
+        candidate.side_margins[0] = Some((lane, i, padding));
+        if offset < inset {
+            let slot_index = side_used[i] + pending_used[i];
+            let req_inset = finite(spacing.edge * 0.5 + slot_index as f64 * pitch)?;
+            let req_padding = apron_padding(runways[0].max(runways[1]), req_inset, spacing)?;
+            let replace = pending.as_ref().is_none_or(|(prev_slots, _, _, prev)| {
+                (candidate.crossings, slot_index) < (prev.crossings, *prev_slots)
+                    || ((candidate.crossings, slot_index) == (prev.crossings, *prev_slots)
+                        && candidate.length() < prev.length())
+            });
+            if replace {
+                pending = Some((slot_index, i, req_padding, candidate));
+            }
+        } else {
+            prefer_route(&mut best, Some(candidate));
         }
     }
-    Ok(None)
+    if best.is_none()
+        && let Some((_, side, req_padding, _)) = pending
+    {
+        needed[side] = needed[side].max(req_padding);
+        pending_used[side] += 1;
+    }
+    Ok(best)
 }
 
-/// Reroutes cross-lane edges (non-adjacent aprons first, then adjacent handoffs and reserved
-/// same-lane feedback loops) against a single authoritative [`LaneScene`].
+pub(super) struct RouteAttempt<'a> {
+    pub(super) wires: &'a mut [Wire],
+    pub(super) deferred: &'a [bool],
+    pub(super) current_margins: &'a [[f64; 2]],
+    pub(super) closed: &'a ClosedLanes,
+    pub(super) allow_outer: bool,
+    pub(super) can_retry: bool,
+}
+
+/// Evaluate each edge against the ranked routes still present and every accepted replacement.
+/// A zero-crossing interior route needs no apron search.
 pub(super) fn improve(
     ctx: &Pass<'_>,
     graph: &Graph,
     nodes: &[Rect],
     lanes: &mut Lanes<'_>,
     frames: &[Option<Rc<Frame>>],
-    (wires, deferred, current_margins, allow_outer, can_retry): (
-        &mut [Wire],
-        &[bool],
-        &[[f64; 2]],
-        bool,
-        bool,
-    ),
+    attempt: RouteAttempt<'_>,
     work: &mut Work<'_>,
 ) -> LayoutResult<Handoffs> {
+    let RouteAttempt {
+        wires,
+        deferred,
+        current_margins,
+        closed,
+        allow_outer,
+        can_retry,
+    } = attempt;
+    work.charge(lanes.rects.len())?;
     let mut used_margins = filled(lanes.rects.len(), [0.0_f64; 2])?;
+    let mut next_margins = filled(lanes.rects.len(), [0.0_f64; 2])?;
+    let (mut blocked_exits, mut long_exits) = (0, 0);
     let mut cands = Vec::new();
     for (id, w) in wires.iter().enumerate() {
         work.visit(1)?;
         if let Some(slots) = items(w, graph) {
             let [a, b] = slots.map(|s| lanes.owners[s]);
-            if a != b || lanes.feedback.rails[id][0].is_some() {
-                push(&mut cands, (id, slots, a == b))?;
+            if a != b
+                || w.route
+                    .as_ref()
+                    .is_some_and(|edge| edge.reversed_for_ranking)
+            {
+                let length = (lanes.axes.along(nodes[slots[0]].center())
+                    - lanes.axes.along(nodes[slots[1]].center()))
+                .abs();
+                push(
+                    &mut cands,
+                    (id, slots, a == b, closed.between(a, b), length),
+                )?;
             }
         }
     }
@@ -337,79 +391,106 @@ pub(super) fn improve(
         return Ok(Handoffs {
             accepted: Vec::new(),
             used_margins,
+            next_margins,
+            blocked_exits,
+            long_exits,
             outside: [None; 2],
         });
     }
-    if !deferred.is_empty() {
-        work.charge_sort(cands.len())?;
-        cands.sort_unstable_by_key(|&(id, _, _)| (!deferred[id], id));
-    }
+    work.charge_sort(cands.len())?;
+    cands.sort_unstable_by(|&(a, _, fa, ca, da), &(b, _, fb, cb, db)| {
+        // Reserve the few legal exits for edges separated by a closed lane before
+        // routes that have open interior cells or a choice of side rails.
+        (!ca, !deferred.get(a).copied().unwrap_or(false), !fa)
+            .cmp(&(!cb, !deferred.get(b).copied().unwrap_or(false), !fb))
+            .then_with(|| {
+                if fa && fb {
+                    db.total_cmp(&da)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .then(a.cmp(&b))
+    });
 
     let mut scene = LaneScene::build(ctx, graph, nodes, lanes, frames, (wires, deferred), work)?;
-
-    // Phase 1: route and commit non-adjacent end-wall aprons incrementally while recording any
-    // required lateral lane margins for convergence.
     let mut apron_tracks = [None; 2];
+    work.charge(lanes.rects.len().saturating_mul(2))?;
     let mut side_used = filled(lanes.rects.len(), [0usize; 2])?;
-    for &(id, slots, _) in &cands {
-        let [from, to] = slots.map(|s| lanes.owners[s]);
-        if from.abs_diff(to) > 1
-            && let Some(prop) = route_apron(
+    let mut pending_used = filled(lanes.rects.len(), [0usize; 2])?;
+    let (mut outside, mut outer_titles) = ([None; 2], [None; 2]);
+    'candidates: for (id, slots, is_feedback, needs_exit, _) in cands {
+        work.visit(1)?;
+        let wire = &wires[id];
+        let mut selected_tracks = apron_tracks;
+        let prop = if is_feedback {
+            let lane = lanes.owners[slots[0]];
+            route_feedback(
                 &scene,
-                (id, &wires[id]),
+                (id, wire),
                 slots,
-                (lanes, ctx.options),
-                &mut apron_tracks,
-                ApronState {
-                    needed: &mut used_margins,
-                    current: current_margins,
-                    side_used: &side_used,
+                lanes,
+                (
+                    side_used[lane],
+                    &mut pending_used[lane],
+                    &mut next_margins[lane],
                     can_retry,
-                },
+                ),
                 work,
             )?
-        {
-            for (lane, side_i, req) in prop.side_margins.into_iter().flatten() {
-                used_margins[lane][side_i] = used_margins[lane][side_i].max(req);
-                side_used[lane][side_i] += 1;
-            }
-            let _ = scene.replace_wire(id, prop.footprints(), work)?;
-            prop.apply(&mut wires[id]);
-        }
-    }
-
-    // Phase 2: propose same-lane feedback and adjacent cross-lane handoffs against the post-apron
-    // scene.
-    let mut proposals = reserved(cands.len())?;
-    for (id, slots, is_feedback) in cands {
-        work.visit(1)?;
-        if scene.is_wire_live(id) {
-            continue;
-        }
-        let [from, to] = slots.map(|s| lanes.owners[s]);
-        let prop = if is_feedback {
-            route_feedback(&scene, id, &wires[id], slots, lanes, work)?
-        } else if from.abs_diff(to) == 1 {
-            route_handoff(&scene, id, &wires[id], slots, (lanes, allow_outer), work)?
         } else {
-            None
-        };
-        if let Some(prop) = prop {
-            proposals.push(prop);
-        }
-    }
-
-    // Phase 3: greedily commit mutually clear proposals into `LaneScene` and validate any
-    // shifted outer-rail lane titles against the unified scene.
-    let phase_b_mark = scene.live_mark();
-    let (mut outside, mut outer_titles) = ([None; 2], [None; 2]);
-    'proposals: for prop in proposals {
-        for fp in prop.footprints() {
-            if !scene.live_clearance_since(phase_b_mark, fp, prop.id, work)? {
-                continue 'proposals;
+            let [from, to] = slots.map(|s| lanes.owners[s]);
+            let mut interior = None;
+            if !needs_exit {
+                prefer_route(
+                    &mut interior,
+                    route_handoff(&scene, id, wire, slots, lanes, work)?,
+                );
+                if interior.as_ref().is_none_or(|p| p.crossings > 0) {
+                    prefer_route(
+                        &mut interior,
+                        route_bypass(&scene, id, wire, slots, (lanes, false), work)?,
+                    );
+                }
+                if interior.is_none() && allow_outer {
+                    interior = route_bypass(&scene, id, wire, slots, (lanes, true), work)?;
+                }
             }
-        }
-        let id = prop.id;
+            if (needs_exit || deferred.get(id) == Some(&true) || from.abs_diff(to) > 1)
+                && interior
+                    .as_ref()
+                    .is_none_or(|p| p.crossings > 1 || p.excessive_detour())
+            {
+                let mut trial_tracks = apron_tracks;
+                let apron = route_apron(
+                    &scene,
+                    (id, wire),
+                    slots,
+                    (lanes, ctx.options),
+                    &mut trial_tracks,
+                    ApronState {
+                        needed: &mut next_margins,
+                        current: current_margins,
+                        side_used: &side_used,
+                        can_retry: can_retry && interior.is_none(),
+                    },
+                    work,
+                )?;
+                if apron.as_ref().is_some_and(|apron| {
+                    interior
+                        .as_ref()
+                        .is_none_or(|p| apron.crossings < p.crossings)
+                }) {
+                    selected_tracks = trial_tracks;
+                    interior = apron;
+                }
+            }
+            interior
+        };
+        let Some(prop) = prop else {
+            blocked_exits += usize::from(needs_exit);
+            continue;
+        };
         let wider = prop.outer.filter(|r| {
             outside[r.side].is_none_or(|b| {
                 if r.side == 0 {
@@ -438,11 +519,17 @@ pub(super) fn improve(
             for (ink, _) in prop.footprints() {
                 work.visit(1)?;
                 if titles.iter().flatten().any(|t| ink.overlaps(*t)) {
-                    continue 'proposals;
+                    continue 'candidates;
                 }
             }
         }
         let _ = scene.replace_wire(id, prop.footprints(), work)?;
+        long_exits += usize::from(needs_exit && prop.excessive_detour());
+        apron_tracks = selected_tracks;
+        for (lane, side, req) in prop.side_margins.into_iter().flatten() {
+            used_margins[lane][side] = used_margins[lane][side].max(req);
+            side_used[lane][side] += 1;
+        }
         if let Some(rail) = wider {
             outside[rail.side] = Some(rail.boundary);
             outer_titles = titles;
@@ -453,10 +540,19 @@ pub(super) fn improve(
         prop.apply(&mut wires[id]);
     }
 
+    for (next, used) in next_margins.iter_mut().zip(&used_margins) {
+        work.visit(1)?;
+        for side in 0..2 {
+            next[side] = next[side].max(used[side]);
+        }
+    }
     let accepted = scene.accepted_wires(work)?;
     Ok(Handoffs {
         accepted,
         used_margins,
+        next_margins,
+        blocked_exits,
+        long_exits,
         outside,
     })
 }

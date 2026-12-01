@@ -134,6 +134,11 @@ impl Frames {
             let level = &ctx.hierarchy.levels[id];
             work.visit(level.items.len() + level.ports.len() + 1)?;
             let mut options = *ctx.options;
+            if options.width_policy == WidthPolicy::Natural
+                && let Some(packing) = ctx.graph.groups.get(id).and_then(|group| group.packing)
+            {
+                options.packing = packing;
+            }
             options.caps.max_dummies = remaining;
             options.inline_labels = false;
             let pass = Pass {

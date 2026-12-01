@@ -59,7 +59,13 @@ fn clear_nodes(route: &EdgeGeometry, drawing: &LayoutOutput) {
 
 #[test]
 fn simple_cross_lane_handoffs_use_one_corner_in_all_directions() {
-    let mut graph = swimlane(&[0, 1], &[(0, 1)]);
+    for target in [1, 2] {
+        check_single_handoff(target);
+    }
+}
+
+fn check_single_handoff(target_lane: u32) {
+    let mut graph = swimlane(&[0, target_lane], &[(0, 1)]);
     for group in &mut graph.groups {
         group.padding = crate::Insets {
             top: 28.0,
@@ -83,6 +89,13 @@ fn simple_cross_lane_handoffs_use_one_corner_in_all_directions() {
         assert_eq!(route.points.len(), 3, "{direction:?}: {route:?}");
         assert_ne!(route.ports.0.axis(), route.ports.1.axis());
         assert!(route.label_center.is_some());
+        let axes = Axes::new(direction);
+        let shell = drawing.groups[0].rect;
+        let [a, b] = [axes.start, axes.finish].map(|side| axes.along(face(shell, side, 0.0)));
+        assert!(route.points.iter().all(|&p| {
+            let at = axes.along(point(p));
+            a.min(b) <= at && at <= a.max(b)
+        }));
         clear_nodes(route, &drawing);
     }
 }
@@ -442,6 +455,25 @@ fn same_lane_feedback_does_not_widen_the_unused_margin() {
 }
 
 #[test]
+fn same_lane_feedback_releases_its_rank_waypoints() {
+    let mut graph = swimlane(&[0, 0, 0, 0], &[(0, 1), (1, 2), (2, 3), (3, 0)]);
+    graph.groups[0].padding.left = 28.0;
+    graph.groups[0].padding.right = 28.0;
+    let mut options = orthogonal();
+    let ranked = layout(&graph, &options).unwrap();
+    options.compact_ranks = true;
+    let compact = layout(&graph, &options).unwrap();
+    assert!(
+        compact.stats.dummy_nodes < ranked.stats.dummy_nodes,
+        "{compact:?}"
+    );
+    assert!(compact.bounds.width < ranked.bounds.width);
+    assert_eq!(compact.node_ranks, ranked.node_ranks);
+    assert!(compact.edges[3].reversed_for_ranking);
+    clear_nodes(&compact.edges[3], &compact);
+}
+
+#[test]
 fn fit_width_apron_uses_direct_end_faces_without_inflating_unused_lane_margins() {
     use crate::WidthPolicy;
 
@@ -473,6 +505,9 @@ fn fit_width_apron_uses_direct_end_faces_without_inflating_unused_lane_margins()
     };
     for direction in [Direction::Down, Direction::Up] {
         graph.direction = direction;
+        let side = PortSideHint::Side(flow_sides(direction).1);
+        graph.edges[0].source_port = side;
+        graph.edges[0].target_port = side;
         let fitted = layout(&graph, &options).unwrap();
         assert!(fitted.edges[0].label_center.is_some());
         assert_eq!(layout(&graph, &options).unwrap(), fitted);
@@ -866,19 +901,17 @@ fn second_non_adjacent_wire_uses_unshifted_track_two_with_anchor_y() {
 }
 
 #[test]
-fn large_swimlane_above_256_edges_keeps_valid_apron_route() {
-    // Build > 256 edges so `retained` is None in `lanes::root` (can_retry = false),
-    // with a non-adjacent L0 -> L2 wire whose closer Top apron is blocked by node 0
-    // while its Bottom apron is directly clear (triggers `excessive_detour` with can_retry=false).
-    let mut owners = vec![0, 0, 1, 1, 2, 2];
-    let mut edges = vec![(0, 1), (2, 3), (4, 5), (1, 5)];
-    // Add 260 parallel/chain edges in lane 2 below node 5 so total edges > 256.
+fn large_swimlane_above_256_edges_keeps_a_clear_interior_handoff() {
+    // The non-adjacent handoff should work even when large layouts skip convergence.
+    let mut owners = vec![0, 0, 2, 2];
+    let mut edges = vec![(0, 1), (2, 3), (1, 3)];
+    // Add 260 parallel/chain edges in lane 2 below node 3 so total edges > 256.
     let extra_start = owners.len() as u32;
     owners.extend(std::iter::repeat_n(2_u32, 20));
     for i in 0..19_u32 {
         edges.push((extra_start + i, extra_start + i + 1));
     }
-    edges.push((5, extra_start));
+    edges.push((3, extra_start));
     // Add extra multi-edges between adjacent chain pairs in lane 2 to exceed 256 total edges cheaply.
     let mut count = edges.len();
     'fill: for i in 0..19_u32 {
@@ -893,22 +926,13 @@ fn large_swimlane_above_256_edges_keeps_valid_apron_route() {
     let graph = swimlane(&owners, &edges);
     assert!(graph.edges.len() > 256);
     let drawing = layout(&graph, &orthogonal()).unwrap();
-    let route = &drawing.edges[3];
+    let route = &drawing.edges[2];
     clear_nodes(route, &drawing);
-    let mid_lane = drawing.groups[1].rect;
-    for seg in route.points.windows(2) {
-        let [a, b] = [point(seg[0]), point(seg[1])];
-        assert!(
-            !fit::blocks(mid_lane, a, b),
-            "wire 3 with >256 edges must keep valid apron route rather than crossing lane 1: {route:?}"
-        );
-    }
+    assert_eq!(route.points.len(), 3, "{route:?}");
 }
 
 #[test]
-fn reserve_feedback_syncs_column_min_width_for_titled_lane() {
-    // Lane 0 has a wide title AND multiple same-lane feedback edges so `reserve_feedback`
-    // widens lane 0's padding and must also keep `col.min_width` synced with the updated shell.
+fn feedback_rails_preserve_minimum_title_width() {
     let mut graph = swimlane(
         &[0, 0, 0, 0, 1, 1],
         &[
@@ -1381,7 +1405,7 @@ fn apron_gate_table_preserves_declarative_priority_and_classifications() {
 
 #[test]
 fn lane_scene_incremental_replace_and_rollback_handles_chunked_live_bvh() {
-    use super::scene::{LaneScene, Owner, Paint};
+    use super::scene::{LaneScene, Paint};
     use crate::geom::Bounds;
 
     let graph = Graph::default();
@@ -1426,13 +1450,7 @@ fn lane_scene_incremental_replace_and_rollback_handles_chunked_live_bvh() {
         let a = Point { x: 40.0, y };
         let b = Point { x: 200.0, y };
         scene
-            .route_clearance(
-                (Bounds::between(a, b), Paint::segment(a, b, [None, None])),
-                &[],
-                |o| o == Owner::Wire(2),
-                true,
-                work,
-            )
+            .segment_clearance(a, b, 2, [usize::MAX; 2], [None, None], work)
             .unwrap()
             .is_some()
     };
@@ -1535,7 +1553,7 @@ fn lane_scene_incremental_replace_and_rollback_handles_chunked_live_bvh() {
 
 #[test]
 fn lane_scene_replace_wire_is_atomic_on_error_and_scales_logarithmically() {
-    use super::scene::{LaneScene, Owner, Paint};
+    use super::scene::{LaneScene, Paint};
     use crate::geom::Bounds;
     use crate::{WorkControl, WorkError};
 
@@ -1675,14 +1693,12 @@ fn lane_scene_replace_wire_is_atomic_on_error_and_scales_logarithmically() {
             y: 0.0,
         };
         let clear = scene
-            .route_clearance(
-                (
-                    Bounds::between(far_a, far_b),
-                    Paint::segment(far_a, far_b, [None, None]),
-                ),
-                &[],
-                |o| o == Owner::Wire(299),
-                true,
+            .segment_clearance(
+                far_a,
+                far_b,
+                299,
+                [usize::MAX; 2],
+                [None, None],
                 &mut probe_work,
             )
             .unwrap();
@@ -1700,14 +1716,12 @@ fn lane_scene_replace_wire_is_atomic_on_error_and_scales_logarithmically() {
     let hit_a = Point { x: 120.0, y: hit_y };
     let hit_b = Point { x: 180.0, y: hit_y };
     let blocked = scene
-        .route_clearance(
-            (
-                Bounds::between(hit_a, hit_b),
-                Paint::segment(hit_a, hit_b, [None, None]),
-            ),
-            &[],
-            |o| o == Owner::Wire(299),
-            true,
+        .segment_clearance(
+            hit_a,
+            hit_b,
+            299,
+            [usize::MAX; 2],
+            [None, None],
             &mut setup_work,
         )
         .unwrap();
@@ -1724,14 +1738,12 @@ fn lane_scene_replace_wire_is_atomic_on_error_and_scales_logarithmically() {
     assert!(!scene.is_wire_live(255));
     assert!(scene.is_wire_live(254));
     let still_blocked = scene
-        .route_clearance(
-            (
-                Bounds::between(hit_a, hit_b),
-                Paint::segment(hit_a, hit_b, [None, None]),
-            ),
-            &[],
-            |o| o == Owner::Wire(299),
-            true,
+        .segment_clearance(
+            hit_a,
+            hit_b,
+            299,
+            [usize::MAX; 2],
+            [None, None],
             &mut setup_work,
         )
         .unwrap();

@@ -17,12 +17,19 @@ pub struct NodeHint {
     pub position: Option<(shoal::PositionHint, u64)>,
 }
 
+#[derive(Clone, Copy)]
+pub struct GroupPackingHint {
+    pub ordinal: u32,
+    pub packing: shoal::PackingPolicy,
+}
+
 #[derive(Default)]
 pub struct Constraints<'a> {
     pub flow_relative_nodes: &'a [(usize, Axis)],
     pub edge_ports: &'a [(shoal::PortSideHint, shoal::PortSideHint)],
     /// Rank-only relations in the measured graph's node and group index space.
     pub rank_constraints: &'a [shoal::RankConstraint],
+    pub group_packing: &'a [GroupPackingHint],
     pub lane_order: &'a [u32],
     pub lane_boundaries: &'a [u32],
     pub capture_ranks: bool,
@@ -133,6 +140,18 @@ pub fn project_input(
         spec.title_position = group.title_position;
         Ok(spec)
     })?;
+    work.charge_adapter(placement.constraints.group_packing.len())?;
+    for hint in placement.constraints.group_packing {
+        work.charge_adapter(0)?;
+        let group =
+            graph
+                .groups
+                .get_mut(hint.ordinal as usize)
+                .ok_or_else(|| Error::InvalidModel {
+                    message: "Shoal packing hint does not match a measured group occurrence".into(),
+                })?;
+        group.packing = Some(hint.packing);
+    }
     if !placement.constraints.rank_constraints.is_empty() {
         graph.rank_constraints = project_rows(
             placement.constraints.rank_constraints.iter().copied(),
