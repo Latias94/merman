@@ -1,4 +1,4 @@
-use super::TitleExtents;
+use super::{TitleExtents, invalid_bounds};
 use crate::{
     Result,
     entities::decode_mermaid_entities_for_render_text,
@@ -29,41 +29,54 @@ impl MeasuredTitle {
         work: &OperationWorkMeter,
     ) -> Result<Self> {
         work.charge_emit_work(title.len())?;
+        let max_width = match max_width {
+            Some(width) if !width.is_finite() => return Err(invalid_bounds()),
+            Some(width) => Some(width.max(1.0)),
+            None => None,
+        };
         let title = decode_mermaid_entities_for_render_text(title);
         let measure_row = |row: &str, style: &TextStyle| -> Result<_> {
             work.charge_emit_work(row.len().saturating_add(1))?;
             let (left, right) = measurer.measure_svg_title_bbox_x(row, style);
+            if !left.is_finite() || !right.is_finite() || left < 0.0 || right < 0.0 {
+                return Err(invalid_bounds());
+            }
             // Centered rows can have unequal left and right ink overhangs.
             Ok((2.0 * left.max(right), left + right))
         };
-        let (lines, widths, width) = if let Some(max_width) = max_width {
-            let (wrapped, widths) = try_measure_wrapped_text_with_line_metrics(
-                &title,
-                style,
-                Some(max_width.max(1.0)),
-                WrapMode::SvgLikeSingleRun,
-                measure_row,
-            )?;
-            (wrapped.lines, widths, wrapped.metrics.width)
-        } else {
-            let (width, advance) = measure_row(&title, style)?;
-            (vec![title.into_owned()], vec![advance], width)
-        };
+        let (wrapped, widths) = try_measure_wrapped_text_with_line_metrics(
+            &title,
+            style,
+            max_width,
+            WrapMode::SvgLikeSingleRun,
+            measure_row,
+        )?;
+        let (lines, width) = (wrapped.lines, wrapped.metrics.width);
+        if !width.is_finite() || width < 0.0 {
+            return Err(invalid_bounds());
+        }
         let fallback = svg_title_bbox_vertical_extents_px(style);
         let (mut ascent, mut descent) = (0.0_f64, 0.0_f64);
         for line in &lines {
             work.charge_emit_work(line.len().saturating_add(1))?;
             let (above, below) = svg_text_vertical_extents_px(measurer, line, style, fallback);
+            if !above.is_finite() || !below.is_finite() || above < 0.0 || below < 0.0 {
+                return Err(invalid_bounds());
+            }
             ascent = ascent.max(above.ceil());
             descent = descent.max(below.ceil());
         }
         let row_step = ascent + descent;
+        let total_descent = lines.len().saturating_sub(1) as f64 * row_step + descent;
+        if !row_step.is_finite() || !total_descent.is_finite() {
+            return Err(invalid_bounds());
+        }
         Ok(Self {
             extents: TitleExtents {
                 left: width / 2.0,
                 right: width / 2.0,
                 ascent,
-                descent: lines.len().saturating_sub(1) as f64 * row_step + descent,
+                descent: total_descent,
             },
             lines,
             widths,
@@ -134,5 +147,26 @@ fn write_text_length(out: &mut impl SvgOutput, width: f64) {
             r#" textLength="{}" lengthAdjust="spacingAndGlyphs""#,
             number(width),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::DeterministicTextMeasurer;
+
+    #[test]
+    fn prepare_splits_newlines_consistently_and_rejects_nan_max_width() {
+        let work = OperationWorkMeter::new(Default::default());
+        let style = TextStyle::default();
+        let measurer = DeterministicTextMeasurer::default();
+        assert!(MeasuredTitle::prepare("Title", &style, Some(f64::NAN), &measurer, &work).is_err());
+        let unwrapped =
+            MeasuredTitle::prepare("Line A\nLine B", &style, None, &measurer, &work).unwrap();
+        let wrapped =
+            MeasuredTitle::prepare("Line A\nLine B", &style, Some(500.0), &measurer, &work)
+                .unwrap();
+        assert_eq!(unwrapped.lines, wrapped.lines);
+        assert_eq!(unwrapped.lines.len(), 2);
     }
 }

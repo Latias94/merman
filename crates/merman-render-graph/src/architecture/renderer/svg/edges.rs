@@ -223,7 +223,7 @@ impl EdgeArrows<'_> {
                         out.push_str("</defs>");
                         *defined = true;
                     }
-                    arrow.write_reference(out, scoped_svg_url(diagram_id, MARKER));
+                    arrow.write_reference(out, scoped_svg_url(diagram_id, MARKER))?;
                     if let Some(bounds) = arrow.bounds() {
                         viewport.include(bounds, 0.0)?;
                     }

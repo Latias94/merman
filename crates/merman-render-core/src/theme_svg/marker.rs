@@ -257,7 +257,14 @@ impl CanonicalMarkerSpec {
             return None;
         }
         let direction = [dx / length, dy / length];
-        let reference = [at[0] - direction[0] * trim, at[1] - direction[1] * trim];
+        let effective_trim = trim.min(length);
+        let reference = [
+            at[0] - direction[0] * effective_trim,
+            at[1] - direction[1] * effective_trim,
+        ];
+        if !reference.into_iter().all(f64::is_finite) {
+            return None;
+        }
         Some(PositionedMarker {
             spec: self,
             reference,
@@ -450,18 +457,25 @@ impl PositionedMarker {
     }
 
     /// An unpainted segment supplies the marker's orientation outside the shaft's clip.
-    pub fn write_reference(self, out: &mut impl SvgOutput, url: impl std::fmt::Display) {
+    pub fn write_reference(
+        self,
+        out: &mut impl SvgOutput,
+        url: impl std::fmt::Display,
+    ) -> Result<()> {
         let [x, y] = self.reference;
         let [dx, dy] = self.direction;
+        // Keep the carrier segment long enough to survive canonical number rounding without collapsing.
+        let carrier = self.spec.size.max(1e-3);
         let _ = write!(
             out,
             r#"<path d="M{} {}L{} {}" fill="none" stroke="none" marker-end="{}"/>"#,
-            number(x - dx * self.spec.size),
-            number(y - dy * self.spec.size),
+            number(x - dx * carrier),
+            number(y - dy * carrier),
             number(x),
             number(y),
             escape_attr_display(url),
         );
+        out.checkpoint()
     }
 }
 
@@ -588,5 +602,18 @@ mod tests {
         let rotated = spec.bounds([10.0, 20.0], [1.0, 1.0]).unwrap();
         assert_eq!(rotated.max_x - rotated.min_x, 24.0);
         assert_eq!(rotated.max_y - rotated.min_y, 24.0);
+    }
+
+    #[test]
+    fn short_shaft_clamps_trim_and_tiny_carrier_keeps_orientation() {
+        let spec = CanonicalMarkerSpec::new(MarkerStyle::Open, 10.0, 6.0).unwrap();
+        let placed = spec.at_contact([10.0, 0.0], [9.0, 0.0]).unwrap();
+        assert_eq!(placed.reference, [9.0, 0.0]);
+
+        let tiny = CanonicalMarkerSpec::new(MarkerStyle::Filled, 1.2e-6, 0.0).unwrap();
+        let placed = tiny.at_contact([10.0, 10.0], [9.0, 9.0]).unwrap();
+        let mut out = String::new();
+        placed.write_reference(&mut out, "url(#m)").unwrap();
+        assert!(!out.contains(r#"d="M10 10L10 10""#), "{out}");
     }
 }

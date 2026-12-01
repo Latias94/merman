@@ -171,7 +171,7 @@ impl<'a> SurfaceStack<'a> {
         let backdrop = if alpha == u8::MAX && opacity == 1.0 {
             Backdrop::new(fill, authored)
         } else {
-            self.sample(contour.rect(), scratch, &mut |_| Ok(true))?;
+            self.sample_contour(contour, scratch)?;
             let [under] = scratch.as_slice() else {
                 return Ok(false);
             };
@@ -181,12 +181,28 @@ impl<'a> SurfaceStack<'a> {
         Ok(true)
     }
 
+    /// Like `push_fill`, but records an unknown authored backdrop instead of failing when
+    /// a translucent contour spans multiple underlays.
+    pub fn push_fill_or_unknown(
+        &mut self,
+        contour: RoundedRect,
+        fill: Color,
+        opacity: f64,
+        authored: bool,
+        scratch: &mut Vec<Backdrop>,
+    ) -> Result<()> {
+        if !self.push_fill(contour, fill, opacity, authored, scratch)? {
+            self.push(contour, Backdrop::new(Color::TRANSPARENT, authored))?;
+        }
+        Ok(())
+    }
+
     /// Fast rejection for a family that only adapts ink over authored surfaces.
     pub fn has_authored_surface(&self, bounds: Rect) -> bool {
         self.canvas.is_authored()
             || self
                 .authored_bounds
-                .is_some_and(|authored| authored.intersect(bounds).area() > 0.0)
+                .is_some_and(|authored| query_overlaps_rect(bounds, authored))
     }
 
     /// A caller can refine a candidate hit against a shaft's painted path. The canvas and any
@@ -194,6 +210,20 @@ impl<'a> SurfaceStack<'a> {
     pub fn sample(
         &self,
         bounds: Rect,
+        samples: &mut Vec<Backdrop>,
+        touches: &mut dyn FnMut(Rect) -> Result<bool>,
+    ) -> Result<()> {
+        self.sample_inner(bounds, None, samples, touches)
+    }
+
+    fn sample_contour(&self, contour: RoundedRect, samples: &mut Vec<Backdrop>) -> Result<()> {
+        self.sample_inner(contour.rect(), Some(contour), samples, &mut |_| Ok(true))
+    }
+
+    fn sample_inner(
+        &self,
+        bounds: Rect,
+        query_contour: Option<RoundedRect>,
         samples: &mut Vec<Backdrop>,
         touches: &mut dyn FnMut(Rect) -> Result<bool>,
     ) -> Result<()> {
@@ -208,10 +238,10 @@ impl<'a> SurfaceStack<'a> {
         for surface in self.surfaces.iter().rev() {
             self.work.charge_emit_work(1)?;
             let rect = surface.contour.rect();
-            let overlap = bounds.intersect(rect);
-            if overlap.area() <= 0.0 {
+            if !query_overlaps_rect(bounds, rect) {
                 continue;
             }
+            let overlap = bounds.intersect(rect);
             let center = rect.center();
             if !surface.contour.contains(Point::new(
                 center.x.clamp(overlap.x0, overlap.x1),
@@ -219,11 +249,16 @@ impl<'a> SurfaceStack<'a> {
             )) {
                 continue;
             }
-            let contains = [bounds.x0, bounds.x1].into_iter().all(|x| {
-                [bounds.y0, bounds.y1]
-                    .into_iter()
-                    .all(|y| surface.contour.contains(Point::new(x, y)))
-            });
+            let contains = query_contour.map_or_else(
+                || {
+                    [bounds.x0, bounds.x1].into_iter().all(|x| {
+                        [bounds.y0, bounds.y1]
+                            .into_iter()
+                            .all(|y| surface.contour.contains(Point::new(x, y)))
+                    })
+                },
+                |inner| rounded_rect_contains_rounded(surface.contour, inner),
+            );
             if contains {
                 return add(surface.backdrop);
             }
@@ -233,6 +268,67 @@ impl<'a> SurfaceStack<'a> {
         }
         add(self.canvas)
     }
+}
+
+fn query_overlaps_rect(query: Rect, rect: Rect) -> bool {
+    let x_ok = if query.x0 < query.x1 {
+        query.x0 < rect.x1 && rect.x0 < query.x1
+    } else {
+        rect.x0 <= query.x0 && query.x0 <= rect.x1
+    };
+    let y_ok = if query.y0 < query.y1 {
+        query.y0 < rect.y1 && rect.y0 < query.y1
+    } else {
+        rect.y0 <= query.y0 && query.y0 <= rect.y1
+    };
+    x_ok && y_ok
+}
+
+fn rounded_rect_contains_rounded(outer: RoundedRect, inner: RoundedRect) -> bool {
+    let o = outer.rect();
+    let i = inner.rect();
+    if o.x0 > i.x0 || i.x1 > o.x1 || o.y0 > i.y0 || i.y1 > o.y1 {
+        return false;
+    }
+    let or = outer.radii();
+    let ir = inner.radii();
+    let corner_ok = |r_out: f64, r_in: f64, dx: f64, dy: f64| -> bool {
+        if r_out <= 0.0 || r_in >= r_out {
+            return true;
+        }
+        dx.max(0.0).hypot(dy.max(0.0)) + r_in <= r_out + 1e-9
+    };
+    let max_r = |r: Rect| (r.width().min(r.height()) * 0.5).max(0.0);
+    let o_cap = max_r(o);
+    let i_cap = max_r(i);
+    let clamp = |v: f64, cap: f64| v.clamp(0.0, cap);
+
+    let (o_tl, i_tl) = (clamp(or.top_left, o_cap), clamp(ir.top_left, i_cap));
+    let (o_tr, i_tr) = (clamp(or.top_right, o_cap), clamp(ir.top_right, i_cap));
+    let (o_br, i_br) = (clamp(or.bottom_right, o_cap), clamp(ir.bottom_right, i_cap));
+    let (o_bl, i_bl) = (clamp(or.bottom_left, o_cap), clamp(ir.bottom_left, i_cap));
+
+    corner_ok(
+        o_tl,
+        i_tl,
+        (o.x0 + o_tl) - (i.x0 + i_tl),
+        (o.y0 + o_tl) - (i.y0 + i_tl),
+    ) && corner_ok(
+        o_tr,
+        i_tr,
+        (i.x1 - i_tr) - (o.x1 - o_tr),
+        (o.y0 + o_tr) - (i.y0 + i_tr),
+    ) && corner_ok(
+        o_br,
+        i_br,
+        (i.x1 - i_br) - (o.x1 - o_br),
+        (i.y1 - i_br) - (o.y1 - o_br),
+    ) && corner_ok(
+        o_bl,
+        i_bl,
+        (o.x0 + o_bl) - (i.x0 + i_bl),
+        (i.y1 - i_bl) - (o.y1 - o_bl),
+    )
 }
 
 /// Scratch storage for resolving several pieces of paint against the same surfaces.
@@ -390,5 +486,46 @@ mod tests {
             .unwrap();
         assert_eq!(samples.len(), 1);
         assert_eq!(samples[0].opaque_color(), Some(WHITE));
+    }
+
+    #[test]
+    fn translucent_rounded_child_matches_rounded_parent_and_zero_area_lines_sample_surfaces() {
+        let work = OperationWorkMeter::new(Default::default());
+        let mut stack = SurfaceStack::new(Backdrop::new(WHITE, false), &work);
+        let rounded = Rect::new(0.0, 0.0, 100.0, 100.0).to_rounded_rect(8.0);
+        stack.push(rounded, Backdrop::new(BLACK, true)).unwrap();
+
+        let mut scratch = Vec::new();
+        assert!(
+            stack
+                .push_fill(
+                    rounded,
+                    Color::rgba(255, 0, 0, 128),
+                    1.0,
+                    true,
+                    &mut scratch
+                )
+                .unwrap()
+        );
+        // Tighter inner radius flush with looser outer corner genuinely pokes outside.
+        assert!(
+            !stack
+                .push_fill(
+                    Rect::new(0.0, 0.0, 100.0, 100.0).to_rounded_rect(2.0),
+                    Color::rgba(0, 255, 0, 128),
+                    1.0,
+                    true,
+                    &mut scratch
+                )
+                .unwrap()
+        );
+
+        let h_line = Rect::new(10.0, 50.0, 90.0, 50.0);
+        assert!(stack.has_authored_surface(h_line));
+        stack
+            .sample(h_line, &mut scratch, &mut |_| Ok(true))
+            .unwrap();
+        assert_eq!(scratch.len(), 1);
+        assert_eq!(scratch[0].opaque_color(), Some(Color::rgb(128, 0, 0)));
     }
 }

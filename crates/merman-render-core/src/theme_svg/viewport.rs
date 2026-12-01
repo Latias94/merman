@@ -83,10 +83,18 @@ impl<'a> ViewportSolver<'a> {
     }
 
     pub fn place_title(&mut self, ink: TitleExtents, gap: f64) -> Result<[f64; 2]> {
-        let (x, top) = self.bounds().map_or((0.0, 0.0), |bounds| {
-            (bounds.min_x.midpoint(bounds.max_x), bounds.min_y)
+        if !gap.is_finite()
+            || gap < 0.0
+            || ![ink.left, ink.right, ink.ascent, ink.descent]
+                .into_iter()
+                .all(|value| value.is_finite() && value >= 0.0)
+        {
+            return Err(invalid_bounds());
+        }
+        let (x, top, effective_gap) = self.bounds().map_or((0.0, 0.0, 0.0), |bounds| {
+            (bounds.min_x.midpoint(bounds.max_x), bounds.min_y, gap)
         });
-        let y = top - gap.max(0.0) - ink.descent;
+        let y = top - effective_gap - ink.descent;
         self.include(
             Bounds {
                 min_x: x - ink.left,
@@ -154,5 +162,32 @@ mod tests {
                 max_y: 46.0
             })
         );
+    }
+
+    #[test]
+    fn place_title_rejects_non_finite_gap_and_negative_extents_and_centers_empty_scenes() {
+        let work = OperationWorkMeter::new(Default::default());
+        let mut viewport = ViewportSolver::new(&work);
+        let valid = TitleExtents {
+            left: 10.0,
+            right: 10.0,
+            ascent: 8.0,
+            descent: 2.0,
+        };
+        assert!(viewport.place_title(valid, f64::NAN).is_err());
+        assert!(viewport.place_title(valid, -1.0).is_err());
+        assert!(
+            viewport
+                .place_title(
+                    TitleExtents {
+                        descent: -1.0,
+                        ..valid
+                    },
+                    0.0
+                )
+                .is_err()
+        );
+        // Empty scenes must not be offset by `-gap`.
+        assert_eq!(viewport.place_title(valid, 12.0).unwrap(), [0.0, -2.0]);
     }
 }

@@ -34,7 +34,8 @@ fn visible(layer: &ShadowLayer) -> bool {
 }
 
 fn blur_region(bounds: Rect, blur: f64) -> Rect {
-    bounds.inflate(4.0 * blur, 4.0 * blur)
+    let spread = 4.0 * blur.max(0.0);
+    bounds.inflate(spread, spread)
 }
 
 struct ShadowPoint(Point);
@@ -320,5 +321,15 @@ mod tests {
                 assert!(out.finish().is_err());
             }
         }
+    }
+
+    #[test]
+    fn negative_blur_never_shrinks_translated_shadow_bounds() {
+        let elevation = Elevation::Shadows {
+            layers: [ShadowLayer::new(10.0, 10.0, -3.0, Color::rgb(0, 0, 0), 0.5)].into(),
+        };
+        let rect = Rect::new(0.0, 0.0, 20.0, 20.0);
+        let computed = bounds(&elevation, rect);
+        assert!(computed.x1 >= 30.0 && computed.y1 >= 30.0, "{computed:?}");
     }
 }
