@@ -388,6 +388,7 @@ const OVERRIDE_GRAPH_PADDING_Y: u8 = 1 << 1;
 const OVERRIDE_FLOWCHART_WRAP_WIDTH: u8 = 1 << 2;
 const OVERRIDE_SEQUENCE_PARTICIPANT_SPACING: u8 = 1 << 3;
 const OVERRIDE_NODE_PADDING: u8 = 1 << 4;
+const OVERRIDE_COLOR_THEME: u8 = 1 << 5;
 const COMPACT_FLOWCHART_WRAP_WIDTH: usize = 24;
 const COMPACT_FLOWCHART_RANK_GAP_X: usize = 3;
 const COMPACT_SEQUENCE_PARTICIPANT_SPACING: usize = 3;
@@ -503,7 +504,16 @@ impl AsciiRenderOptions {
 
     pub fn with_color_theme(mut self, color_theme: AsciiColorTheme) -> Self {
         self.color_theme = color_theme;
+        self.layout_overrides |= OVERRIDE_COLOR_THEME;
         self
+    }
+
+    /// Returns true when the caller explicitly configured a terminal color palette via
+    /// [`Self::with_color_theme`] or mutated `color_theme` away from the default light palette.
+    #[must_use]
+    pub fn has_explicit_color_theme(&self) -> bool {
+        (self.layout_overrides & OVERRIDE_COLOR_THEME) != 0
+            || self.color_theme != AsciiColorTheme::default_light()
     }
 
     pub fn with_sequence_mirror_actors(mut self, mirror_actors: bool) -> Self {

@@ -368,8 +368,10 @@ impl BindingEngine {
                     configs
                         .ascii
                         .materialize()
-                        .render_ascii_output(source, control.clone())
-                        .map(|output| BindingOperationOutput::ascii(output, include_metadata))
+                        .render_ascii_output(source, control.clone(), include_metadata)
+                        .map(|(output, theme_outcome)| {
+                            BindingOperationOutput::ascii(output, theme_outcome, include_metadata)
+                        })
                         .and_then(|output| {
                             control
                                 .checkpoint_at(OperationPhase::Emit)
@@ -683,8 +685,10 @@ impl BindingEngine {
         &self,
         source: &[u8],
         control: OperationControl,
-    ) -> Result<merman::ascii::AsciiOutput, BindingError> {
-        self.ascii_engine().render_ascii_output(source, control)
+        include_metadata: bool,
+    ) -> Result<(merman::ascii::AsciiOutput, Option<serde_json::Value>), BindingError> {
+        self.ascii_engine()
+            .render_ascii_output(source, control, include_metadata)
     }
 
     pub fn layout_json(&self, source: &[u8]) -> Result<Vec<u8>, BindingError> {

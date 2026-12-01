@@ -1509,3 +1509,94 @@ fn render_ascii_rejects_removed_grid_limit_field() {
         "{error:?}"
     );
 }
+
+#[test]
+fn ascii_mermaid_dark_theme_applies_and_never_overrides_explicit_ascii_palette() {
+    let dark_source = b"---\nconfig:\n  theme: dark\n---\nflowchart LR\nA --> B\n";
+    let default_source = b"flowchart LR\nA --> B\n";
+
+    let light_bytes = render_ascii(
+        default_source,
+        br#"{ "ascii": { "color_mode": "truecolor" } }"#,
+    )
+    .unwrap();
+    let dark_bytes = render_ascii(
+        dark_source,
+        br#"{ "ascii": { "color_mode": "truecolor" } }"#,
+    )
+    .unwrap();
+    assert_ne!(
+        light_bytes, dark_bytes,
+        "Mermaid frontmatter theme: dark must change colored ASCII palette"
+    );
+
+    let explicit_options =
+        br##"{ "ascii": { "color_mode": "truecolor", "theme": { "fg": "#111827", "bg": "#ffffff" } } }"##;
+    let explicit_on_light_source = render_ascii(default_source, explicit_options).unwrap();
+    let explicit_on_dark_source = render_ascii(dark_source, explicit_options).unwrap();
+    assert_eq!(
+        explicit_on_dark_source, explicit_on_light_source,
+        "explicit ascii.theme must win over Mermaid theme: dark"
+    );
+}
+
+#[test]
+fn ascii_execute_emits_theme_outcome_only_for_active_native_theme() {
+    let source = b"flowchart LR\nA --> B\n";
+
+    // Plain ASCII skips native Theme v2 and omits theme_outcome.
+    let plain = crate::execute_once(
+        crate::BindingOperationRequest::new("ascii", source).with_options_json(
+            br#"{ "theme": { "preset": "studio", "appearance": "dark" }, "ascii": { "color_mode": "plain" } }"#,
+        ),
+    )
+    .unwrap();
+    assert!(plain.metadata().theme_outcome().is_none());
+
+    // Colored ASCII with native Theme v2 reports merman_native outcome.
+    let colored = crate::execute_once(
+        crate::BindingOperationRequest::new("ascii", source).with_options_json(
+            br#"{ "theme": { "preset": "studio", "appearance": "dark" }, "ascii": { "color_mode": "truecolor" } }"#,
+        ),
+    )
+    .unwrap();
+    let outcome = colored
+        .metadata()
+        .theme_outcome()
+        .expect("colored ASCII with native theme must expose theme_outcome");
+    assert_eq!(outcome["mode"], "merman_native");
+    assert_eq!(outcome["preset_id"], "studio");
+    assert_eq!(outcome["appearance"], "dark");
+
+    // Explicit ascii.theme suppresses Theme v2 and omits theme_outcome.
+    let explicit_palette = crate::execute_once(
+        crate::BindingOperationRequest::new("ascii", source).with_options_json(
+            br##"{ "theme": { "preset": "studio", "appearance": "dark" }, "ascii": { "color_mode": "truecolor", "theme": { "fg": "#111827", "bg": "#ffffff" } } }"##,
+        ),
+    )
+    .unwrap();
+    assert!(explicit_palette.metadata().theme_outcome().is_none());
+
+    // Theme precedence = source defers to source Mermaid theme and reports mermaid_parity.
+    let source_wins = crate::execute_once(
+        crate::BindingOperationRequest::new(
+            "ascii",
+            b"---\nconfig:\n  theme: dark\n---\nflowchart LR\nA --> B\n",
+        )
+        .with_options_json(
+            br#"{ "theme": { "preset": "studio", "appearance": "light", "precedence": "source" }, "ascii": { "color_mode": "truecolor" } }"#,
+        ),
+    )
+    .unwrap();
+    let source_outcome = source_wins
+        .metadata()
+        .theme_outcome()
+        .expect("source precedence deferral must expose mermaid_parity outcome");
+    assert_eq!(source_outcome["mode"], "mermaid_parity");
+    let expected_dark = render_ascii(
+        b"---\nconfig:\n  theme: dark\n---\nflowchart LR\nA --> B\n",
+        br#"{ "ascii": { "color_mode": "truecolor" } }"#,
+    )
+    .unwrap();
+    assert_eq!(source_wins.data(), expected_dark.as_slice());
+}

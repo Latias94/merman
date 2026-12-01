@@ -165,7 +165,16 @@ impl Default for AsciiColorTheme {
 impl AsciiColorTheme {
     /// Projects a native theme's semantic colors into the terminal palette.
     pub fn from_resolved_v2(theme: &merman_theme_contract::v2::ResolvedThemeV2) -> Self {
-        Self::from_v2_colors(theme.roles(), theme.data(), theme.appearance())
+        Self::from_resolved_v2_with_background(theme, None)
+    }
+
+    /// Projects a native theme's semantic colors into the terminal palette using an optional host
+    /// background override for alpha compositing.
+    pub fn from_resolved_v2_with_background(
+        theme: &merman_theme_contract::v2::ResolvedThemeV2,
+        background: Option<merman_theme_contract::v2::Color>,
+    ) -> Self {
+        Self::from_v2_colors(theme.roles(), theme.data(), theme.appearance(), background)
     }
 
     /// Projects the effective colors for a specific diagram family.
@@ -173,13 +182,24 @@ impl AsciiColorTheme {
         theme: &merman_theme_contract::v2::FamilyTheme,
         appearance: merman_theme_contract::v2::Appearance,
     ) -> Self {
-        Self::from_v2_colors(&theme.roles, &theme.data, appearance)
+        Self::from_family_v2_with_background(theme, appearance, None)
+    }
+
+    /// Projects the effective colors for a specific diagram family using an optional host
+    /// background override for alpha compositing.
+    pub fn from_family_v2_with_background(
+        theme: &merman_theme_contract::v2::FamilyTheme,
+        appearance: merman_theme_contract::v2::Appearance,
+        background: Option<merman_theme_contract::v2::Color>,
+    ) -> Self {
+        Self::from_v2_colors(&theme.roles, &theme.data, appearance, background)
     }
 
     fn from_v2_colors(
         roles: &merman_theme_contract::v2::Roles,
         data: &merman_theme_contract::v2::DataPalette,
         appearance: merman_theme_contract::v2::Appearance,
+        background: Option<merman_theme_contract::v2::Color>,
     ) -> Self {
         use merman_theme_contract::v2::{Appearance, Color};
 
@@ -187,7 +207,9 @@ impl AsciiColorTheme {
             Appearance::Light => Color::rgb(255, 255, 255),
             Appearance::Dark => Color::rgb(0, 0, 0),
         };
-        let canvas = roles.canvas.first_color().composite(backdrop, 1.0);
+        let canvas = background
+            .unwrap_or_else(|| roles.canvas.first_color())
+            .composite(backdrop, 1.0);
         let rgb = |color: Color| {
             let [r, g, b, _] = color.composite(canvas, 1.0).channels();
             AsciiRgb::new(r, g, b)

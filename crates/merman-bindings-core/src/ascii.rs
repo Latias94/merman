@@ -26,11 +26,6 @@ pub(crate) struct AsciiOperationConfig {
     resources: merman::model::resources::InputResourcePolicy,
     site_config: Option<merman::MermaidConfig>,
     theme: Option<merman::theme::ThemeSelection>,
-    #[allow(
-        dead_code,
-        reason = "Consumed when Mermaid theme fallback is wired in render.rs"
-    )]
-    has_explicit_palette: bool,
 }
 
 impl CachedAsciiEngine {
@@ -38,22 +33,31 @@ impl CachedAsciiEngine {
         &self,
         source: &[u8],
         control: merman::OperationControl,
-    ) -> Result<merman::ascii::AsciiOutput, BindingError> {
+        include_metadata: bool,
+    ) -> Result<(merman::ascii::AsciiOutput, Option<serde_json::Value>), BindingError> {
         let source = source_text(source)?;
         let mut request = merman::RenderRequest::ascii(source, control, self.request.clone());
         if let Some(theme) = &self.theme {
             request = request.with_native_theme(theme.clone());
         }
-        let output = self
+        let (output, theme_outcome) = self
             .renderer
-            .render(request)
+            .render_ascii_with_theme_outcome(request)
             .map_err(|error| classify_render_error(error, self.resource_profile))?;
-        let merman::RenderOutput::Ascii(rendered) = output else {
-            return Err(BindingError::internal(
-                "canonical renderer returned the wrong output variant for `ascii`",
-            ));
+        let theme_outcome = if include_metadata {
+            theme_outcome
+                .map(|outcome| {
+                    serde_json::to_value(outcome).map_err(|error| {
+                        BindingError::internal(format!(
+                            "failed to serialize ASCII theme outcome: {error}"
+                        ))
+                    })
+                })
+                .transpose()?
+        } else {
+            None
         };
-        rendered.ok_or_else(no_diagram_error)
+        Ok((output, theme_outcome))
     }
 }
 
@@ -77,11 +81,9 @@ impl AsciiOperationConfig {
         let ascii_resources = binding_ascii_resource_policy(options.analysis.resources.as_ref())?;
         let resources = binding_input_resource_policy(options.analysis.resources.as_ref())?;
         let site_config = binding_site_config(options)?;
-        let has_explicit_palette = options
-            .ascii
-            .as_ref()
-            .is_some_and(|ascii| ascii.theme.is_some());
-        let theme = if has_explicit_palette {
+        let theme = if render_options.color_mode == merman::ascii::AsciiColorMode::Plain
+            || render_options.has_explicit_color_theme()
+        {
             None
         } else {
             options.theme.clone()
@@ -95,7 +97,6 @@ impl AsciiOperationConfig {
             resources,
             site_config,
             theme,
-            has_explicit_palette,
         })
     }
 
@@ -191,7 +192,7 @@ fn ascii_options_from_json(
         render_options.color_mode = parse_ascii_enum(color_mode, "ascii.color_mode")?;
     }
     if let Some(theme) = ascii_theme(ascii)? {
-        render_options.color_theme = theme;
+        render_options = render_options.with_color_theme(theme);
     }
     if let Some(padding) = ascii.box_border_padding {
         render_options = render_options.with_node_padding(padding);
