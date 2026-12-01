@@ -5,20 +5,12 @@ use super::layout::SequenceLayout;
 use super::model::AsciiSequenceDiagram;
 use super::text::{SequenceDocumentExtent, SequenceDocumentPlan};
 use super::text::{SequenceLine, blank_line_with_checkpoints};
-use crate::color::{AsciiColorMode, AsciiColorRole};
+use crate::canvas::finish_admitted_rows;
+use crate::color::AsciiColorRole;
 use crate::error::{AsciiError, Result};
 use crate::options::{AsciiRenderOptions, TerminalWidthProfile};
-use crate::resource::{
-    AsciiResourceLimitId, AsciiResourceLimitPhase, CheckedOutput, ResourceContext,
-};
+use crate::resource::{AsciiResourceLimitId, AsciiResourceLimitPhase, ResourceContext};
 use crate::safe_text::visit_safe_line_graphemes;
-use crate::terminal::{SurfaceCellCheckpoints, TerminalCellText, primary_width_with_checkpoints};
-use merman_model::OperationPhase;
-
-#[derive(Debug)]
-pub(super) struct SequenceRowDocument {
-    lines: Vec<SequenceLine>,
-}
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PreparedSequenceTitle<'a> {
@@ -52,24 +44,17 @@ impl PreparedSequenceDocument<'_> {
     pub(super) const fn output_extent(&self) -> SequenceDocumentExtent {
         self.output_extent
     }
-}
 
-impl SequenceRowDocument {
-    pub(super) fn new(lines: Vec<SequenceLine>) -> Self {
-        Self { lines }
-    }
-
-    pub(super) fn render(
+    pub(super) fn encode(
         self,
-        document: PreparedSequenceDocument<'_>,
+        mut lines: Vec<SequenceLine>,
         layout: &SequenceLayout,
         chars: &SequenceChars,
         options: &AsciiRenderOptions,
         resources: &mut ResourceContext,
         layout_checkpoints: &mut SequenceCheckpointCursor<'_>,
     ) -> Result<String> {
-        let mut lines = self.lines;
-        if let Some(boxes) = document.boxes {
+        if let Some(boxes) = self.boxes {
             let materialized_cells = boxes.materialized_cells(resources)?;
             let mut materialization_resources =
                 resources.scoped_after_document_admission(materialized_cells)?;
@@ -81,39 +66,30 @@ impl SequenceRowDocument {
                 layout_checkpoints,
             )?;
         }
-        validate_lines_extent(
-            &lines,
-            document.content_extent,
-            resources,
-            layout_checkpoints,
-        )?;
-        if let Some(title) = document.title {
+        if let Some(title) = self.title {
+            validate_lines_extent(&lines, self.content_extent, resources, layout_checkpoints)?;
             prepend_title_lines(
                 &mut lines,
                 title,
-                document.content_extent.width(),
+                self.content_extent.width(),
                 layout.policy.title_bottom_spacing,
                 resources,
                 layout_checkpoints,
             )?;
         }
-        validate_lines_extent(
-            &lines,
-            document.output_extent,
-            resources,
-            layout_checkpoints,
-        )?;
-        let output_extent = document.output_extent;
+        validate_lines_extent(&lines, self.output_extent, resources, layout_checkpoints)?;
+        let output_extent = self.output_extent;
         layout_checkpoints.execution().admit_primary_extent(
             output_extent.width(),
             output_extent.height(),
             layout.policy.terminal_width_profile,
         )?;
-        // Box/title geometry, extent admission, and canvas construction are layout work. Only
-        // after those complete do we bind the shared ledger to Emit for byte/document emission.
-        let mut emit_resources = resources.with_operation_phase(OperationPhase::Emit);
-        let mut emit_checkpoints = layout_checkpoints.next_phase(OperationPhase::Emit);
-        finish_sequence_lines(lines, options, &mut emit_resources, &mut emit_checkpoints)
+        finish_admitted_rows(
+            lines.iter(),
+            options,
+            resources,
+            layout_checkpoints.execution(),
+        )
     }
 }
 
@@ -197,80 +173,6 @@ pub(super) fn prepare_sequence_title<'a>(
         retained_width: widths.retained,
         width_profile,
     }))
-}
-
-fn finish_sequence_lines(
-    lines: Vec<SequenceLine>,
-    options: &AsciiRenderOptions,
-    resources: &mut ResourceContext,
-    checkpoints: &mut SequenceCheckpointCursor<'_>,
-) -> Result<String> {
-    if options.color_mode == AsciiColorMode::Plain {
-        let document_resources = resources.scoped();
-        let mut output = if resources
-            .policy()
-            .value(AsciiResourceLimitId::MaxOutputBytes)
-            .is_none()
-        {
-            CheckedOutput::new_unbounded(resources)
-        } else {
-            CheckedOutput::new(resources)
-        };
-        if lines.is_empty() {
-            checkpoints.before_charge()?;
-            document_resources.charge_layout_work(1)?;
-            checkpoints.before_charge()?;
-            output.push_char('\n')?;
-            return Ok(output.finish());
-        }
-        for line in lines {
-            checkpoints.before_charge()?;
-            document_resources.charge_document_cells(line.len())?;
-            checkpoints.before_charge()?;
-            document_resources.charge_layout_work(line.len().max(1))?;
-            write_plain_sequence_line(&line, &mut output, checkpoints)?;
-            checkpoints.before_charge()?;
-            output.push_char('\n')?;
-        }
-        return Ok(output.finish());
-    }
-
-    if lines.is_empty() {
-        return Ok(String::new());
-    }
-
-    // Prepared row widths have already been admitted. Color encoding must preserve that
-    // geometry, including trailing blank cells retained by control-frame materialization.
-    crate::canvas::finish_styled_line_iter_with_resources_with_execution(
-        lines.iter(),
-        options,
-        false,
-        resources,
-        checkpoints.execution(),
-    )
-}
-
-fn write_plain_sequence_line(
-    line: &SequenceLine,
-    output: &mut CheckedOutput,
-    checkpoints: &mut SequenceCheckpointCursor<'_>,
-) -> Result<()> {
-    let mut offset = 0usize;
-    let mut surface_checkpoints = SurfaceCellCheckpoints::cadenced(|| checkpoints.before_charge());
-    while let Some(cell) = line.surface_cells().get(offset).copied() {
-        surface_checkpoints.checkpoint_primary_cell()?;
-        if let Some(text) = cell.try_output_text(line.surface_arena())? {
-            match text {
-                TerminalCellText::Scalar(ch) => output.push_char(ch)?,
-                TerminalCellText::Grapheme(grapheme) => output.push_str(grapheme)?,
-            }
-        }
-        let width =
-            primary_width_with_checkpoints(line.surface_cells(), offset, &mut surface_checkpoints)?
-                .max(1);
-        offset = offset.checked_add(width).ok_or_else(allocation_failed)?;
-    }
-    Ok(())
 }
 
 fn prepend_title_lines(
@@ -437,6 +339,7 @@ fn allocation_failed() -> AsciiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::color::AsciiColorMode;
     use crate::operation::AsciiExecution;
     use crate::resource::{AsciiResourceLimitId, AsciiResourcePolicy};
     use merman_model::{OperationControl, OperationPhase};
@@ -487,18 +390,16 @@ mod tests {
         let policy = AsciiResourcePolicy::default()
             .with_limit(AsciiResourceLimitId::MaxOutputBytes, 64)
             .expect("the output limit should be valid");
-        let mut resources = ResourceContext::new(policy);
+        let resources = ResourceContext::new(policy);
         let line = SequenceLine::plain_text_with_profile(
             &"x".repeat(128),
             options.sequence_layout().terminal_width_profile,
         );
         let control = OperationControl::new();
         let execution = AsciiExecution::new(&control, &policy);
-        resources = execution.resource_context(&resources, OperationPhase::Emit);
         control.cancel_after_checkpoints(70);
-        let mut checkpoints = SequenceCheckpointCursor::new(execution, OperationPhase::Emit);
 
-        let error = finish_sequence_lines(vec![line], &options, &mut resources, &mut checkpoints)
+        let error = finish_admitted_rows(std::iter::once(&line), &options, &resources, execution)
             .expect_err("the 65th byte should observe cancellation before exceeding 64 bytes");
 
         assert!(matches!(
@@ -521,11 +422,9 @@ mod tests {
         );
         let control = OperationControl::new();
         let execution = AsciiExecution::new(&control, &policy);
-        let base_resources = ResourceContext::new(policy);
-        let mut resources = execution.resource_context(&base_resources, OperationPhase::Emit);
-        let mut checkpoints = SequenceCheckpointCursor::new(execution, OperationPhase::Emit);
+        let resources = ResourceContext::new(policy);
 
-        let first = finish_sequence_lines(vec![line], &options, &mut resources, &mut checkpoints)
+        let first = finish_admitted_rows(std::iter::once(&line), &options, &resources, execution)
             .expect_err("the second byte must exceed the output budget");
         assert!(matches!(
             &first,
@@ -548,14 +447,11 @@ mod tests {
         options: &AsciiRenderOptions,
         policy: &AsciiResourcePolicy,
     ) -> Result<String> {
-        let mut resources = ResourceContext::new(*policy);
-        let execution = AsciiExecution::for_test(policy);
-        let mut checkpoints = SequenceCheckpointCursor::new(execution, OperationPhase::Emit);
-        finish_sequence_lines(
-            styled_test_lines(options, *policy),
+        finish_admitted_rows(
+            styled_test_lines(options, *policy).iter(),
             options,
-            &mut resources,
-            &mut checkpoints,
+            &ResourceContext::new(*policy),
+            AsciiExecution::for_test(policy),
         )
     }
 

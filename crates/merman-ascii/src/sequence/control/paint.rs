@@ -3,6 +3,7 @@ use super::{
     SequenceControlFrameSeparator, SequenceControlOutputAdmission, allocation_failed,
     invalid_control_frame, valid_frame_end_row, work_overflow,
 };
+use crate::canvas::strokes;
 use crate::color::{AsciiColorRole, AsciiRgb};
 use crate::error::Result;
 use crate::resource::ResourceContext;
@@ -443,10 +444,10 @@ fn render_border_row(
     let right_index = plan.bounds.right();
     let frame_end = plan.bounds.right_exclusive(resources)?;
     paint_row_background(&mut row, left_index..frame_end, background, checkpoints)?;
-    for x in left_index..frame_end {
+    strokes::run(left_index..frame_end, horizontal, |x, glyph| {
         checkpoints.tick()?;
-        row.try_set_role(x, horizontal, AsciiColorRole::SequenceFrame)?;
-    }
+        row.try_set_role(x, glyph, AsciiColorRole::SequenceFrame)
+    })?;
     row.try_set_role(left_index, left, AsciiColorRole::SequenceFrame)?;
     row.try_set_role(right_index, right, AsciiColorRole::SequenceFrame)?;
     if let Some(label) = label {

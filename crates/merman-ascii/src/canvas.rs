@@ -19,6 +19,50 @@ use crate::terminal::{
 const CANVAS_INITIALIZATION_CHUNK_CELLS: usize = 4_096;
 const CANVAS_WRITE_CHECKPOINT_INTERVAL: usize = 64;
 
+#[cfg(any(feature = "diagram-sequence", feature = "diagram-zenuml"))]
+pub(crate) mod strokes {
+    use crate::Result;
+    use std::ops::RangeInclusive;
+
+    pub(crate) fn run(
+        cells: impl IntoIterator<Item = usize>,
+        glyph: char,
+        mut write: impl FnMut(usize, char) -> Result<()>,
+    ) -> Result<()> {
+        for cell in cells {
+            write(cell, glyph)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn corners(
+        columns: RangeInclusive<usize>,
+        rows: RangeInclusive<usize>,
+        [top_left, top_right, bottom_left, bottom_right]: [char; 4],
+        mut write: impl FnMut(usize, usize, char) -> Result<()>,
+    ) -> Result<()> {
+        let (left, right) = columns.into_inner();
+        let (top, bottom) = rows.into_inner();
+        write(left, top, top_left)?;
+        write(right, top, top_right)?;
+        write(left, bottom, bottom_left)?;
+        write(right, bottom, bottom_right)
+    }
+
+    pub(crate) fn arrowhead(
+        position: usize,
+        tip: char,
+        stem: Option<(usize, char)>,
+        mut write: impl FnMut(usize, char) -> Result<()>,
+    ) -> Result<()> {
+        write(position, tip)?;
+        if let Some((position, glyph)) = stem {
+            write(position, glyph)?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) const BOX_MASK_NORTH: u8 = 0b0001;
 pub(crate) const BOX_MASK_EAST: u8 = 0b0010;
 pub(crate) const BOX_MASK_SOUTH: u8 = 0b0100;
@@ -860,8 +904,8 @@ fn admit_trimmed_row(
 /// Encodes planned terminal rows directly in a single pass instead of copying them into a second
 /// `Canvas`.
 ///
-/// Row-oriented renderers such as Sequence already own complete `StyledLine` values. Building a
-/// same-sized canvas would duplicate their cells and grapheme arenas. This entry point reuses the
+/// Row-oriented renderers already own complete `StyledLine` values. Building a same-sized
+/// canvas would duplicate their cells and grapheme arenas. This entry point reuses the
 /// final canvas encoding rules so every color mode keeps identical escaping and output budgeting,
 /// while grid, document, layout-work, output-byte, and cancellation limits are enforced
 /// incrementally inside one rollback-safe transaction.
@@ -896,17 +940,66 @@ where
     )
 }
 
-pub(crate) fn finish_styled_line_iter_with_resources_with_execution<'a, I>(
-    lines: I,
+#[cfg(feature = "diagram-sequence")]
+/// Encodes retained rows after grid admission, preserving any planned trailing cells.
+pub(crate) fn finish_admitted_rows<'a>(
+    lines: impl Iterator<Item = &'a crate::text::StyledLine>,
     options: &AsciiRenderOptions,
-    trim: bool,
-    resources: &mut ResourceContext,
+    resources: &ResourceContext,
     execution: AsciiExecution<'_>,
-) -> crate::Result<String>
-where
-    I: Iterator<Item = &'a crate::text::StyledLine>,
-{
-    finish_styled_line_iter_with_observer(lines, options, trim, resources, execution, || {})
+) -> crate::Result<String> {
+    let resources = execution.resource_context(resources, merman_model::OperationPhase::Emit);
+    resources.transaction(|resources| {
+        let document = resources.scoped();
+        let style = SurfaceEncodingStyle {
+            mode: options.color_mode,
+            theme: options.color_theme,
+        };
+        // Bounded plain emission keeps its per-append checkpoint and document-first debit.
+        let plain = style.mode == AsciiColorMode::Plain;
+        let mut output = if plain {
+            if resources.remaining_output_bytes_ceiling().is_none() {
+                CheckedOutput::new_unbounded(resources)
+            } else {
+                CheckedOutput::new(resources)
+            }
+        } else {
+            CheckedOutput::try_streaming(resources, lines.size_hint().0.saturating_mul(32))?
+        };
+        let emit = merman_model::OperationPhase::Emit;
+        let mut wrote_row = false;
+        for line in lines {
+            wrote_row = true;
+            execution.checkpoint(emit)?;
+            if plain {
+                document.charge_document_cells(line.len())?;
+                execution.checkpoint(emit)?;
+                document.charge_layout_work(line.len().max(1))?;
+            } else {
+                document.charge_usage(line.len().max(1), line.len())?;
+            }
+            encode_surface_row(
+                &mut output,
+                line.surface_cells(),
+                line.surface_arena(),
+                style,
+                execution,
+            )?;
+            if plain {
+                execution.checkpoint(emit)?;
+            }
+            output.push_char('\n')?;
+        }
+        if plain && !wrote_row {
+            execution.checkpoint(emit)?;
+            document.charge_layout_work(1)?;
+            execution.checkpoint(emit)?;
+            output.push_char('\n')?;
+        } else if !plain && wrote_row {
+            execution.checkpoint(emit)?;
+        }
+        Ok(output.finish())
+    })
 }
 
 pub(crate) fn finish_styled_line_iter_with_resources_with_execution_and_observer<'a, I>(
