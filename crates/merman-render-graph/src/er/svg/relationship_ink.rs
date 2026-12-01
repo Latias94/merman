@@ -7,12 +7,11 @@ use merman_render_core::{
     svg_edge_parity::edge_path::PaintedShaft,
     svg_output::SvgOutput,
     theme_svg::{
-        contrast::{Backdrop, GRAPHIC_CONTRAST, InkResolver, SurfaceStack},
+        contrast::{Backdrop, GRAPHIC_CONTRAST, InkResolver, InkSlotTable, SurfaceStack},
         edge_label_background::{literal_fill, literal_opacity},
     },
 };
 use merman_theme_contract::v2::Color;
-use rustc_hash::FxHashMap;
 
 use super::super::{ErCssBinding, ErEntitySourceStyle, markers::CardinalityPaint};
 
@@ -26,7 +25,7 @@ pub(super) struct RelationshipInk<'a> {
     preferred_color: Color,
     surface_samples: Vec<Backdrop>,
     resolver: InkResolver,
-    markers: FxHashMap<MarkerKey<'a>, usize>,
+    markers: InkSlotTable<MarkerKey<'a>>,
     work: &'a OperationWorkMeter,
 }
 
@@ -60,7 +59,7 @@ impl<'a> RelationshipInk<'a> {
             preferred_color,
             surface_samples: Vec::new(),
             resolver: InkResolver::default(),
-            markers: FxHashMap::default(),
+            markers: InkSlotTable::default(),
             work,
         })
     }
@@ -144,7 +143,7 @@ impl<'a> RelationshipInk<'a> {
         marker: &'a str,
         bounds: Rect,
         marker_paint: CardinalityPaint,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<(String, bool)>> {
         let Some((color, outline)) = self.resolver.paint(
             &self.surfaces,
             bounds,
@@ -156,13 +155,11 @@ impl<'a> RelationshipInk<'a> {
             return Ok(None);
         };
         let key = (marker, color, outline.map(Color::channels));
-        if let Some(slot) = self.markers.get(&key) {
-            return Ok(Some(format!("{diagram_id}_er-ink-{slot}")));
-        }
-        let slot = self.markers.len();
+        let (slot, is_new) = self.markers.intern(key, self.work)?;
         let id = format!("{diagram_id}_er-ink-{slot}");
-        marker_paint.write_ink(out, marker, &id, (color, outline), CASING_OUTSET)?;
-        self.markers.insert(key, slot);
-        Ok(Some(id))
+        if is_new {
+            marker_paint.write_ink(out, marker, &id, (color, outline), CASING_OUTSET)?;
+        }
+        Ok(Some((id, outline.is_some())))
     }
 }

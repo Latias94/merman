@@ -48,14 +48,12 @@ impl BlockMarkerReference {
     }
 
     pub(super) fn with_ink(self, color: Color, outline: Option<Color>) -> Self {
-        // The classic cross has no filled center for a second ink.
-        if self.kind.cross() && outline.is_some() {
-            return self;
-        }
         let rgb = |color: Color| {
             let [red, green, blue, _] = color.channels();
             [red, green, blue]
         };
+        // The classic cross has no filled center for a second ink, but still adapts its stroke color.
+        let outline = if self.kind.cross() { None } else { outline };
         Self {
             ink: Some(BlockMarkerInk {
                 color: rgb(color),

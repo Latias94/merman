@@ -1484,19 +1484,29 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             let caption_cutout: Option<String> = None;
             let mut marker_ids =
                 markers.map(|marker| marker.map(|marker| er_unified_marker_id(diagram_id, marker)));
+            let mut has_adapted_marker = false;
             if let Some(ink) = &mut relationship_ink {
                 for ((id, marker), bounds) in marker_ids.iter_mut().zip(markers).zip(marker_bounds)
                 {
                     if let (Some(marker), Some(bounds)) = (marker, bounds)
-                        && let Some(adapted) =
+                        && let Some((adapted, cased)) =
                             ink.marker_id(&mut out, diagram_id, marker, bounds, marker_paint)?
                     {
                         *id = Some(adapted);
+                        has_adapted_marker = true;
+                        if cased {
+                            content_bounds.min_x = content_bounds.min_x.min(bounds.x0);
+                            content_bounds.min_y = content_bounds.min_y.min(bounds.y0);
+                            content_bounds.max_x = content_bounds.max_x.max(bounds.x1);
+                            content_bounds.max_y = content_bounds.max_y.max(bounds.y1);
+                        }
                     }
                 }
             }
             let marker_cutout_id;
-            let marker_cutout = if marker_background == "none" {
+            // Adapted markers always emit hollow open circles (`fill="none"`), so cut out the
+            // shaft behind zero-cardinality markers even on opaque canvases.
+            let marker_cutout = if marker_background == "none" || has_adapted_marker {
                 marker_cutout_id = format!("{diagram_id}_er-marker-hole-{edge_index}");
                 zero_markers::open_cutout(
                     &mut out,

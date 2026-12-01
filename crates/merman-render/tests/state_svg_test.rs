@@ -3410,3 +3410,57 @@ fn state_svg_preserves_db_accessibility_text() {
         common::assert_svg_accessibility(&svg, expected_title, expected_description);
     }
 }
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_state_neo_dark_composite_adapts_vertical_transitions() {
+    use merman_render::theme::Color;
+
+    let source = r##"---
+config:
+  layout: shoal
+  look: neo
+  theme: default
+  htmlLabels: false
+---
+stateDiagram-v2
+  state DarkGroup {
+    [*] --> Idle
+    Idle --> Busy
+    Busy --> Idle
+  }
+  state TranslucentGroup {
+    A --> B
+  }
+  style DarkGroup fill:#1a1a2e,stroke:#38bdf8
+  style TranslucentGroup fill:rgba(15, 23, 42, 0.25)
+"##;
+    let svg = render_state_svg_from_text(source);
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let dark = Color::parse("#1a1a2e").unwrap();
+    let edges: Vec<_> = doc
+        .descendants()
+        .filter(|n| n.has_tag_name("path") && n.attribute("data-et") == Some("edge"))
+        .collect();
+    assert_eq!(edges.len(), 4);
+    for edge in &edges[..3] {
+        let style = edge.attribute("style").unwrap_or_default();
+        let stroke = style
+            .split(';')
+            .filter_map(|decl| decl.split_once(':'))
+            .find(|(prop, _)| prop.trim() == "stroke")
+            .map(|(_, val)| val.trim().trim_end_matches("!important").trim())
+            .and_then(|val| Color::parse(val).ok())
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected adapted stroke on dark composite transition {:?}: {style}",
+                    edge.attribute("data-id")
+                )
+            });
+        assert!(
+            stroke.contrast(dark) >= 3.0,
+            "transition {:?} stroke {stroke:?} lacks contrast on {dark:?}",
+            edge.attribute("data-id")
+        );
+    }
+}

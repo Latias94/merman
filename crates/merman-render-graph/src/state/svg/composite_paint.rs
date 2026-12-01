@@ -213,7 +213,6 @@ pub(super) fn prepare_transition_surfaces<'a>(
     let Some(canvas) = ctx.style_plan.transition_canvas.filter(|_| {
         ctx.uses_canonical_routes()
             && ctx.include_edges
-            && ctx.palette_size == 0
             && !ctx.style_plan.compatibility().is_hand_drawn()
     }) else {
         return Ok(None);
@@ -242,13 +241,18 @@ pub(super) fn prepare_transition_surfaces<'a>(
         }
         for (surface, fill) in [(header, paint.header), (paint.inner, paint.body)] {
             ctx.work_meter.charge_emit_work(1)?;
-            let Some((color, opacity)) = fill.and_then(|fill| Some((fill.color, fill.opacity?)))
-            else {
-                // An unresolvable fill may obscure an earlier surface.
-                return Ok(None);
-            };
-            if !stack.push_fill(surface, color, opacity, paint.authored, &mut scratch)? {
-                return Ok(None);
+            if let Some((color, opacity)) = fill.and_then(|fill| Some((fill.color, fill.opacity?)))
+            {
+                stack.push_fill_or_unknown(
+                    surface,
+                    color,
+                    opacity,
+                    paint.authored,
+                    &mut scratch,
+                )?;
+            } else {
+                // Keep contrast adaptation active for unrelated composites; mark this region unknown.
+                stack.push_unknown(surface, paint.authored)?;
             }
         }
     }

@@ -1286,11 +1286,13 @@ pub fn render_c4_diagram_svg_typed(
     } else {
         -(diagram_margin_y + extra_vert_for_title)
     };
+    // Keep hand-drawn wobble inside caption-cutout clip frames even when final viewBox uses `painted`.
+    let clip_outset = compatibility_outset.max(hand_drawn_outset);
     let mut root_bounds = root_svg::DiagramBounds::from_view_box(
-        viewbox_x - compatibility_outset,
-        viewbox_y - compatibility_outset,
-        width + 2.0 * compatibility_outset,
-        height + extra_vert_for_title + 2.0 * compatibility_outset,
+        viewbox_x - clip_outset,
+        viewbox_y - clip_outset,
+        width + 2.0 * clip_outset,
+        height + extra_vert_for_title + 2.0 * clip_outset,
     );
 
     let aria_roledescription = "c4";

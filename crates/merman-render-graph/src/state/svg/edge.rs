@@ -738,7 +738,8 @@ impl<'a> StateTransitionInk<'a> {
 }
 
 #[cfg(feature = "layout-shoal")]
-type TransitionInkKey = ([u8; 4], Option<[u8; 4]>);
+#[derive(PartialEq, Eq)]
+struct TransitionInkKey([u8; 4], Option<[u8; 4]>);
 
 #[derive(Default)]
 pub(super) struct StateEdgePathScratch {
@@ -747,7 +748,7 @@ pub(super) struct StateEdgePathScratch {
     #[cfg(feature = "layout-shoal")]
     ink: InkResolver,
     #[cfg(feature = "layout-shoal")]
-    ink_markers: FxHashMap<TransitionInkKey, usize>,
+    ink_markers: merman_render_core::theme_svg::contrast::InkSlotTable<TransitionInkKey>,
     json: Vec<u8>,
     #[cfg(feature = "layout-layered")]
     layered_json: String,
@@ -902,7 +903,18 @@ fn write_state_edge_path(
                 }
             }
             let casing_outset = ink.casing_outset();
+            let marker_casing_outset = if ink.end.is_some_and(|(_, outline)| outline.is_some()) {
+                // Account for both the lateral stroke radius and rear setback of filled/classic marker casings.
+                let radius = state_edge_stroke_outset(ctx) + TRANSITION_CASING_OUTSET;
+                2.0 * radius
+            } else {
+                0.0
+            };
             bounds = bounds.inflate(casing_outset, casing_outset);
+            if let Some(marker_rect) = marker_bounds.filter(|_| marker_casing_outset > 0.0) {
+                bounds =
+                    bounds.union(marker_rect.inflate(marker_casing_outset, marker_casing_outset));
+            }
             let mut holes = ctx
                 .caption_cutouts
                 .as_ref()
@@ -952,7 +964,8 @@ fn write_state_edge_path(
                 label_cutout = true;
                 separate_caption_marker = marker_end
                     && if let Some(marker_bounds) = marker_bounds {
-                        let marker_bounds = marker_bounds.inflate(casing_outset, casing_outset);
+                        let expand = casing_outset.max(marker_casing_outset);
+                        let marker_bounds = marker_bounds.inflate(expand, expand);
                         holes
                             .iter()
                             .any(|hole| marker_bounds.intersect(*hole).area() > 0.0)
@@ -962,7 +975,8 @@ fn write_state_edge_path(
                         cutout::marker_overlaps(
                             &holes,
                             (reference.x, reference.y).into(),
-                            (marker.trim + marker.depth).max(marker.width / 2.0) + casing_outset,
+                            (marker.trim + marker.depth).max(marker.width / 2.0)
+                                + casing_outset.max(marker_casing_outset),
                         )
                     };
             }
@@ -1130,22 +1144,18 @@ fn write_state_edge_path(
     let adapted_marker = if let Some((color, outline)) = ink.end
         && let Some(color_key) = literal_fill(color).map(Color::channels)
     {
-        use std::collections::hash_map::Entry;
-        let key = (color_key, outline.map(Color::channels));
-        let slot = match scratch.ink_markers.entry(key) {
-            Entry::Occupied(existing) => *existing.get(),
-            Entry::Vacant(vacant) => {
-                write_state_ink_marker(
-                    out,
-                    format_args!("{}_state-transition-ink-{ordinal}", ctx.diagram_id),
-                    neo_marker,
-                    native_marker,
-                    (color, outline),
-                    state_edge_stroke_outset(ctx) + TRANSITION_CASING_OUTSET,
-                )?;
-                *vacant.insert(ordinal)
-            }
-        };
+        let key = TransitionInkKey(color_key, outline.map(Color::channels));
+        let (slot, is_new) = scratch.ink_markers.intern(key, work_meter)?;
+        if is_new {
+            write_state_ink_marker(
+                out,
+                format_args!("{}_state-transition-ink-{slot}", ctx.diagram_id),
+                neo_marker,
+                native_marker,
+                (color, outline),
+                state_edge_stroke_outset(ctx) + TRANSITION_CASING_OUTSET,
+            )?;
+        }
         Some(slot)
     } else {
         None

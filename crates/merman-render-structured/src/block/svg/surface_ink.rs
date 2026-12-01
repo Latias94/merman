@@ -104,18 +104,17 @@ impl<'a> CompositeSurfaces<'a> {
         let mut stack = SurfaceStack::new(Backdrop::new(canvas, false), work);
         let mut samples = Vec::new();
         for layer in layers {
-            let Some(paint) = layer.paint else {
-                // Unresolved CSS can change the fill or its contour. Leave the edge paint to CSS.
-                return Ok(None);
-            };
-            if !stack.push_fill(
-                layer.contour,
-                paint.fill,
-                paint.opacity,
-                paint.authored,
-                &mut samples,
-            )? {
-                return Ok(None);
+            if let Some(paint) = layer.paint {
+                stack.push_fill_or_unknown(
+                    layer.contour,
+                    paint.fill,
+                    paint.opacity,
+                    paint.authored,
+                    &mut samples,
+                )?;
+            } else {
+                // Preserve contrast adaptation for other composites; treat unresolved CSS locally.
+                stack.push_unknown(layer.contour, true)?;
             }
         }
         Ok(Some(Self {

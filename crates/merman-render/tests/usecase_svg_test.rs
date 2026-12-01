@@ -4147,4 +4147,49 @@ style authored stroke:#e51765,stroke-width:3px
             .contains("stroke:#e51765 !important")
     );
     assert_eq!(head("authored").attribute("stroke"), Some("#e51765"));
+
+    let crossing = edge("crossing");
+    let casing = crossing
+        .prev_sibling_element()
+        .expect("cross-container UseCase edge must emit contrasting shaft casing");
+    assert_eq!(casing.attribute("d"), crossing.attribute("d"));
+    assert_eq!(casing.attribute("aria-hidden"), Some("true"));
+    let casing_style = casing.attribute("style").unwrap_or_default();
+    assert!(
+        casing_style.contains("stroke:#FFFFFF") || casing_style.contains("stroke:#0F172A"),
+        "expected contrasting casing stroke on cross-container edge: {casing_style}"
+    );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn usecase_edge_stroke_geometry_honors_important_and_all_initial() {
+    let source = r#"usecase-beta
+direction LR
+A wide@--> B
+style wide stroke-width:12px !important,stroke-width:2px
+"#;
+    let (_, svg_important) = render_config(source, json!({"layout":"shoal", "htmlLabels":false}));
+    let source_reset = r#"usecase-beta
+direction LR
+A wide@--> B
+style wide stroke-width:12px,all:initial
+"#;
+    let (_, svg_reset) = render_config(source_reset, json!({"layout":"shoal", "htmlLabels":false}));
+    let doc_important = roxmltree::Document::parse(&svg_important).unwrap();
+    let doc_reset = roxmltree::Document::parse(&svg_reset).unwrap();
+    let vb = |doc: &roxmltree::Document<'_>| {
+        doc.root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .split_ascii_whitespace()
+            .map(|v| v.parse::<f64>().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let wide_vb = vb(&doc_important);
+    let reset_vb = vb(&doc_reset);
+    assert!(
+        wide_vb[3] >= reset_vb[3],
+        "!important stroke-width must keep wider painted envelope than all:initial reset: {wide_vb:?} vs {reset_vb:?}"
+    );
 }

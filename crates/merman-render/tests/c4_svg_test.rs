@@ -3250,3 +3250,60 @@ fn c4_svg_preserves_db_accessibility_text() {
         common::assert_svg_accessibility(&svg, None, expected);
     }
 }
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn c4_authored_dark_boundary_adapts_title_ink_unless_font_color_authored() {
+    use merman_render::theme::{BuiltinPreset, Color};
+
+    let source = r##"---
+config:
+  layout: shoal
+---
+C4Context
+System_Boundary(vault, "Dark Vault") {
+  System(a, "Core")
+}
+System_Boundary(explicit, "Authored Title") {
+  System(b, "Edge")
+}
+UpdateElementStyle(vault, $bgColor="#0f172a")
+UpdateElementStyle(explicit, $bgColor="#0f172a", $fontColor="#f59e0b")
+"##;
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Paper, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let svg = family::prepare(
+        parsed.presentation(),
+        &LayoutOptions::headless_svg_defaults(),
+        session,
+    )
+    .unwrap()
+    .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+    .unwrap()
+    .svg()
+    .to_owned();
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let dark = Color::parse("#0f172a").unwrap();
+    let vault_title = doc
+        .descendants()
+        .find(|n| n.has_tag_name("text") && svg_text_content(*n) == "Dark Vault")
+        .expect("Dark Vault boundary title");
+    let vault_ink = Color::parse(vault_title.attribute("fill").unwrap()).unwrap();
+    assert!(
+        vault_ink.contrast(dark) >= 4.5,
+        "Dark Vault title ink {vault_ink:?} must contrast against {dark:?}"
+    );
+    let explicit_title = doc
+        .descendants()
+        .find(|n| n.has_tag_name("text") && svg_text_content(*n) == "Authored Title")
+        .expect("Authored Title boundary title");
+    assert_eq!(explicit_title.attribute("fill"), Some("#f59e0b"));
+}

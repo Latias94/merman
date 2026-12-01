@@ -259,3 +259,57 @@ fn class_namespace_casing_reuses_the_caption_cutout() {
         }
     }
 }
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_class_dark_entity_divider_uses_important_inline_stroke() {
+    let source = r##"---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+classDiagram
+  class Account {
+    +int id
+    +debit()
+  }
+  style Account fill:#111111
+"##;
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session()
+        .unwrap()
+        .with_canvas_background(WHITE);
+    let svg = family::prepare(
+        parsed.presentation(),
+        &LayoutOptions::headless_svg_defaults(),
+        session,
+    )
+    .unwrap()
+    .render_svg(&Default::default(), &Default::default())
+    .unwrap()
+    .svg()
+    .to_owned();
+    let doc = Document::parse(&svg).unwrap();
+    let dividers: Vec<_> = doc
+        .descendants()
+        .filter(|n| {
+            n.has_tag_name("path")
+                && n.parent().is_some_and(|p| {
+                    p.attribute("class")
+                        .is_some_and(|cls| cls.split_whitespace().any(|c| c == "divider"))
+                })
+        })
+        .collect();
+    assert!(!dividers.is_empty(), "expected class member dividers");
+    for divider in dividers {
+        let style = divider.attribute("style").unwrap_or_default();
+        assert!(
+            style.contains("stroke:#FFFFFF !important"),
+            "divider must override .divider path CSS with !important: {style}"
+        );
+    }
+}

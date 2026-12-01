@@ -1,5 +1,3 @@
-use std::collections::hash_map::Entry;
-
 use kurbo::{PathSeg, Rect, Vec2};
 use merman_render_core::{
     Result,
@@ -7,12 +5,11 @@ use merman_render_core::{
     svg_edge_parity::edge_path::PaintedShaft,
     svg_output::SvgOutput,
     theme_svg::{
-        contrast::{self, Backdrop, GRAPHIC_CONTRAST, InkResolver, SurfaceStack},
+        contrast::{self, Backdrop, GRAPHIC_CONTRAST, InkResolver, InkSlotTable, SurfaceStack},
         edge_label_background::literal_fill,
     },
 };
 use merman_theme_contract::v2::Color;
-use rustc_hash::FxHashMap;
 
 use crate::class::ClassRelationThemePlan;
 
@@ -33,10 +30,10 @@ pub(super) struct ClassEdgeInk<'a> {
 pub(super) struct ClassRelationInk<'a> {
     surfaces: SurfaceStack<'a>,
     resolver: InkResolver,
-    fill: Color,
+    fill: Option<Color>,
     preferred: &'a str,
     underlay: Vec<Backdrop>,
-    marker_defs: FxHashMap<MarkerInkKey<'a>, usize>,
+    marker_defs: InkSlotTable<MarkerInkKey<'a>>,
     work: &'a OperationWorkMeter,
 }
 
@@ -48,25 +45,25 @@ impl<'a> ClassRelationInk<'a> {
         let Some((canvas, has_canvas)) = theme.relation_canvas else {
             return Ok(None);
         };
-        let fill = theme.cluster_css_defaults().0;
+        let fill_css = theme.cluster_css_defaults().0;
         let preferred = theme.relation_css_default();
-        work.charge_emit_work(fill.len().saturating_add(preferred.len()).div_ceil(32))?;
-        let Some(fill) = literal_fill(fill) else {
-            return Ok(None);
-        };
+        work.charge_emit_work(fill_css.len().saturating_add(preferred.len()).div_ceil(32))?;
+        let fill = literal_fill(fill_css);
         let canvas = Backdrop::new(canvas, has_canvas);
-        let alpha = fill.channels()[3];
-        let samples = [canvas.over(fill, 1.0, true), canvas];
-        if (alpha == 0 && !has_canvas)
-            || (matches!(alpha, 0 | u8::MAX)
-                && contrast::resolve(
-                    preferred,
-                    &samples[..1 + usize::from(has_canvas)],
-                    GRAPHIC_CONTRAST,
-                )
-                .is_none_or(|(ink, outline)| ink == preferred && outline.is_none()))
-        {
-            return Ok(None);
+        if let Some(fill) = fill {
+            let alpha = fill.channels()[3];
+            let samples = [canvas.over(fill, 1.0, true), canvas];
+            if (alpha == 0 && !has_canvas)
+                || (matches!(alpha, 0 | u8::MAX)
+                    && contrast::resolve(
+                        preferred,
+                        &samples[..1 + usize::from(has_canvas)],
+                        GRAPHIC_CONTRAST,
+                    )
+                    .is_none_or(|(ink, outline)| ink == preferred && outline.is_none()))
+            {
+                return Ok(None);
+            }
         }
         Ok(Some(Self {
             surfaces: SurfaceStack::new(canvas, work),
@@ -74,20 +71,23 @@ impl<'a> ClassRelationInk<'a> {
             fill,
             preferred,
             underlay: Vec::new(),
-            marker_defs: FxHashMap::default(),
+            marker_defs: InkSlotTable::default(),
             work,
         }))
     }
 
     pub(super) fn push_namespace(&mut self, bounds: Rect) -> Result<()> {
         let contour = bounds.to_rounded_rect(0.0);
+        let Some(fill) = self.fill else {
+            return self.surfaces.push_unknown(contour, true);
+        };
         if !self
             .surfaces
-            .push_fill(contour, self.fill, 1.0, true, &mut self.underlay)?
+            .push_fill(contour, fill, 1.0, true, &mut self.underlay)?
         {
             // A translucent frame can span different underlays. Bound its composite over
             // any underlay when the contour cannot be represented by one background.
-            let backdrop = Backdrop::new(Color::TRANSPARENT, false).over(self.fill, 1.0, true);
+            let backdrop = Backdrop::new(Color::TRANSPARENT, false).over(fill, 1.0, true);
             self.surfaces.push(contour, backdrop)?;
         }
         Ok(())
@@ -169,19 +169,16 @@ impl<'a> ClassRelationInk<'a> {
         paint: ClassRelationPaint<'a>,
     ) -> Result<usize> {
         let key = (marker.key(), paint.0, paint.1.map(Color::channels));
-        let slot = self.marker_defs.len();
-        match self.marker_defs.entry(key) {
-            Entry::Occupied(entry) => Ok(*entry.get()),
-            Entry::Vacant(entry) => {
-                marker.write_definition(
-                    out,
-                    format_args!("{diagram_id}_class-marker-ink-{slot}"),
-                    class,
-                    true,
-                    Some(paint),
-                )?;
-                Ok(*entry.insert(slot))
-            }
+        let (slot, is_new) = self.marker_defs.intern(key, self.work)?;
+        if is_new {
+            marker.write_definition(
+                out,
+                format_args!("{diagram_id}_class-marker-ink-{slot}"),
+                class,
+                true,
+                Some(paint),
+            )?;
         }
+        Ok(slot)
     }
 }

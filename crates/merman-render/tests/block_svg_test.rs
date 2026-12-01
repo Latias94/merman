@@ -3346,3 +3346,50 @@ fn block_zero_edge_label_class_keeps_its_background() {
         assert!(svg.contains("relates"));
     }
 }
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_block_hand_drawn_dark_composite_adapts_edge_and_cross_marker() {
+    let source = r##"---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: false
+---
+block-beta
+  block:DarkBox
+    columns 3
+    A space B
+  end
+  A x--x B
+  style DarkBox fill:#1a1a2e,stroke:#38bdf8
+"##;
+    let svg = render_block_svg_from_text(source);
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let edge = doc
+        .descendants()
+        .find(|n| n.has_tag_name("path") && n.attribute("data-et") == Some("edge"))
+        .expect("handDrawn Block edge");
+    let style = edge.attribute("style").unwrap_or_default();
+    assert!(
+        style.contains("stroke:#FFFFFF"),
+        "handDrawn dark composite Block edge must adapt ink: {style}"
+    );
+    let marker_id = edge
+        .attribute("marker-end")
+        .unwrap()
+        .strip_prefix("url(#")
+        .unwrap()
+        .strip_suffix(')')
+        .unwrap();
+    let marker = doc
+        .descendants()
+        .find(|n| n.has_tag_name("marker") && n.attribute("id") == Some(marker_id))
+        .expect("adapted cross marker");
+    let path = marker.first_element_child().expect("cross marker path");
+    let marker_style = path.attribute("style").unwrap_or_default();
+    assert!(
+        marker_style.contains("stroke:#FFFFFF;"),
+        "adapted cross marker must retain its adapted stroke color: {marker_style}"
+    );
+}

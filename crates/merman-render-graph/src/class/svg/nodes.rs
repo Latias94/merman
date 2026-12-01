@@ -848,7 +848,19 @@ fn render_class_node_id<O: SvgOutput>(
         authored_surface.filter(|_| !binding.has_stroke_override()),
     );
     #[cfg(feature = "layout-shoal")]
+    let adapted_divider_style = matches!(guide_paint, std::borrow::Cow::Owned(_)).then(|| {
+        if node_style.is_empty() {
+            format!("stroke:{} !important;", guide_paint.as_ref())
+        } else {
+            format!("{node_style};stroke:{} !important;", guide_paint.as_ref())
+        }
+    });
+    #[cfg(feature = "layout-shoal")]
     let guide_stroke = guide_paint.as_ref();
+    #[cfg(feature = "layout-shoal")]
+    let divider_stroke_style = adapted_divider_style.as_deref().unwrap_or(node_style);
+    #[cfg(not(feature = "layout-shoal"))]
+    let divider_stroke_style = node_style;
     // Neo's bounding-box gradient cannot paint a horizontal divider with zero height.
     let use_neo_line_class = settings.look == "neo"
         && (ctx.uses_canonical_routes || !defaults.look_defs.uses_gradient());
@@ -935,7 +947,7 @@ fn render_class_node_id<O: SvgOutput>(
                 line_height: settings.line_height,
                 class_padding: settings.class_padding,
                 hide_empty_members_box: settings.hide_empty_members_box(),
-                node_stroke_style_attr: node_style,
+                node_stroke_style_attr: divider_stroke_style,
                 node_label_style_attr: node_label_style,
                 node_stroke: guide_stroke,
                 node_stroke_width,
@@ -977,7 +989,7 @@ fn render_class_node_id<O: SvgOutput>(
                 wrap_probe_font_size: settings.wrap_probe_font_size(),
                 class_padding: settings.class_padding,
                 hide_empty_members_box: settings.hide_empty_members_box(),
-                node_stroke_style_attr: node_style,
+                node_stroke_style_attr: divider_stroke_style,
                 node_label_style_attr: node_label_style,
                 font_family: font_family.as_deref(),
                 node_stroke: guide_stroke,

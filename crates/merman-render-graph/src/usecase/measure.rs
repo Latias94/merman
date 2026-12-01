@@ -268,19 +268,35 @@ fn shape_style_for(
 
 fn edge_stroke_geometry(style: &str, default_width: f64) -> (f64, bool) {
     use merman_render_core::mermaid_style::{
-        CssDeclarationWinner, visit_parsed_style_declarations,
+        CssCascadedValue, CssDeclarationWinner, visit_parsed_style_declarations,
     };
 
-    let mut width = default_width;
+    let mut width_decl = None;
     let mut dash = None;
     visit_parsed_style_declarations(style, |declaration| {
         if declaration.property() == "stroke-width"
-            && let Some(value) = declaration.svg_number_or_px()
+            && declaration.svg_number_or_px().is_none()
+            && !matches!(
+                declaration.value().trim().to_ascii_lowercase().as_str(),
+                "initial" | "inherit" | "unset" | "revert"
+            )
         {
-            width = value;
+            return;
         }
+        CssDeclarationWinner::observe(&mut width_decl, "stroke-width", &declaration);
         CssDeclarationWinner::observe(&mut dash, "stroke-dasharray", &declaration);
     });
+    let width = match width_decl.map(|winner| winner.value(true)) {
+        Some(CssCascadedValue::Specified(value)) => {
+            let mut parsed = None;
+            visit_parsed_style_declarations(&format!("stroke-width:{value}"), |declaration| {
+                parsed = declaration.svg_number_or_px();
+            });
+            parsed.unwrap_or(default_width)
+        }
+        Some(CssCascadedValue::Initial) => 1.0,
+        Some(CssCascadedValue::Inherited | CssCascadedValue::Unresolved) | None => default_width,
+    };
     (width.max(0.0), dash.is_none())
 }
 

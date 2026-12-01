@@ -370,15 +370,15 @@ impl StateStylePlan {
             let custom_css = config
                 .get_str("themeCSS")
                 .is_some_and(|css| !css.trim().is_empty());
-            (!custom_edge_ink && !custom_css)
-                .then(|| {
-                    background.or_else(|| {
+            (!custom_edge_ink && !custom_css).then(|| {
+                background
+                    .or_else(|| {
                         merman_render_core::theme_svg::edge_label_background::literal_fill(
                             &compatibility.background,
                         )
                     })
-                })
-                .flatten()
+                    .unwrap_or(merman_theme_contract::v2::Color::TRANSPARENT)
+            })
         };
         Self {
             #[cfg(feature = "layout-shoal")]

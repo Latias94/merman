@@ -2220,3 +2220,69 @@ fn er_classic_redux_divider_keeps_theme_border_on_authored_dark_fill() {
         "Classic Dagre Redux ER divider must not adapt stroke ink: {style}"
     );
 }
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn er_shoal_hollow_zero_marker_opens_shaft_cutout_on_opaque_canvas() {
+    use merman_render::theme::{BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+
+    let source = r##"---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+erDiagram
+  subgraph Vault [Dark Vault]
+    A }o--o{ B : optional
+  end
+  style Vault fill:#111827,stroke:#38bdf8
+"##;
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Paper, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap()
+        .with_canvas_background(Color::rgb(255, 255, 255));
+    let svg = family::prepare(
+        parsed.presentation(),
+        &LayoutOptions::headless_svg_defaults(),
+        session,
+    )
+    .unwrap()
+    .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+    .unwrap()
+    .svg()
+    .to_owned();
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let edge = doc
+        .descendants()
+        .find(|n| n.has_tag_name("path") && n.attribute("data-edge") == Some("true"))
+        .expect("ER relationship edge");
+    assert!(
+        edge.attribute("clip-path")
+            .or_else(|| edge.parent().and_then(|p| p.attribute("clip-path")))
+            .is_some_and(|clip| clip.starts_with("url(#")),
+        "adapted hollow zero marker must clip the shaft even on opaque canvas: {svg}"
+    );
+    let marker_id = edge
+        .attribute("marker-end")
+        .unwrap()
+        .strip_prefix("url(#")
+        .unwrap()
+        .strip_suffix(')')
+        .unwrap();
+    let marker = doc
+        .descendants()
+        .find(|n| n.has_tag_name("marker") && n.attribute("id") == Some(marker_id))
+        .expect("adapted zero marker");
+    let circle = marker
+        .descendants()
+        .find(|n| n.has_tag_name("circle"))
+        .expect("zero marker circle");
+    assert_eq!(circle.attribute("fill"), Some("none"));
+}

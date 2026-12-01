@@ -1306,7 +1306,7 @@ pub fn render_usecase_diagram_svg_model(
                 plan.package
                     .then(|| Rect::from_origin_size((tab_left, top), (tab_width, tab_height))),
                 fill,
-            );
+            )?;
             paint::label_ink(fill, default_title_ink, |_| {
                 panel_surfaces.backdrop(title_bounds)
             })?
@@ -1667,7 +1667,7 @@ pub fn render_usecase_diagram_svg_model(
                             start,
                             edge_index,
                             paint.markers[slot],
-                            css_binding.line.css(),
+                            role_stroke.css(),
                         )?;
                         marker_references.push((end, reference));
                     }
@@ -1734,12 +1734,32 @@ pub fn render_usecase_diagram_svg_model(
             }
         }
         #[cfg(feature = "layout-shoal")]
+        let shaft_outline = edge_paint.as_ref().and_then(|paint| paint.shaft_outline);
+        #[cfg(feature = "layout-shoal")]
+        let casing_outset = shaft_outline.map_or(0.0, |_| paint::USECASE_CASING_OUTSET);
+        #[cfg(feature = "layout-shoal")]
+        if let (Some(solver), Some(painted)) = (&mut scene_viewport, canonical_edge.as_ref())
+            && casing_outset > 0.0
+        {
+            let expanded = painted.paint_bounds.inflate(casing_outset, casing_outset);
+            solver.include(
+                Bounds {
+                    min_x: expanded.x0,
+                    min_y: expanded.y0,
+                    max_x: expanded.x1,
+                    max_y: expanded.y1,
+                },
+                0.0,
+            )?;
+        }
+        #[cfg(feature = "layout-shoal")]
         let (caption_cutout, separate_caption_markers) =
             if let (Some(painted), Some(captions)) = (&canonical_edge, &caption_cutouts) {
+                let bounds = painted.paint_bounds.inflate(casing_outset, casing_outset);
                 let holes = captions.shaft_holes(
                     path,
-                    painted.paint_bounds,
-                    painted.stroke_radius,
+                    bounds,
+                    painted.stroke_radius + casing_outset,
                     Vec2::ZERO,
                     options.work_meter,
                 )?;
@@ -1747,14 +1767,7 @@ pub fn render_usecase_diagram_svg_model(
                     (None, false)
                 } else {
                     let id = format!("{diagram_id}_usecase-edge-label-{edge_index}");
-                    cutout::write_defs(
-                        &mut out,
-                        &id,
-                        painted.paint_bounds,
-                        1.0,
-                        &holes,
-                        options.work_meter,
-                    )?;
+                    cutout::write_defs(&mut out, &id, bounds, 1.0, &holes, options.work_meter)?;
                     // Data points end at the contour. The marker reference can sit behind it.
                     let separate = painted
                         .markers
@@ -1768,7 +1781,7 @@ pub fn render_usecase_diagram_svg_model(
                                     cutout::marker_overlaps(
                                         &holes,
                                         (contact.x, contact.y).into(),
-                                        marker.contact_radius(),
+                                        marker.contact_radius() + casing_outset,
                                     )
                                 })
                         });
@@ -1777,6 +1790,29 @@ pub fn render_usecase_diagram_svg_model(
             } else {
                 (None, false)
             };
+        #[cfg(feature = "layout-shoal")]
+        if let (Some(outline), Some(painted)) = (shaft_outline, &canonical_edge) {
+            options
+                .work_meter
+                .charge_emit_work(path.len().div_ceil(16))?;
+            let width = 2.0 * (painted.stroke_radius + casing_outset);
+            let _ = write!(
+                out,
+                r#"<path class="usecase-relationship-casing" aria-hidden="true" pointer-events="none" d="{}" fill="none" stroke="{outline}" stroke-width="{}" stroke-linejoin="round" style="fill:none;stroke:{outline} !important;stroke-width:{}px !important;stroke-linejoin:round;"#,
+                path,
+                fmt(width),
+                fmt(width),
+            );
+            if plan.dotted {
+                let _ = write!(out, "stroke-dasharray:{RELATIONSHIP_DASH};");
+            }
+            out.push('"');
+            if let Some(id) = caption_cutout.as_deref() {
+                cutout::write_reference(&mut out, id);
+            }
+            out.push_str("/>");
+            out.checkpoint()?;
+        }
         let _ = write!(
             out,
             r#"<path id="{}{}-{}" data-id="{}" data-et="edge" data-edge="true" data-look="{}" data-points="{}" class="{}" d="{}""#,

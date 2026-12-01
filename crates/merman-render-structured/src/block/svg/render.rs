@@ -534,22 +534,20 @@ pub fn render_block_diagram_svg_model_with_route_paint(
         "render.block.roughjs",
     );
     let node_theme = typography_theme.css_binding();
-    let surface_ink = if native_paint
-        && !hand_drawn_shapes
-        && !model.edges.is_empty()
-        && !model.class_defs.contains_key("block")
-    {
-        let opaque = |ink: &str| literal_fill(ink).is_some_and(|color| color.channels()[3] == 255);
-        typography_theme
-            .surface_ink(options.canvas_background)
-            .filter(|_| opaque(&node_theme.line_color))
-            .map(|mut ink| {
-                ink.markers &= opaque(&node_theme.arrowhead_color);
-                ink
-            })
-    } else {
-        None
-    };
+    let surface_ink =
+        if native_paint && !model.edges.is_empty() && !model.class_defs.contains_key("block") {
+            let opaque =
+                |ink: &str| literal_fill(ink).is_some_and(|color| color.channels()[3] == 255);
+            typography_theme
+                .surface_ink(options.canvas_background)
+                .filter(|_| opaque(&node_theme.line_color))
+                .map(|mut ink| {
+                    ink.markers &= opaque(&node_theme.arrowhead_color);
+                    ink
+                })
+        } else {
+            None
+        };
     let mut composite_surfaces = Vec::new();
     #[cfg(feature = "layout-shoal")]
     let default_node_ink = options

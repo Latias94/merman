@@ -192,9 +192,14 @@ impl<'a> SurfaceStack<'a> {
         scratch: &mut Vec<Backdrop>,
     ) -> Result<()> {
         if !self.push_fill(contour, fill, opacity, authored, scratch)? {
-            self.push(contour, Backdrop::new(Color::TRANSPARENT, authored))?;
+            self.push_unknown(contour, authored)?;
         }
         Ok(())
+    }
+
+    /// Records a surface whose effective paint cannot be resolved statically.
+    pub fn push_unknown(&mut self, contour: RoundedRect, authored: bool) -> Result<()> {
+        self.push(contour, Backdrop::new(Color::TRANSPARENT, authored))
     }
 
     /// Fast rejection for a family that only adapts ink over authored surfaces.
@@ -359,6 +364,33 @@ impl InkResolver {
         )?;
         Ok(resolve(preferred, &self.samples, minimum)
             .filter(|&(ink, outline)| ink != preferred || outline.is_some()))
+    }
+}
+
+/// Deterministic, fallibly allocated table assigning sequential `<marker>` slots per ink key.
+pub struct InkSlotTable<K> {
+    keys: Vec<K>,
+}
+
+impl<K> Default for InkSlotTable<K> {
+    fn default() -> Self {
+        Self { keys: Vec::new() }
+    }
+}
+
+impl<K: PartialEq> InkSlotTable<K> {
+    /// Returns `(slot, is_new)` in insertion order without hash-map overhead.
+    pub fn intern(&mut self, key: K, work: &OperationWorkMeter) -> Result<(usize, bool)> {
+        work.charge_emit_work(self.keys.len().saturating_add(1))?;
+        if let Some(slot) = self.keys.iter().position(|existing| *existing == key) {
+            return Ok((slot, false));
+        }
+        let slot = self.keys.len();
+        self.keys
+            .try_reserve(1)
+            .map_err(|_| surface_storage_error())?;
+        self.keys.push(key);
+        Ok((slot, true))
     }
 }
 
