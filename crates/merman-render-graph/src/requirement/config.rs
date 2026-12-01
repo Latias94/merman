@@ -1,6 +1,8 @@
+#[cfg(feature = "layout-layered")]
+use merman_render_core::config::value_at;
 use merman_render_core::config::{
     ConfigLookup, DiagramLook, FontFamilyPolicy, HandDrawnSeedPolicy, HtmlLabelsPolicy,
-    ResolvedRootConfig, config_bool, config_f64, value_at,
+    ResolvedRootConfig, config_bool, config_f64,
 };
 use serde_json::Value;
 
