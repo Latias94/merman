@@ -9,7 +9,7 @@ use merman_render_core::svg_edge_parity::curve::curve_basis_path_d;
 use merman_render_core::{
     svg_edge_parity::edge_path::PaintedShaft,
     svg_output::cutout,
-    theme_svg::contrast::{GRAPHIC_CONTRAST, InkResolver},
+    theme_svg::contrast::{GRAPHIC_CONTRAST, InkResolver, SurfaceStack},
 };
 use merman_render_core::{
     svg_edge_parity::{
@@ -693,23 +693,14 @@ struct StateTransitionInk<'a> {
 impl<'a> StateTransitionInk<'a> {
     fn prepare(
         ctx: &StateRenderCtx<'a>,
-        d: &str,
-        (bounds, marker): (kurbo::Rect, Option<kurbo::Rect>),
+        surfaces: &SurfaceStack<'_>,
+        shaft: &PaintedShaft<'_>,
+        marker: Option<kurbo::Rect>,
         origin: kurbo::Vec2,
         outset: f64,
         resolver: &mut InkResolver,
     ) -> Result<Self> {
-        let Some(surfaces) = ctx
-            .transition_surfaces
-            .as_ref()
-            .filter(|surfaces| surfaces.has_authored_surface(bounds + origin))
-        else {
-            return Ok(Self::default());
-        };
         let default_ink = &ctx.style_plan.compatibility().transition_color;
-        let Some(shaft) = PaintedShaft::prepare(d, &[], ctx.work_meter)? else {
-            return Ok(Self::default());
-        };
         let Some(shaft_bounds) = shaft.bounds(ctx.work_meter)? else {
             return Ok(Self::default());
         };
@@ -891,21 +882,43 @@ fn write_state_edge_path(
                     .inflate(reach, reach),
                 )
             });
-            ink = StateTransitionInk::prepare(
-                ctx,
-                d,
-                (bounds, marker_ink_bounds),
-                origin,
-                outset,
-                &mut scratch.ink,
-            )?;
+            let mut shaft = None;
+            if let Some(surfaces) = ctx
+                .transition_surfaces
+                .as_ref()
+                .filter(|surfaces| surfaces.has_authored_surface(bounds + origin))
+            {
+                shaft = PaintedShaft::prepare(d, &[], work_meter)?;
+                if let Some(shaft) = &shaft {
+                    ink = StateTransitionInk::prepare(
+                        ctx,
+                        surfaces,
+                        shaft,
+                        marker_ink_bounds,
+                        origin,
+                        outset,
+                        &mut scratch.ink,
+                    )?;
+                }
+            }
             let casing_outset = ink.casing_outset();
             bounds = bounds.inflate(casing_outset, casing_outset);
             let mut holes = ctx
                 .caption_cutouts
                 .as_ref()
-                .map(|captions| {
-                    captions.shaft_holes(d, bounds, outset + casing_outset, origin, work_meter)
+                .map(|captions| match &shaft {
+                    Some(shaft) => captions.filter_shaft_holes(
+                        bounds,
+                        outset + casing_outset,
+                        origin,
+                        work_meter,
+                        &mut |holes| {
+                            shaft.retain_intersections(holes, outset + casing_outset, work_meter)
+                        },
+                    ),
+                    None => {
+                        captions.shaft_holes(d, bounds, outset + casing_outset, origin, work_meter)
+                    }
                 })
                 .transpose()?
                 .unwrap_or_default();

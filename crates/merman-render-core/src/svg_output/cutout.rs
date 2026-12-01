@@ -118,6 +118,25 @@ impl CaptionCutouts {
         origin: Vec2,
         work: &OperationWorkMeter,
     ) -> Result<Vec<Rect>> {
+        self.filter_shaft_holes(shaft_bounds, stroke_outset, origin, work, &mut |holes| {
+            work.charge_emit_work(d.len().div_ceil(16))?;
+            if let Ok(shaft) = BezPath::from_svg(d) {
+                work.charge_emit_work(holes.len().saturating_mul(shaft.elements().len()))?;
+                holes.retain(|hole| path_intersects_rect(&shaft, *hole, stroke_outset));
+            }
+            Ok(())
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn filter_shaft_holes(
+        &self,
+        shaft_bounds: Rect,
+        stroke_outset: f64,
+        origin: Vec2,
+        work: &OperationWorkMeter,
+        filter: &mut dyn FnMut(&mut Vec<Rect>) -> Result<()>,
+    ) -> Result<Vec<Rect>> {
         let ink = shaft_bounds.inflate(stroke_outset, stroke_outset) + origin;
         if self.is_empty() || !ink.is_finite() || ink.x0 > ink.x1 || ink.y0 > ink.y1 {
             return Ok(Vec::new());
@@ -131,11 +150,7 @@ impl CaptionCutouts {
             }
         })?;
         if !holes.is_empty() {
-            work.charge_emit_work(d.len().div_ceil(16))?;
-            if let Ok(shaft) = BezPath::from_svg(d) {
-                work.charge_emit_work(holes.len().saturating_mul(shaft.elements().len()))?;
-                holes.retain(|hole| path_intersects_rect(&shaft, *hole, stroke_outset));
-            }
+            filter(&mut holes)?;
         }
         if holes.len() > 1 {
             work.charge_emit_work(holes.len().saturating_mul(holes.len().ilog2() as usize + 1))?;

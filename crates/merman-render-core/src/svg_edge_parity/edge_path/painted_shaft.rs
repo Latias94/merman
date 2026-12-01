@@ -73,6 +73,17 @@ impl<'a> PaintedShaft<'a> {
         Ok(segments_intersect_rect(self.segments(), rect, outset))
     }
 
+    pub fn retain_intersections(
+        &self,
+        rects: &mut Vec<Rect>,
+        outset: f64,
+        work: &OperationWorkMeter,
+    ) -> Result<()> {
+        work.charge_emit_work(rects.len().saturating_mul(self.units))?;
+        rects.retain(|rect| segments_intersect_rect(self.segments(), *rect, outset));
+        Ok(())
+    }
+
     pub fn svg_length(&self, work: &OperationWorkMeter) -> Result<Option<f64>> {
         work.charge_emit_work(self.units)?;
         let length = self
