@@ -3,11 +3,15 @@ mod support;
 use assert_cmd::cargo::cargo_bin;
 use serde_json::Value;
 use std::fs;
+#[cfg(feature = "network-icons")]
 use std::io::{ErrorKind, Read, Write};
+#[cfg(feature = "network-icons")]
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, Output};
+#[cfg(feature = "network-icons")]
 use std::thread;
+#[cfg(feature = "network-icons")]
 use std::time::{Duration, Instant};
 use support::{exit_code, run_with_stdin, run_with_stdin_bytes, run_with_stdin_in_dir};
 
@@ -371,6 +375,7 @@ fn icon_count_is_rejected_before_opening_sources() {
     assert!(!stderr.contains("missing-one.json"), "{stderr}");
 }
 
+#[cfg(feature = "network-icons")]
 #[test]
 fn network_authorization_is_two_stage_and_diagnostics_are_sanitized() {
     let private_url = "private#http://127.0.0.1:9/secret/path?token=do-not-print";
@@ -414,6 +419,7 @@ fn network_authorization_is_two_stage_and_diagnostics_are_sanitized() {
     }
 }
 
+#[cfg(feature = "network-icons")]
 #[test]
 fn remote_icon_body_stream_stops_at_limit_plus_one() {
     let body = icon_body("remote");
@@ -446,6 +452,7 @@ fn remote_icon_body_stream_stops_at_limit_plus_one() {
     assert!(!stderr.contains("do-not-print"), "{stderr}");
 }
 
+#[cfg(feature = "network-icons")]
 #[test]
 fn remote_icon_json_errors_do_not_echo_url_secrets() {
     let (url, server) = serve_body_once(b"not valid icon JSON", HttpBodyFraming::ContentLength);
@@ -606,12 +613,14 @@ fn icon_body(prefix: &str) -> String {
     format!(r#"{{"prefix":"{prefix}","icons":{{"cloud":{{"body":"<path/>"}}}}}}"#)
 }
 
+#[cfg(feature = "network-icons")]
 #[derive(Clone, Copy)]
 enum HttpBodyFraming {
     ContentLength,
     Chunked,
 }
 
+#[cfg(feature = "network-icons")]
 fn serve_body_once(
     body: &[u8],
     framing: HttpBodyFraming,
@@ -674,6 +683,7 @@ fn serve_body_once(
     (format!("http://{address}"), server)
 }
 
+#[cfg(feature = "network-icons")]
 fn join_fixture(server: thread::JoinHandle<Result<(), String>>) {
     server
         .join()

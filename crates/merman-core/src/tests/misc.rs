@@ -1114,7 +1114,7 @@ fn frontmatter_rejects_excessive_config_nesting_with_small_stack() {
             let err = engine
                 .parse_metadata_sync(&source)
                 .expect_err("excessive frontmatter config depth should be rejected");
-            let Error::InvalidFrontMatterYaml { message } = err else {
+            let Error::InvalidFrontMatterYaml { message, .. } = err else {
                 panic!("unexpected error: {err}");
             };
             assert!(
@@ -1144,7 +1144,7 @@ fn frontmatter_rejects_excessive_inline_yaml_sequence_nesting_with_small_stack()
             let err = engine
                 .parse_metadata_sync(&source)
                 .expect_err("excessive inline YAML sequence depth should be rejected");
-            let Error::InvalidFrontMatterYaml { message } = err else {
+            let Error::InvalidFrontMatterYaml { message, .. } = err else {
                 panic!("unexpected error: {err}");
             };
             assert!(
@@ -1196,7 +1196,7 @@ fn parse_matches_public_api_for_mismatched_indented_frontmatter() {
         "   ---\ntitle: mismatched YAML front-matter\n---\nsequenceDiagram\nAlice->Bob: Hi\n",
     ))
     .expect_err("a mismatched frontmatter opener must survive the single preprocess pass");
-    assert!(matches!(err, Error::MalformedFrontMatter));
+    assert!(matches!(err, Error::MalformedFrontMatter { .. }));
 }
 
 #[test]
@@ -1217,7 +1217,7 @@ fn parse_metadata_with_type_rejects_errors_without_a_suppression_mode() {
         )
         .expect_err("known-type metadata must surface preprocessing errors");
 
-    assert!(matches!(error, Error::MalformedFrontMatter));
+    assert!(matches!(error, Error::MalformedFrontMatter { .. }));
 }
 
 #[test]

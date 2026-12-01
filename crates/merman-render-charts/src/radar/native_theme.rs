@@ -36,7 +36,7 @@ impl RadarNativeStyle {
             binding.title_color = roles.text_title.to_string();
         }
         if !scoped("axisColor") {
-            binding.axis_color = roles.stroke_border.first_color().to_string();
+            binding.axis_color = roles.stroke_border.to_string();
         }
         binding.axis_label_color = Some(if scoped("axisColor") {
             binding.axis_color.clone()
@@ -46,7 +46,7 @@ impl RadarNativeStyle {
             roles.text_muted.to_string()
         });
         if !scoped("graticuleColor") {
-            binding.graticule_color = roles.stroke_guide.first_color().to_string();
+            binding.graticule_color = roles.stroke_guide.to_string();
         }
         if !scoped("graticuleOpacity") {
             binding.graticule_opacity = 0.0;

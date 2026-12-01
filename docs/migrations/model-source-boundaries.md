@@ -60,6 +60,11 @@ let engine = MermaidEngine::new()
 
 Custom full parser callbacks now receive `&SourcePresentationMetadata`. Completed parse results expose shared `PresentationMetadata` with immutable `PresentationConfig`. Inspect its values and ownership through read-only queries. A completed configuration is not a mutable source builder; change the source engine configuration and parse again when the source environment changes.
 
+`Error::MalformedFrontMatter { span }` identifies an unclosed opening fence.
+`Error::InvalidFrontMatterYaml { message, span }` carries the YAML scanner location when available.
+Both optional spans are UTF-8 byte ranges in the original input, including any BOM and indentation.
+Use `{ .. }` when matching either variant by kind alone.
+
 For current native themes, compile a Theme v2 document and attach the result to the render request or render session. Source parsing uses `SourcePresentationConfig`. The same parsed source can then be drawn in multiple appearances. See the [native theme guide](../rendering/custom-diagram-themes.md).
 
 ## Pass presentation data to graphical consumers
@@ -118,6 +123,16 @@ let options = AnalysisOptions::default()
 ```
 
 Enable `fixes` on the owning package or facade for that example. `FixGeneration::Omit` is the default. Omit and Generate projections reuse the same immutable analysis generation, source maps, and fence identities. Rule filtering and suppression happen before replacement materialization.
+
+Frontmatter source evidence no longer retains a copy of the full YAML document, and
+`FrontmatterSourceEvidence::fields()` has been removed. Inspect the effective configuration through
+the presentation metadata, or use the frontmatter spans to address the original source. The
+init-directive quick fix preserves frontmatter outside the `config` value.
+
+The low-level `PreprocessedSource<'_>` and `PreprocessResult<'_>` borrow unchanged source text.
+An initial BOM, frontmatter, or whitespace removal can keep borrowing the original suffix.
+Use `into_owned()` to keep the result and its byte map after dropping the input string.
+Normal semantic and presentation parse results remain owned.
 
 The full distributed CLI and editor/native SDK recipes retain fixes. CLI lint/check and LSP diagnostic publication omit replacement generation; the fix command and LSP code actions request it. Diagnostics-only CLI/Web/Typst profiles omit the capability. A host's broad dependency feature union does not grant fixes to an artifact that did not declare them; bindings retain the typed missing-capability response for unavailable operations. Existing capability identities remain stable, with `fixes` appended as bit 21.
 

@@ -129,7 +129,7 @@ pub fn layout(
     validate_state_parent_cycles(model)?;
     let measurements = Measurements {
         config,
-        settings: StateConfigView::new(config.as_value())
+        settings: StateConfigView::new(config)
             .layout_settings(&model.direction, style.compatibility()),
         style,
         measurer,

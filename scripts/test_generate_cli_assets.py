@@ -54,6 +54,10 @@ class CliAssetGenerationTests(unittest.TestCase):
             )
 
         self.assertEqual(run.call_count, 2)
+        for call in run.call_args_list:
+            command = call.args[0]
+            self.assertIn("--lib", command)
+            self.assertNotIn("--bin", command)
         self.assertIn("--list", run.call_args_list[0].args[0])
         self.assertIn("--exact", run.call_args_list[1].args[0])
 
@@ -81,6 +85,13 @@ class CliAssetGenerationTests(unittest.TestCase):
 
         self.assertIn("--ignored", run.call_args_list[0].args[0])
         self.assertIn("--ignored", run.call_args_list[1].args[0])
+
+    def test_source_package_requires_both_cli_entrypoints(self) -> None:
+        with (
+            mock.patch.object(generator, "package_paths", return_value=set()),
+            self.assertRaisesRegex(RuntimeError, r"(?s)src/lib\.rs.*src/main\.rs"),
+        ):
+            generator.verify_source_package()
 
 
 if __name__ == "__main__":

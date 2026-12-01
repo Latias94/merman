@@ -17,7 +17,7 @@ use crate::viewport::{
 use crate::{
     EmbeddedImageLimit, EmbeddedImagePlan, ExportError, ExportFontPlan, ExportRgbaColor,
     ParsedExportSvg, Result, SvgConversionLimits, SvgConversionPlan, SvgExportFonts,
-    parse_export_color, parse_svg_tree,
+    parse_svg_tree,
 };
 #[cfg(feature = "native-fonts")]
 use crate::{NativeFontContext, NativeFontError};
@@ -306,6 +306,8 @@ impl PreparedRaster {
     /// Allocates and encodes JPEG together with the exact resources and compositing evidence used.
     #[cfg(feature = "jpeg")]
     pub fn encode_jpeg_with_report(self) -> Result<(Vec<u8>, RasterExportReport)> {
+        const CHECKPOINT_CHUNK_BYTES: usize = 4 * 1024;
+
         let control = self.control.clone();
         #[cfg(feature = "native-fonts")]
         let font_context = self.font_context.clone();
@@ -327,8 +329,7 @@ impl PreparedRaster {
             export_checkpoint(control)?;
             let (w, h) = (pixmap.width(), pixmap.height());
             let rgba = pixmap.data();
-            // Preserve the per-pixel cancellation checkpoints from the staging pass.
-            for _ in rgba.as_chunks::<4>().0 {
+            for _ in rgba.chunks(CHECKPOINT_CHUNK_BYTES) {
                 export_checkpoint(control)?;
             }
 
@@ -470,9 +471,8 @@ fn prepare_raster_on_backend_stack(
     let matte = options
         .matte
         .as_deref()
-        .map(parse_export_color)
-        .transpose()
-        .map_err(|_| ExportError::InvalidRasterMatte)?;
+        .map(|text| ExportRgbaColor::parse(text).ok_or(ExportError::InvalidRasterMatte))
+        .transpose()?;
     let root_metadata = parse_root_svg_metadata(svg.as_str(), control)?;
     let data_plan = plan_embedded_data_resource_bytes(
         svg.inline_raster_sources(),

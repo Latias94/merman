@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_fixtures::fixture_raster_options;
-use merman_model::{OperationCancelled, OperationPhase};
+use merman_model::{CancelReason, OperationCancelled, OperationPhase};
 
 const COMPOSITED_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 13 11">
     <rect x="1" y="1" width="8" height="6" fill="#d72050" fill-opacity="0.5"/>
@@ -90,26 +90,60 @@ fn pre_cancelled_jpeg_returns_no_bytes() {
 }
 
 #[test]
-fn jpeg_pixel_pass_remains_cancellable() {
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn jpeg_deadline_after_preparation_returns_no_bytes() {
     let control = OperationControl::new();
     let prepared = prepare_raster_controlled(
         &compatible_svg(),
         &fixture_raster_options(),
         control.clone(),
     )
-    .expect("prepared JPEG before scheduling cancellation");
-    let plan = prepared.plan();
-    // This budget reaches the pixel pass and exceeds the surrounding fixed checkpoints.
-    control.cancel_after_checkpoints((plan.width_px * plan.height_px / 2) as usize);
+    .expect("prepare JPEG before setting the deadline");
+    assert!(control.set_deadline(std::time::Duration::ZERO));
 
     let error = prepared
         .encode_jpeg_with_report()
-        .expect_err("a cancelled pixel pass must return no bytes");
+        .expect_err("an expired deadline must return no bytes");
     assert!(matches!(
         error,
         ExportError::Cancelled(OperationCancelled {
             phase: OperationPhase::Export,
-            reason: merman_model::CancelReason::Requested,
+            reason: CancelReason::DeadlineExceeded,
         })
     ));
+}
+
+#[test]
+fn jpeg_checks_full_and_partial_chunks_before_releasing_output() {
+    let session = merman_render::environment::RenderEnvironment::deterministic()
+        .begin_session()
+        .expect("deterministic render session");
+    let fixed_boundary_checks = if cfg!(target_arch = "wasm32") { 9 } else { 11 };
+    for (width, chunk_checks) in [(1024, 1), (1025, 2)] {
+        let source = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} 1"><rect width="{width}" height="1"/></svg>"#
+        );
+        let svg = merman_render::svg::finalize_resvg_svg(&source, &session).expect("sealed SVG");
+        let encode = |successful_checks| {
+            let control = OperationControl::new();
+            let prepared =
+                prepare_raster_controlled(&svg, &RasterOptions::default(), control.clone())
+                    .expect("prepare a fontless JPEG");
+            let plan = prepared.plan();
+            assert_eq!((plan.width_px, plan.height_px), (width, 1));
+            control.cancel_after_checkpoints(successful_checks);
+            prepared.encode_jpeg_with_report()
+        };
+        let required_checks = fixed_boundary_checks + chunk_checks;
+        let error = encode(required_checks - 1).expect_err("cancellation must withhold the JPEG");
+        assert!(matches!(
+            error,
+            ExportError::Cancelled(OperationCancelled {
+                phase: OperationPhase::Export,
+                reason: CancelReason::Requested,
+            })
+        ));
+        let (bytes, _) = encode(required_checks).expect("all export checks should pass");
+        assert!(bytes.starts_with(b"\xff\xd8\xff"));
+    }
 }

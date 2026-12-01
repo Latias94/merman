@@ -55,6 +55,9 @@ export interface MermanBindingOptions {
   [key: string]: unknown;
 }
 
+// BEGIN Theme v2 declarations
+// @generated from crates/xtask/src/cmd/theme_contract/types.ts by `cargo run --locked -p xtask -- gen-theme-contract`.
+
 /** A concrete appearance selected by the host. */
 export type ThemeAppearance = "light" | "dark";
 export type ThemeCategory = "reading" | "editor" | "art" | "custom";
@@ -64,6 +67,7 @@ export interface ThemeCatalog {
   readonly schema_version: 2;
   readonly presets: readonly ThemePresetCatalogEntry[];
   readonly mermaid_themes: readonly string[];
+  /** Native theme capability bit masks by logical diagram family. */
   readonly families: readonly { id: string; capabilities: number }[];
 }
 
@@ -129,13 +133,13 @@ export type ThemePaint = string | {
 
 export interface ThemeRoles {
   readonly canvas: ThemePaint;
-  readonly "surface.node": ThemePaint;
-  readonly "surface.container": ThemePaint;
-  readonly "surface.callout": ThemePaint;
-  readonly "surface.emphasis": ThemePaint;
-  readonly "stroke.border": ThemePaint;
-  readonly "stroke.connector": ThemePaint;
-  readonly "stroke.guide": ThemePaint;
+  readonly "surface.node": string;
+  readonly "surface.container": string;
+  readonly "surface.callout": string;
+  readonly "surface.emphasis": string;
+  readonly "stroke.border": string;
+  readonly "stroke.connector": string;
+  readonly "stroke.guide": string;
   readonly "text.primary": string;
   readonly "text.muted": string;
   readonly "text.title": string;
@@ -208,7 +212,7 @@ export interface ThemeTypography {
   readonly serif: readonly string[];
   readonly body_family: ThemeFontRole;
   readonly title_family: ThemeFontRole;
-  readonly code_family: ThemeFontRole;
+  readonly code_family: "mono" | "sans";
   readonly base_size_px: number;
   readonly title_weight: number;
   readonly label_weight: number;
@@ -303,11 +307,13 @@ export interface ThemeOutcome {
 
 export interface ThemeResolveOptions extends Pick<RenderSvgOptions, "signal" | "timeoutMs"> {
   readonly appearance?: ThemeAppearance;
+  /** Adjust foreground colors in the resolved preview. */
   readonly auto_fix_contrast?: boolean;
 }
 
 export interface ThemeResolveError {
   readonly ok: false;
+  /** One-based coordinates in the input document, when known. */
   readonly line: number | null;
   readonly column: number | null;
   readonly path: string | null;
@@ -317,6 +323,7 @@ export interface ThemeResolveError {
 export type ThemeResolution =
   | { readonly ok: true; readonly resolved: ResolvedThemeV2; readonly notices: readonly ThemeNotice[] }
   | ThemeResolveError;
+// END Theme v2 declarations
 
 /** One host-loaded Iconify pack, admitted once into an immutable engine-local registry. */
 export interface MermanIconPack {

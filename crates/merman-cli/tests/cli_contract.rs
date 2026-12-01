@@ -627,6 +627,7 @@ fn native_render_rejects_options_for_a_different_output_kind() {
     );
 }
 
+#[cfg(feature = "network-icons")]
 #[test]
 fn native_text_render_rejects_svg_and_network_only_options() {
     let args = [
@@ -752,6 +753,34 @@ fn invalid_render_configuration_does_not_wait_for_stdin() {
                 "1",
             ],
             "at least 2",
+        ),
+        (
+            "explicit strict text graph mode on SVG",
+            &[
+                "render",
+                "-",
+                "--format",
+                "svg",
+                "--ascii-graph-presentation",
+                "strict",
+            ],
+            "text output options require --format ascii or --format unicode",
+        ),
+        (
+            "batch font sources conflict with deterministic measurement",
+            &[
+                "batch",
+                "-",
+                "--stdin-file-name",
+                "source.md",
+                "--output-dir",
+                "artifacts",
+                "--font-file",
+                "missing.ttf",
+                "--font-measurement",
+                "deterministic",
+            ],
+            "explicit fonts cannot be combined with --font-measurement deterministic",
         ),
         (
             "Puppeteer configuration JSON",
@@ -903,9 +932,15 @@ fn native_render_rejects_each_irrelevant_output_option_before_input_acquisition(
             "svg",
             &["--ascii-max-grid-cells", "100"],
         ),
+        (
+            "adaptive text graph on SVG",
+            "svg",
+            &["--ascii-graph-presentation", "adaptive"],
+        ),
         ("SVG pipeline on PNG", "png", &["--svg-pipeline", "parity"]),
         ("background on text", "ascii", &["--background", "white"]),
         ("CSS on text", "ascii", &["--css-file", "missing.css"]),
+        ("native fonts on text", "ascii", &["--font-system", "off"]),
         (
             "math renderer on text",
             "ascii",
@@ -929,7 +964,9 @@ fn native_render_rejects_each_irrelevant_output_option_before_input_acquisition(
             "ascii",
             &["--icon-pack-source", "test#missing.json"],
         ),
+        #[cfg(feature = "network-icons")]
         ("network icons on text", "ascii", &["--allow-network"]),
+        #[cfg(feature = "network-icons")]
         (
             "private network icons on text",
             "ascii",
@@ -954,6 +991,112 @@ fn native_render_rejects_each_irrelevant_output_option_before_input_acquisition(
             "{label} must fail before input acquisition:\n{stderr}"
         );
     }
+}
+
+#[test]
+fn explicit_strict_graph_presentation_preserves_text_output() {
+    let source = "flowchart LR\nA-->B\n";
+    for format in ["ascii", "unicode"] {
+        let args = ["render", "-", "--format", format, "--output", "-"];
+        let implicit = run_with_stdin(&args, source);
+        let mut explicit_args = args.to_vec();
+        explicit_args.extend(["--ascii-graph-presentation", "strict"]);
+        let explicit = run_with_stdin(&explicit_args, source);
+        for output in [&implicit, &explicit] {
+            assert!(
+                output.status.success(),
+                "{format}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(!output.stdout.is_empty(), "{format}");
+        }
+        assert_eq!(implicit.stdout, explicit.stdout, "{format}");
+    }
+}
+
+#[test]
+fn font_argument_conflicts_precede_input_and_theme_acquisition() {
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &[
+                "render",
+                "missing.mmd",
+                "--theme",
+                "missing-theme.json",
+                "--font-file",
+                "missing.ttf",
+                "--font-measurement",
+                "deterministic",
+            ],
+            "explicit fonts cannot be combined with --font-measurement deterministic",
+        ),
+        (
+            &[
+                "render",
+                "missing.svg",
+                "--format",
+                "png",
+                "--font-measurement",
+                "native",
+            ],
+            "--font-measurement is only supported for Mermaid input",
+        ),
+        (
+            &[
+                "mmdc",
+                "--input",
+                "missing.mmd",
+                "--font-system",
+                "on",
+                "--font-measurement",
+                "deterministic",
+            ],
+            "conflicts with --font-measurement deterministic",
+        ),
+        (
+            &[
+                "render",
+                "missing.mmd",
+                "--format",
+                "png",
+                "--css-file",
+                "missing.css",
+            ],
+            "native text measurement does not support --css-file",
+        ),
+    ];
+
+    for (args, expected) in cases {
+        let output = run_with_stdin(args, "");
+        let stderr = String::from_utf8(output.stderr).expect("stderr should be utf8");
+        assert_eq!(support::exit_code(output.status), 2, "{args:?}: {stderr}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn native_measurement_rejects_an_explicit_empty_css_file() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let css = directory.path().join("empty.css");
+    fs::write(&css, "").expect("create the empty CSS file");
+    let output = run_with_stdin(
+        &[
+            "render",
+            "missing.mmd",
+            "--font-measurement",
+            "native",
+            "--font-file",
+            "missing.ttf",
+            "--css-file",
+            css.to_str().expect("UTF-8 temporary path"),
+        ],
+        "",
+    );
+    let stderr = String::from_utf8(output.stderr).expect("stderr should be utf8");
+    assert_eq!(support::exit_code(output.status), 2, "{stderr}");
+    assert!(stderr.contains("native text measurement does not support --css-file"));
+    assert!(output.stdout.is_empty());
 }
 
 #[test]
@@ -987,7 +1130,9 @@ fn raw_svg_rejects_each_mermaid_only_option_before_input_acquisition() {
             "named icon source",
             &["--icon-pack-source", "test#missing.json"],
         ),
+        #[cfg(feature = "network-icons")]
         ("network icons", &["--allow-network"]),
+        #[cfg(feature = "network-icons")]
         (
             "private network icons",
             &["--allow-network", "--allow-private-network"],
@@ -1250,7 +1395,6 @@ fn compiled_capabilities_match_the_full_test_artifact() {
         "layout-dagre",
         "layout-elk",
         "markdown",
-        "network-icons",
         "parallel-markdown",
         "pdf",
         "png",
@@ -1267,6 +1411,7 @@ fn compiled_capabilities_match_the_full_test_artifact() {
 
     for (id, enabled) in [
         ("math", cfg!(feature = "math")),
+        ("network-icons", cfg!(feature = "network-icons")),
         ("system-clock", cfg!(feature = "system-clock")),
         ("system-random", cfg!(feature = "system-random")),
         ("system-timezone", cfg!(feature = "system-timezone")),

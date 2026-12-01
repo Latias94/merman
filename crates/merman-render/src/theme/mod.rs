@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use merman_model::family::DiagramFamilyId;
 use merman_model::presentation::PresentationConfig;
 
 #[allow(unused_imports, reason = "Used by enabled diagram families.")]
@@ -39,24 +40,20 @@ impl NativeRenderConfig {
         }))
     }
 
+    pub fn prepare_for_family(
+        config: &PresentationConfig,
+        _family: Option<DiagramFamilyId>,
+        control: &merman_model::OperationControl,
+    ) -> merman_model::OperationControlResult<Option<Self>> {
+        Self::prepare(config, control)
+    }
+
     fn project(
         config: &PresentationConfig,
         control: &merman_model::OperationControl,
     ) -> merman_model::OperationControlResult<Option<PresentationConfig>> {
         let control = control.for_phase(merman_model::OperationPhase::Layout);
-        // Keep structural settings and the trusted output CSS boundary. The original source
-        // configuration and authored paths remain available to compatibility projections.
-        config.without_root_keys_controlled(
-            &[
-                "theme",
-                "themeVariables",
-                "darkMode",
-                "fontFamily",
-                "fontSize",
-                "fontWeight",
-            ],
-            &control,
-        )
+        config.without_native_theme_keys_controlled(&control)
     }
 
     pub fn config(&self) -> &PresentationConfig {
@@ -139,6 +136,7 @@ impl NativeTheme {
     pub(crate) fn render_config_for(
         &self,
         source: &PresentationConfig,
+        _family: DiagramFamilyId,
         control: &merman_model::OperationControl,
     ) -> merman_model::OperationControlResult<Option<PresentationConfig>> {
         if let Some(config) = &self.render_config

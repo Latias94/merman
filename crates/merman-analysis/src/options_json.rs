@@ -313,11 +313,8 @@ impl AnalysisOptionsJson {
         let Some(site_config) = self.site_config.as_ref() else {
             return Ok(None);
         };
-        if !site_config.is_object() {
-            return Err(AnalysisOptionsJsonError::new(
-                "site_config must be a JSON object",
-            ));
-        }
+        merman_core::validate_untrusted_site_config(site_config)
+            .map_err(|error| AnalysisOptionsJsonError::new(error.to_string()))?;
         Ok(Some(MermaidConfig::from_value(site_config.clone())))
     }
 }
@@ -354,6 +351,46 @@ fn rule_config_error(
 mod tests {
     use super::*;
     use crate::{rule_descriptors, rules::RESOURCE_LIMIT_RULE_ID};
+
+    #[test]
+    fn shared_analysis_options_json_rejects_host_only_site_config_fields() {
+        for field in ["secure", "maxTextSize", "theme_css", "securityLevel"] {
+            let mut site_config = serde_json::Map::new();
+            site_config.insert(field.to_owned(), Value::Null);
+            let error = analysis_options_from_json_value(&serde_json::json!({
+                "site_config": site_config
+            }))
+            .expect_err("untrusted site config must not include host-only fields");
+            assert!(error.to_string().contains(&format!("site_config.{field}")));
+        }
+    }
+
+    #[test]
+    fn shared_analysis_options_json_checks_site_presentation_values() {
+        let valid = serde_json::json!({
+            "merman": {"site_config": {
+                "fontFamily": "'Noto Sans', sans-serif",
+                "sankey": {"nodeColors": {"Source": "rgb(1 2 3 / 50%)"}},
+                "flowchart": {"htmlLabels": false}
+            }}
+        });
+        let options = analysis_options_from_json_value(&valid).unwrap();
+        assert_eq!(
+            options.site_config().unwrap().as_value(),
+            &valid["merman"]["site_config"]
+        );
+
+        let invalid = serde_json::json!({
+            "analysis": {"site_config": {"themeVariables": {"palette": ["red", "blue;"]}}}
+        });
+        let error = analysis_options_from_json_value(&invalid)
+            .expect_err("a presentation field accepts values, not declaration delimiters");
+        assert!(
+            error
+                .to_string()
+                .contains("site_config.themeVariables.palette[1]")
+        );
+    }
 
     #[test]
     fn shared_analysis_options_json_keeps_utc_without_an_explicit_timezone() {

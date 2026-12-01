@@ -281,7 +281,7 @@ fn fixtures_match_layout_golden_snapshots_when_present() {
 
     // Keep time-dependent diagrams (e.g. Gantt) deterministic for fixtures.
     let engine = MermaidEngine::new()
-        .with_site_config(legacy_init_theme_compat_config())
+        .with_upstream_compat_site_config(legacy_init_theme_compat_config())
         .with_runtime_policy(runtime_policy);
     let layout_opts = LayoutOptions::default();
     let mut failures: Vec<String> = Vec::new();

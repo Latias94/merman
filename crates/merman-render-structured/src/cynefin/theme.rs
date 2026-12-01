@@ -112,7 +112,7 @@ impl CynefinStyle {
         let roles = &theme.roles;
         let mut source_domains = [false; 5];
         let mut domain_accents = std::array::from_fn(|slot| theme.data.fill(slot).to_string());
-        let container_color = roles.surface_container.first_color().to_string();
+        let container_color = roles.surface_container.to_string();
         for (slot, (key, fill)) in [
             ("clearBg", &mut colors.clear_bg),
             ("complicatedBg", &mut colors.complicated_bg),
@@ -132,8 +132,8 @@ impl CynefinStyle {
             }
         }
         let line = Some("lineColor");
-        let connector = roles.stroke_connector.first_color();
-        colors.boundary_color = paint("boundaryColor", line, roles.stroke_guide.first_color());
+        let connector = roles.stroke_connector;
+        colors.boundary_color = paint("boundaryColor", line, roles.stroke_guide);
         colors.cliff_color = paint("cliffColor", None, connector);
         colors.arrow_color = paint("arrowColor", line, connector);
         if !owns("themeVariables.cynefin.arrowWidth") {
@@ -169,8 +169,8 @@ impl CynefinStyle {
         colors.native = Some(Box::new(CynefinNativeStyle {
             domain_accents,
             source_domains,
-            item_fill: roles.surface_node.first_color().to_string(),
-            item_border_color: paint("boundaryColor", line, roles.stroke_border.first_color()),
+            item_fill: roles.surface_node.to_string(),
+            item_border_color: paint("boundaryColor", line, roles.stroke_border),
             title_family: native_family
                 .then(|| font_family_css(typography.stack(typography.title_family))),
             title_weight: typography.title_weight,

@@ -274,6 +274,11 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
         ty,
         measurer: services.measurer,
         config: effective_config,
+        effective_look_is_neo: merman_render_core::config::mermaid_config_diagram_look(
+            effective_config,
+        )
+        .is_neo(),
+        theme_css: effective_config.get_str("themeCSS").unwrap_or_default(),
         compatibility: &prepared_theme.compatibility,
         native: prepared_theme.native.as_ref(),
         canvas: render::cluster::resolve_canvas_color(effective_config, services),

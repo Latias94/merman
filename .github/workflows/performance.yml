@@ -421,16 +421,27 @@ jobs:
             head/target/performance/comparison.json
             head/target/performance/summary.md
 
+      - uses: actions/setup-node@v7.1.0
+        if: github.event_name == 'schedule' && matrix.id == 'regression'
+        with:
+          node-version: "26.13.0"
+
       - name: Observe ordered workloads on the measured revisions
         id: workloads
         if: ${{ matrix.id == 'regression' && hashFiles('head/tools/bench/bench.py') != '' }}
         env:
           WORKLOAD_SUITE: ${{ (github.event_name == 'schedule' || inputs.run == 'full') && 'full' || 'quick' }}
+          WEEKLY_DRAWINGS: ${{ github.event_name == 'schedule' }}
         run: &workload_recipe |
           set -euo pipefail
           out="$GITHUB_WORKSPACE/head/target/performance/workloads"
           bench=tools/bench/bench.py
           python3 "head/$bench" plan --suite "$WORKLOAD_SUITE" --out "$out/plan.json"
+          drawing_checks=()
+          if [[ "$WEEKLY_DRAWINGS" == "true" ]]; then
+            chrome="$(command -v google-chrome)"
+            drawing_checks=(--check-drawings --chrome "$chrome")
+          fi
           incomplete=0
           for side in head base; do
             driver="$side/$bench"
@@ -441,7 +452,10 @@ jobs:
               echo 'This revision predates the ordered workload runner.' > "$out/$side-unavailable.txt"
               continue
             fi
-            python3 "$driver" rust --plan "$out/plan.json" --metric memory --out "$out/$side-memory.json" || incomplete=1
+            if [[ "$WEEKLY_DRAWINGS" == "true" ]]; then
+              npm ci --prefix "$side/tools/mermaid-cli" --ignore-scripts --no-audit --no-fund
+            fi
+            python3 "$driver" rust --plan "$out/plan.json" --metric memory --out "$out/$side-memory.json" "${drawing_checks[@]}" || incomplete=1
             python3 "$driver" rust --plan "$out/plan.json" --metric work --out "$out/$side-work.json" || incomplete=1
             python3 "$driver" rust --plan "$out/plan.json" --metric memory --operation prepare-retained --scenario retained-configs --warmups 0 --site-css-bytes 65536 --out "$out/$side-retained.json" || incomplete=1
           done
@@ -518,7 +532,7 @@ jobs:
         id: select
         env:
           GH_TOKEN: ${{ github.token }}
-          WORKLOAD_SOURCES: ${{ hashFiles('tools/bench/bench.py', 'tools/bench/merman_bench/*.py', 'crates/merman/benches/workloads/**/*.rs', 'crates/merman/benches/workloads.rs', 'crates/merman/benches/memory.rs', 'crates/merman/benches/memory/**/*.rs', 'crates/merman/benches/native_memory/allocator.rs', 'rust-toolchain.toml') }}
+          WORKLOAD_SOURCES: ${{ hashFiles('tools/bench/bench.py', 'tools/bench/merman_bench/*.py', 'tools/bench/workload_drawing_browser.mjs', 'tools/mermaid-cli/package-lock.json', 'crates/merman/benches/workloads/**/*.rs', 'crates/merman/benches/workloads.rs', 'crates/merman/benches/memory.rs', 'crates/merman/benches/memory/**/*.rs', 'crates/merman/benches/native_memory/allocator.rs', 'rust-toolchain.toml') }}
           WORKLOAD_RECIPE: *workload_recipe
           WORKLOAD_RUNNER: *measurement_runner
           WORKLOAD_TOOLCHAIN: *measurement_toolchain

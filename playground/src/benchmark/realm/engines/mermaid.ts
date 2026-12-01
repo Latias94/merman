@@ -1,8 +1,6 @@
-import type { Mermaid, MermaidConfig } from "mermaid";
+import type { Mermaid } from "mermaid";
 
-import {
-  buildMermaidOperationInput,
-} from "../../../lib/mermaid-config.ts";
+import { initializeReferenceMermaid } from "../../../lib/mermaid-config.ts";
 import {
   MERMAID_JS_VERSION,
 } from "../../../runtime/mermaid-requirements.ts";
@@ -47,23 +45,12 @@ export const benchmarkEngineAdapter: BenchmarkEngineAdapter = {
     }
 
     mark("initialize_start");
-    let configuredSource: string;
     let version: string;
     try {
-      const configured = await runBenchmarkEngineStage("initialize", async () => {
-        const configured = buildMermaidOperationInput(
-          payload.source, payload.theme, payload.configJson,
-          { diagramFont: payload.diagramFont },
-        );
-        mermaid.initialize({
-          ...configured.initializationConfig,
-          startOnLoad: false,
-          securityLevel: configured.initializationConfig.securityLevel ?? "loose",
-        } as MermaidConfig);
-        return configured;
-      });
-      configuredSource = configured.configuredSource;
-      assertRealmSourceBudget(configuredSource);
+      await runBenchmarkEngineStage("initialize", () =>
+        initializeReferenceMermaid(mermaid, payload.configJson, payload.theme, { diagramFont: payload.diagramFont })
+      );
+      assertRealmSourceBudget(payload.source);
       version = MERMAID_JS_VERSION;
     } finally {
       mark("initialize_end");
@@ -82,7 +69,7 @@ export const benchmarkEngineAdapter: BenchmarkEngineAdapter = {
           );
         }
         return runBenchmarkEngineStage("render", async () =>
-          (await mermaid.render(nextRenderId(), configuredSource)).svg
+          (await mermaid.render(nextRenderId(), payload.source)).svg
         );
       },
     };

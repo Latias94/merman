@@ -4,7 +4,7 @@ use crate::error::CliError;
 use crate::invocation::ColorEnvironment;
 use crate::invocation::InvocationFacts;
 use crate::runtime::{ExecutionContext, SharedWriter};
-use clap::error::ErrorKind;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, FromArgMatches};
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -105,7 +105,8 @@ impl ErrorOutputMode {
     }
 }
 
-pub(crate) fn run_system() -> ExitCode {
+/// Runs the CLI with the process arguments, working directory, environment, and standard streams.
+pub fn run_system() -> ExitCode {
     CliApp {
         process: ProcessSnapshot::system(),
         execution: ExecutionContext::system(),
@@ -376,12 +377,10 @@ fn parse_cli(
             Ok(cli)
         }
         Err(error) => {
-            if let Some(argument) = superseded_resource_flag(error.kind(), args) {
-                return Err(clap::Error::raw(
-                    ErrorKind::UnknownArgument,
-                    superseded_resource_message(argument),
-                )
-                .with_cmd(&command));
+            if let Some(message) = superseded_resource_message(&error, parse_args) {
+                return Err(
+                    clap::Error::raw(ErrorKind::UnknownArgument, message).with_cmd(&command)
+                );
             }
             if !root_mmdc_compatibility
                 && let Some(argument) = removed_root_render_flag(error.kind(), args)
@@ -447,31 +446,31 @@ fn is_mmdc_option(command: &clap::Command, argument: &str) -> bool {
     })
 }
 
-fn superseded_resource_flag(kind: ErrorKind, args: &[OsString]) -> Option<&str> {
-    if kind != ErrorKind::UnknownArgument {
+fn superseded_resource_message(error: &clap::Error, args: &[OsString]) -> Option<String> {
+    if error.kind() != ErrorKind::UnknownArgument {
         return None;
     }
-    args.iter()
-        .filter_map(|argument| argument.to_str())
-        .find_map(
-            |argument| match argument.split_once('=').map_or(argument, |(name, _)| name) {
-                "--max-source-bytes" => Some("--max-source-bytes"),
-                "--encoding-parallel-budget-mib" => Some("--encoding-parallel-budget-mib"),
-                "--encoding-memory-budget-mib" => Some("--encoding-memory-budget-mib"),
-                _ => None,
-            },
-        )
-}
-
-fn superseded_resource_message(argument: &str) -> String {
-    match argument {
-        "--max-source-bytes" => {
-            format!("`{argument}` was removed; use `--resource-limit max_source_bytes=BYTES`")
+    let Some(ContextValue::String(argument)) = error.get(ContextKind::InvalidArg) else {
+        return None;
+    };
+    let replacement = match argument.as_str() {
+        "--max-source-bytes" => "`--resource-limit max_source_bytes=BYTES`",
+        "--encoding-parallel-budget-mib" | "--encoding-memory-budget-mib" => {
+            "`--resource-limit max_scheduling_weight_bytes=BYTES` and `--jobs` to control raster/PDF concurrency"
         }
-        _ => format!(
-            "`{argument}` was removed; use `--resource-limit max_scheduling_weight_bytes=BYTES` and `--jobs` to control raster/PDF concurrency"
-        ),
-    }
+        _ => return None,
+    };
+
+    args.iter()
+        .skip(1)
+        .take_while(|token| token.as_os_str() != OsStr::new("--"))
+        .any(|token| {
+            token
+                .as_encoded_bytes()
+                .strip_prefix(argument.as_bytes())
+                .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(b"="))
+        })
+        .then(|| format!("`{argument}` was removed; use {replacement}"))
 }
 
 fn removed_root_render_flag(kind: ErrorKind, args: &[OsString]) -> Option<&str> {
@@ -993,25 +992,102 @@ mod tests {
 
     #[test]
     fn injected_streams_preserve_help_and_error_channels() {
-        let (stdout, stdout_bytes) = capture();
-        let (stderr, stderr_bytes) = capture();
-        let app = CliApp {
-            process: snapshot(&["--help"], Ok(PathBuf::from(".")), true),
-            execution: execution(io::empty(), stdout, stderr),
-        };
-        assert_eq!(app.execute(), ExitCode::SUCCESS);
-        assert!(bytes(&stdout_bytes).contains("Usage: merman-cli <COMMAND>"));
-        assert!(bytes(&stderr_bytes).is_empty());
+        for (args, usage) in [
+            (&["--help"][..], "Usage: merman-cli <COMMAND>"),
+            (
+                &["parse", "--help", "--", "--max-source-bytes"],
+                "Usage: merman-cli parse",
+            ),
+        ] {
+            let (stdout, stdout_bytes) = capture();
+            let (stderr, stderr_bytes) = capture();
+            let app = CliApp {
+                process: snapshot(args, Ok(PathBuf::from(".")), true),
+                execution: execution(io::empty(), stdout, stderr),
+            };
+            assert_eq!(app.execute(), ExitCode::SUCCESS, "{args:?}");
+            assert!(bytes(&stdout_bytes).contains(usage), "{args:?}");
+            assert!(bytes(&stderr_bytes).is_empty(), "{args:?}");
+        }
 
-        let (stdout, stdout_bytes) = capture();
-        let (stderr, stderr_bytes) = capture();
-        let app = CliApp {
-            process: snapshot(&["--not-a-command"], Ok(PathBuf::from(".")), true),
-            execution: execution(io::empty(), stdout, stderr),
-        };
-        assert_eq!(app.execute(), ExitCode::from(2));
-        assert!(bytes(&stdout_bytes).is_empty());
-        assert!(bytes(&stderr_bytes).contains("unexpected argument"));
+        for (args, unexpected) in [
+            (&["--not-a-command"][..], "--not-a-command"),
+            (&["parse", "--typo", "--max-source-bytes=4"], "--typo"),
+            (&["parse", "--typo", "--", "--max-source-bytes"], "--typo"),
+            (
+                &["parse", "first.mmd", "--", "--max-source-bytes"],
+                "--max-source-bytes",
+            ),
+        ] {
+            let (stdout, stdout_bytes) = capture();
+            let (stderr, stderr_bytes) = capture();
+            let app = CliApp {
+                process: snapshot(args, Ok(PathBuf::from(".")), true),
+                execution: execution(io::empty(), stdout, stderr),
+            };
+            assert_eq!(app.execute(), ExitCode::from(2), "{args:?}");
+            assert!(bytes(&stdout_bytes).is_empty(), "{args:?}");
+            let stderr = bytes(&stderr_bytes);
+            assert!(
+                stderr.contains(&format!("unexpected argument '{unexpected}'")),
+                "{args:?}: {stderr}"
+            );
+            assert!(!stderr.contains("was removed"), "{args:?}: {stderr}");
+        }
+    }
+
+    #[test]
+    fn superseded_resource_flags_report_their_replacements_on_stderr() {
+        for (flag, replacement) in [
+            ("--max-source-bytes", "max_source_bytes"),
+            (
+                "--encoding-parallel-budget-mib",
+                "max_scheduling_weight_bytes",
+            ),
+            (
+                "--encoding-memory-budget-mib",
+                "max_scheduling_weight_bytes",
+            ),
+        ] {
+            let attached = format!("{flag}=4");
+            for args in [
+                &["parse", flag, "4"][..],
+                &["parse", attached.as_str()],
+                #[cfg(feature = "svg")]
+                &["-i", "-", attached.as_str()],
+            ] {
+                let (stdout, stdout_bytes) = capture();
+                let (stderr, stderr_bytes) = capture();
+                let app = CliApp {
+                    process: snapshot(args, Ok(PathBuf::from(".")), true),
+                    execution: execution(io::empty(), stdout, stderr),
+                };
+                assert_eq!(app.execute(), ExitCode::from(2), "{args:?}");
+                assert!(bytes(&stdout_bytes).is_empty(), "{args:?}");
+                let stderr = bytes(&stderr_bytes);
+                assert!(
+                    stderr.contains(&format!("`{flag}` was removed"))
+                        && stderr.contains(&format!("--resource-limit {replacement}=BYTES")),
+                    "{args:?}: {stderr}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn superseded_resource_spelling_after_double_dash_is_a_literal_input() {
+        let args = ["merman-cli", "parse", "--", "--max-source-bytes"].map(OsString::from);
+        let cli = parse_cli(
+            &args,
+            #[cfg(feature = "svg")]
+            true,
+        )
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            RawCommand::Parse(args)
+                if args.input.as_deref() == Some(std::path::Path::new("--max-source-bytes"))
+        ));
     }
 
     #[cfg(feature = "svg")]

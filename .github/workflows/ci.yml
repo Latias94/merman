@@ -90,7 +90,8 @@ jobs:
             push)
               base="$PUSH_BASE_SHA"
               head="$PUSH_HEAD_SHA"
-              extra=(--push-full --reason "main push full lifecycle")
+              extra=(--push-event "${GITHUB_EVENT_PATH:-}")
+              extra+=(--push-full --reason "main push full lifecycle")
               ;;
             schedule|workflow_dispatch)
               base="$PUSH_HEAD_SHA"
@@ -494,13 +495,21 @@ jobs:
 
       - name: Test full workspace (Linux and safety-net lifecycles)
         if: runner.os == 'Linux' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: cargo nextest run --locked --features dugong-graphlib/json,merman/compat-json,merman/editor-facts,xtask/render-parity --no-fail-fast --cargo-quiet
+        shell: bash
+        env:
+          CLI_CONTRACTS_SELECTED: ${{ needs.ci-plan.outputs.cli }}
+        run: |
+          features=dugong-graphlib/json,merman/compat-json,merman/editor-facts,xtask/render-parity
+          if [[ "$RUNNER_OS" != Linux || "$CLI_CONTRACTS_SELECTED" != true ]]; then
+            features+=,merman-cli/network-icons
+          fi
+          cargo nextest run --locked --features "$features" --no-fail-fast --cargo-quiet
 
       - name: Compile workspace on ordinary host runners
         if: runner.os != 'Linux' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
         run: |
           cargo check --locked -p xtask
-          cargo check --workspace --all-targets --locked --features dugong-graphlib/json,xtask/render-parity
+          cargo check --workspace --all-targets --locked --features dugong-graphlib/json,xtask/render-parity,merman-cli/network-icons
 
       - name: Reclaim completed macOS workspace build artifacts
         if: runner.os == 'macOS' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -783,7 +792,7 @@ jobs:
             -E 'test(rustdoc_math_requires_explicit_feature)' --cargo-quiet
           cargo nextest run --locked -p merman-rustdoc --features math --test complete_svg_e2e --cargo-quiet
           cargo nextest run --locked -p merman-cli --features math --test ratex_math --cargo-quiet
-          cargo nextest run --locked -p merman-cli --features math --bin merman-cli \
+          cargo nextest run --locked -p merman-cli --features math --lib \
             -E 'test(rustdoc::document::tests::explicit_math_capability_renders_in_rustdoc_mode)' --cargo-quiet
           cargo nextest run --locked -p merman --features math --test layout_work_calibration_contract --cargo-quiet
           cargo nextest run --locked -p merman-render \

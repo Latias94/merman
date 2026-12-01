@@ -387,7 +387,13 @@ impl ExportRgbaColor {
 
     /// Reads a solid color using the native export color grammar.
     pub fn parse(text: &str) -> Option<Self> {
-        parse_export_color(text).ok()
+        let [red, green, blue, alpha] = merman_model::css_color::parse_rgba8(text)?;
+        Some(Self {
+            red,
+            green,
+            blue,
+            alpha,
+        })
     }
 
     pub const fn red(self) -> u8 {
@@ -610,21 +616,7 @@ fn browser_like_font_resolver(
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 #[must_use]
 pub fn is_valid_export_color(text: &str) -> bool {
-    parse_export_color(text).is_ok()
-}
-
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-fn parse_export_color(text: &str) -> std::result::Result<ExportRgbaColor, ()> {
-    let [red, green, blue, alpha] = merman_markup::theme_color::ThemeColor::parse(text.trim())
-        .map_err(|_| ())?
-        .rgba_channels()
-        .to_rgba8();
-    Ok(ExportRgbaColor {
-        red,
-        green,
-        blue,
-        alpha,
-    })
+    ExportRgbaColor::parse(text).is_some()
 }
 
 #[cfg(all(

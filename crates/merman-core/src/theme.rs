@@ -29,16 +29,22 @@ impl From<ThemeResolutionError> for crate::Error {
     }
 }
 
-const THEME_RUNTIME_SCHEMA_VERSION: u32 = 4;
+const THEME_RUNTIME_SCHEMA_VERSION: u32 = 5;
 const THEME_ORACLE_CASE_COUNT: usize = MermaidThemeId::ALL.len() * 5 + 12;
+const GOLDEN_ONLY_RESOLVED_THEMES: [MermaidThemeId; 4] = [
+    MermaidThemeId::Base,
+    MermaidThemeId::Dark,
+    MermaidThemeId::Forest,
+    MermaidThemeId::Neutral,
+];
 #[cfg(test)]
-const THEME_AUDIT_SCHEMA_VERSION: u32 = 2;
+const THEME_AUDIT_SCHEMA_VERSION: u32 = 3;
 
 // Generated from the content-pinned Mermaid runtime by `xtask gen-theme-snapshot`.
 static GENERATED_THEME_RUNTIME: OnceLock<GeneratedThemeRuntime<'static>> = OnceLock::new();
 
 #[cfg(test)]
-static GENERATED_THEME_ORACLES: OnceLock<GeneratedThemeOracles> = OnceLock::new();
+static GENERATED_THEME_ORACLES: OnceLock<GeneratedThemeOracles<'static>> = OnceLock::new();
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -120,9 +126,13 @@ impl GeneratedThemeMap<'_> {
 #[cfg(test)]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct GeneratedThemeOracles {
+struct GeneratedThemeOracles<'a> {
     schema_version: u32,
     provenance: GeneratedThemeProvenance,
+    #[serde(borrow)]
+    themes: BTreeMap<String, GeneratedThemeMap<'a>>,
+    #[serde(borrow)]
+    dark_mode_true_overrides: BTreeMap<String, GeneratedThemeMap<'a>>,
     oracle_cases: Vec<Value>,
     stage_oracle_cases: Vec<Value>,
 }
@@ -209,12 +219,27 @@ fn parse_generated_theme_runtime() -> GeneratedThemeRuntime<'static> {
     for snapshot in artifact.prepared_constructors.snapshots() {
         assert!(snapshot.encoded.get().starts_with('{'));
     }
-    for theme in MermaidThemeId::ALL {
-        for section in [&artifact.themes, &artifact.dark_mode_true_overrides] {
+    let runtime_themes = MermaidThemeId::ALL
+        .iter()
+        .filter(|theme| !GOLDEN_ONLY_RESOLVED_THEMES.contains(theme));
+    assert_generated_resolved_snapshots(
+        [&artifact.themes, &artifact.dark_mode_true_overrides],
+        runtime_themes,
+    );
+    artifact
+}
+
+fn assert_generated_resolved_snapshots<'theme>(
+    sections: [&BTreeMap<String, GeneratedThemeMap<'_>>; 2],
+    themes: impl Iterator<Item = &'theme MermaidThemeId> + Clone,
+) {
+    let theme_count = themes.clone().count();
+    for section in sections {
+        assert_eq!(section.len(), theme_count);
+        for theme in themes.clone() {
             assert!(section[theme.as_str()].encoded.get().starts_with('{'));
         }
     }
-    artifact
 }
 
 #[test]
@@ -302,9 +327,9 @@ fn assert_generated_theme_provenance(provenance: &GeneratedThemeProvenance) {
 }
 
 #[cfg(test)]
-fn generated_theme_oracles() -> &'static GeneratedThemeOracles {
+fn generated_theme_oracles() -> &'static GeneratedThemeOracles<'static> {
     GENERATED_THEME_ORACLES.get_or_init(|| {
-        let artifact: GeneratedThemeOracles = serde_json::from_str(include_str!(
+        let artifact: GeneratedThemeOracles<'_> = serde_json::from_str(include_str!(
             "../../../fixtures/_verification/theme_variables_oracle.json"
         ))
         .expect("generated Mermaid theme oracle JSON is valid");
@@ -315,10 +340,11 @@ fn generated_theme_oracles() -> &'static GeneratedThemeOracles {
             &generated_theme_runtime().provenance,
             "runtime and test-only theme artifacts must share one provenance"
         );
-        assert_eq!(
-            artifact.oracle_cases.len(),
-            MermaidThemeId::ALL.len() * 5 + 12
+        assert_generated_resolved_snapshots(
+            [&artifact.themes, &artifact.dark_mode_true_overrides],
+            GOLDEN_ONLY_RESOLVED_THEMES.iter(),
         );
+        assert_eq!(artifact.oracle_cases.len(), THEME_ORACLE_CASE_COUNT);
         assert!(!artifact.stage_oracle_cases.is_empty());
         artifact
     })

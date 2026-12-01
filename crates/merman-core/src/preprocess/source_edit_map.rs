@@ -7,8 +7,8 @@ use crate::{OperationControl, OperationControlResult, SourceSpan};
 
 /// Parser text together with an exact, composable map back to the caller's source.
 #[derive(Debug, Clone)]
-pub struct PreprocessedSource {
-    mapped: MappedSource,
+pub struct PreprocessedSource<'source> {
+    mapped: MappedSource<'source>,
     #[cfg(feature = "editor-facts")]
     global_expected_syntax: Vec<EditorExpectedSyntax>,
     #[cfg(feature = "editor-facts")]
@@ -19,14 +19,14 @@ pub struct PreprocessedSource {
     first_line_column_offset: usize,
 }
 
-impl PreprocessedSource {
-    pub fn new(source: &str) -> Self {
+impl<'source> PreprocessedSource<'source> {
+    pub fn new(source: &'source str) -> Self {
         Self::new_controlled(source, false, &OperationControl::new())
             .expect("a private parse control cannot be cancelled")
     }
 
     pub(super) fn new_controlled(
-        source: &str,
+        source: &'source str,
         capture_spans: bool,
         control: &OperationControl,
     ) -> OperationControlResult<Self> {
@@ -43,11 +43,11 @@ impl PreprocessedSource {
         })
     }
 
-    pub(super) fn mapped_mut(&mut self) -> &mut MappedSource {
+    pub(super) fn mapped_mut(&mut self) -> &mut MappedSource<'source> {
         &mut self.mapped
     }
 
-    pub(super) fn mapped(&self) -> &MappedSource {
+    pub(super) fn mapped(&self) -> &MappedSource<'source> {
         &self.mapped
     }
 
@@ -246,6 +246,21 @@ impl PreprocessedSource {
 
     pub fn into_text(self) -> String {
         self.mapped.into_text()
+    }
+
+    /// Detaches the preprocessed text and its span map from the caller's source.
+    pub fn into_owned(self) -> PreprocessedSource<'static> {
+        PreprocessedSource {
+            mapped: self.mapped.into_owned(),
+            #[cfg(feature = "editor-facts")]
+            global_expected_syntax: self.global_expected_syntax,
+            #[cfg(feature = "editor-facts")]
+            global_directive_prefixes: self.global_directive_prefixes,
+            #[cfg(feature = "editor-facts")]
+            recovered_incomplete_directive: self.recovered_incomplete_directive,
+            parser_line_offset: self.parser_line_offset,
+            first_line_column_offset: self.first_line_column_offset,
+        }
     }
 
     pub(super) fn apply_edits(

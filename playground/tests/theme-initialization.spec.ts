@@ -29,10 +29,11 @@ const cases: {
   { name: "automatic appearance retains the diagram default", theme: "auto", tone: "light" },
   { name: "explicit classic default remains distinct", theme: "default", tone: "light", fill: "rgb(236, 236, 255)" },
   { name: "config theme overrides initialized dark palette", theme: "dark", config: { theme: "default" }, tone: "light", fill: "rgb(236, 236, 255)" },
-  { name: "injected config theme overrides frontmatter before later source directives", theme: "default", config: { theme: "dark" }, frontmatter: "config: {theme: default}", tone: "dark", fill: "rgb(31, 32, 32)" },
+  { name: "family site theme selects the palette and canvas", theme: "default", config: { flowchart: { theme: "dark" } }, tone: "dark", fill: "rgb(31, 32, 32)" },
+  { name: "frontmatter theme overrides the editor site theme", theme: "default", config: { theme: "dark" }, frontmatter: "config: {theme: default}", tone: "light", fill: "rgb(236, 236, 255)" },
+  { name: "authored init overrides frontmatter and the editor site theme", theme: "default", config: { theme: "forest" }, frontmatter: "config: {theme: default}", directive: { theme: "dark" }, tone: "dark", fill: "rgb(31, 32, 32)" },
   { name: "later scoped source theme overrides frontmatter and initialization", theme: "dark", frontmatter: "config: {theme: forest}", directive: { flowchart: { theme: "default" } }, tone: "light", fill: "rgb(236, 236, 255)" },
-  { name: "authored secure cannot protect theme as a host setting", theme: "dark", config: { secure: ["theme"] }, frontmatter: "config: {theme: forest}", directive: { theme: "neutral", flowchart: { theme: "default" } }, tone: "light", fill: "rgb(236, 236, 255)" },
-  { name: "authored secure cannot suppress a source namespace", theme: "default", config: { secure: ["flowchart"], flowchart: { theme: "dark" } }, tone: "dark", fill: "rgb(31, 32, 32)" },
+  { name: "source secure cannot protect theme as a host setting", theme: "dark", frontmatter: "config: {theme: forest}", directive: { secure: ["theme"], theme: "neutral", flowchart: { theme: "default" } }, tone: "light", fill: "rgb(236, 236, 255)" },
 ];
 
 test("SVG updates retain the visible dark artifact and its backing until replacement", async ({ page }) => {
@@ -105,6 +106,40 @@ async function nodeFills(page: Page): Promise<(string | null)[]> {
       return shape ? getComputedStyle(shape).fill : null;
     }),
   );
+}
+
+for (const scenario of [
+  { name: "root sentinel with default palette", theme: "default", config: { theme: "null" }, fill: "rgb(236, 236, 255)", tone: "light", mermanError: false },
+  { name: "root sentinel with separate dark palette", theme: "dark", config: { theme: "null" }, fill: "rgb(31, 32, 32)", tone: "dark", mermanError: true },
+  { name: "scoped sentinel with dark palette", theme: "dark", config: { flowchart: { theme: "null" } }, fill: "rgb(31, 32, 32)", tone: "dark", mermanError: false },
+] as const) {
+  test(`Compare Config Editor sentinel: ${scenario.name}`, async ({ page }) => {
+    const errors = monitorBrowserErrors(page);
+    await page.addInitScript(() => {
+      if (window === window.top) localStorage.setItem("merman-language", "en");
+    });
+    await page.goto(`./${encodeShareHash({
+      ...DEFAULT_WORKSPACE_SNAPSHOT,
+      code: "flowchart LR\r\nA[Site sentinel] --> B",
+      diagramTheme: scenario.theme,
+      mermaidConfig: JSON.stringify({ layout: "dagre", look: "neo", ...scenario.config }),
+    })}`, { waitUntil: "domcontentloaded" });
+    await openCompare(page);
+    const merman = page.locator('[data-merman-compare-engine="merman"]');
+    const mermaid = page.locator('[data-merman-compare-engine="mermaid"]');
+    if (scenario.mermanError) {
+      await expect(merman.locator("[data-merman-render-error]")).toContainText('site_config.theme "null"');
+    } else {
+      await expect(merman).toHaveAttribute("data-merman-artifact-state", "ready");
+      await expect(merman.locator("g.node rect").first()).toHaveCSS("fill", scenario.fill);
+      await expect(merman.locator("feDropShadow").first()).toHaveAttribute("flood-color", "#000000");
+    }
+    await expect(mermaid).toHaveAttribute("data-merman-artifact-state", "ready");
+    await expect(mermaid.locator("g.node rect").first()).toHaveCSS("fill", scenario.fill);
+    await expect(mermaid.locator("feDropShadow").first()).toHaveAttribute("flood-color", "#000000");
+    await expect(page.locator("#preview-mode-panel")).toHaveAttribute("data-preview-canvas-tone", scenario.tone);
+    errors.assertNone();
+  });
 }
 
 for (const scenario of [
@@ -292,7 +327,35 @@ test("Compare backing stays shared and preserves authored white canvas and expor
 });
 
 
-test("Merman keeps host security against configuration, frontmatter and directives", async ({ page }) => {
+test("the Config Editor cannot change host admission", async ({ page }) => {
+  await page.addInitScript(() => {
+    if (window === window.top) localStorage.setItem("merman-language", "en");
+  });
+  await page.goto(`./${encodeShareHash({
+    ...DEFAULT_WORKSPACE_SNAPSHOT, code: "flowchart TD\nA --> B",
+    mermaidConfig: '{"secure":["theme"]}',
+  })}`, { waitUntil: "domcontentloaded" });
+  await expect(page.locator("[data-merman-render-error]")).toContainText("site_config.secure");
+});
+
+test("the reference rejects settings outside its host projection without blocking Merman", async ({ page }) => {
+  await page.addInitScript(() => {
+    if (window === window.top) localStorage.setItem("merman-language", "en");
+  });
+  await page.goto(`./${encodeShareHash({
+    ...DEFAULT_WORKSPACE_SNAPSHOT,
+    code: "flowchart TD\nA --> B",
+    mermaidConfig: '{"layout":"dagre","themeVariables":{"secondaryColor":"#123456"}}',
+  })}`, { waitUntil: "domcontentloaded" });
+  await openCompare(page);
+  const merman = page.locator('[data-merman-compare-engine="merman"]');
+  const mermaid = page.locator('[data-merman-compare-engine="mermaid"]');
+  await expect(merman).toHaveAttribute("data-merman-artifact-state", "ready");
+  await expect(mermaid).toHaveAttribute("data-merman-artifact-state", "rejected");
+  await expect(mermaid.locator('[data-merman-error-stage="initialize"]')).toContainText("site_config.themeVariables.secondaryColor");
+});
+
+test("Merman keeps host security against frontmatter and directives with a valid site config", async ({ page }) => {
   const attack = {
     secure: ["theme"], securityLevel: "loose", startOnLoad: true,
     themeCSS: ".security-injection { fill: red; }", maxTextSize: 1, maxEdges: 1,
@@ -305,7 +368,7 @@ test("Merman keeps host security against configuration, frontmatter and directiv
   ].join("\n");
   const hash = encodeShareHash({
     ...DEFAULT_WORKSPACE_SNAPSHOT, code: source, diagramTheme: "dark",
-    mermaidConfig: JSON.stringify({ ...attack, layout: "dagre" }),
+    mermaidConfig: '{"layout":"dagre"}',
   });
   await page.goto(`./${hash}`, { waitUntil: "domcontentloaded" });
   const preview = page.locator(".preview-container > div").first();

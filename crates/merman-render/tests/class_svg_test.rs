@@ -109,8 +109,7 @@ Customer <|-- Invoice
     let resolved = theme.family("class");
     let default_relation = format!(
         ".relation{{stroke:{};stroke-width:{};",
-        resolved.roles.stroke_connector.first_color(),
-        resolved.form.connector_width,
+        resolved.roles.stroke_connector, resolved.form.connector_width,
     );
     let local_relation = ".relation { stroke: #157A55; }";
     let render = |text: &str, site_theme, native| {

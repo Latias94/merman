@@ -69,7 +69,7 @@ pub fn render_class_diagram_svg_model_with_config(
     layout: &ClassDiagramLayout,
     model: &ClassSvgModel,
     plan: &ClassRenderPlan,
-    effective_config: &merman_model::presentation::PresentationConfig,
+    mermaid_config: &merman_model::presentation::PresentationConfig,
     diagram_title: Option<&str>,
     measurer: &dyn TextMeasurer,
     options: ClassSvgContext<'_>,
@@ -78,7 +78,7 @@ pub fn render_class_diagram_svg_model_with_config(
         layout,
         model,
         plan,
-        effective_config,
+        mermaid_config,
         diagram_title,
         measurer,
         options,
@@ -93,7 +93,7 @@ pub fn render_class_diagram_svg_with_title_cutouts(
     layout: &ClassDiagramLayout,
     model: &ClassSvgModel,
     plan: &ClassRenderPlan,
-    effective_config: &merman_model::presentation::PresentationConfig,
+    mermaid_config: &merman_model::presentation::PresentationConfig,
     diagram_title: Option<&str>,
     measurer: &dyn TextMeasurer,
     options: ClassSvgContext<'_>,
@@ -107,8 +107,6 @@ pub fn render_class_diagram_svg_with_title_cutouts(
         render_config: settings,
         ..
     } = plan;
-    let mermaid_config = effective_config;
-    let effective_config = effective_config.as_value();
     let timing = options.timing;
     let total_timer = timing.start();
     let mut timings = RenderTimings::default();
@@ -309,7 +307,7 @@ pub fn render_class_diagram_svg_with_title_cutouts(
         Vec::new()
     };
     let line_hop_paths = merman_render_core::svg_edge_parity::line_hops::elk_line_hop_paths(
-        effective_config,
+        mermaid_config,
         &line_hop_edges,
         options.work_meter,
     )?;
@@ -325,9 +323,7 @@ pub fn render_class_diagram_svg_with_title_cutouts(
             None
         } else {
             merman_render_core::svg_edge_parity::layered_route::line_hop_style(
-                mermaid_config
-                    .as_config()
-                    .get_path(&["layered", "lineHops"]),
+                mermaid_config.get_path(&["layered", "lineHops"]),
             )
         };
         super::layered::line_hop_paths(

@@ -216,49 +216,21 @@ fn reject_untrusted_binding_css_options(wire: OptionsValueRef<'_>) -> Result<(),
         .get("site_config")
         .filter(|site_config| site_config.value.is_object())
     {
-        if site_config.get("themeCSS").is_some() {
-            return Err(BindingError::new(
-                BindingStatus::OptionsJsonError,
-                "site_config.themeCSS is not accepted by general bindings; use the typed `theme` schema instead, or let a trusted Rust or native CLI host own raw CSS explicitly",
-            ));
-        }
-        if site_config.get("secure").is_some() {
-            return Err(BindingError::new(
-                BindingStatus::OptionsJsonError,
-                "site_config.secure is not accepted by general bindings because callers cannot replace the host security boundary; configure it only through a trusted Rust or native CLI host",
-            ));
-        }
-        for field in ["maxEdges", "max_edges"] {
-            if site_config.get(field).is_some() {
-                return Err(BindingError::new(
-                    BindingStatus::OptionsJsonError,
-                    format!(
-                        "site_config.{field} is not accepted by general bindings because it can raise the parser edge budget beyond the host resource ceiling"
-                    ),
-                ));
-            }
-        }
-        for field in [
-            "securityLevel",
-            "security_level",
-            "dompurifyConfig",
-            "dompurify_config",
-        ] {
-            if site_config.get(field).is_some() {
-                return Err(BindingError::new(
-                    BindingStatus::OptionsJsonError,
-                    format!(
-                        "site_config.{field} is not accepted by general bindings because it can replace the host SVG security policy"
-                    ),
-                ));
-            }
-        }
-        for field in ["themeVariables", "theme_variables"] {
-            if let Some(theme_variables) = site_config.get(field) {
-                let path = format!("site_config.{field}");
-                reject_untrusted_theme_variable_values(theme_variables, &path)?;
-            }
-        }
+        merman::validate_untrusted_site_config_ordered(site_config).map_err(|error| {
+            let message = match error {
+                merman::UntrustedSiteConfigError::HostOnly {
+                    field: field @ ("themeCSS" | "theme_css"),
+                    reason,
+                } => format!(
+                    "site_config.{field} is not accepted by general bindings ({reason}); use the typed `theme` schema instead, or let a trusted Rust or native CLI host own raw CSS explicitly"
+                ),
+                merman::UntrustedSiteConfigError::HostOnly { field, reason } => format!(
+                    "site_config.{field} is not accepted by general bindings ({reason}); configure it only through a trusted Rust or native CLI host"
+                ),
+                other => other.to_string(),
+            };
+            BindingError::new(BindingStatus::OptionsJsonError, message)
+        })?;
     }
 
     #[cfg(feature = "svg")]
@@ -289,43 +261,6 @@ fn reject_untrusted_binding_css_options(wire: OptionsValueRef<'_>) -> Result<(),
     }
 
     Ok(())
-}
-
-fn reject_untrusted_theme_variable_values(
-    wire: OptionsValueRef<'_>,
-    path: &str,
-) -> Result<(), BindingError> {
-    match wire.value {
-        Value::String(value) if !is_safe_binding_css_value(value) => Err(BindingError::new(
-            BindingStatus::OptionsJsonError,
-            format!(
-                "{path} contains a CSS value that is not accepted by general bindings; use a typed theme value or a trusted Rust or native CLI host"
-            ),
-        )),
-        Value::Array(values) => wire
-            .items(values)
-            .enumerate()
-            .try_for_each(|(index, value)| {
-                reject_untrusted_theme_variable_values(value, &format!("{path}[{index}]"))
-            }),
-        Value::Object(_) => wire.entries().try_for_each(|(key, value)| {
-            reject_untrusted_theme_variable_values(value, &format!("{path}.{key}"))
-        }),
-        _ => Ok(()),
-    }
-}
-
-fn is_safe_binding_css_value(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    !value.bytes().any(|byte| {
-        byte.is_ascii_control() || matches!(byte, b'<' | b'>' | b'{' | b'}' | b';' | b'\\')
-    }) && !value.contains("/*")
-        && !value.contains("*/")
-        && !lower.contains("url(")
-        && !lower.contains("expression(")
-        && !lower.contains("@import")
-        && !lower.contains("<!--")
-        && !lower.contains("-->")
 }
 
 fn validate_options_schema_version(value: &Value) -> Result<(), BindingError> {

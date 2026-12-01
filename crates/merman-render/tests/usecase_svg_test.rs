@@ -2137,7 +2137,7 @@ style Branded stroke:#123456
         let theme = ThemeCompiler::new()
             .compile_preset(BuiltinPreset::Studio, None)
             .unwrap();
-        let border = theme.roles().stroke_border.first_color().to_string();
+        let border = theme.roles().stroke_border.to_string();
         let session = RenderEnvironment::deterministic()
             .begin_session_with_native_theme(NativeTheme::new(theme))
             .unwrap();
@@ -3064,7 +3064,7 @@ Ops --> UC2
             Some(Appearance::Dark),
         )
         .unwrap();
-    let pill = theme.roles().surface_node.first_color().to_string();
+    let pill = theme.roles().surface_node.to_string();
     let session = RenderEnvironment::deterministic()
         .begin_session_with_native_theme(NativeTheme::new(theme))
         .unwrap();
@@ -3686,7 +3686,7 @@ fn shoal_usecase_cuts_panel_captions_on_an_opaque_canvas() {
         .compile_preset(BuiltinPreset::Studio, Some(Appearance::Dark))
         .unwrap();
     let canvas = theme.roles().canvas.first_color().to_string();
-    let node = theme.roles().surface_node.first_color().to_string();
+    let node = theme.roles().surface_node.to_string();
     for (mode, authored_fill, expected_fill, auto_panel) in [
         (Some("auto"), None, Some(canvas.as_str()), true),
         (Some("canvas"), None, Some(canvas.as_str()), false),
@@ -3806,7 +3806,7 @@ fn shoal_usecase_cuts_panel_captions_on_an_opaque_canvas() {
         );
         let document = roxmltree::Document::parse(&svg).unwrap();
         for (id, surface) in [
-            ("edge-0", theme.roles().surface_container.first_color()),
+            ("edge-0", theme.roles().surface_container),
             ("edge-1", theme.roles().canvas.first_color()),
         ] {
             let caption = document

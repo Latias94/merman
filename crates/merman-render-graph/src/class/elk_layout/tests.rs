@@ -49,7 +49,7 @@ fn class_elk_measurements_for_test(
             namespace_padding: settings.namespace_padding,
             title_margin_top: settings.title_margin_top,
             title_margin_bottom: settings.title_margin_bottom,
-            effective_config: config.as_value(),
+            effective_config: config,
         },
         &mut None,
     )
@@ -215,7 +215,7 @@ fn class_elk_interface_padding_preserves_measured_label_bounds_in_both_modes() {
                     namespace_padding: layout_settings.namespace_padding,
                     title_margin_top: layout_settings.title_margin_top,
                     title_margin_bottom: layout_settings.title_margin_bottom,
-                    effective_config: config.as_value(),
+                    effective_config: config,
                 };
                 let graph = class_measured_to_elk_graph(&measured, &settings, &mut None).unwrap();
                 let interface = graph
@@ -308,7 +308,7 @@ fn class_elk_contracts_namespace_frame_without_rebasing_provider_routes() {
             namespace_padding: layout_settings.namespace_padding,
             title_margin_top: layout_settings.title_margin_top,
             title_margin_bottom: layout_settings.title_margin_bottom,
-            effective_config: config.as_value(),
+            effective_config: config,
         };
         let graph = class_measured_to_elk_graph(&measured, &settings, &mut None).unwrap();
         let provider = merman_layout_elk::LayoutResult {
@@ -440,12 +440,13 @@ fn class_elk_zero_seed_adapter_graph_requires_an_operation_seed() {
         None,
     )
     .expect("measure Class diagram");
+    let empty_config = crate::test_support::presentation_config(serde_json::Value::Null);
     let settings = ClassElkLayoutSettings {
         algorithm: elk::Algorithm::Layered,
         namespace_padding: 8.0,
         title_margin_top: 0.0,
         title_margin_bottom: 0.0,
-        effective_config: &serde_json::Value::Null,
+        effective_config: &empty_config,
     };
     let mut graph =
         class_measured_to_elk_graph(&measured, &settings, &mut None).expect("Class ELK graph");

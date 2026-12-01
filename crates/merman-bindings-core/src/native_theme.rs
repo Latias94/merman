@@ -90,16 +90,12 @@ pub(crate) fn deserialize_background<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    use merman::theme::Color;
     let Some(color) = Option::<String>::deserialize(deserializer)? else {
         return Ok(None);
     };
-    let color = if color == "transparent" {
-        Color::TRANSPARENT
-    } else {
-        Color::parse(&color)
-            .map_err(|error| serde::de::Error::custom(format!("invalid background: {error}")))?
-    };
+    let color = merman::theme::parse_css_color(&color).ok_or_else(|| {
+        serde::de::Error::custom("invalid background: expected a solid CSS color")
+    })?;
     Ok(Some(color))
 }
 
@@ -113,8 +109,9 @@ where
     let Some(value) = Option::<String>::deserialize(deserializer)? else {
         return Ok(None);
     };
-    let color = merman::theme::Color::parse(&value)
-        .map_err(|error| serde::de::Error::custom(format!("invalid export_matte: {error}")))?;
+    let color = merman::theme::parse_css_color(&value).ok_or_else(|| {
+        serde::de::Error::custom("invalid export_matte: expected a solid CSS color")
+    })?;
     if color.channels()[3] != u8::MAX {
         return Err(serde::de::Error::custom("export_matte must be opaque"));
     }
@@ -308,6 +305,43 @@ fn resolve_document(document: &[u8], options: ResolveOptions) -> Result<Vec<u8>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn accepts_solid_css_colors_as_canvas_backgrounds() {
+        for (input, expected) in [
+            (r#"" #1238 ""#, [0x11, 0x22, 0x33, 0x88]),
+            (r#""rgba(18, 52, 86, 0.5)""#, [18, 52, 86, 128]),
+            (r#""hsl(120, 100%, 50%)""#, [0, 255, 0, 255]),
+            (r#""LightGoldenrodYellow""#, [250, 250, 210, 255]),
+            (r#""Transparent""#, [0, 0, 0, 0]),
+        ] {
+            let color = deserialize_background(&mut serde_json::Deserializer::from_str(input))
+                .unwrap()
+                .unwrap();
+            assert_eq!(color.channels(), expected, "{input}");
+        }
+        let error =
+            deserialize_background(&mut serde_json::Deserializer::from_str(r#""currentColor""#))
+                .unwrap_err();
+        assert!(error.to_string().contains("invalid background"));
+    }
+
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[test]
+    fn accepts_only_opaque_solid_css_colors_as_export_mattes() {
+        let color = deserialize_export_matte(&mut serde_json::Deserializer::from_str(
+            r#""rgb(18, 52, 86)""#,
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(color.channels(), [18, 52, 86, 255]);
+        let error = deserialize_export_matte(&mut serde_json::Deserializer::from_str(
+            r#""rgba(18, 52, 86, 0.5)""#,
+        ))
+        .unwrap_err();
+        assert!(error.to_string().contains("export_matte must be opaque"));
+    }
 
     #[test]
     fn resolution_bounds_the_envelope_before_decoding() {

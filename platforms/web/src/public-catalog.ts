@@ -1,4 +1,4 @@
-import { SUPPORTED_DIAGRAMS } from "./generated/diagram-catalog.js";
+import { SUPPORTED_DIAGRAMS, SUPPORTED_THEMES } from "./generated/diagram-catalog.js";
 import { RUNTIME_CATALOG_MAX_SAFE_INTEGER } from "./generated/binding-contract.js";
 import {
   SYSTEM_ADAPTER_IDS,
@@ -14,7 +14,7 @@ import type {
   WebBindingOperationId,
 } from "./generated/capability-surface.js";
 
-export { SUPPORTED_DIAGRAMS };
+export { SUPPORTED_DIAGRAMS, SUPPORTED_THEMES };
 export {
   SYSTEM_ADAPTER_IDS,
   WEB_CAPABILITIES,
@@ -31,20 +31,6 @@ export type { SystemAdapterId, WebBindingOperationId };
 export type RuntimeCapabilityId = string;
 export type RuntimeOutputId = string;
 export type RuntimeOperationId = string;
-
-export const SUPPORTED_THEMES = [
-  "default",
-  "base",
-  "dark",
-  "forest",
-  "neutral",
-  "neo",
-  "neo-dark",
-  "redux",
-  "redux-dark",
-  "redux-color",
-  "redux-dark-color",
-] as const;
 
 export type ThemeName = (typeof SUPPORTED_THEMES)[number];
 

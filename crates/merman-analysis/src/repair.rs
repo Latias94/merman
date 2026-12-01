@@ -4,7 +4,9 @@ use crate::{
     AnalysisCancellationToken, AnalysisCancelled, DiagnosticFix, DiagnosticFixEdit, DiagnosticSpan,
     SourceMap,
 };
-use merman_core::preprocess::{FrontmatterInsertOrder, SourceConfigEvidence};
+use merman_core::preprocess::{
+    FrontmatterConfigReplacement, FrontmatterInsertOrder, SourceConfigEvidence,
+};
 use merman_model::{MermaidConfig, SourceSpan};
 use std::collections::BTreeMap;
 use std::mem::size_of;
@@ -19,14 +21,17 @@ pub(crate) const MAX_FRONTMATTER_MIGRATION_NESTING_DEPTH: usize = 64;
 pub(crate) const MAX_CONFIG_MIGRATION_FIX_EDITS: usize = 128;
 
 #[derive(Debug)]
+pub(crate) enum MigrationFrontmatterEdit {
+    Insert(FrontmatterInsertOrder),
+    Replace(FrontmatterConfigReplacement),
+}
+
+#[derive(Debug)]
 pub(crate) struct MigrationFrontmatter {
     pub(crate) full_span: SourceSpan,
     pub(crate) body_span: SourceSpan,
     pub(crate) indent: String,
-    pub(crate) has_config: bool,
-    pub(crate) rewrite_safe: bool,
-    pub(crate) fields: Option<MermaidConfig>,
-    pub(crate) insert_order: Option<FrontmatterInsertOrder>,
+    pub(crate) edit: MigrationFrontmatterEdit,
 }
 
 #[derive(Debug)]
@@ -105,40 +110,29 @@ impl ConfigMigrationEvidence {
                 {
                     return Ok(None);
                 }
-                let fields = if frontmatter.has_config() {
-                    let Some(fields) = frontmatter.fields() else {
+                let edit = if frontmatter.has_config() {
+                    let Some(replacement) = frontmatter.config_replacement() else {
                         return Ok(None);
                     };
-                    let Some(mut fields) = fields
-                        .clone_value_bounded_controlled(
-                            MAX_FRONTMATTER_MIGRATION_MATERIALIZED_BYTES,
-                            MAX_FRONTMATTER_MIGRATION_NESTING_DEPTH,
-                            cancellation.operation_control(),
-                        )
-                        .map_err(|_| AnalysisCancelled)?
-                    else {
+                    let span = replacement.value_span();
+                    if span.start < body_span.start
+                        || span.end > body_span.end
+                        || source.get(span.start..span.end).is_none()
+                    {
                         return Ok(None);
-                    };
-                    // Preserve this key's position without retaining the config that projection
-                    // replaces with the captured authored overrides.
-                    if let Some(config) = fields.get_mut("config") {
-                        drop(MermaidConfig::from_value(std::mem::replace(
-                            config,
-                            serde_json::Value::Null,
-                        )));
                     }
-                    Some(MermaidConfig::from_value(fields))
+                    MigrationFrontmatterEdit::Replace(replacement.clone())
                 } else {
-                    None
+                    let Some(order) = frontmatter.insert_order() else {
+                        return Ok(None);
+                    };
+                    MigrationFrontmatterEdit::Insert(order.clone())
                 };
                 Some(MigrationFrontmatter {
                     full_span,
                     body_span,
                     indent: frontmatter.indent().to_owned(),
-                    has_config: frontmatter.has_config(),
-                    rewrite_safe: frontmatter.rewrite_safe(),
-                    fields,
-                    insert_order: frontmatter.insert_order().cloned(),
+                    edit,
                 })
             }
         };
@@ -168,13 +162,12 @@ impl ConfigMigrationEvidence {
         weight.add_array::<SourceSpan>(self.directive_spans.capacity());
         if let Some(frontmatter) = &self.frontmatter {
             weight.add_string(&frontmatter.indent);
-            if let Some(order) = &frontmatter.insert_order {
-                weight.add(order.estimated_owned_heap_bytes());
-            }
-            if let Some(fields) = &frontmatter.fields {
-                weight.add(crate::retained_weight::ARC_ALLOCATION_OVERHEAD);
-                weight.add(fields.estimated_owned_heap_bytes());
-            }
+            weight.add(match &frontmatter.edit {
+                MigrationFrontmatterEdit::Insert(order) => order.estimated_owned_heap_bytes(),
+                MigrationFrontmatterEdit::Replace(replacement) => {
+                    replacement.estimated_owned_heap_bytes()
+                }
+            });
         }
         weight.finish()
     }

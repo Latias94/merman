@@ -12,6 +12,13 @@ pub use merman_theme_contract::v2::{
     ThemeCompiler, ThemeDocumentV2, ThemeError, ThemeNotice,
 };
 
+/// Parses a solid CSS color for an SVG canvas or export backdrop.
+#[cfg(feature = "svg")]
+pub fn parse_css_color(value: &str) -> Option<Color> {
+    let [red, green, blue, alpha] = merman_model::css_color::parse_rgba8(value)?;
+    Some(Color::rgba(red, green, blue, alpha))
+}
+
 /// Decides which theme to use when the source selects a Mermaid theme.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -130,8 +137,8 @@ fn build_catalog() -> Result<ThemeCatalog, ThemeError> {
                 default_appearance: id.default_appearance(),
                 swatches: [
                     roles.canvas.first_color(),
-                    roles.surface_node.first_color(),
-                    roles.surface_container.first_color(),
+                    roles.surface_node,
+                    roles.surface_container,
                     roles.text_title,
                     roles.text_primary,
                     theme.data().fill(0),

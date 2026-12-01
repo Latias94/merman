@@ -50,13 +50,13 @@ impl PacketStyle {
                 &mut css.block_fill_color,
                 "blockFillColor",
                 "themeVariables.packet.blockFillColor",
-                roles.surface_node.first_color(),
+                roles.surface_node,
             ),
             (
                 &mut css.block_stroke_color,
                 "blockStrokeColor",
                 "themeVariables.packet.blockStrokeColor",
-                roles.stroke_border.first_color(),
+                roles.stroke_border,
             ),
             (
                 &mut css.start_byte_color,

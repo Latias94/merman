@@ -151,7 +151,7 @@ impl FlowchartCompatibilityBinding {
     ) -> Self {
         let roles = &theme.roles;
         let text_color = roles.text_primary.to_string();
-        let line_color = roles.stroke_connector.first_color().to_string();
+        let line_color = roles.stroke_connector.to_string();
         let border = style.border.to_string();
         let width = style.form.stroke_width.to_string();
         let radius = style.form.radius;

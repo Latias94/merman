@@ -82,9 +82,9 @@ impl C4ClusterThemePlan {
             })
             .collect();
         if let Some(theme) = native {
-            let fill = theme.roles.surface_container.first_color();
+            let fill = theme.roles.surface_container;
             let fill_css = fill.to_string();
-            let stroke = theme.roles.stroke_border.first_color().to_string();
+            let stroke = theme.roles.stroke_border.to_string();
             let radius = theme.form.container_radius.to_string();
             let owns = |path: &str| {
                 config.explicit_config_owns_path(path) && config.get_str(path).is_some()

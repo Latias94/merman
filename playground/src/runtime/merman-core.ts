@@ -14,6 +14,7 @@ import type {
   ThemeResolveOptions,
   ValidationResult,
 } from "@mermanjs/web";
+import type { MermaidCanvasTone } from "../lib/mermaid-canvas-tone.ts";
 import { projectError, type ErrorProjection } from "./error-projection.ts";
 import type { NavigableInlineSvg } from "./render-artifact.ts";
 import type { ConfiguredMermanOperationInput } from "./merman-operation-input.ts";
@@ -42,6 +43,7 @@ export type MermanRenderFailureStage = "render" | "svg-validation";
 export type MermanRenderResult =
   | {
       readonly artifact: NavigableInlineSvg;
+      readonly canvasTone?: MermaidCanvasTone;
       readonly error: null;
       readonly metadata: SvgRenderMetadata | null;
       readonly renderTime: number;
@@ -80,7 +82,7 @@ export interface MermanDomainFacade {
   layoutJson(input: ConfiguredMermanOperationInput): string;
   parseJson(input: ConfiguredMermanOperationInput): string;
   svgPlan(input: ConfiguredMermanOperationInput): SvgPlanResult;
-  render(input: ConfiguredMermanOperationInput): MermanRenderResult;
+  render(input: ConfiguredMermanOperationInput, detection?: DiagramDetectionFacts): MermanRenderResult;
   renderAscii(input: ConfiguredMermanOperationInput): MermanAsciiResult;
   validate(code: string): ValidationResult;
 }

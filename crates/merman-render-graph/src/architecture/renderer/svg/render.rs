@@ -524,11 +524,8 @@ pub fn render_architecture_diagram_svg_typed_with_config(
             shoal: shoal.map(|shoal| ArchitectureShoalPaint {
                 geometry: shoal.geometry,
                 operation: shoal.operation,
-                seed: merman_render_core::config::config_f64(
-                    effective_config.as_value(),
-                    &["handDrawnSeed"],
-                )
-                .unwrap_or(0.0),
+                seed: merman_render_core::config::config_f64(effective_config, &["handDrawnSeed"])
+                    .unwrap_or(0.0),
                 hand_drawn: effective_config.get_str("look") == Some("handDrawn"),
                 caption_fill: shoal_caption_fill(effective_config, native, shoal.canvas_background),
             }),

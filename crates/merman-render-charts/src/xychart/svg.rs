@@ -623,7 +623,7 @@ pub fn render_xychart_svg_with_measurer(
                 let gridlines = native.is_some() && group_texts.as_slice() == ["gridlines"];
                 let marker_fill = native
                     .filter(|_| plot_group_index(group_texts, "line-markers-").is_some())
-                    .map(|theme| theme.roles.surface_node.first_color().to_string());
+                    .map(|theme| theme.roles.surface_node.to_string());
                 for p in data {
                     if let Some(fill) = marker_fill.as_deref()
                         && let Some((cx, cy)) = line_marker_center(&p.path)

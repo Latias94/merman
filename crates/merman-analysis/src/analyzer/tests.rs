@@ -661,6 +661,44 @@ fn analyze_parse_failure_remaps_crlf_frontmatter_spans_and_deduplicates_recovery
 }
 
 #[test]
+fn frontmatter_errors_keep_precise_utf16_ranges() {
+    let analyzer = Analyzer::new();
+    for (source, code, token, line) in [
+        (
+            "\u{feff}  ---\r\n  config: {title: '前😀', layout: @invalid}\r\n  ---\r\nflowchart TD\r\nA-->B\r\n",
+            crate::rules::INVALID_FRONT_MATTER_YAML_RULE_ID,
+            "@",
+            1,
+        ),
+        (
+            "\u{feff}  ---\r\n  title: Unclosed\r\nflowchart TD\r\nA-->B\r\n",
+            crate::rules::MALFORMED_FRONT_MATTER_RULE_ID,
+            "---",
+            0,
+        ),
+    ] {
+        let payload = analyzer.analyze(source);
+        let diagnostic = payload
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.id == code)
+            .expect("frontmatter diagnostic");
+        let span = diagnostic.span.as_ref().expect("precise span");
+        let start = source.find(token).unwrap();
+        let line_prefix = source[..start].rsplit('\n').next().unwrap();
+        let start_column = line_prefix.encode_utf16().count();
+        assert_eq!(
+            (span.byte_start, span.byte_end),
+            (start, start + token.len())
+        );
+        assert_eq!(span.lsp_range.start.line, line);
+        assert_eq!(span.lsp_range.end.line, line);
+        assert_eq!(span.lsp_range.start.character, start_column);
+        assert_eq!(span.lsp_range.end.character, start_column + token.len());
+    }
+}
+
+#[test]
 fn analyze_parse_failure_remaps_length_changing_entity_normalization() {
     let source = "---\ntitle: quoted\n---\nflowchart TD\nA[unterminated #quot;\n";
     let analyzer = Analyzer::new();

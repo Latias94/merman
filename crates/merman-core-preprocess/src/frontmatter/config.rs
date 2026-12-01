@@ -1,22 +1,20 @@
 //! Frontmatter decoding from fenced source to fields and construct-local evidence.
 
-#[cfg(feature = "yaml-editor")]
-use super::split_frontmatter_block_controlled;
 use super::{
     FrontmatterBlockLocation, FrontmatterByteSpan, dedent_frontmatter_body_controlled,
     find_physical_line_ending_controlled, frontmatter_fields_from_yaml_value,
     frontmatter_has_prefix_controlled, locate_frontmatter_block_controlled,
 };
 #[cfg(feature = "yaml-editor")]
-use crate::config_order::{
-    JSON_ESCAPE_EXPANSION, MAX_CONFIG_REWRITE_DEPTH, clean_construct, ordered_yaml_json,
-};
+use crate::config_order::{JSON_ESCAPE_EXPANSION, MAX_CONFIG_REWRITE_DEPTH, ordered_yaml_json};
 #[cfg(feature = "yaml-editor")]
 use crate::directives::MAX_DIRECTIVE_CONFIG_PARSE_BYTES;
 use crate::scan::controlled::ControlledScanCheckpoints;
 use crate::yaml::GridPlacementsSource;
 #[cfg(feature = "yaml-editor")]
-use crate::yaml::{YamlConfigKeyEvidence, YamlInsertOrder, YamlInsertOrderRequest};
+use crate::yaml::{
+    YamlConfigKeyEvidence, YamlConfigReplacement, YamlInsertOrder, YamlInsertOrderRequest,
+};
 use crate::{MappedSource, SourceEdit};
 use merman_model::SourceSpan;
 use merman_model::config::MermaidConfig;
@@ -33,6 +31,8 @@ use std::sync::OnceLock;
 pub struct DecodedFrontmatter<'a> {
     pub full: FrontmatterByteSpan,
     pub result: Result<FrontmatterFields, String>,
+    /// Scanner error range in the input to this decoder.
+    pub error_span: Option<SourceSpan>,
     /// Grid placement order and key ranges in this decoder's input.
     pub grid_placements: Option<GridPlacementsSource>,
     #[cfg(feature = "yaml-editor")]
@@ -43,6 +43,8 @@ pub struct DecodedFrontmatter<'a> {
     pub rewrite_safe: bool,
     #[cfg(feature = "yaml-editor")]
     pub insert_order: Option<YamlInsertOrder>,
+    #[cfg(feature = "yaml-editor")]
+    pub config_replacement: Option<YamlConfigReplacement>,
     pub indent: &'a str,
 }
 
@@ -96,18 +98,6 @@ impl FrontmatterFields {
             config.deep_merge(value);
         }
         config
-    }
-
-    /// Projects authored order for root-level compatibility fields in an existing block.
-    #[cfg(feature = "yaml-editor")]
-    pub fn project_compatibility_order(fields: &OrderedJson) -> OrderedJson {
-        let mut order = OrderedJson::from(Value::Object(Map::new()));
-        let mut config = order.object_mut().expect("empty config object");
-        let fields = fields.view();
-        for (namespace, value) in routed_frontmatter_values(|key| fields.get(key)) {
-            config.insert(namespace.to_owned(), value.to_ordered());
-        }
-        order
     }
 }
 
@@ -192,7 +182,34 @@ fn decode_frontmatter_impl<'a>(
             key
         })
         .collect();
+    #[cfg(feature = "yaml-editor")]
+    let config_replacement = captured
+        .config_replacement
+        .take()
+        .and_then(|mut replacement| {
+            let span = yaml_input.try_map_enclosing_span_to_body(replacement.value_span)?;
+            let start = location.body.start.checked_add(span.start)?;
+            let end = location.body.start.checked_add(span.end)?;
+            replacement.value_span = SourceSpan::new(start, end);
+            Some(replacement)
+        });
 
+    let error_span = match captured.error_span {
+        Some(span) => {
+            let mapped = frontmatter_source_mapping(&yaml_input, body, location, control)?;
+            mapped
+                .as_ref()
+                .unwrap_or(&yaml_input)
+                .try_map_span_to_body(span)
+                .map(|span| {
+                    SourceSpan::new(
+                        location.body.start + span.start,
+                        location.body.start + span.end,
+                    )
+                })
+        }
+        None => None,
+    };
     let result = match frontmatter_fields_from_yaml_value(captured.value) {
         Ok(fields) => {
             if let Err(cancelled) = control.checkpoint() {
@@ -236,8 +253,11 @@ fn decode_frontmatter_impl<'a>(
         rewrite_safe: captured.rewrite_safe,
         #[cfg(feature = "yaml-editor")]
         insert_order,
+        #[cfg(feature = "yaml-editor")]
+        config_replacement,
         grid_placements,
         result,
+        error_span,
     }))
 }
 
@@ -303,7 +323,7 @@ pub fn frontmatter_config_namespaces() -> &'static [&'static str] {
 
 enum FrontmatterYamlInput<'a> {
     Plain(Cow<'a, str>),
-    Mapped(Box<MappedSource>),
+    Mapped(Box<MappedSource<'a>>),
 }
 
 impl FrontmatterYamlInput<'_> {
@@ -348,6 +368,19 @@ fn map_frontmatter_yaml_span_to_preprocessed_source(
     ))
 }
 
+fn frontmatter_source_mapping<'a>(
+    yaml_input: &FrontmatterYamlInput<'_>,
+    body: &'a str,
+    location: FrontmatterBlockLocation<'a>,
+    control: &OperationControl,
+) -> OperationControlResult<Option<FrontmatterYamlInput<'a>>> {
+    if !location.indent.is_empty() && matches!(yaml_input, FrontmatterYamlInput::Plain(_)) {
+        dedented_frontmatter_yaml_input_controlled(body, location.indent, true, control).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 fn map_grid_placement_spans_controlled(
     placements: &mut GridPlacementsSource,
     yaml_input: &FrontmatterYamlInput<'_>,
@@ -355,19 +388,7 @@ fn map_grid_placement_spans_controlled(
     location: FrontmatterBlockLocation<'_>,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
-    // Plain decoding dedents without a source map. Reuse the controlled dedent mapping for
-    // indented Grid frontmatter after YAML has succeeded.
-    let mapped =
-        if !location.indent.is_empty() && matches!(yaml_input, FrontmatterYamlInput::Plain(_)) {
-            Some(dedented_frontmatter_yaml_input_controlled(
-                body,
-                location.indent,
-                true,
-                control,
-            )?)
-        } else {
-            None
-        };
+    let mapped = frontmatter_source_mapping(yaml_input, body, location, control)?;
     let source = mapped.as_ref().unwrap_or(yaml_input);
     for (index, span) in placements.key_spans_mut().enumerate() {
         if index.is_multiple_of(64) {
@@ -456,43 +477,9 @@ fn frontmatter_text(value: Option<&Value>, collection: Option<String>) -> Option
     }
 }
 
-/// Replays one already-selected frontmatter span for authored order. An empty block yields
-/// `Some(None)`. The caller supplies the advisory byte and depth budgets.
+/// Reads bounded order evidence emitted by the frontmatter decoder.
 #[cfg(feature = "yaml-editor")]
-pub fn read_ordered_frontmatter_controlled(
-    text: &str,
-    max_bytes: usize,
-    max_nesting_depth: usize,
-    control: &OperationControl,
-) -> OperationControlResult<Option<Option<OrderedJson>>> {
-    let max_bytes = max_bytes.min(MAX_DIRECTIVE_CONFIG_PARSE_BYTES);
-    if text.len() > max_bytes {
-        return Ok(None);
-    }
-    let max_nesting_depth = max_nesting_depth.min(MAX_CONFIG_REWRITE_DEPTH);
-    let cleaned = clean_construct(text, control)?;
-    let Some(block) = split_frontmatter_block_controlled(cleaned.text(), control)? else {
-        return Ok(None);
-    };
-    let Some(json) = crate::yaml::parse_yaml_ordered_document_controlled(
-        &block.dedented_body,
-        max_bytes,
-        max_nesting_depth,
-        control,
-    )?
-    else {
-        return Ok(None);
-    };
-    Ok(if json.is_empty() {
-        Some(None)
-    } else {
-        ordered_yaml_json(&json).map(Some)
-    })
-}
-
-/// Reads the bounded compatibility-order JSON captured for a new `config` field.
-#[cfg(feature = "yaml-editor")]
-pub fn parse_frontmatter_insert_order_json(json: &str) -> Option<OrderedJson> {
+pub fn parse_frontmatter_order_json(json: &str) -> Option<OrderedJson> {
     if json.len() > JSON_ESCAPE_EXPANSION * MAX_DIRECTIVE_CONFIG_PARSE_BYTES {
         return None;
     }
@@ -560,21 +547,69 @@ mod tests {
             "config: {flowchart: {fromConfig: true}, theme: dark}\n",
             "---\n",
         );
-        let fields = read_ordered_frontmatter_controlled(
-            input,
-            MAX_DIRECTIVE_CONFIG_PARSE_BYTES,
-            MAX_CONFIG_REWRITE_DEPTH,
-            &OperationControl::new(),
-        )
-        .unwrap()
-        .flatten()
-        .unwrap();
-        let order = FrontmatterFields::project_compatibility_order(&fields);
+        let replacement =
+            decode_frontmatter_with_evidence_controlled(input, &OperationControl::new())
+                .unwrap()
+                .unwrap()
+                .config_replacement
+                .unwrap();
+        let YamlInsertOrder::Captured(order) = replacement.compatibility else {
+            panic!("missing compatibility order");
+        };
         assert_eq!(
-            serde_json::to_string(&order.view()).unwrap(),
+            order.as_ref(),
             r#"{"flowchart":{"z":true,"a":false},"sequence":{"actorMargin":12}}"#
         );
-        assert_eq!(fields.value["config"]["theme"], "dark");
+        assert_eq!(
+            parse_frontmatter_order_json(&replacement.ordered_config)
+                .unwrap()
+                .value["theme"],
+            "dark"
+        );
+    }
+
+    #[cfg(feature = "yaml-editor")]
+    #[test]
+    fn config_replacement_range_stops_before_the_next_root_field() {
+        for value in ["", "  ", " {}", " null", "\r\n    theme: dark"] {
+            let input =
+                format!("  ---\r\n  'config':{value}\r\n  # keep\r\n  title: 🚀\r\n  ---\r\n");
+            let replacement =
+                decode_frontmatter_with_evidence_controlled(&input, &OperationControl::new())
+                    .unwrap()
+                    .unwrap()
+                    .config_replacement
+                    .expect(value);
+            let start = input.find("':").unwrap() + 2;
+            assert_eq!(
+                replacement.value_span,
+                SourceSpan::new(start, start + value.len()),
+                "{input:?}"
+            );
+        }
+    }
+
+    #[cfg(feature = "yaml-editor")]
+    #[test]
+    fn config_replacement_does_not_discard_local_yaml_structure() {
+        for value in [
+            " &anchor {theme: dark}",
+            " !!map {theme: dark}",
+            "\n  theme: dark # local note",
+            "\n  # local note\n  theme: dark",
+            "\n  theme: |-\n    dark",
+            "\n  ? [one, two]\n  : ignored",
+            "\n  fontFamily: *font",
+            "\n  items:\n    - true\n    -",
+        ] {
+            let input = format!("---\nfont: &font serif\nconfig:{value}\ntitle: Kept\n---\n");
+            let decoded =
+                decode_frontmatter_with_evidence_controlled(&input, &OperationControl::new())
+                    .unwrap()
+                    .unwrap();
+            assert!(decoded.result.is_ok(), "{input:?}");
+            assert!(decoded.config_replacement.is_none(), "{input:?}");
+        }
     }
 
     #[test]

@@ -20,6 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_cli_process_matrix as matrix
 
 
+CLI_MANIFEST = tomllib.loads(
+    (matrix.REPO_ROOT / "crates/merman-cli/Cargo.toml").read_text(encoding="utf-8")
+)
 CLI_RELEASE_FEATURES = tuple(
     next(
         profile["cargo"]["features"]
@@ -73,7 +76,6 @@ def selection_projection(profile: matrix.ProfileCase) -> tuple[object, ...]:
 
 def expected_command(selection: tuple[object, ...]) -> list[str]:
     case_id, raw_features, mode = selection
-    del case_id
     features = tuple(raw_features)
     command = ["cargo", "nextest", "run", "-p", "merman-cli"]
     if mode == "exact":
@@ -81,6 +83,18 @@ def expected_command(selection: tuple[object, ...]) -> list[str]:
         if features:
             command.extend(["--features", ",".join(features)])
     command.extend(["--test", "profile_contract"])
+    if case_id == "release":
+        command.append("--lib")
+        for target_name in (
+            "cli_native_contract",
+            "distribution_assets",
+            "mmdc_contract",
+            "cli_contract",
+            "process_contract",
+            "resource_limits",
+            "output_integrity",
+        ):
+            command.extend(["--test", target_name])
     return command
 
 
@@ -100,12 +114,7 @@ class CliProcessMatrixTests(unittest.TestCase):
                 self.assertTrue(profile.workflow)
 
     def test_cli_defaults_select_standard_diagram_workflows(self) -> None:
-        cargo_toml = tomllib.loads(
-            (matrix.REPO_ROOT / "crates/merman-cli/Cargo.toml").read_text(
-                encoding="utf-8"
-            )
-        )
-        features = cargo_toml["features"]
+        features = CLI_MANIFEST["features"]
         public_features = set(features) - {"default"}
         diagram_selectors = {
             feature for feature in public_features if feature.startswith("diagram-")
@@ -118,6 +127,7 @@ class CliProcessMatrixTests(unittest.TestCase):
             "platform-system-font-default",
             "platform-system-font-query",
             "math",
+            "network-icons",
             "windows-platform-font-default",
         }
         self.assertSetEqual(
@@ -139,6 +149,21 @@ class CliProcessMatrixTests(unittest.TestCase):
         self.assertNotIn("layout-layered", CLI_RELEASE_FEATURES)
         self.assertIn("math", CLI_RELEASE_FEATURES)
         self.assertIn("platform-system-font-default", CLI_RELEASE_FEATURES)
+
+    def test_network_gated_targets_can_run_with_the_release_features(self) -> None:
+        release_features = set(CLI_RELEASE_FEATURES)
+        targets_by_name = {target["name"]: target for target in CLI_MANIFEST["test"]}
+        for target in CLI_MANIFEST["test"]:
+            required = set(target.get("required-features", ()))
+            if "network-icons" in required:
+                with self.subTest(target=target["name"]):
+                    self.assertIn(target["name"], matrix.RELEASE_TEST_TARGETS)
+                    self.assertLessEqual(required, release_features)
+        for target_name in matrix.RELEASE_TEST_TARGETS:
+            with self.subTest(release_target=target_name):
+                self.assertIn(target_name, targets_by_name)
+                required = set(targets_by_name[target_name].get("required-features", ()))
+                self.assertLessEqual(required, release_features)
 
     def test_unlocked_commands_project_every_selection_exactly(self) -> None:
         self.assertListEqual(

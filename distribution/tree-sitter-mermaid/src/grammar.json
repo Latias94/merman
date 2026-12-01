@@ -10,8 +10,43 @@
           "type": "CHOICE",
           "members": [
             {
-              "type": "SYMBOL",
-              "name": "bom"
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "bom"
+                },
+                {
+                  "type": "SEQ",
+                  "members": [
+                    {
+                      "type": "ALIAS",
+                      "content": {
+                        "type": "SYMBOL",
+                        "name": "_frontmatter_range_bom"
+                      },
+                      "named": true,
+                      "value": "bom"
+                    },
+                    {
+                      "type": "CHOICE",
+                      "members": [
+                        {
+                          "type": "SYMBOL",
+                          "name": "_frontmatter_preamble"
+                        },
+                        {
+                          "type": "BLANK"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "_frontmatter_preamble"
+                }
+              ]
             },
             {
               "type": "BLANK"
@@ -23,10 +58,6 @@
           "content": {
             "type": "CHOICE",
             "members": [
-              {
-                "type": "SYMBOL",
-                "name": "frontmatter"
-              },
               {
                 "type": "SYMBOL",
                 "name": "directive"
@@ -209,33 +240,71 @@
       "type": "STRING",
       "value": "﻿"
     },
-    "frontmatter": {
+    "_frontmatter_preamble": {
       "type": "SEQ",
       "members": [
         {
           "type": "SYMBOL",
-          "name": "frontmatter_delimiter"
+          "name": "frontmatter"
         },
         {
           "type": "SYMBOL",
-          "name": "_line_ending"
-        },
-        {
-          "type": "REPEAT",
-          "content": {
-            "type": "SYMBOL",
-            "name": "frontmatter_line"
-          }
-        },
-        {
-          "type": "SYMBOL",
-          "name": "frontmatter_delimiter"
+          "name": "_frontmatter_trailing_space"
         }
       ]
     },
-    "frontmatter_delimiter": {
-      "type": "STRING",
-      "value": "---"
+    "frontmatter": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_frontmatter_open"
+          },
+          "named": true,
+          "value": "frontmatter_delimiter"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_frontmatter_line_ending"
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "frontmatter_body"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_frontmatter_close"
+          },
+          "named": true,
+          "value": "frontmatter_delimiter"
+        }
+      ]
+    },
+    "frontmatter_body": {
+      "type": "REPEAT1",
+      "content": {
+        "type": "SYMBOL",
+        "name": "frontmatter_line"
+      }
+    },
+    "_frontmatter_trailing_space": {
+      "type": "IMMEDIATE_TOKEN",
+      "content": {
+        "type": "PATTERN",
+        "value": "[\\r\\n\\t\\v\\f \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]*[\\r\\n]"
+      }
     },
     "frontmatter_line": {
       "type": "SEQ",
@@ -254,7 +323,7 @@
         },
         {
           "type": "SYMBOL",
-          "name": "_line_ending"
+          "name": "_frontmatter_line_ending"
         }
       ]
     },
@@ -78134,6 +78203,22 @@
     {
       "type": "SYMBOL",
       "name": "_flow_direction_prefix"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_frontmatter_open"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_frontmatter_close"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_frontmatter_line_ending"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_frontmatter_range_bom"
     }
   ],
   "inline": [],

@@ -17,6 +17,7 @@
   (event_nested_data_block)
   (flow_accessibility_description_block)
   (flow_subgraph)
+  (frontmatter)
   (gantt_accessibility_description_block)
   (journey_accessibility_description_block)
   (kanban_multiline_label_text)

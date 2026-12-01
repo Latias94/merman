@@ -1,3 +1,5 @@
+#[cfg(feature = "compile")]
+use super::ResolvedThemeV2;
 use super::color::{
     dot, luminance_gradient, luminance_ratio, normalize_channel, relative_luminance,
 };
@@ -15,6 +17,106 @@ const MAX_SUBDIVISIONS_PER_CELL: usize = 64;
 const LUMINANCE_EPSILON: f64 = 1e-8;
 
 type Rgb = [f64; 3];
+
+/// A measured foreground/background pair in a theme's authoring report.
+#[cfg(feature = "compile")]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[non_exhaustive]
+pub struct ContrastRow {
+    /// Semantic foreground role or data slot.
+    pub foreground: &'static str,
+    /// Semantic background role or data slot.
+    pub background: &'static str,
+    /// Unrounded minimum WCAG contrast ratio.
+    pub ratio: f64,
+}
+
+#[cfg(feature = "compile")]
+impl ResolvedThemeV2 {
+    /// Measures the authoring report's ordered shared roles and the first data slot.
+    ///
+    /// The final row uses Pie's actual fill, opacity, and canvas. [`Self::notices`]
+    /// covers additional slots and family overrides.
+    pub fn contrast_rows(&self) -> [ContrastRow; 13] {
+        let roles = self.roles();
+        let appearance = self.appearance();
+        let pie = self.family("pie");
+        let on_canvas = |foreground, color| ContrastRow {
+            foreground,
+            background: "canvas",
+            ratio: Paint::Solid(color).minimum_contrast_over(&roles.canvas, 1.0, None, appearance),
+        };
+        let on_surface = |foreground, color, background, surface| ContrastRow {
+            foreground,
+            background,
+            ratio: Paint::Solid(color).minimum_contrast_over(
+                &Paint::Solid(surface),
+                1.0,
+                Some(&roles.canvas),
+                appearance,
+            ),
+        };
+        [
+            on_canvas("text.primary", roles.text_primary),
+            on_surface(
+                "text.primary",
+                roles.text_primary,
+                "surface.node",
+                roles.surface_node,
+            ),
+            on_surface(
+                "text.primary",
+                roles.text_primary,
+                "surface.container",
+                roles.surface_container,
+            ),
+            on_canvas("text.muted", roles.text_muted),
+            on_surface(
+                "text.muted",
+                roles.text_muted,
+                "surface.node",
+                roles.surface_node,
+            ),
+            on_canvas("text.title", roles.text_title),
+            on_surface(
+                "text.title",
+                roles.text_title,
+                "surface.container",
+                roles.surface_container,
+            ),
+            on_surface(
+                "text.callout",
+                roles.text_callout,
+                "surface.callout",
+                roles.surface_callout,
+            ),
+            on_surface(
+                "text.on_emphasis",
+                roles.text_on_emphasis,
+                "surface.emphasis",
+                roles.surface_emphasis,
+            ),
+            on_canvas("stroke.connector", roles.stroke_connector),
+            on_canvas("data.ink[0]", self.data().ink(0)),
+            on_surface(
+                "data.fill_ink[0]",
+                self.data().fill_ink(0),
+                "data.fill",
+                self.data().fill(0),
+            ),
+            ContrastRow {
+                foreground: "data.fill_ink[0]",
+                background: "pie.data.fill",
+                ratio: Paint::Solid(pie.data.fill_ink(0)).minimum_contrast_over(
+                    &Paint::Solid(pie.data.fill(0)),
+                    pie.form.chart.pie_opacity,
+                    Some(&pie.roles.canvas),
+                    appearance,
+                ),
+            },
+        ]
+    }
+}
 
 impl Paint {
     /// Estimates the minimum WCAG contrast of this paint over `background`.
@@ -121,11 +223,30 @@ fn select_fill_ink(contrast: impl Fn(Color) -> f64) -> Color {
 }
 
 #[cfg(feature = "compile")]
-pub(super) fn best_ink(background: Color, first: Color, second: Color) -> Color {
-    if first.contrast(background) >= second.contrast(background) {
-        first
+pub(super) fn surface_ink(
+    surface: Color,
+    canvas: &Paint,
+    [first, second]: [Color; 2],
+    appearance: Appearance,
+) -> Color {
+    let surface = Paint::Solid(surface);
+    let contrast =
+        |ink| Paint::Solid(ink).minimum_contrast_over(&surface, 1.0, Some(canvas), appearance);
+    let first_ratio = contrast(first);
+    let second_ratio = contrast(second);
+    let (preferred, ratio) = if first_ratio >= second_ratio {
+        (first, first_ratio)
     } else {
-        second
+        (second, second_ratio)
+    };
+    if ratio >= TEXT_CONTRAST {
+        return preferred;
+    }
+    let fallback = select_fill_ink(contrast);
+    if contrast(fallback) > ratio {
+        fallback
+    } else {
+        preferred
     }
 }
 

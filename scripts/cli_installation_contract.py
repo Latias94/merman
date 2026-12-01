@@ -233,11 +233,12 @@ def validate_repository_contract(root: Path = ROOT) -> list[ResolvedBinstallArti
         cargo_profile.get("features"), "cli-release features"
     )
     release_features = set(profile_features)
-    if "math" not in release_features:
-        raise InstallationContractError(
-            "cli-release must explicitly enable opt-in math"
-        )
-    if set(dist_features) != set(profile_features):
+    for feature in ("math", "network-icons"):
+        if feature not in release_features:
+            raise InstallationContractError(
+                f"cli-release must explicitly enable opt-in {feature}"
+            )
+    if set(dist_features) != release_features:
         raise InstallationContractError(
             "cargo-dist and cli-release must select the same feature set"
         )
@@ -251,9 +252,12 @@ def validate_repository_contract(root: Path = ROOT) -> list[ResolvedBinstallArti
         raise InstallationContractError(
             "cli-release must select the platform system-font default"
         )
-    if default_feature_set != release_features - {"math", "platform-system-font-default"}:
+    if default_feature_set != release_features - {
+        "math", "network-icons", "platform-system-font-default"
+    }:
         raise InstallationContractError(
-            "CLI defaults must equal cli-release features excluding opt-in math and the archive font default"
+            "CLI defaults must equal cli-release features excluding math, network-icons, "
+            "and the archive font default"
         )
 
     dist_table = dist_config.get("dist", {})

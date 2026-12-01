@@ -222,6 +222,8 @@ pub struct FlowchartRenderCtx<'a> {
     pub(in crate::svg) ty: f64,
     pub(in crate::svg) measurer: &'a dyn TextMeasurer,
     pub(in crate::svg) config: &'a merman_model::presentation::PresentationConfig,
+    pub(in crate::svg) effective_look_is_neo: bool,
+    pub(in crate::svg) theme_css: &'a str,
     pub(in crate::svg) compatibility: &'a crate::theme::FlowchartCompatibilityBinding,
     pub(in crate::svg) native: Option<&'a crate::theme::FlowchartNativeStyle>,
     /// A known canvas color, including transparent, or `None` for unsampled paint.

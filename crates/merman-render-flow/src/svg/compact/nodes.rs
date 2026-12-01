@@ -547,15 +547,11 @@ pub(super) struct PreparedNodes<'a> {
     nodes: Vec<NodePaint>,
     rows: Vec<SceneText<'a>>,
     depth_surfaces: usize,
-    non_solid_emphasis: bool,
 }
 
 impl<'a> PreparedNodes<'a> {
-    pub(super) fn new(count: usize, non_solid_emphasis: bool) -> Result<Self> {
-        let mut prepared = Self {
-            non_solid_emphasis,
-            ..Self::default()
-        };
+    pub(super) fn new(count: usize) -> Result<Self> {
+        let mut prepared = Self::default();
         reserve(&mut prepared.nodes, count)?;
         reserve(&mut prepared.rows, count)?;
         Ok(prepared)
@@ -632,15 +628,6 @@ impl<'a> PreparedNodes<'a> {
             .prepared_nodes
             .node(id)
             .ok_or_else(|| invalid("missing Flowchart terminal node style"))?;
-        if self.non_solid_emphasis
-            && matches!(
-                shape,
-                FlowchartShape::Stadium | FlowchartShape::Circle | FlowchartShape::Diamond
-            )
-            && !terminal.selection.theme_style().is_empty()
-        {
-            return Err(unsupported(meter, "flowchart-native-material"));
-        }
         let height = layout
             .label_height
             .filter(|height| height.is_finite() && *height > 0.0)

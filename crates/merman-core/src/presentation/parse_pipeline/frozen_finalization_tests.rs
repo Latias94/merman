@@ -52,6 +52,7 @@ fn unchanged_inherited_appearance_reuses_the_frozen_config() {
 #[cfg(feature = "diagram-info")]
 #[test]
 fn source_defaults_freeze_without_charging_low_model_admission_limits() {
+    use crate::MermaidConfig;
     use merman_model::resources::{
         InputResourceLimitId, InputResourcePolicy, ModelComplexity, ResourceProfile,
     };

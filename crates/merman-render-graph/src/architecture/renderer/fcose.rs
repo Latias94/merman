@@ -11,7 +11,7 @@ use crate::architecture::{
 };
 use indexmap::IndexMap;
 use merman_model::families::architecture::{ArchitectureDiagramModel, ArchitectureLayoutDirection};
-use merman_render_core::config::{config_f64, json_f64, value_at};
+use merman_render_core::config::{ConfigLookup, config_bool, config_f64, json_f64, value_at};
 use merman_render_core::resources::{OperationWorkError, OperationWorkMeter};
 use merman_render_core::text::{TextMeasurer, TextStyle};
 use merman_render_core::{Bounds, LayoutEdge, LayoutNode, LayoutPoint};
@@ -165,14 +165,6 @@ fn checked_architecture_fcose_work_upper_bound(
         .checked_add(constraint_work_units)?
         .checked_add(run_setup_work_units)?
         .checked_add(iteration_work_units)
-}
-
-fn config_bool(cfg: &Value, path: &[&str]) -> Option<bool> {
-    let mut cur = cfg;
-    for k in path {
-        cur = cur.get(*k)?;
-    }
-    cur.as_bool()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1695,7 +1687,7 @@ fn checked_architecture_layout_admission_plan(
     group_count: usize,
     edge_count: usize,
     adapter_work_plan: ArchitectureAdapterWorkPlan,
-    effective_config: &Value,
+    effective_config: &(impl ConfigLookup + ?Sized),
 ) -> Option<ArchitectureLayoutAdmissionPlan> {
     let fcose_num_iter = manatee::algo::fcose::FcoseIterationSchedule::normalize_configured_number(
         config_f64(effective_config, &["architecture", "numIter"]),
@@ -1733,7 +1725,7 @@ fn admit_architecture_layout(
     group_count: usize,
     edge_count: usize,
     adapter_work_plan: ArchitectureAdapterWorkPlan,
-    effective_config: &Value,
+    effective_config: &(impl ConfigLookup + ?Sized),
     work_meter: &OperationWorkMeter,
 ) -> Result<ArchitectureLayoutAdmission> {
     let plan = checked_architecture_layout_admission_plan(
@@ -1754,7 +1746,7 @@ fn admit_architecture_layout(
 
 pub(super) fn layout_architecture_diagram_typed(
     model: &ArchitectureDiagramModel,
-    effective_config: &Value,
+    effective_config: &(impl ConfigLookup + ?Sized),
     text_measurer: &dyn TextMeasurer,
     operation_seed: u64,
     work_meter: &OperationWorkMeter,
@@ -1813,7 +1805,7 @@ fn layout_architecture_diagram_model(
 
 fn layout_architecture_diagram_model_admitted(
     model: &ArchitectureModelView<'_>,
-    effective_config: &Value,
+    effective_config: &(impl ConfigLookup + ?Sized),
     text_measurer: &dyn TextMeasurer,
     operation_seed: u64,
     work_meter: &OperationWorkMeter,

@@ -252,9 +252,9 @@ impl UsecaseCssBinding {
                 *binding = UsecaseCssPaint::literal(&color.to_string());
             }
         };
-        let node = roles.surface_node.first_color();
-        let outline = roles.stroke_border.first_color();
-        let connector = roles.stroke_connector.first_color();
+        let node = roles.surface_node;
+        let outline = roles.stroke_border;
+        let connector = roles.stroke_connector;
         for binding in [&mut self.main, &mut self.body, &mut self.actor] {
             paint(binding, node);
         }
@@ -278,8 +278,8 @@ impl UsecaseCssBinding {
             paint(binding, roles.text_primary);
         }
         paint(&mut self.title, roles.text_title);
-        paint(&mut self.boundary, roles.surface_container.first_color());
-        paint(&mut self.note, roles.surface_callout.first_color());
+        paint(&mut self.boundary, roles.surface_container);
+        paint(&mut self.note, roles.surface_callout);
         paint(&mut self.note_text, roles.text_callout);
         let canvas = background.unwrap_or_else(|| roles.canvas.first_color());
         let edge_label = match theme.form.edge_label_bg {

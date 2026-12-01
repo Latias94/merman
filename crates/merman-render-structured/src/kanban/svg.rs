@@ -4,6 +4,7 @@ use kurbo::Shape;
 use merman_model::{OperationPhase, presentation::PresentationConfig};
 use merman_render_core::{
     Bounds, Result,
+    config::config_diagram_look,
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
     root_svg::{self, RootViewportContext},
@@ -18,8 +19,9 @@ use merman_theme_contract::v2::Elevation;
 use super::{
     KANBAN_LABEL_FOREIGN_OBJECT_HEIGHT_PX, KANBAN_NATIVE_COLUMN_ACCENT_WIDTH_PX,
     KANBAN_NATIVE_COLUMN_TITLE_INSET_PX, KANBAN_SECTION_PADDING_PX, KanbanAppearance,
-    KanbanConfigView, KanbanCssBinding, KanbanItemLabelPositions, KanbanItemLayout,
-    KanbanNativeStyle, KanbanPreparedArtifact, KanbanPreparedLabelGeometry, task_body,
+    KanbanCssBinding, KanbanItemLabelPositions, KanbanItemLayout, KanbanNativeStyle,
+    KanbanPreparedArtifact, KanbanPreparedLabelGeometry, config::security_level_is_loose,
+    task_body,
 };
 
 /// The operation's projected SVG identity, viewport, and work meter.
@@ -309,8 +311,7 @@ pub fn render_kanban_diagram_svg(
         KanbanAppearance::Native(style) => Some(style.as_ref()),
         _ => None,
     };
-    let security_level_loose = effective_config.get_str("securityLevel") == Some("loose");
-    let effective_config = effective_config.as_value();
+    let security_level_loose = security_level_is_loose(effective_config);
     let diagram_id = context.diagram_id;
 
     let bounds = layout.bounds.clone().unwrap_or(Bounds {
@@ -353,9 +354,8 @@ pub fn render_kanban_diagram_svg(
     }
     out.push_str("</style>");
     out.checkpoint()?;
-    let config_view = KanbanConfigView::new(effective_config);
     let label_min_height = KANBAN_LABEL_FOREIGN_OBJECT_HEIGHT_PX;
-    let data_look = config_view.look();
+    let data_look = config_diagram_look(effective_config);
     let data_look_attr = escape_attr(data_look.as_str());
 
     // Mermaid emits a single empty <g/> before the diagram content for kanban.
@@ -599,10 +599,14 @@ mod tests {
     use super::*;
     use crate::kanban::{
         KANBAN_SECTION_LABEL_HEIGHT_BASELINE_PX, KanbanDiagramLayout, KanbanMarkdown,
-        KanbanSectionLayout, prepare_kanban_artifact_from_layout_for_test,
+        KanbanSectionLayout, config::KanbanPreparationSettings,
+        prepare_kanban_artifact_from_layout_for_test, prepare_kanban_diagram,
         presentation_config_for_test,
     };
-    use merman_model::family::DiagramFamilyId;
+    use merman_model::{
+        families::kanban::{KanbanDiagramRenderModel, KanbanRenderNode},
+        family::DiagramFamilyId,
+    };
     use merman_render_core::{
         resources::RenderResourcePolicy,
         svg_css::SvgDiagramIdProjection,
@@ -855,6 +859,62 @@ mod tests {
     }
 
     #[test]
+    fn kanban_preparation_and_emission_keep_their_config_owners() {
+        let mut section = KanbanRenderNode::new("todo", "Todo");
+        section.is_group = true;
+        let mut card = KanbanRenderNode::new("task", "Ship it");
+        card.parent_id = Some("todo".to_owned());
+        card.ticket = Some("KB-42".to_owned());
+        let model = KanbanDiagramRenderModel {
+            nodes: vec![section, card],
+        };
+        let prepare_config = presentation_config_for_test(serde_json::json!({
+            "look": "classic",
+            "securityLevel": "strict",
+            "mindmap": {"padding": 3, "useMaxWidth": false},
+            "kanban": {
+                "sectionWidth": "240",
+                "padding": 12,
+                "useMaxWidth": true,
+                "ticketBaseUrl": " https://prep.example.invalid/tickets/#TICKET# "
+            },
+            "themeVariables": {"fontFamily": "PrepareFont, sans-serif"}
+        }));
+        let emit_config = presentation_config_for_test(serde_json::json!({
+            "look": "neo",
+            "securityLevel": "loose",
+            "mindmap": {"padding": 15, "useMaxWidth": true},
+            "kanban": {"sectionWidth": 400, "ticketBaseUrl": "https://emit.example.invalid/#TICKET#"},
+            "themeVariables": {"fontFamily": "EmitFont, sans-serif"}
+        }));
+        let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::interactive()));
+        let prepared = prepare_kanban_diagram(
+            &model,
+            &prepare_config,
+            None,
+            &DeterministicTextMeasurer::default(),
+            &meter,
+            None,
+        )
+        .unwrap();
+        let layout = prepared.layout();
+        assert_eq!(layout.section_width, 240.0);
+        assert_eq!(layout.viewbox_padding, 3.0);
+        assert!(!layout.use_max_width);
+
+        let svg = render_prepared_test_kanban(&prepared, &emit_config, "kb", &meter).unwrap();
+        let root = svg.split_once('>').expect("root SVG tag").0;
+        let bounds = layout.bounds.as_ref().expect("board bounds");
+        assert_eq!(attr_f64(root, "width"), bounds.max_x - bounds.min_x);
+        assert!(svg.contains("font-family:PrepareFont,sans-serif;"), "{svg}");
+        assert!(!svg.contains("EmitFont"), "{svg}");
+        assert!(svg.contains(r#"id="kb-todo" data-look="neo""#), "{svg}");
+        assert!(svg.contains(
+            r#"<a class="kanban-ticket-link" xlink:href="https://prep.example.invalid/tickets/KB-42" target="_blank">"#
+        ), "{svg}");
+    }
+
+    #[test]
     fn kanban_strict_security_removes_unsafe_href_but_preserves_ticket_anchor() {
         let layout = ticket_layout("MC-2038");
         let config = serde_json::json!({
@@ -1038,9 +1098,10 @@ mod tests {
         assert!(!svg.contains("**Ship it**"), "{svg}");
 
         let measurer = DeterministicTextMeasurer::default();
-        let style = KanbanConfigView::new(&config).layout_settings().text_style;
-        let sanitize_config = presentation_config_for_test(config.clone());
-        let markdown = KanbanMarkdown::new(&sanitize_config);
+        let sanitize_config = presentation_config_for_test(config);
+        let settings = KanbanPreparationSettings::resolve_for_test(&sanitize_config);
+        let style = settings.text_style;
+        let markdown = KanbanMarkdown::new(&sanitize_config, settings.markdown_auto_wrap);
         let section_html = markdown.render("*Ready*");
         let section_metrics = markdown.measure_html(&measurer, &section_html, &style, None);
         let source_metrics = markdown.measure_html(&measurer, "*Ready*", &style, None);
@@ -1059,7 +1120,7 @@ mod tests {
             "securityLevel": "strict"
         });
         let sanitize_config = presentation_config_for_test(config);
-        let html = KanbanMarkdown::new(&sanitize_config)
+        let html = KanbanMarkdown::new(&sanitize_config, true)
             .render("*Ready* <b onclick=\"alert(1)\">safe</b><script>alert(2)</script>");
 
         assert!(html.contains("<em>Ready</em>"), "{html}");
@@ -1210,9 +1271,10 @@ mod tests {
 
         let title_fo = foreign_object_before_text(&svg, "<p>Implement renderer</p>");
         let measurer = DeterministicTextMeasurer::default();
-        let style = KanbanConfigView::new(&config).layout_settings().text_style;
-        let sanitize_config = presentation_config_for_test(config.clone());
-        let markdown = KanbanMarkdown::new(&sanitize_config);
+        let sanitize_config = presentation_config_for_test(config);
+        let settings = KanbanPreparationSettings::resolve_for_test(&sanitize_config);
+        let style = settings.text_style;
+        let markdown = KanbanMarkdown::new(&sanitize_config, settings.markdown_auto_wrap);
         let title_html = markdown.render("Implement renderer");
         let title_metrics = markdown.measure_html(&measurer, &title_html, &style, None);
         let item = &layout.items[0];

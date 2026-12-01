@@ -12,6 +12,7 @@ import type {
   MermanDomainFacade,
   MermanRenderFailureStage,
 } from "./merman-core.ts";
+import type { MermaidCanvasTone } from "../lib/mermaid-canvas-tone.ts";
 import {
   freezeRenderOperation,
   matchesWorkspaceRender,
@@ -65,6 +66,7 @@ export type RenderPublicationId = number & {
 
 export interface MermanRenderSuccess {
   readonly artifact: NavigableInlineSvg;
+  readonly canvasTone?: MermaidCanvasTone;
   readonly metadata: SvgRenderMetadata | null;
   readonly engine: "merman";
   readonly presentedAt: number | null;
@@ -457,7 +459,7 @@ export function createRenderCoordinator({
     const preview = optionsByteLimit !== undefined && !operation.asciiEnabled
       ? previewRenderWithShoalFrame(svgOperation, previous, optionsByteLimit)
       : svgOperation;
-    const { merman, frame } = renderMerman(facade, preview, preview !== svgOperation);
+    const { merman, frame } = renderMerman(facade, preview, detection, preview !== svgOperation);
     const ascii = operation.asciiEnabled
       ? renderMermanAscii(facade, operation, detection)
       : null;
@@ -864,11 +866,12 @@ function renderCompare(
 function renderMerman(
   facade: MermanDomainFacade,
   operation: ConfiguredMermanOperationInput,
+  detection: DiagramDetectionFacts,
   capturesShoalFrame: boolean,
 ): { merman: MermanBatchResult; frame?: ShoalLayoutFrame } {
   let result;
   try {
-    result = facade.render(operation);
+    result = facade.render(operation, detection);
   } catch (error) {
     return { merman: mermanFailure("render", error) };
   }
@@ -894,6 +897,7 @@ function renderMerman(
       status: "success",
       engine: "merman",
       artifact: result.artifact,
+      ...(result.canvasTone === undefined ? {} : { canvasTone: result.canvasTone }),
       metadata: freezeRenderMetadata(metadata),
       renderTimeMs: result.renderTime,
       presentedAt: null,

@@ -2316,7 +2316,6 @@ dependencies = [
  "merman-markup",
  "merman-model",
  "serde",
- "serde-saphyr",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -2391,7 +2390,6 @@ dependencies = [
  "merman-analysis",
  "merman-ascii-test-contracts",
  "merman-doc",
- "merman-markup",
  "merman-usvg",
  "png",
  "quick-xml",
@@ -2536,7 +2534,6 @@ dependencies = [
  "libloading 0.8.9",
  "merman-krilla",
  "merman-krilla-svg",
- "merman-markup",
  "merman-model",
  "merman-render",
  "merman-resvg",

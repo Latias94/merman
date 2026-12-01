@@ -82,7 +82,7 @@ fn er_cross_container_relationship_ink_follows_the_lane_and_runtime_canvas() {
             None,
         )
         .unwrap();
-    let preferred = theme.family("er").roles.stroke_connector.first_color();
+    let preferred = theme.family("er").roles.stroke_connector;
     let dark = Color::parse("#0F172A").unwrap();
     let light = Color::parse("#F8FAFC").unwrap();
     assert!(preferred.contrast(dark) < 3.0);
@@ -244,10 +244,9 @@ style ACCOUNT fill:#BADA55,stroke:#112233,color:#445566
     let resolved = theme.family("er");
     let default_relation = format!(
         ".relationshipLine{{stroke:{};stroke-width:{}px;",
-        resolved.roles.stroke_connector.first_color(),
-        resolved.form.connector_width,
+        resolved.roles.stroke_connector, resolved.form.connector_width,
     );
-    let node_fill = format!("fill:{}", resolved.roles.surface_node.first_color());
+    let node_fill = format!("fill:{}", resolved.roles.surface_node);
     let local_relation = ".relationshipLine { stroke: #157A55; }";
     let render = |text: &str, site_theme, native| {
         let engine = MermaidEngine::new().with_site_config(

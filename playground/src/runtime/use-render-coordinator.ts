@@ -12,7 +12,6 @@ import {
   resolveMermaidCanvasTone,
   type MermaidCanvasTone,
 } from "../lib/mermaid-canvas-tone.ts";
-import { isMermaidThemeSelection } from "../lib/mermaid-theme-name.ts";
 
 export function useRenderCoordinator<T>(
   selector: (state: RenderCoordinatorState) => T
@@ -38,13 +37,7 @@ export function selectVisibleCanvasTone(
 ): MermaidCanvasTone {
   const batch = selectVisibleRenderBatch(state);
   if (batch?.merman.status === "success") {
-    const operation = batch.snapshot.operation;
-    const outcome = batch.merman.metadata?.theme_outcome;
-    if (outcome?.appearance) return outcome.appearance;
-    const authored = batch.detection.appearance;
-    const selection = authored?.state === "known" ? authored.theme?.value : null;
-    return resolveMermaidCanvasTone(isMermaidThemeSelection(selection) && selection !== "auto"
-      ? selection : operation.bindingOptions.site_config?.theme ?? operation.mermaidTheme);
+    return batch.merman.metadata?.theme_outcome?.appearance ?? batch.merman.canvasTone ?? "light";
   }
   return resolveMermaidCanvasTone(
     batch?.mermaid?.status === "success" ? batch.mermaid.materializedTheme : null,

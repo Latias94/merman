@@ -23,6 +23,15 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 PROFILE_CASE_ENV = "MERMAN_CLI_PROFILE_CASE"
 CASE_TIMEOUT_SECONDS = 20 * 60
 TERMINATION_GRACE_SECONDS = 5.0
+RELEASE_TEST_TARGETS = (
+    "cli_native_contract",
+    "distribution_assets",
+    "mmdc_contract",
+    "cli_contract",
+    "process_contract",
+    "resource_limits",
+    "output_integrity",
+)
 
 CommandRunner: TypeAlias = Callable[..., subprocess.CompletedProcess[object]]
 
@@ -195,14 +204,14 @@ PROFILE_CASES = (
         "default",
         "Default",
         (),
-        "Exercise source defaults and prove the release descriptor is exact.",
+        "Exercise source defaults with local icons and reject remote sources.",
         use_default_features=True,
     ),
     ProfileCase(
         "release",
         "Release",
         load_artifact_profile("cli-release").features,
-        "Exercise the exact published recipe and the native runtime shortcut.",
+        "Exercise the exact release recipe, including network-gated test targets.",
     ),
 )
 
@@ -318,6 +327,10 @@ def cargo_nextest_args(
             args.extend(["--features", ",".join(profile.features)])
 
     args.extend(["--test", "profile_contract"])
+    if profile.case_id == "release":
+        args.append("--lib")
+        for target in RELEASE_TEST_TARGETS:
+            args.extend(["--test", target])
     return args
 
 

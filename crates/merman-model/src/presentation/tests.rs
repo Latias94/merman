@@ -109,6 +109,193 @@ fn frozen_roundtrip_preserves_exact_paths_and_shared_storage() {
 }
 
 #[test]
+fn native_theme_mask_matches_legacy_json_and_exact_ownership() {
+    const THEME_KEYS: [&str; 6] = [
+        "theme",
+        "themeVariables",
+        "darkMode",
+        "fontFamily",
+        "fontSize",
+        "fontWeight",
+    ];
+    let control = OperationControl::new();
+    for (root_owner, literal_empty_key) in [(false, false), (true, false), (true, true)] {
+        let mut values = serde_json::from_str::<Value>(
+            r#"{"secure":["theme"],"theme":null,"themeVariables":{"color":"red"},"look":"classic","fontFamily":"null","darkMode":false,"flowchart":{"theme":"nested"},"fontWeight":600,"fontSize":"12px","securityLevel":"strict","themeCSS":"trusted","theme.literal":true}"#,
+        )
+        .unwrap();
+        if literal_empty_key {
+            values[""] = Value::Null;
+        }
+        let mut paths = BTreeSet::from([
+            Arc::from("absent.path"),
+            Arc::from("flowchart.theme"),
+            Arc::from("theme.literal"),
+            Arc::from("themeVariables.color"),
+            Arc::from("fontFamily"),
+            Arc::from("fontSize.missing"),
+        ]);
+        if root_owner {
+            paths.insert(Arc::from(""));
+        }
+        let source = frozen(
+            FrozenPresentationConfigParts::new(MermaidConfig::from_value(values))
+                .with_explicit_config_paths(Arc::new(paths)),
+        )
+        .unwrap();
+
+        let masked = source
+            .without_native_theme_keys_controlled(&control)
+            .unwrap()
+            .unwrap();
+        let eager = source
+            .without_root_keys_controlled(&THEME_KEYS, &control)
+            .unwrap()
+            .unwrap();
+        for key in THEME_KEYS {
+            assert!(source.get(key).is_some());
+            assert!(masked.get(key).is_none());
+        }
+        assert_eq!(masked.get_str("flowchart.theme"), Some("nested"));
+        assert_eq!(masked.get_str("look"), Some("classic"));
+        assert_eq!(masked.get_str("securityLevel"), Some("strict"));
+        assert_eq!(masked.get_str("themeCSS"), Some("trusted"));
+        assert_eq!(masked.get("secure"), source.get("secure"));
+        assert_eq!(masked.get("theme.literal"), Some(&Value::Bool(true)));
+        assert_eq!(
+            masked.explicit_config_owns_path("theme.literal"),
+            root_owner
+        );
+        assert_eq!(
+            masked.explicit_config_owns_path("fontFamily"),
+            literal_empty_key
+        );
+        assert!(masked.explicit_config_owns_path("absent.path"));
+        assert_eq!(masked, eager);
+        assert_eq!(
+            serde_json::to_vec(masked.as_value()).unwrap(),
+            serde_json::to_vec(eager.as_value()).unwrap()
+        );
+    }
+}
+
+#[test]
+fn native_theme_mask_handles_no_op_nulls_and_layout_cancellation() {
+    let control = OperationControl::new();
+    for values in [
+        Value::Null,
+        json!([{"theme": "dark"}]),
+        json!({}),
+        json!({"flowchart": {"theme": "dark"}, "themeCSS": "trusted"}),
+    ] {
+        assert!(
+            authored(values)
+                .without_native_theme_keys_controlled(&control)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    let source = frozen(
+        FrozenPresentationConfigParts::new(MermaidConfig::from_value(json!({
+            "theme": null,
+            "fontFamily": "null",
+        })))
+        .with_explicit_config_paths(Arc::new(BTreeSet::from([
+            Arc::from("theme"),
+            Arc::from("fontFamily"),
+            Arc::from("fontWeight.removed"),
+        ]))),
+    )
+    .unwrap();
+    assert!(source.explicit_config_owns_path("fontWeight"));
+    let masked = source
+        .without_native_theme_keys_controlled(&control)
+        .unwrap()
+        .unwrap();
+    assert!(masked.is_empty_object());
+    assert_eq!(masked.explicit_config_paths().len(), 0);
+    assert!(
+        masked
+            .without_native_theme_keys_controlled(&control)
+            .unwrap()
+            .is_none()
+    );
+
+    for successful_checkpoints in [0, 2] {
+        let cancelled = OperationControl::new().for_phase(crate::OperationPhase::Layout);
+        cancelled.cancel_after_checkpoints(successful_checkpoints);
+        let error = source
+            .without_native_theme_keys_controlled(&cancelled)
+            .unwrap_err();
+        assert_eq!(error.phase, crate::OperationPhase::Layout);
+        assert_eq!(error.reason, crate::CancelReason::Requested);
+    }
+}
+
+#[test]
+fn native_theme_mask_shares_unchanged_paths_and_validates_only_visible_values() {
+    let base = MermaidConfig::from_value(json!({
+        "themeVariables": {"palette": [[["x".repeat(4096)]]]},
+        "flowchart": {"row": [{"text": "雪"}]},
+        "keep": false,
+    }));
+    let mut layered = base.clone().with_shared_sections();
+    layered.set_value("flowchart.padding", json!(12));
+    layered.set_value("custom", json!([0, 1]));
+    layered.set_value("darkMode", json!(true));
+    let paths = Arc::new(BTreeSet::from([Arc::from("flowchart.row")]));
+    let source = frozen(
+        FrozenPresentationConfigParts::new(layered).with_explicit_config_paths(Arc::clone(&paths)),
+    )
+    .unwrap();
+    let control = OperationControl::new();
+    let masked = source
+        .without_native_theme_keys_controlled(&control)
+        .unwrap()
+        .unwrap();
+    let eager = source
+        .without_root_keys_controlled(&["themeVariables", "darkMode"], &control)
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(masked.shared_explicit_config_paths(), &paths));
+    assert!(source.as_config().construction_complexity().get().is_some());
+    assert!(masked.as_config().construction_complexity().get().is_none());
+
+    let freeze = |config: &PresentationConfig, policy: &InputResourcePolicy| {
+        PresentationConfig::try_from_frozen_parts_controlled(
+            config.frozen_parts(),
+            policy,
+            &control,
+        )
+        .unwrap()
+    };
+    let policy = InputResourcePolicy::default();
+    let admitted = freeze(&masked, &policy).unwrap();
+    assert!(admitted.as_config().shares_storage_with(masked.as_config()));
+    assert!(Arc::ptr_eq(admitted.shared_explicit_config_paths(), &paths));
+    assert!(std::ptr::eq(
+        admitted.get("flowchart").unwrap(),
+        source.get("flowchart").unwrap()
+    ));
+    for (limit, exact) in [
+        (InputResourceLimitId::MaxModelItems, 11),
+        (InputResourceLimitId::MaxModelTextBytes, 49),
+        (InputResourceLimitId::MaxModelNestingDepth, 3),
+    ] {
+        let fitting = policy.with_limit(limit, exact).unwrap();
+        assert!(freeze(&masked, &fitting).is_ok());
+        assert!(freeze(&eager, &fitting).is_ok());
+        assert!(freeze(&source, &fitting).is_err());
+        let tight = policy.with_limit(limit, exact - 1).unwrap();
+        assert_eq!(
+            freeze(&masked, &tight).unwrap_err(),
+            freeze(&eager, &tight).unwrap_err()
+        );
+    }
+}
+
+#[test]
 fn exact_dotted_path_ownership_keeps_empty_segments_and_unicode_boundaries() {
     let paths = [
         "", "a", "a.", "a.b", "a..b", "a-b", "a/b", "a.b.c", "ab", "é.葉", "é",
@@ -190,6 +377,134 @@ fn bounded_construction_rejects_wide_values_before_traversing_their_children() {
         matches!(result, Err(PresentationConfigError::ResourceLimit(error))
         if error.limit == "max_model_items" && error.actual == 1_025)
     );
+}
+
+#[test]
+fn frozen_config_respects_model_ceilings_on_the_unbounded_profile() {
+    use crate::resources::ResourceProfile;
+
+    let unbounded = InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput);
+    let freeze = |policy: &InputResourcePolicy, control: &OperationControl| {
+        let values = MermaidConfig::from_value(json!({"a": ["雪", [1, 2]], "b": 0}));
+        PresentationConfig::try_from_frozen_parts_controlled(
+            FrozenPresentationConfigParts::new(values)
+                .with_explicit_config_paths(Arc::new(BTreeSet::from([Arc::from("a")]))),
+            policy,
+            control,
+        )
+    };
+    for id in [
+        InputResourceLimitId::MaxModelItems,
+        InputResourceLimitId::MaxModelTextBytes,
+        InputResourceLimitId::MaxModelNestingDepth,
+    ] {
+        let explicit = unbounded.with_limit(id, 1).unwrap();
+        let clamped = unbounded.meet(&InputResourcePolicy::default().with_limit(id, 1).unwrap());
+        for policy in [explicit, clamped] {
+            assert_eq!(policy.profile(), ResourceProfile::UnboundedForTrustedInput);
+            assert!(matches!(
+                freeze(&policy, &OperationControl::new()),
+                Ok(Err(PresentationConfigError::ResourceLimit(error))) if error.limit == id.as_str()
+            ));
+        }
+    }
+
+    let cancelled = OperationControl::new();
+    cancelled.cancel();
+    assert!(freeze(&unbounded, &cancelled).is_err());
+    let bounded = unbounded
+        .with_limit(InputResourceLimitId::MaxModelItems, 1_000)
+        .unwrap();
+    let mut observed_cancellation = false;
+    let mut observed_success = false;
+    for cutoff in 0..48 {
+        let run = |policy| {
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(cutoff);
+            freeze(policy, &control)
+        };
+        let expected = run(&bounded);
+        observed_cancellation |= expected.is_err();
+        observed_success |= matches!(expected, Ok(Ok(_)));
+        assert_eq!(run(&unbounded), expected, "checkpoint {cutoff}");
+    }
+    assert!(observed_cancellation && observed_success);
+}
+
+#[test]
+fn frozen_config_scheduled_cancellation_is_independent_of_cached_counts() {
+    let parts = || {
+        FrozenPresentationConfigParts::new(MermaidConfig::from_value(json!({
+            "values": vec!["snow"; 16],
+        })))
+        .with_explicit_config_paths(Arc::new(BTreeSet::from([Arc::from("values")])))
+    };
+    let policy = InputResourcePolicy::default();
+    let cold = parts();
+    let warm = PresentationConfig::try_from_frozen_parts_controlled(
+        parts(),
+        &policy,
+        &OperationControl::new(),
+    )
+    .unwrap()
+    .unwrap()
+    .frozen_parts();
+    let freeze_at = |parts| {
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(8);
+        PresentationConfig::try_from_frozen_parts_controlled(parts, &policy, &control)
+    };
+    let expected = freeze_at(cold);
+    assert!(expected.is_err());
+    assert_eq!(freeze_at(warm), expected);
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[test]
+fn unbounded_frozen_parts_skip_the_construction_walk() {
+    use crate::resources::ResourceProfile;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let unbounded = InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput);
+    let checkpoints = [16, 256, 4_096].map(|records| {
+        let base = MermaidConfig::from_value(json!({
+            "flowchart": {"padding": 0},
+            "themeVariables": {"records": vec![json!({"labels": ["雪", "x"]}); records]},
+        }));
+        let mut config = base.clone().with_shared_sections();
+        config.set_value("flowchart.padding", json!(8));
+        let paths = Arc::new(BTreeSet::from([Arc::from("flowchart.padding")]));
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let started = Instant::now();
+        let control = OperationControl::with_test_clock(Arc::new({
+            let ticks = Arc::clone(&ticks);
+            move || {
+                ticks.fetch_add(1, Ordering::Relaxed);
+                started
+            }
+        }))
+        .with_deadline(Duration::from_secs(30));
+        let before = ticks.load(Ordering::Relaxed);
+        let frozen = PresentationConfig::try_from_frozen_parts_controlled(
+            FrozenPresentationConfigParts::new(config)
+                .with_explicit_config_paths(Arc::clone(&paths)),
+            &unbounded,
+            &control,
+        )
+        .unwrap()
+        .unwrap();
+        let checkpoints = ticks.load(Ordering::Relaxed) - before;
+        println!("unbounded_frozen_parts records={records} checkpoints={checkpoints}");
+        assert_eq!(frozen.get_path(&["flowchart", "padding"]), Some(&json!(8)));
+        assert!(std::ptr::eq(
+            frozen.get("themeVariables").unwrap(),
+            base.get("themeVariables").unwrap()
+        ));
+        assert!(Arc::ptr_eq(frozen.shared_explicit_config_paths(), &paths));
+        checkpoints
+    });
+    assert_eq!(checkpoints, [1; 3]);
 }
 
 #[test]

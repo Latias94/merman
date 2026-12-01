@@ -31,8 +31,8 @@ impl QuadrantNativeStyle {
         let roles = &theme.roles;
         let typography = &theme.typography;
         let owns = |key: &str| config.explicit_config_owns_path(key);
-        let node = roles.surface_node.first_color();
-        let container = roles.surface_container.first_color();
+        let node = roles.surface_node;
+        let container = roles.surface_container;
         let paint = |slot: &mut String, key: &str, native: Color| {
             if !owns(&format!("themeVariables.{key}")) {
                 *slot = native.to_string();
@@ -54,12 +54,12 @@ impl QuadrantNativeStyle {
             (
                 &mut css.quadrant_internal_border_stroke_fill,
                 "quadrantInternalBorderStrokeFill",
-                roles.stroke_connector.first_color(),
+                roles.stroke_connector,
             ),
             (
                 &mut css.quadrant_external_border_stroke_fill,
                 "quadrantExternalBorderStrokeFill",
-                roles.stroke_border.first_color(),
+                roles.stroke_border,
             ),
         ] {
             paint(slot, key, color);

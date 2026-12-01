@@ -46,8 +46,7 @@ def cargo_test(test_name: str, *, ignored: bool, environment: dict[str, str]) ->
         "-p",
         PACKAGE,
         *cargo_feature_args(),
-        "--bin",
-        PACKAGE,
+        "--lib",
         test_name,
     ]
     discovery_arguments = ["--", "--list", "--format", "terse"]
@@ -93,7 +92,7 @@ def package_paths() -> set[str]:
 
 
 def verify_source_package() -> None:
-    expected = {"src/app/distribution_assets.rs"}
+    expected = {"src/app/distribution_assets.rs", "src/lib.rs", "src/main.rs"}
     for relative_root in ASSET_ROOTS:
         root = REPO_ROOT / "crates" / PACKAGE / relative_root
         expected.update(
@@ -104,7 +103,7 @@ def verify_source_package() -> None:
     missing = sorted(expected - package_paths())
     if missing:
         formatted = "\n".join(f"  - {path}" for path in missing)
-        raise RuntimeError(f"merman-cli source package omits generated assets:\n{formatted}")
+        raise RuntimeError(f"merman-cli source package omits required files:\n{formatted}")
 
 
 def parse_args() -> argparse.Namespace:

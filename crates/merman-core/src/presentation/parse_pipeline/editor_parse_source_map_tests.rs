@@ -236,7 +236,8 @@ fn flowchart_elk_layout_replay_keeps_the_cached_projection_shared() {
 
 #[test]
 fn disjoint_source_spacing_reuses_the_site_palette_and_keeps_its_assignment() {
-    use super::{MermaidConfig, OperationConfigBuilder};
+    use super::OperationConfigBuilder;
+    use crate::MermaidConfig;
     use crate::config::AppearanceDecision;
 
     let engine = MermaidEngine::new().with_exact_site_config(None);
@@ -272,7 +273,7 @@ fn disjoint_source_spacing_reuses_the_site_palette_and_keeps_its_assignment() {
         let decision = AppearanceDecision::resolve(
             "flowchart-v2",
             &overrides,
-            engine.site_config_overrides.as_config(),
+            engine.site.overrides(),
             &defaults,
         );
         let mut reference = OperationConfigBuilder::materialize_operation_theme(
@@ -952,16 +953,16 @@ fn public_and_render_entrypoints_do_not_reprocess_late_frontmatter() {
     assert!(preprocessed.title.is_none());
     assert!(matches!(
         engine.parse_metadata_sync(input),
-        Err(Error::MalformedFrontMatter)
+        Err(Error::MalformedFrontMatter { .. })
     ));
     for options in [ParseOptions::strict(), ParseOptions::lenient()] {
         assert!(matches!(
             engine.parse_diagram_for_render_model_sync(input, options),
-            Err(Error::MalformedFrontMatter)
+            Err(Error::MalformedFrontMatter { .. })
         ));
         assert!(matches!(
             engine.parse_diagram_for_render_model_with_type_sync("flowchart-v2", input, options),
-            Err(Error::MalformedFrontMatter)
+            Err(Error::MalformedFrontMatter { .. })
         ));
     }
 }
@@ -984,7 +985,7 @@ fn render_rejects_a_second_frontmatter_block() {
         .parse_diagram_for_render_model_sync(input, ParseOptions::strict())
         .expect_err("render preprocessing must leave the second block visible");
 
-    assert!(matches!(error, crate::Error::MalformedFrontMatter));
+    assert!(matches!(error, crate::Error::MalformedFrontMatter { .. }));
 }
 
 #[test]

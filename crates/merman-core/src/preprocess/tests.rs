@@ -11,6 +11,31 @@ use merman_core_preprocess::text::{
 };
 use serde_json::{Map, Value, json};
 
+#[test]
+fn builtin_preprocess_borrows_source_through_frontmatter_removal() {
+    let prefix = "\u{feff}---\ntitle: Démo\n---\n \n";
+    let body = "flowchart TD\n甲-->乙\n";
+    let original = format!("{prefix}{body}");
+    let result = preprocess_builtin_semantic_controlled(
+        &original,
+        Some("flowchart"),
+        &OperationControl::new(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(result.code().as_ptr(), original[prefix.len()..].as_ptr());
+    assert_eq!(result.code(), body);
+    assert_eq!(result.title.as_deref(), Some("Démo"));
+    let original_len = original.len();
+    let owned = result.into_owned();
+    drop(original);
+    assert_eq!(owned.code(), body);
+    assert_eq!(
+        owned.source.try_map_span(SourceSpan::new(0, body.len())),
+        Some(SourceSpan::new(prefix.len(), original_len))
+    );
+}
+
 #[cfg(feature = "editor-facts")]
 #[test]
 fn init_rewrite_uses_first_detector_namespace_without_scanning_the_diagram_tail() {
@@ -423,7 +448,7 @@ fn captured_detection_panic_does_not_swallow_cancellation() {
 
 fn transformed(
     input: &str,
-    transform: fn(&mut MappedSource, &OperationControl) -> OperationControlResult<()>,
+    transform: fn(&mut MappedSource<'_>, &OperationControl) -> OperationControlResult<()>,
 ) -> String {
     let control = OperationControl::new();
     let mut source = MappedSource::new_controlled(input, false, &control).unwrap();
@@ -469,7 +494,7 @@ fn frontmatter_depth_rejects_actual_flow_and_block_collections() {
             preprocess_builtin_semantic_controlled(&input, Some("error"), &OperationControl::new())
                 .expect("active operation")
                 .expect_err("real collection depth remains bounded by the YAML parser");
-        let Error::InvalidFrontMatterYaml { message } = error else {
+        let Error::InvalidFrontMatterYaml { message, .. } = error else {
             panic!("unexpected frontmatter error: {error}");
         };
         assert!(
@@ -534,6 +559,12 @@ fn controlled_frontmatter_apis_preserve_existing_block_semantics() {
 fn frontmatter_matches_upstream_greedy_whitespace_and_lazy_fences() {
     for (source, indent, body, stripped) in [
         ("---\n\n---\n\nMORE\n---\n", "", "---\n\nMORE", ""),
+        (
+            "---\r\n\r\n---\n\r\nMORE\r\n---\r\n",
+            "",
+            "---\n\r\nMORE",
+            "",
+        ),
         ("---\n\n\n---\ngraph TD\n", "", "", "graph TD\n"),
         (
             "---\ntitle: x\n---\n \t\n  graph TD\n",
@@ -544,7 +575,7 @@ fn frontmatter_matches_upstream_greedy_whitespace_and_lazy_fences() {
         (
             "---\r\r\ntitle: Demo\r\n---\r\r\nflowchart TD",
             "",
-            "title: Demo\r",
+            "title: Demo",
             "flowchart TD",
         ),
         (
@@ -573,7 +604,6 @@ fn frontmatter_matches_upstream_greedy_whitespace_and_lazy_fences() {
         assert_eq!(block.full.end, source.len() - stripped.len());
     }
     for source in [
-        "---\n---\n",
         "---\ntitle: x\n---",
         "---\ntitle: x\n---   ",
         "\u{0085}---\ntitle: x\n---\ngraph TD",
@@ -589,35 +619,68 @@ fn frontmatter_matches_upstream_greedy_whitespace_and_lazy_fences() {
 }
 
 #[test]
+fn frontmatter_distinguishes_adjacent_fences_from_a_blank_body() {
+    for newline in ["\n", "\r\n", "\r"] {
+        let source = format!("---{newline}---{newline}");
+        assert!(split_frontmatter_block(&source).is_none(), "{source:?}");
+
+        let source = format!("---{newline}{newline}---{newline}");
+        let block = split_frontmatter_block(&source).expect("an actual blank line forms a body");
+        let body_start = 3 + newline.len();
+        assert_eq!(
+            block.body,
+            FrontmatterByteSpan {
+                start: body_start,
+                end: body_start,
+            },
+            "{source:?}"
+        );
+        assert_eq!(block.full.end, source.len(), "{source:?}");
+    }
+}
+
+#[test]
 fn frontmatter_whitespace_only_input_is_scanned_and_cancellable() {
-    let source = format!("---\n{}", " \n".repeat(16_000));
-    assert!(
-        locate_frontmatter_block_controlled(&source, &OperationControl::new())
-            .unwrap()
-            .is_none()
-    );
-    let control = OperationControl::new();
-    control.cancel_after_checkpoints(3);
-    assert!(locate_frontmatter_block_controlled(&source, &control).is_err());
+    for line in [" \n", " \r\n"] {
+        let source = format!("---{}", line.repeat(16_000));
+        assert!(
+            locate_frontmatter_block_controlled(&source, &OperationControl::new())
+                .unwrap()
+                .is_none()
+        );
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(3);
+        assert!(locate_frontmatter_block_controlled(&source, &control).is_err());
+    }
 }
 
 #[test]
 fn controlled_frontmatter_split_preserves_indented_body_bytes() {
-    let source = "  ---\r\n  title: Demo\r\n  config:\r\n    theme: dark\r\n  ---\r\nflowchart TD";
-    let block = split_frontmatter_block_controlled(source, &OperationControl::new())
-        .expect("an active parse control must not cancel")
-        .expect("frontmatter block");
+    for newline in ["\n", "\r\n"] {
+        let opening = format!("  ---{newline}");
+        let body = format!("  title: 雪😀{newline}  config:{newline}    theme: dark");
+        let closing = format!("{newline}  ---{newline}  {newline}");
+        let diagram = "  flowchart TD";
+        let source = format!("{opening}{body}{closing}{diagram}");
+        let block = split_frontmatter_block_controlled(&source, &OperationControl::new())
+            .expect("an active parse control must not cancel")
+            .expect("frontmatter block");
 
-    assert_eq!(block.indent, "  ");
-    assert_eq!(
-        &source[block.body.start..block.body.end],
-        "  title: Demo\r\n  config:\r\n    theme: dark\r"
-    );
-    assert_eq!(
-        block.dedented_body,
-        "title: Demo\r\nconfig:\r\n  theme: dark\r"
-    );
-    assert_eq!(block.stripped, "flowchart TD");
+        assert_eq!(block.indent, "  ");
+        assert_eq!(
+            block.body,
+            FrontmatterByteSpan {
+                start: opening.len(),
+                end: opening.len() + body.len(),
+            }
+        );
+        assert_eq!(block.full.end, opening.len() + body.len() + closing.len());
+        assert_eq!(
+            block.dedented_body.as_ref(),
+            format!("title: 雪😀{newline}config:{newline}  theme: dark")
+        );
+        assert_eq!(block.stripped, diagram);
+    }
 }
 
 #[test]
@@ -726,7 +789,7 @@ fn bounded_frontmatter_yaml_fields_honor_caller_materialization_limits() {
 }
 
 #[cfg(feature = "editor-facts")]
-fn capture_source_config(input: &str) -> PreprocessCaptureOutcome {
+fn capture_source_config(input: &str) -> PreprocessCaptureOutcome<'_> {
     let detector = |text: &str, control: &OperationControl| {
         Ok(crate::detect::detect_builtin_controlled(text, control)?.map(|fact| fact.id))
     };
@@ -969,8 +1032,8 @@ fn source_config_evidence_drops_unneeded_frontmatter_field_values() {
     ))
     .source_config;
 
-    assert!(small.frontmatter().expect("frontmatter").fields().is_none());
-    assert!(large.frontmatter().expect("frontmatter").fields().is_none());
+    assert!(small.frontmatter().unwrap().config_replacement().is_none());
+    assert!(large.frontmatter().unwrap().config_replacement().is_none());
     assert_eq!(
         small.estimated_owned_heap_bytes(),
         large.estimated_owned_heap_bytes()
@@ -979,7 +1042,61 @@ fn source_config_evidence_drops_unneeded_frontmatter_field_values() {
 
 #[cfg(feature = "editor-facts")]
 #[test]
-fn frontmatter_rewrite_safety_distinguishes_insertion_from_materialization() {
+fn frontmatter_config_admission_preserves_config_order_evidence() {
+    let captured = capture_source_config(concat!(
+        "---\nconfig:\n",
+        "  flowchart:\n",
+        "    maxEdges: 5\n",
+        "    examples: [{caption: Keep me}]\n",
+        "  sankey:\n",
+        "    nodeColors: {Output.Node: 'rgb(1 2 3 / 50%)'}\n",
+        "  treeView:\n",
+        "    filenameIcons: {WidgetFontFamily: 'fa:bell', README.md: false}\n",
+        "---\nflowchart TD\nA-->B\n",
+    ));
+    let replacement = captured
+        .source_config
+        .frontmatter()
+        .expect("frontmatter evidence")
+        .config_replacement()
+        .expect("authored config order retained");
+    let order = source_config_rewrite_order_controlled(
+        "",
+        FrontmatterRewrite::Replace {
+            frontmatter: replacement,
+            config: &json!({}),
+        },
+        &[],
+        None,
+        1024,
+        MAX_REWRITE_DEPTH,
+        &OperationControl::new(),
+    )
+    .unwrap()
+    .unwrap()
+    .frontmatter_config
+    .unwrap()
+    .value;
+    assert_eq!(order["flowchart"]["maxEdges"], 5);
+    assert_eq!(
+        order["treeView"]["filenameIcons"]["README.md"].as_bool(),
+        Some(false)
+    );
+
+    let admitted = captured.into_result().expect("admitted configuration");
+    assert_eq!(
+        admitted.config.as_value(),
+        &json!({
+            "flowchart": {"examples": [{"caption": "Keep me"}]},
+            "sankey": {"nodeColors": {"Output.Node": "rgb(1 2 3 / 50%)"}},
+            "treeView": {"filenameIcons": {"WidgetFontFamily": "fa:bell"}}
+        })
+    );
+}
+
+#[cfg(feature = "editor-facts")]
+#[test]
+fn frontmatter_rewrite_safety_is_local_to_the_config_value() {
     let commented_without_config = capture_source_config(concat!(
         "---\n",
         "# keep this comment\n",
@@ -1007,14 +1124,19 @@ fn frontmatter_rewrite_safety_distinguishes_insertion_from_materialization() {
         "flowchart TD\nA-->B\n",
     ))
     .source_config;
-    assert!(!commented_with_config.rewrite_safe());
+    assert!(commented_with_config.rewrite_safe());
     assert!(
         commented_with_config
             .frontmatter()
             .expect("frontmatter")
-            .fields()
-            .is_none()
+            .config_replacement()
+            .is_some()
     );
+    let commented_config_value = capture_source_config(concat!(
+        "---\nconfig:\n  # keep\n  theme: default\n---\n",
+        "%%{init: { theme: 'dark' }}%%\nflowchart TD\nA-->B\n",
+    ));
+    assert!(!commented_config_value.source_config.rewrite_safe());
 }
 
 #[test]
@@ -1381,6 +1503,116 @@ fn sanitize_directive_validates_dictionary_arrays_like_javascript_objects() {
     assert_eq!(
         value["treeView"]["extensionIcons"],
         json!(["logos:typescript-icon", null, null])
+    );
+}
+
+#[test]
+fn sanitize_directive_reserves_literal_dictionary_keys_only_at_family_paths() {
+    let mut value = json!({
+        "sankey": [[{"nodeColors": {"Intake.Node": "rebeccapurple"}}]],
+        "treeView": [[{"filenameIcons": {"WidgetFontFamily": "fa:bell", "Makefile": "none"}}]],
+        "flowchart": {"nodeColors": {"Intake.Node": "blue", "htmlLabels": false}}
+    });
+
+    sanitize_directive(&mut value);
+
+    assert_eq!(
+        value,
+        json!({
+            "sankey": [[{"nodeColors": {"Intake.Node": "rebeccapurple"}}]],
+            "treeView": [[{"filenameIcons": {"WidgetFontFamily": "fa:bell", "Makefile": "none"}}]],
+            "flowchart": {"nodeColors": {"htmlLabels": false}}
+        })
+    );
+}
+
+#[test]
+fn frontmatter_replaces_unbalanced_theme_css_like_directives() {
+    let input = "---\nconfig:\n  themeCSS: \".a { color: red;\"\n---\nflowchart TD\nA-->B\n";
+    let result =
+        preprocess_builtin_semantic_controlled(input, Some("flowchart"), &OperationControl::new())
+            .expect("active operation")
+            .expect("frontmatter preprocessing");
+
+    assert_eq!(
+        result.config.get_str("themeCSS"),
+        Some("{ /* ERROR: Unbalanced CSS */ }")
+    );
+}
+
+#[test]
+fn frontmatter_drops_nested_suspicious_keys_while_keeping_valid_options() {
+    let input = concat!(
+        "---\n",
+        "config:\n",
+        "  flowchart:\n",
+        "    __evil: 1\n",
+        "    myproto: 2\n",
+        "    myconstr: 3\n",
+        "    curve: linear\n",
+        "---\n",
+        "flowchart TD\n",
+        "A-->B\n",
+    );
+    let result =
+        preprocess_builtin_semantic_controlled(input, Some("flowchart"), &OperationControl::new())
+            .expect("active operation")
+            .expect("frontmatter preprocessing");
+
+    assert_eq!(
+        result.config.as_value(),
+        &json!({
+            "flowchart": {
+                "curve": "linear"
+            }
+        })
+    );
+}
+
+#[test]
+fn frontmatter_preserves_literal_dictionary_keys_with_leading_underscores() {
+    let input = concat!(
+        "---\n",
+        "config:\n",
+        "  treeView:\n",
+        "    filenameIcons:\n",
+        "      \"__init__.py\": \"mdi:language-python\"\n",
+        "---\n",
+        "flowchart TD\n",
+        "A-->B\n",
+    );
+    let result =
+        preprocess_builtin_semantic_controlled(input, Some("flowchart"), &OperationControl::new())
+            .expect("active operation")
+            .expect("frontmatter preprocessing");
+
+    assert_eq!(
+        result.config.as_value(),
+        &json!({
+            "treeView": {
+                "filenameIcons": {
+                    "__init__.py": "mdi:language-python"
+                }
+            }
+        })
+    );
+}
+
+#[test]
+fn directive_root_font_family_replaces_unbalanced_css() {
+    let input = "%%{init: {\"fontFamily\": \"Arial { broken\"}}%%\nflowchart TD\nA-->B\n";
+    let result =
+        preprocess_builtin_semantic_controlled(input, Some("flowchart"), &OperationControl::new())
+            .expect("active operation")
+            .expect("directive preprocessing");
+
+    assert_eq!(
+        result.config.get_str("fontFamily"),
+        Some("{ /* ERROR: Unbalanced CSS */ }")
+    );
+    assert_eq!(
+        result.config.get_str("themeVariables.fontFamily"),
+        Some("{ /* ERROR: Unbalanced CSS */ }")
     );
 }
 

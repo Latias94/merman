@@ -1,7 +1,11 @@
-; Markdown payloads use the Neovim runtime's markdown_inline parser. Event
-; Modeling payloads are mapped from Mermaid's external-language tag to a
+; Frontmatter body excludes Mermaid's --- delimiters while preserving YAML line
+; endings. Markdown payloads use the Neovim runtime's markdown_inline parser.
+; Event Modeling payloads are mapped from Mermaid's external-language tag to a
 ; concrete installed Tree-sitter language instead of treating arbitrary text
 ; as an executable injection.
+
+((frontmatter_body) @injection.content
+  (#set! injection.language "yaml"))
 
 ([
   (flow_markdown_label)

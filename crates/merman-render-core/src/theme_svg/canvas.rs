@@ -12,7 +12,7 @@ pub fn write_canvas(
     viewport: Option<[f64; 4]>,
     base: &Paint,
     textures: &[Texture],
-    guide: &Paint,
+    guide: Color,
 ) -> fmt::Result {
     let bounds = match viewport {
         Some([x, y, w, h]) => format!(
@@ -57,13 +57,6 @@ pub fn write_canvas(
             )?;
         }
     }
-    let guide = match guide {
-        Paint::Solid(color) => *color,
-        Paint::LinearGradient(gradient) => gradient
-            .stops
-            .first()
-            .map_or(Color::TRANSPARENT, |stop| stop.color),
-    };
     for (index, texture) in textures.iter().enumerate() {
         let id = format!("{scope}-merman-canvas-texture-{index}");
         if write_texture(out, &id, texture, guide)? {

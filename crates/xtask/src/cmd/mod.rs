@@ -30,6 +30,7 @@ pub(crate) mod profile_budget;
 pub(crate) mod resource_contract;
 pub(crate) mod snapshots;
 pub(crate) mod text_measurement;
+pub(crate) mod theme_contract;
 pub(crate) mod theme_snapshot;
 pub(crate) mod timestamps;
 #[cfg(feature = "wasm-host")]
@@ -158,6 +159,7 @@ pub(crate) use playground_catalog::*;
 pub(crate) use resource_contract::*;
 pub(crate) use snapshots::*;
 pub(crate) use text_measurement::*;
+pub(crate) use theme_contract::{gen_theme_contract, verify_theme_contract};
 pub(crate) use theme_snapshot::*;
 pub(crate) use typst_profiles::*;
 pub(crate) use upstream_mmd_corpus::*;

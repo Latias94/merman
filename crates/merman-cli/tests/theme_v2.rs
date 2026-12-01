@@ -204,9 +204,7 @@ fn check_reports_the_same_gradient_contrast_in_rows_and_notices() {
             "canvas": {"kind": "linear_gradient", "angle_deg": 90, "stops": [
                 {"offset": 0, "color": "#FF0000"}, {"offset": 1, "color": "#008A00"}
             ]},
-            "stroke.connector": {"kind": "linear_gradient", "stops": [
-                {"offset": 0, "color": "#000000"}, {"offset": 1, "color": "#FFFFFF"}
-            ]},
+            "stroke.connector": "#000000",
             "text.primary": "#000000",
             "text.muted": "#000000",
             "text.title": "#000000"
@@ -237,7 +235,7 @@ fn check_reports_the_same_gradient_contrast_in_rows_and_notices() {
     };
     let ratio = canvas_ratio("text.primary");
     assert!((ratio - 2.75317).abs() < 0.001, "{ratio}");
-    assert_eq!(canvas_ratio("stroke.connector"), 1.0);
+    assert_eq!(canvas_ratio("stroke.connector"), ratio);
     let notice = result["notices"]
         .as_array()
         .unwrap()

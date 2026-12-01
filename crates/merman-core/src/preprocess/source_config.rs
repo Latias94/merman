@@ -133,7 +133,7 @@ impl SourceAppearanceCapture {
         });
     }
 
-    pub(super) fn map_spans(&mut self, source: &super::PreprocessedSource) -> bool {
+    pub(super) fn map_spans(&mut self, source: &super::PreprocessedSource<'_>) -> bool {
         let mut complete = true;
         for owner in self.owners.values_mut() {
             if let Some(span) = source.try_map_span(owner.construct_span) {
@@ -304,7 +304,7 @@ pub struct FrontmatterSourceEvidence {
     indent: String,
     has_config: bool,
     rewrite_safe: bool,
-    fields: Option<MermaidConfig>,
+    config_replacement: Option<super::rewrite_order::FrontmatterConfigReplacement>,
     insert_order: Option<super::rewrite_order::FrontmatterInsertOrder>,
 }
 
@@ -315,7 +315,7 @@ impl FrontmatterSourceEvidence {
         indent: String,
         has_config: bool,
         rewrite_safe: bool,
-        fields: Option<MermaidConfig>,
+        config_replacement: Option<super::rewrite_order::FrontmatterConfigReplacement>,
         insert_order: Option<super::rewrite_order::FrontmatterInsertOrder>,
     ) -> Self {
         Self {
@@ -324,7 +324,7 @@ impl FrontmatterSourceEvidence {
             indent,
             has_config,
             rewrite_safe,
-            fields,
+            config_replacement,
             insert_order,
         }
     }
@@ -349,9 +349,11 @@ impl FrontmatterSourceEvidence {
         self.rewrite_safe
     }
 
-    /// Parsed top-level frontmatter fields retained from the owning preprocessing operation.
-    pub fn fields(&self) -> Option<&MermaidConfig> {
-        self.fields.as_ref()
+    #[doc(hidden)]
+    pub fn config_replacement(
+        &self,
+    ) -> Option<&super::rewrite_order::FrontmatterConfigReplacement> {
+        self.config_replacement.as_ref()
     }
 
     #[doc(hidden)]
@@ -363,11 +365,10 @@ impl FrontmatterSourceEvidence {
     fn estimated_owned_heap_bytes(&self) -> usize {
         self.indent
             .capacity()
-            .saturating_add(
-                self.fields
-                    .as_ref()
-                    .map_or(0, MermaidConfig::estimated_owned_heap_bytes),
-            )
+            .saturating_add(self.config_replacement.as_ref().map_or(
+                0,
+                super::rewrite_order::FrontmatterConfigReplacement::estimated_owned_heap_bytes,
+            ))
             .saturating_add(self.insert_order.as_ref().map_or(
                 0,
                 super::rewrite_order::FrontmatterInsertOrder::estimated_owned_heap_bytes,
@@ -503,11 +504,8 @@ impl SourceConfigEvidence {
     }
 
     pub(super) fn set_frontmatter(&mut self, frontmatter: FrontmatterSourceEvidence) {
-        // Adding a missing `config` block is an insertion and preserves the existing YAML bytes.
-        // Parser losslessness is required only when an existing config forces full frontmatter
-        // materialization and replacement.
         if frontmatter.has_config {
-            self.rewrite_safe &= frontmatter.rewrite_safe;
+            self.rewrite_safe &= frontmatter.config_replacement.is_some();
         }
         self.frontmatter = Some(frontmatter);
     }

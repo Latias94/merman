@@ -2,7 +2,8 @@
 #![cfg(feature = "compat-json")]
 
 use merman_core::presentation::SourcePresentationConfig;
-use merman_core::{MermaidEngine, ParseOptions};
+use merman_core::{MermaidEngine, ParseOptions, SemanticParser};
+use merman_model::MermaidConfig;
 use serde_json::json;
 
 #[test]
@@ -39,6 +40,132 @@ fn public_parse_config_contains_only_admitted_source_overrides() {
             typed.metadata().effective_config.get_str("securityLevel"),
             Some("strict")
         );
+    }
+}
+
+#[test]
+fn site_secure_layers_keep_default_and_existing_locks() {
+    let first = json!({"theme": "dark", "maxEdges": 3, "secure": ["theme"]});
+    let second = json!({"look": "classic", "secure": ["look", "theme"]});
+    for replacement in [json!("invalid"), json!([])] {
+        let latest = json!({"secure": replacement});
+        let engine = MermaidEngine::new()
+            .with_site_config(SourcePresentationConfig::from_value(first.clone()))
+            .with_site_config(SourcePresentationConfig::from_value(second.clone()))
+            .with_site_config(SourcePresentationConfig::from_value(latest.clone()));
+        let semantic = SemanticParser::new()
+            .with_site_config(MermaidConfig::from_value(first.clone()))
+            .with_site_config(MermaidConfig::from_value(second.clone()))
+            .with_site_config(MermaidConfig::from_value(latest));
+        let source = "---\nconfig:\n  theme: forest\n  look: neo\n  maxEdges: 1\n  securityLevel: loose\n---\nflowchart TD\nA-->B\nB-->C";
+        let presentation = engine.parse_metadata_sync(source).unwrap();
+        let semantic = semantic.parse_diagram_sync(source).unwrap().metadata;
+        let expected_locks = json!([
+            "secure",
+            "securityLevel",
+            "startOnLoad",
+            "maxTextSize",
+            "suppressErrorRendering",
+            "maxEdges",
+            "themeCSS",
+            "dompurifyConfig",
+            "theme",
+            "look"
+        ]);
+        for config in [&presentation.config, &semantic.config] {
+            assert!(config.is_empty_object(), "{config:?}");
+        }
+        for config in [
+            presentation.effective_config.as_value(),
+            semantic.semantic_config.as_value(),
+        ] {
+            assert_eq!(config.get("secure"), Some(&expected_locks));
+            assert_eq!(config["securityLevel"], "strict");
+            assert_eq!(config.get("maxEdges"), Some(&json!(3)));
+            assert_eq!(config["theme"], "dark");
+            assert_eq!(config["look"], "classic");
+        }
+    }
+}
+
+#[test]
+fn malformed_site_secure_does_not_remove_authored_metadata_protection() {
+    let source = "---\nconfig:\n  securityLevel: loose\n  maxTextSize: 512\n  flowchart: {htmlLabels: false}\n---\nflowchart TD\nA-->B";
+    let site = json!({"secure": {"invalid": true}});
+    let presentation = MermaidEngine::new()
+        .with_exact_site_config(Some(SourcePresentationConfig::from_value(site.clone())))
+        .parse_metadata_sync(source)
+        .unwrap();
+    let semantic = SemanticParser::new()
+        .with_site_config(MermaidConfig::from_value(site))
+        .parse_diagram_sync(source)
+        .unwrap();
+    let expected = json!({"flowchart": {"htmlLabels": false}});
+    assert_eq!(presentation.config.as_value(), &expected);
+    assert_eq!(semantic.metadata.config.as_value(), &expected);
+}
+
+#[test]
+fn exact_site_config_replaces_host_layers_for_both_parser_entrypoints() {
+    let source = "---\nconfig:\n  theme: forest\n  look: neo\n---\nflowchart TD\nA-->B";
+    let previous = json!({"secure": ["theme"], "maxEdges": 2, "theme": "dark"});
+    let replacement = json!({"secure": ["look"], "look": "classic"});
+    let presentation = MermaidEngine::new()
+        .with_site_config(SourcePresentationConfig::from_value(previous.clone()))
+        .with_exact_site_config(Some(SourcePresentationConfig::from_value(
+            replacement.clone(),
+        )))
+        .parse_metadata_sync(source)
+        .unwrap();
+    let semantic = SemanticParser::new()
+        .with_site_config(MermaidConfig::from_value(previous))
+        .with_exact_site_config(Some(MermaidConfig::from_value(replacement)))
+        .parse_diagram_sync(source)
+        .unwrap()
+        .metadata;
+    assert_eq!(presentation.config, semantic.config);
+    assert_eq!(semantic.config.as_value(), &json!({"theme": "forest"}));
+    for key in ["secure", "theme", "maxEdges", "look"] {
+        assert_eq!(
+            presentation.effective_config.get(key),
+            semantic.semantic_config.get(key)
+        );
+    }
+    assert_eq!(semantic.semantic_config.get_str("look"), Some("classic"));
+    assert_eq!(semantic.semantic_config.get("maxEdges"), Some(&json!(500)));
+}
+
+#[test]
+fn semantic_config_retains_an_explicit_empty_font_override() {
+    let first = json!({"fontFamily": "Inter"});
+    let later = json!({"themeVariables": {"fontFamily": ""}});
+    let parsed = SemanticParser::new()
+        .with_site_config(MermaidConfig::from_value(first))
+        .with_site_config(MermaidConfig::from_value(later))
+        .parse_diagram_sync("flowchart TD\nA-->B")
+        .unwrap();
+    let config = &parsed.metadata.semantic_config;
+    assert_eq!(config.get_str("fontFamily"), Some("Inter"));
+    assert_eq!(config.get_str("themeVariables.fontFamily"), Some(""));
+}
+
+#[test]
+fn frontmatter_titles_share_one_public_projection() {
+    let site = json!({"securityLevel": "loose", "htmlLabels": true});
+    let semantic = SemanticParser::new().with_site_config(MermaidConfig::from_value(site.clone()));
+    for (title, expected) in [("'<!-- hidden -->'", None), ("__0__", Some("__0__"))] {
+        let source = format!("---\ntitle: {title}\n---\nflowchart TD\nA-->B");
+        let parsed_semantic = semantic.parse_diagram_sync(&source).unwrap();
+        assert_eq!(
+            parsed_semantic.metadata.title.as_deref(),
+            expected,
+            "{title}"
+        );
+        let parsed = MermaidEngine::new()
+            .with_site_config(SourcePresentationConfig::from_value(site.clone()))
+            .parse_metadata_sync(&source)
+            .unwrap();
+        assert_eq!(parsed.title.as_deref(), expected, "{title}");
     }
 }
 

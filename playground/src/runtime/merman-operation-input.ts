@@ -7,7 +7,7 @@ import {
 } from "@mermanjs/web";
 
 import type { DiagramFont } from "../lib/diagram-font.ts";
-import { buildMermaidOperationInput, type InjectedMermaidConfigSpan, type MermaidConfigObject } from "../lib/mermaid-config.ts";
+import { buildMermaidSiteConfig, pendingMermanSitePaletteIssue, type MermaidConfigObject } from "../lib/mermaid-config.ts";
 import { exceedsUtf8ByteBudget } from "../lib/utf8.ts";
 import {
   DEFAULT_WORKSPACE_SNAPSHOT,
@@ -61,8 +61,7 @@ export interface ConfiguredMermanOperationInput {
   readonly bindingOptions: Readonly<HostTextMeasurerSvgBindingOptions>;
   readonly bindingOptionsJson: string;
   readonly configurationError: ErrorProjection | null;
-  readonly configuredSource: string;
-  readonly injectedConfigSpan: Readonly<InjectedMermaidConfigSpan> | null;
+  readonly pendingSitePaletteIssue: string | null;
   readonly source: string;
   readonly textMeasurementMode: MermanTextMeasurementMode;
   readonly themeDocumentJson: string | null;
@@ -160,9 +159,10 @@ export function freezeRenderOperation({
       textMeasurementMode: workspace.textMeasurementMode,
     },
   );
+  const appearanceError = selection.error ? projectError(selection.error) : null;
   return Object.freeze({
     ...configured,
-    configurationError: configured.configurationError ?? (selection.error ? projectError(selection.error) : null),
+    configurationError: configured.configurationError ?? appearanceError,
     asciiEnabled,
     compareEnabled,
     configJson: workspace.mermaidConfig,
@@ -298,18 +298,8 @@ function freezeConfiguredInput(
   configJson: string,
   options: NormalizedMermanOptions,
 ): ConfiguredMermanOperationInput {
-  let configuredSource = source;
-  let configurationError: ErrorProjection | null = null;
-  let initializationConfig: Readonly<MermaidConfigObject> | undefined;
-  let injectedConfigSpan: Readonly<InjectedMermaidConfigSpan> | null = null;
+  let configurationError: ConfiguredMermanOperationInput["configurationError"] = null;
   let theme: HostTextMeasurerSvgBindingOptions["theme"];
-  try {
-    ({ configuredSource, initializationConfig, injectedConfigSpan } = buildMermaidOperationInput(
-      source, mermaidTheme, configJson, { diagramFont: options.diagramFont },
-    ));
-  } catch (error) {
-    configurationError = projectError(error);
-  }
   try {
     const { themeAppearance: appearance } = options;
     if (options.themeDocumentJson !== null) {
@@ -324,13 +314,27 @@ function freezeConfiguredInput(
   } catch (error) {
     configurationError = projectError(error);
   }
-  const bindingOptions = bindingOptionsForRender(options, initializationConfig, theme);
+  let bindingOptions: Readonly<HostTextMeasurerSvgBindingOptions>;
+  let bindingOptionsJson: string;
+  let pendingSitePaletteIssue: string | null = null;
+  try {
+    const siteConfig = buildMermaidSiteConfig(configJson, mermaidTheme, {
+      diagramFont: options.diagramFont,
+      nativeTheme: theme !== undefined,
+    });
+    bindingOptions = bindingOptionsForRender(options, siteConfig, theme);
+    bindingOptionsJson = encodeMermanOptions(bindingOptions, options.themeDocumentJson);
+    pendingSitePaletteIssue = pendingMermanSitePaletteIssue(siteConfig, mermaidTheme);
+  } catch (error) {
+    configurationError ??= projectError(error);
+    bindingOptions = bindingOptionsForRender(options, undefined, theme);
+    bindingOptionsJson = encodeMermanOptions(bindingOptions, options.themeDocumentJson);
+  }
   return Object.freeze({
     bindingOptions,
-    bindingOptionsJson: encodeMermanOptions(bindingOptions, options.themeDocumentJson),
+    bindingOptionsJson,
     configurationError,
-    configuredSource,
-    injectedConfigSpan,
+    pendingSitePaletteIssue,
     source,
     textMeasurementMode: options.textMeasurementMode,
     themeDocumentJson: options.themeDocumentJson,
@@ -339,7 +343,7 @@ function freezeConfiguredInput(
 
 function bindingOptionsForRender(
   options: NormalizedMermanOptions,
-  initializationConfig: Readonly<MermaidConfigObject> | undefined,
+  siteConfig: Readonly<MermaidConfigObject> | undefined,
   theme: HostTextMeasurerSvgBindingOptions["theme"],
 ): Readonly<HostTextMeasurerSvgBindingOptions> {
   const svg =
@@ -365,7 +369,7 @@ function bindingOptionsForRender(
       fixed_local_offset_minutes: options.runtimeSnapshot.localOffsetMinutes,
     } : {}),
     ...(theme ? { theme } : {}),
-    ...(initializationConfig ? { site_config: initializationConfig } : {}),
+    ...(siteConfig && Object.keys(siteConfig).length > 0 ? { site_config: siteConfig } : {}),
     ...(svg ? { svg } : {}),
     ...(layout ? { layout } : {}),
   });

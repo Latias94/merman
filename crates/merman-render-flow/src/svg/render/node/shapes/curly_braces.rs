@@ -226,7 +226,7 @@ pub(in crate::svg::render::node) fn render_curly_brace_comment(
         metrics.width,
         metrics.height,
         ctx.node_padding,
-        merman_render_core::config::mermaid_config_diagram_look(ctx.config).is_neo(),
+        ctx.effective_look_is_neo,
         paint,
     );
     label.dx = geometry.label_dx;
@@ -321,7 +321,7 @@ pub(super) fn advance_rough_geometry(
         metrics.width,
         metrics.height,
         ctx.node_padding,
-        merman_render_core::config::mermaid_config_diagram_look(ctx.config).is_neo(),
+        ctx.effective_look_is_neo,
         paint,
     );
     for path in geometry.paths {

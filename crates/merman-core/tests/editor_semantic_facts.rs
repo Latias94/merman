@@ -367,7 +367,7 @@ fn is_malformed_fixture_error(error: &Error) -> bool {
     matches!(
         error,
         Error::DiagramParse { .. }
-            | Error::MalformedFrontMatter
+            | Error::MalformedFrontMatter { .. }
             | Error::InvalidDirectiveJson { .. }
             | Error::InvalidFrontMatterYaml { .. }
     )

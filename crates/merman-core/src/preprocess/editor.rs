@@ -11,7 +11,7 @@ pub(super) fn editor_evidence_line_end(source: &str, end: usize) -> usize {
     line_content_end(source, newline_start)
 }
 
-impl PreprocessedSource {
+impl PreprocessedSource<'_> {
     pub(crate) fn remap_editor_facts_controlled(
         &self,
         facts: &mut EditorSemanticFacts,

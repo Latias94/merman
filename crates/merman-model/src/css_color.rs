@@ -55,6 +55,11 @@ pub fn parse(input: &str) -> Option<ParsedColor<'_>> {
         .or_else(|| parse_keyword(input))
 }
 
+/// Parses a solid CSS color, trimming surrounding whitespace and quantizing its channels.
+pub fn parse_rgba8(input: &str) -> Option<[u8; 4]> {
+    Some(parse(input.trim())?.rgba.to_rgba8())
+}
+
 fn parse_hex(input: &str) -> Option<ParsedColor<'_>> {
     let hex = input.strip_prefix('#')?;
     if !matches!(hex.len(), 3 | 4 | 6 | 8) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -190,7 +195,11 @@ fn parse_hsl(input: &str) -> Option<ParsedColor<'_>> {
 }
 
 fn parse_keyword(input: &str) -> Option<ParsedColor<'_>> {
-    let canonical = keyword_hex(&input.to_ascii_lowercase())?;
+    let mut lowercase = [0; "lightgoldenrodyellow".len()];
+    let keyword = lowercase.get_mut(..input.len())?;
+    keyword.copy_from_slice(input.as_bytes());
+    keyword.make_ascii_lowercase();
+    let canonical = keyword_hex(std::str::from_utf8(keyword).ok()?)?;
     parse_hex_with_evidence(canonical, ColorSourceFormat::Keyword)
 }
 

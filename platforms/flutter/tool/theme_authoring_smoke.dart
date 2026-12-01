@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:merman/merman.dart';
 
+import 'theme_authoring_contract_test.dart' show runThemeAuthoringContractTests;
+
 void _require(bool condition, String message) {
   if (!condition) throw StateError(message);
 }
@@ -12,6 +14,7 @@ void main(List<String> args) {
       'usage: theme_authoring_smoke.dart [native-library-path]',
     );
   }
+  runThemeAuthoringContractTests();
   final oneShot = args.isEmpty ? Merman.open() : Merman.openPath(args.single);
   final catalog = oneShot.themeCatalog();
   _require(
@@ -40,14 +43,29 @@ void main(List<String> args) {
       '---\nconfig:\n  layout: dagre\n---\n'
       'flowchart LR\nA[Review] --> B[Publish]';
   try {
-    for (final (name, execute) in [
-      ('one-shot', oneShot.execute),
-      ('reusable', engine.execute),
-    ]) {
-      final exported = execute(MermanOperation.exportThemePreset, studio.id);
+    for (final (name, execute, exportThemePreset, resolveTheme, createControl)
+        in [
+          (
+            'one-shot',
+            oneShot.execute,
+            oneShot.exportThemePreset,
+            oneShot.resolveTheme,
+            oneShot.createOperationControl,
+          ),
+          (
+            'reusable',
+            engine.execute,
+            engine.exportThemePreset,
+            engine.resolveTheme,
+            engine.createOperationControl,
+          ),
+        ]) {
+      final exported = exportThemePreset(studio.id);
+      final rawExport = execute(MermanOperation.exportThemePreset, studio.id);
       final document = exported.jsonObject;
       _require(
-        exported.mediaType == 'application/json' &&
+        rawExport.mediaType == 'application/json' &&
+            exported.jsonText == rawExport.utf8Text &&
             document['schema_version'] == 2 &&
             document['id'] == studio.id &&
             (document['appearances'] as Map).keys.toSet().containsAll([
@@ -56,17 +74,33 @@ void main(List<String> args) {
             ]),
         '$name did not export the editable preset',
       );
-      for (final input in [document, exported.utf8Text]) {
-        final resolved = execute(
-          MermanOperation.resolveTheme,
-          jsonEncode({'document': input, 'appearance': 'dark'}),
-          optionsJson: '{}',
-        ).jsonObject;
+      for (final input in [exported, MermanThemeDocument.fromJson(document)]) {
+        final resolved = resolveTheme(input, appearance: 'dark');
         _require(
-          resolved['ok'] == true &&
-              (resolved['resolved'] as Map)['appearance'] == 'dark' &&
-              resolved['notices'] is List,
+          resolved is MermanThemeResolutionSuccess &&
+              resolved.resolved['appearance'] == 'dark',
           '$name could not resolve Studio Dark',
+        );
+      }
+
+      final lowContrast = MermanThemeDocument.fromJson({
+        'schema_version': 2,
+        'extends': studio.id,
+        'roles': {'text.primary': '#FFFFFF'},
+      });
+      for (final (autoFix, noticeKind) in [
+        (false, 'low_contrast'),
+        (true, 'contrast_adjusted'),
+      ]) {
+        final resolved = resolveTheme(lowContrast, autoFixContrast: autoFix);
+        _require(
+          resolved is MermanThemeResolutionSuccess &&
+              resolved.notices.any(
+                (notice) =>
+                    notice['kind'] == noticeKind &&
+                    notice['foreground'] == 'text.primary',
+              ),
+          '$name did not forward autoFixContrast=$autoFix',
         );
       }
 
@@ -84,18 +118,36 @@ void main(List<String> args) {
           'duplicate key',
         ),
       ]) {
-        final diagnostic = execute(
-          MermanOperation.resolveTheme,
-          jsonEncode({'document': text}),
-        ).jsonObject;
+        final diagnostic = resolveTheme(MermanThemeDocument.fromJsonText(text));
         _require(
-          diagnostic['ok'] == false &&
-              diagnostic['line'] == 3 &&
-              diagnostic['column'] == column &&
-              diagnostic['path'] == path &&
-              (diagnostic['message'] as String).contains(message),
-          '$name lost document-relative diagnostics: $diagnostic',
+          diagnostic is MermanThemeResolutionDiagnostic &&
+              diagnostic.line == 3 &&
+              diagnostic.column == column &&
+              diagnostic.path == path &&
+              diagnostic.message.contains(message),
+          '$name lost document-relative diagnostics: ${diagnostic.jsonObject}',
         );
+      }
+
+      final control = createControl();
+      try {
+        control.cancel();
+        for (final author in [
+          () => exportThemePreset(studio.id, control: control),
+          () => resolveTheme(exported, control: control),
+        ]) {
+          try {
+            author();
+            throw StateError('$name did not forward theme operation control');
+          } on MermanCancelledException catch (error) {
+            _require(
+              error.cancellationDetails?.reason == 'requested',
+              '$name: $error',
+            );
+          }
+        }
+      } finally {
+        control.release();
       }
 
       try {

@@ -14,7 +14,7 @@ use super::measure::{
 use super::{StateDiagramLayout, StateLabelSidecarBuilder, StateStylePlan, transition_end_barb};
 use merman_layout_elk as elk;
 use merman_model::families::state::StateDiagramRenderModel as StateDiagramModel;
-use merman_render_core::config::config_bool;
+use merman_render_core::config::{ConfigLookup, config_bool};
 use merman_render_core::elk_adapter::{
     self,
     arrowheads::{Arrowhead, EdgeArrowheads},
@@ -27,7 +27,6 @@ use merman_render_core::text::{TextMeasurer, line_break::mermaid_html_breaks_to_
 use merman_render_core::{
     Bounds, Error, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, Result,
 };
-use serde_json::Value;
 use std::collections::HashMap;
 
 fn is_self_loop_helper(id: &str) -> bool {
@@ -59,7 +58,7 @@ fn elk_direction(direction: Direction) -> elk::Direction {
 )]
 pub fn layout(
     model: &StateDiagramModel,
-    config: &Value,
+    config: &dyn ConfigLookup,
     algorithm: elk::Algorithm,
     style_plan: &StateStylePlan,
     label_sidecar: Option<&StateLabelSidecarBuilder>,
@@ -421,7 +420,7 @@ fn prepare_paint_paths(
     layout: &mut StateDiagramLayout,
     source_nodes: &HashMap<&str, &super::StateNode>,
     source_edges: &HashMap<&str, &merman_model::families::state::StateDiagramRenderEdge>,
-    config: &Value,
+    config: &dyn ConfigLookup,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
     let indices: HashMap<_, _> = layout
@@ -521,11 +520,7 @@ fn prepare_paint_paths(
         }
         paths.push(points);
     }
-    if config
-        .pointer("/elk/straightenEdges")
-        .and_then(Value::as_bool)
-        != Some(false)
-    {
+    if config_bool(config, &["elk", "straightenEdges"]) != Some(false) {
         work.charge_adapter(paths.len())?;
         let mut labelled_routes: Vec<_> = paths
             .iter_mut()

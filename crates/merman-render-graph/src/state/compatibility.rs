@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use merman_model::families::state::StateDiagramRenderNode;
 use merman_model::presentation::PresentationConfig;
+use merman_render_core::config::{ConfigLookup, value_at};
 use merman_theme_contract::v2::{Color, EdgeLabelBackground, FamilyTheme};
 use serde_json::Value;
 
@@ -123,13 +124,19 @@ impl<T> StateResolvedValue<T> {
 }
 
 struct StateCompatibilityResolver<'a> {
-    value: &'a Value,
-    config: Option<&'a PresentationConfig>,
+    config: &'a dyn ConfigLookup,
+    authored: Option<&'a PresentationConfig>,
 }
 
 impl<'a> StateCompatibilityResolver<'a> {
-    fn new(value: &'a Value, config: Option<&'a PresentationConfig>) -> Self {
-        Self { value, config }
+    fn new(config: &'a dyn ConfigLookup, authored: Option<&'a PresentationConfig>) -> Self {
+        Self { config, authored }
+    }
+
+    fn get_path(&self, path: &str) -> Option<&'a Value> {
+        let mut keys = path.split('.');
+        let first = self.config.get(keys.next()?)?;
+        keys.try_fold(first, |value, key| value.get(key))
     }
 
     fn direct_string(
@@ -138,7 +145,7 @@ impl<'a> StateCompatibilityResolver<'a> {
         fallback: impl FnOnce() -> StateResolvedValue<String>,
     ) -> StateResolvedValue<String> {
         for path in candidates {
-            let Some(value) = value_at_dotted_path(self.value, path).and_then(Value::as_str) else {
+            let Some(value) = self.get_path(path).and_then(Value::as_str) else {
                 continue;
             };
             return StateResolvedValue {
@@ -154,7 +161,7 @@ impl<'a> StateCompatibilityResolver<'a> {
         fallback: impl FnOnce() -> StateResolvedValue<String>,
     ) -> StateResolvedValue<String> {
         for path in candidates {
-            let Some(value) = value_at_dotted_path(self.value, path).and_then(Value::as_str) else {
+            let Some(value) = self.get_path(path).and_then(Value::as_str) else {
                 continue;
             };
             // JavaScript's `||` rejects the exact empty string, but whitespace remains truthy.
@@ -174,7 +181,7 @@ impl<'a> StateCompatibilityResolver<'a> {
         fallback: impl FnOnce() -> StateResolvedValue<String>,
     ) -> StateResolvedValue<String> {
         for path in candidates {
-            let Some(value) = value_at_dotted_path(self.value, path) else {
+            let Some(value) = self.get_path(path) else {
                 continue;
             };
             if value.is_null() {
@@ -196,8 +203,9 @@ impl<'a> StateCompatibilityResolver<'a> {
         fallback: impl FnOnce() -> StateResolvedValue<String>,
     ) -> StateResolvedValue<String> {
         for path in candidates {
-            let Some(value) =
-                value_at_dotted_path(self.value, path).and_then(state_js_css_interpolation_value)
+            let Some(value) = self
+                .get_path(path)
+                .and_then(state_js_css_interpolation_value)
             else {
                 continue;
             };
@@ -212,7 +220,7 @@ impl<'a> StateCompatibilityResolver<'a> {
         fallback: impl FnOnce() -> StateResolvedValue<String>,
     ) -> StateResolvedValue<String> {
         for path in candidates {
-            let Some(raw) = value_at_dotted_path(self.value, path) else {
+            let Some(raw) = self.get_path(path) else {
                 continue;
             };
             if !state_js_truthy(raw) {
@@ -232,7 +240,7 @@ impl<'a> StateCompatibilityResolver<'a> {
         fallback: impl FnOnce() -> StateResolvedValue<String>,
     ) -> StateResolvedValue<String> {
         for path in candidates {
-            let Some(raw) = value_at_dotted_path(self.value, path) else {
+            let Some(raw) = self.get_path(path) else {
                 continue;
             };
             if raw.is_null() {
@@ -248,7 +256,7 @@ impl<'a> StateCompatibilityResolver<'a> {
 
     fn truthy(&self, candidates: &[&'static str], fallback: bool) -> StateResolvedValue<bool> {
         for path in candidates {
-            let Some(value) = value_at_dotted_path(self.value, path) else {
+            let Some(value) = self.get_path(path) else {
                 continue;
             };
             return StateResolvedValue {
@@ -260,7 +268,8 @@ impl<'a> StateCompatibilityResolver<'a> {
 
     fn direct_css_px(&self, candidates: &[&'static str], fallback: f64) -> StateResolvedValue<f64> {
         for path in candidates {
-            let Some(value) = value_at_dotted_path(self.value, path)
+            let Some(value) = self
+                .get_path(path)
                 .and_then(merman_render_core::config::json_f64_css_px)
             else {
                 continue;
@@ -277,7 +286,7 @@ impl<'a> StateCompatibilityResolver<'a> {
             .into_iter()
             .filter(|path| self.path_is_owned(path))
             .find_map(|path| {
-                let value = value_at_dotted_path(self.value, path)?.as_str()?;
+                let value = self.get_path(path)?.as_str()?;
                 let css = merman_render_core::config::normalize_css_font_family(value);
                 (!css.is_empty()).then_some(css)
             })
@@ -287,7 +296,7 @@ impl<'a> StateCompatibilityResolver<'a> {
         self.path_is_owned("themeVariables.fontSize")
             .then(|| {
                 merman_render_core::config::config_f64_css_absolute_px(
-                    self.value,
+                    self.config,
                     &["themeVariables", "fontSize"],
                 )
             })
@@ -296,7 +305,7 @@ impl<'a> StateCompatibilityResolver<'a> {
             .or_else(|| {
                 self.path_is_owned("fontSize")
                     .then(|| {
-                        merman_render_core::config::config_f64_css_px(self.value, &["fontSize"])
+                        merman_render_core::config::config_f64_css_px(self.config, &["fontSize"])
                     })
                     .flatten()
                     .filter(|size| *size >= 0.0)
@@ -304,13 +313,13 @@ impl<'a> StateCompatibilityResolver<'a> {
     }
 
     fn path_is_owned(&self, path: &str) -> bool {
-        self.config
+        self.authored
             .is_some_and(|config| config.explicit_config_owns_path(path))
     }
 }
 
-fn state_dark_mode(value: &Value) -> bool {
-    let theme = value
+fn state_dark_mode(config: &dyn ConfigLookup) -> bool {
+    let theme = config
         .get("theme")
         .and_then(Value::as_str)
         .unwrap_or("default");
@@ -318,11 +327,8 @@ fn state_dark_mode(value: &Value) -> bool {
         .is_ok_and(merman_model::config::MermaidThemeId::is_dark)
 }
 
-fn state_dependency_numeric_zero_width(value: &Value) -> bool {
-    value
-        .pointer("/themeVariables/strokeWidth")
-        .and_then(Value::as_f64)
-        == Some(0.0)
+fn state_dependency_numeric_zero_width(config: &dyn ConfigLookup) -> bool {
+    value_at(config, &["themeVariables", "strokeWidth"]).and_then(Value::as_f64) == Some(0.0)
 }
 
 fn state_js_css_interpolation_value(value: &Value) -> Option<String> {
@@ -415,10 +421,7 @@ impl StateCompatibilityPlan {
     pub const CLASSIC_COMPOSITE_OUTER_RADIUS: f64 = 5.0;
 
     pub(crate) fn from_config(config: &PresentationConfig) -> Self {
-        Self::resolve(StateCompatibilityResolver::new(
-            config.as_value(),
-            Some(config),
-        ))
+        Self::resolve(StateCompatibilityResolver::new(config, Some(config)))
     }
 
     pub(super) fn from_native(
@@ -428,20 +431,19 @@ impl StateCompatibilityPlan {
     ) -> Self {
         use merman_theme_contract::v2::Density;
 
-        let value = config.as_value();
-        let resolver = StateCompatibilityResolver::new(value, Some(config));
-        let diagram_look = merman_render_core::config::config_diagram_look(value);
-        let html_labels = merman_render_core::config::config_effective_html_labels(value);
+        let resolver = StateCompatibilityResolver::new(config, Some(config));
+        let diagram_look = merman_render_core::config::config_diagram_look(config);
+        let html_labels = merman_render_core::config::config_effective_html_labels(config);
         let owns = |path| config.explicit_config_owns_path(path);
         let roles = &theme.roles;
         let canvas = background.unwrap_or_else(|| roles.canvas.first_color());
-        let surface = roles.surface_node.first_color();
-        let border = roles.stroke_border.first_color();
-        let container = roles.surface_container.first_color().to_string();
+        let surface = roles.surface_node;
+        let border = roles.stroke_border;
+        let container = roles.surface_container.to_string();
         let surface_css = surface.to_string();
         let border_css = border.to_string();
         let canvas_css = canvas.to_string();
-        let connector = roles.stroke_connector.first_color().to_string();
+        let connector = roles.stroke_connector.to_string();
         let primary = roles.text_primary.to_string();
         let callout_text = roles.text_callout.to_string();
         let source_edge_background = owns("themeVariables.edgeLabelBackground");
@@ -512,7 +514,7 @@ impl StateCompatibilityPlan {
                 .unwrap_or("#ECECFF")
                 .to_owned()
         } else {
-            roles.surface_emphasis.first_color().to_string()
+            roles.surface_emphasis.to_string()
         };
         let (padding, spacing) = match theme.form.density {
             Density::Compact => (0.85, 0.85),
@@ -531,7 +533,7 @@ impl StateCompatibilityPlan {
             if let Some(font) = resolver.owned_font_family() {
                 (
                     font,
-                    merman_render_core::config::config_root_font_family_css(value),
+                    merman_render_core::config::config_root_font_family_css(config),
                 )
             } else {
                 let font = merman_render_core::mermaid_style::font_family_css(
@@ -550,8 +552,8 @@ impl StateCompatibilityPlan {
             palette_look: String::new(),
             serialized_look: diagram_look.serialized().to_owned(),
             root_font_family_css,
-            dependency_numeric_zero_width: state_dependency_numeric_zero_width(value),
-            dark_mode: state_dark_mode(value),
+            dependency_numeric_zero_width: state_dependency_numeric_zero_width(config),
+            dark_mode: state_dark_mode(config),
             look: StateCompatibilityLook::from_value(diagram_look.as_str()),
             html_labels,
             font_family_css,
@@ -571,7 +573,7 @@ impl StateCompatibilityPlan {
             neo_stroke_width_px: width_px,
             neo_rough_stroke_width: width,
             note_border: border_css.clone(),
-            note_bkg: roles.surface_callout.first_color().to_string(),
+            note_bkg: roles.surface_callout.to_string(),
             note_text: callout_text,
             label_background,
             edge_label_background,
@@ -617,14 +619,15 @@ impl StateCompatibilityPlan {
     }
 
     fn resolve(resolver: StateCompatibilityResolver<'_>) -> Self {
-        let diagram_look = merman_render_core::config::config_diagram_look(resolver.value);
+        let config = resolver.config;
+        let diagram_look = merman_render_core::config::config_diagram_look(config);
         let look = StateCompatibilityLook::from_value(diagram_look.as_str());
-        let html_labels = merman_render_core::config::config_effective_html_labels(resolver.value);
+        let html_labels = merman_render_core::config::config_effective_html_labels(config);
         let font_family_css = resolver
             .owned_font_family()
-            .unwrap_or_else(|| merman_render_core::config::config_font_family_css(resolver.value));
+            .unwrap_or_else(|| merman_render_core::config::config_font_family_css(config));
         let font_size_px = resolver.owned_font_size().unwrap_or_else(|| {
-            merman_render_core::config::config_theme_or_root_font_size_px(resolver.value, 16.0)
+            merman_render_core::config::config_theme_or_root_font_size_px(config, 16.0)
         });
 
         let text_color = resolver.direct_string(&["themeVariables.textColor"], || {
@@ -743,27 +746,19 @@ impl StateCompatibilityPlan {
         });
         let neo_radius = resolver.direct_css_px(&["themeVariables.radius"], 5.0);
         let neo_radius = neo_radius.map(|value| value.max(0.0));
-        let rect_radius = if resolver
-            .value
-            .pointer("/themeVariables/radius")
-            .and_then(Value::as_f64)
+        let rect_radius = if value_at(config, &["themeVariables", "radius"]).and_then(Value::as_f64)
             == Some(0.0)
         {
             10.0
         } else {
-            merman_render_core::config::config_f64(resolver.value, &["themeVariables", "radius"])
+            merman_render_core::config::config_f64(config, &["themeVariables", "radius"])
                 .unwrap_or(5.0)
         };
-        let node_shadow = resolver
-            .value
-            .pointer("/themeVariables/nodeShadow")
+        let node_shadow = value_at(config, &["themeVariables", "nodeShadow"])
             .is_some_and(merman_render_core::config::json_value_is_truthy);
 
         let redux_palette = if matches!(
-            resolver
-                .value
-                .get("theme")
-                .and_then(serde_json::Value::as_str),
+            config.get("theme").and_then(Value::as_str),
             Some("redux-color" | "redux-dark-color")
         ) {
             let css_color = |value: &serde_json::Value| {
@@ -772,15 +767,11 @@ impl StateCompatibilityPlan {
                     .map(|value| value.trim().to_owned())
                     .unwrap_or_else(|| value.to_string())
             };
-            let backgrounds = resolver
-                .value
-                .pointer("/themeVariables/bkgColorArray")
-                .and_then(serde_json::Value::as_array)
+            let backgrounds = value_at(config, &["themeVariables", "bkgColorArray"])
+                .and_then(Value::as_array)
                 .filter(|values| !values.is_empty());
-            resolver
-                .value
-                .pointer("/themeVariables/borderColorArray")
-                .and_then(serde_json::Value::as_array)
+            value_at(config, &["themeVariables", "borderColorArray"])
+                .and_then(Value::as_array)
                 .map(|borders| {
                     borders
                         .iter()
@@ -797,8 +788,7 @@ impl StateCompatibilityPlan {
         } else {
             Vec::new()
         };
-        let palette_look = resolver
-            .value
+        let palette_look = config
             .get("look")
             .and_then(|value| match value {
                 serde_json::Value::String(value) => Some(value.clone()),
@@ -816,11 +806,9 @@ impl StateCompatibilityPlan {
             redux_palette,
             palette_look,
             serialized_look: diagram_look.serialized().to_owned(),
-            root_font_family_css: merman_render_core::config::config_root_font_family_css(
-                resolver.value,
-            ),
-            dependency_numeric_zero_width: state_dependency_numeric_zero_width(resolver.value),
-            dark_mode: state_dark_mode(resolver.value),
+            root_font_family_css: merman_render_core::config::config_root_font_family_css(config),
+            dependency_numeric_zero_width: state_dependency_numeric_zero_width(config),
+            dark_mode: state_dark_mode(config),
             look,
             html_labels,
             font_family_css,
@@ -1211,10 +1199,6 @@ fn state_terminal_stroke_width_value(value: &str, fallback: f64) -> f64 {
         .filter(|value| value.is_finite())
         .unwrap_or(fallback)
         .max(0.0)
-}
-
-fn value_at_dotted_path<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
-    path.split('.').try_fold(value, |value, key| value.get(key))
 }
 
 #[cfg(test)]

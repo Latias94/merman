@@ -26,7 +26,8 @@ base contains the workload runner. On older bases the artifact identifies the mi
 The [local recipe](#run-an-ordered-workload) uses the same inputs and commands.
 
 Scheduled regression selects the last measured ancestor from this workflow and branch with a
-compatible workload receipt. The current runner measures both ends of the interval. The step
+compatible workload receipt. The current runner measures both ends of the interval and verifies
+declared drawing facts on each side’s delivered SVG in Chromium after measurement. The step
 summary names the SHAs and the earlier run, attempt and artifact. On the first run, or after
 all eligible artifacts have expired or become unreachable, it measures the current SHA against
 itself (`bootstrap`). A change in the sentinel, measurement code, runner recipe or toolchain

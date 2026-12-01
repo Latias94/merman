@@ -1,5 +1,6 @@
+use merman_model::presentation::PresentationConfig;
 use merman_render_core::config::{
-    config_bool, config_diagram_look, config_f64, config_f64_css_px,
+    ConfigLookup, config_bool, config_diagram_look, config_f64, config_f64_css_px,
     config_f64_explicit_css_absolute_px, config_string,
 };
 use merman_render_core::text::{TextStyle, WrapMode};
@@ -9,16 +10,16 @@ use serde_json::Value;
 const DEFAULT_CLASS_FONT_FAMILY: &str = "\"trebuchet ms\", verdana, arial, sans-serif";
 const DEFAULT_CLASS_HTML_CALC_FONT_FAMILY: &str = "\"trebuchet ms\", verdana, arial, sans-serif;";
 
-pub(super) struct ClassConfigView<'a> {
-    effective_config: &'a Value,
+pub(super) struct ClassConfigView<'a, Config: ConfigLookup + ?Sized> {
+    effective_config: &'a Config,
     flowchart_config: &'a Value,
     class_config: &'a Value,
     state_config: &'a Value,
     theme_variables: &'a Value,
 }
 
-impl<'a> ClassConfigView<'a> {
-    pub(crate) fn new(effective_config: &'a Value) -> Self {
+impl<'a, Config: ConfigLookup + ?Sized> ClassConfigView<'a, Config> {
+    pub(super) fn new(effective_config: &'a Config) -> Self {
         Self {
             effective_config,
             flowchart_config: effective_config.get("flowchart").unwrap_or(&Value::Null),
@@ -96,14 +97,11 @@ impl<'a> ClassConfigView<'a> {
             text_style,
             html_calc_text_style,
             wrap_probe_font_size: self.wrap_probe_font_size(),
-            title_margin_top: config_f64(
-                self.effective_config,
-                &["flowchart", "subGraphTitleMargin", "top"],
-            )
-            .unwrap_or(0.0),
+            title_margin_top: config_f64(self.flowchart_config, &["subGraphTitleMargin", "top"])
+                .unwrap_or(0.0),
             title_margin_bottom: config_f64(
-                self.effective_config,
-                &["flowchart", "subGraphTitleMargin", "bottom"],
+                self.flowchart_config,
+                &["subGraphTitleMargin", "bottom"],
             )
             .unwrap_or(0.0),
         }
@@ -155,12 +153,12 @@ impl<'a> ClassConfigView<'a> {
 
     fn render_font_size(&self) -> f64 {
         // HTML labels inherit the same root SVG theme font size as SVG labels.
-        config_f64_explicit_css_absolute_px(self.effective_config, &["themeVariables", "fontSize"])
+        config_f64_explicit_css_absolute_px(self.theme_variables, &["fontSize"])
             .filter(|size| *size >= 0.0)
             .or_else(|| {
                 merman_render_core::config::config_css_number_or_string(
-                    self.effective_config,
-                    &["themeVariables", "fontSize"],
+                    self.theme_variables,
+                    &["fontSize"],
                 )
                 .as_deref()
                 .is_some_and(merman_render_core::mermaid_style::css_font_size_is_zero)
@@ -232,10 +230,9 @@ pub struct ClassRenderConfig {
 
 impl ClassRenderConfig {
     pub fn resolve(
-        effective_config: &merman_model::presentation::PresentationConfig,
+        effective_config: &PresentationConfig,
         typography: &super::ClassTextThemePlan,
     ) -> Self {
-        let effective_config = effective_config.as_value();
         let config = ClassConfigView::new(effective_config);
         let mut layout = config.layout_settings();
         typography
@@ -270,7 +267,7 @@ impl ClassRenderConfig {
     pub fn with_native_style(
         mut self,
         native: &merman_theme_contract::v2::FamilyTheme,
-        config: &merman_model::presentation::PresentationConfig,
+        config: &PresentationConfig,
     ) -> Self {
         self.uses_native_rendering = true;
         if !config.explicit_config_owns_path("fontSize")
@@ -363,7 +360,106 @@ fn class_wrap_mode(html_labels: bool) -> WrapMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::class::{ClassRelationThemePlan, ClassTextThemePlan};
+    use merman_model::family::DiagramFamilyId;
+    use merman_model::presentation::FrozenPresentationConfigParts;
+    use merman_model::resources::InputResourcePolicy;
+    use merman_model::{MermaidConfig, OperationControl};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
     use serde_json::json;
+    use std::{collections::BTreeSet, sync::Arc};
+
+    #[test]
+    fn class_preparation_borrows_section_backed_native_theme_mask() {
+        let base = MermaidConfig::from_value(json!({
+            "theme": "redux-dark-color",
+            "fontFamily": "Author Sans",
+            "fontSize": "18",
+            "themeVariables": {
+                "fontSize": "24px",
+                "strokeWidth": "2.5px",
+                "bkgColorArray": [" transparent "],
+                "borderColorArray": ["var(--class-border)"]
+            },
+            "look": "handDrawn",
+            "flowchart": {"htmlLabels": false, "subGraphTitleMargin": {"top": "3"}},
+            "class": {"padding": "30"},
+            "state": {"useMaxWidth": false}
+        }));
+        let mut sections = base.clone().with_shared_sections();
+        sections.set_value("flowchart.wrappingWidth", json!("210"));
+        let control = OperationControl::new();
+        let source = PresentationConfig::try_from_frozen_parts_controlled(
+            FrozenPresentationConfigParts::new(sections).with_explicit_config_paths(Arc::new(
+                BTreeSet::from([
+                    Arc::from("class.padding"),
+                    Arc::from("fontFamily"),
+                    Arc::from("fontSize"),
+                    Arc::from("themeVariables"),
+                ]),
+            )),
+            &InputResourcePolicy::default(),
+            &control,
+        )
+        .unwrap()
+        .unwrap();
+        let masked = source
+            .without_native_theme_keys_controlled(&control)
+            .unwrap()
+            .unwrap();
+        let view = ClassConfigView::new(&masked);
+        assert!(std::ptr::eq(view.class_config, base.get("class").unwrap()));
+        assert!(std::ptr::eq(
+            view.flowchart_config,
+            source.get("flowchart").unwrap()
+        ));
+        assert!(!std::ptr::eq(
+            view.flowchart_config,
+            base.get("flowchart").unwrap()
+        ));
+
+        let compatibility = ClassTextThemePlan::resolve(None, &source);
+        let relations = ClassRelationThemePlan::resolve(None, &source, None);
+        assert_eq!(compatibility.common_css().font_size_css(), "24px");
+        assert_eq!(
+            compatibility.css_binding().palette,
+            vec![(
+                "var(--class-border)".to_owned(),
+                Some("transparent".to_owned())
+            )]
+        );
+        assert_eq!(relations.relation_width().css(), "2.5px");
+        assert_eq!(relations.relation_width().paint_width(), Some(2.5));
+
+        let theme = ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Monograph, None)
+            .unwrap();
+        let native = theme.family(DiagramFamilyId::CLASS.as_str());
+        let typography = ClassTextThemePlan::resolve(Some(native), &masked);
+        let prepared =
+            ClassRenderConfig::resolve(&masked, &typography).with_native_style(native, &masked);
+        assert_eq!(
+            prepared.text_style().font_size,
+            native.typography.base_size_px
+        );
+        assert_eq!(
+            prepared.text_style().font_family.as_deref(),
+            Some(
+                merman_render_core::mermaid_style::font_family_css(
+                    native.typography.stack(native.typography.body_family),
+                )
+                .as_str()
+            )
+        );
+        assert_eq!(prepared.layout_settings().class_padding, 30.0);
+        assert_eq!(prepared.class_padding, 12.0);
+        assert_eq!(prepared.layout_settings().title_margin_top, 3.0);
+        assert_eq!(prepared.interface_wrapping_width, 210.0);
+        assert!(prepared.diagram_use_html_labels);
+        assert!(!prepared.edge_use_html_labels);
+        assert!(!prepared.use_max_width);
+        assert_eq!(prepared.look, "handDrawn");
+    }
 
     #[test]
     fn prepared_config_preserves_font_probe_and_padding_domains() {
@@ -507,8 +603,8 @@ mod tests {
         let source = crate::test_support::presentation_config_from_config(
             merman_core::generated::default_site_config(),
         );
-        assert!(source.as_value()["class"].get("padding").is_none());
-        assert_eq!(source.as_value()["flowchart"]["padding"], json!(15));
+        assert!(source.get_path(&["class", "padding"]).is_none());
+        assert_eq!(source.get_path(&["flowchart", "padding"]), Some(&json!(15)));
 
         let typography = super::super::ClassTextThemePlan::resolve(None, &source);
         let config = ClassRenderConfig::resolve(&source, &typography);

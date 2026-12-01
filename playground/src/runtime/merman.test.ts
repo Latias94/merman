@@ -81,8 +81,9 @@ function dependencies(
 }
 
 test("freezes one configured input for detection, parse, layout, and render", () => {
+  const source = "\uFEFF---\r\ntitle: 雪😀\r\n---\r\nflowchart TD\r\n  A --> B\r\n%%{init: {\"theme\":\"dark\"}}%%\r\n";
   const input = configuredMermanOperationInput(
-    "flowchart TD\n  A --> B\n",
+    source,
     "forest",
     '{"layout":"elk"}',
     {
@@ -98,17 +99,13 @@ test("freezes one configured input for detection, parse, layout, and render", ()
   );
 
   assert.equal(Object.isFrozen(input), true);
-  assert.equal(
-    input.configuredSource,
-    '%%{init: {"layout":"elk"}}%%\nflowchart TD\n  A --> B\n',
-  );
-  assert.equal(input.source, "flowchart TD\n  A --> B\n");
-  assert.match(input.configuredSource, /flowchart TD/);
+  assert.equal(input.source, source);
+  assert.deepEqual(new TextEncoder().encode(input.source), new TextEncoder().encode(source));
   assert.deepEqual(input.bindingOptions, {
     version: BINDING_OPTIONS_SCHEMA_VERSION,
     theme: "studio",
     site_config: {
-      theme: "forest",
+      layout: "elk",
       fontFamily: "Arial, Helvetica, sans-serif",
       themeVariables: { fontFamily: "Arial, Helvetica, sans-serif" },
     },
@@ -119,6 +116,7 @@ test("freezes one configured input for detection, parse, layout, and render", ()
     },
     svg: { pipeline: "resvg-safe" },
   });
+  assert.deepEqual(JSON.parse(input.bindingOptionsJson).site_config, input.bindingOptions.site_config);
   assert.equal("host_theme" in (input.bindingOptions ?? {}), false);
 });
 
@@ -164,15 +162,28 @@ test("browser facade keeps each measured or headless SVG with its single executi
   const fixtureSource = `
     export * from ${JSON.stringify(fixtureUrl)};
     import { browserRenderFixture } from ${JSON.stringify(fixtureUrl)};
+    export const forwarded = [];
+    export function detectDiagramFacts(source, optionsJson) {
+      forwarded.push({ method: "detect", source, optionsJson });
+      return { status: "available", syntaxId: "flowchart-v2", diagramType: "flowchart", validity: "valid", effectiveLayoutId: "dagre" };
+    }
+    export function parseJson(source, optionsJson) { forwarded.push({ method: "parse", source, optionsJson }); }
+    export function layoutJson(source, optionsJson) { forwarded.push({ method: "layout-headless", source, optionsJson }); }
+    export function layoutJsonWithTextMeasurer(source, measure, optionsJson) {
+      forwarded.push({ method: "layout-browser", source, optionsJson });
+      return JSON.stringify({ meta: { effective_config: { theme: source.includes("theme: forest") ? "forest" : "null" } } });
+    }
+    export function svgPlanJson(source, optionsJson) { forwarded.push({ method: "plan", source, optionsJson }); }
     export function renderAscii(source, options) {
       browserRenderFixture.calls.push({ mode: "legacy", source, optionsJson: options });
       return "ascii";
     }
   `;
+  const fixtureModuleUrl = `data:text/javascript,${encodeURIComponent(fixtureSource)}`;
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (specifier === "@mermanjs/web" && context.parentURL === browserModuleUrl) {
-        return { url: `data:text/javascript,${encodeURIComponent(fixtureSource)}`, shortCircuit: true };
+        return { url: fixtureModuleUrl, shortCircuit: true };
       }
       return nextResolve(specifier, context);
     },
@@ -181,6 +192,68 @@ test("browser facade keeps each measured or headless SVG with its single executi
     .finally(() => hooks.deregister());
   const browserSession = mermanBrowserDependencies.createSession();
   context.after(() => browserSession.dispose());
+
+  await context.test("detection, parse, layout and plan receive the original source and site layer", async () => {
+    const fixture: { forwarded: { method: string; source: string; optionsJson: string }[] } = await import(fixtureModuleUrl);
+    const source = '\uFEFF---\r\nconfig: {layout: dagre}\r\n---\r\nflowchart LR\r\n%%{init: {"theme":"dark"}}%%\r\nA[雪😀]';
+    const configJson = '{"layout":"grid","flowchart":{"nodeSpacing":55,"theme":"neo-dark"}}';
+    const browser = configuredMermanOperationInput(source, "auto", configJson, { textMeasurementMode: "browser" });
+    const headless = configuredMermanOperationInput(source, "auto", configJson, { textMeasurementMode: "headless" });
+    const detection = browserSession.facade.detectDiagram(browser);
+    assert.equal(detection.status, "available");
+    assert.equal(detection.appearance, undefined);
+    browserSession.facade.parseJson(browser);
+    browserSession.facade.layoutJson(browser);
+    browserSession.facade.layoutJson(headless);
+    browserSession.facade.svgPlan(browser);
+    assert.deepEqual(fixture.forwarded.map(({ method }) => method), ["detect", "parse", "layout-browser", "layout-headless", "plan"]);
+    for (const request of fixture.forwarded) {
+      assert.deepEqual(Buffer.from(request.source, "utf8"), Buffer.from(source, "utf8"));
+      assert.deepEqual(JSON.parse(request.optionsJson).site_config, JSON.parse(configJson));
+    }
+  });
+
+  await context.test("Merman checks the site sentinel after resolving the source theme", async () => {
+    const fixture: { forwarded: { method: string; source: string; optionsJson: string }[] } = await import(fixtureModuleUrl);
+    const diagram = "flowchart LR\r\nA[雪😀] --> B";
+    const source = `\uFEFF---\r\nconfig: {theme: forest}\r\n---\r\n${diagram}`;
+    const config = '{"theme":"null"}';
+    const input = configuredMermanOperationInput(source, "dark", config, undefined);
+    const detection = browserSession.facade.detectDiagram(input);
+    assert.equal(detection.status, "available");
+    const result = browserSession.facade.render(input, detection);
+    assert.equal(result.status, "success");
+    assert.equal(result.canvasTone, "light");
+    assert.deepEqual(fixture.forwarded.at(-1), { method: "layout-browser", source, optionsJson: input.bindingOptionsJson });
+    assert.equal(calls.at(-1)?.source, source);
+    assert.equal(calls.at(-1)?.optionsJson, input.bindingOptionsJson);
+    assert.equal(JSON.parse(input.bindingOptionsJson).site_config.theme, "null");
+
+    const withoutOverride = configuredMermanOperationInput(diagram, "dark", config, undefined);
+    const callCount = calls.length;
+    const failure = browserSession.facade.render(withoutOverride);
+    assert.equal(failure.status, "failure");
+    assert.match(failure.error.summary, /site_config\.theme "null".*"dark" palette/);
+    assert.equal(calls.length, callCount);
+  });
+
+  await context.test("Merman backs the SVG with the resolved root theme when the scoped source theme is invalid", async () => {
+    const fixture: { forwarded: { method: string; source: string; optionsJson: string }[] } = await import(fixtureModuleUrl);
+    const source = "---\nconfig: {theme: forest, flowchart: {theme: unknown}}\n---\nflowchart LR\nA --> B";
+    const input = configuredMermanOperationInput(source, "dark", '{"flowchart":{"theme":"dark"}}', undefined);
+    const result = browserSession.facade.render(input, {
+      ...browserSession.facade.detectDiagram(input),
+      appearance: {
+        state: "known",
+        theme: { value: "unknown", origin: { kind: "frontmatter" }, construct_span: { start: 0, end: source.indexOf("flowchart LR") } },
+        font: null,
+        look: null,
+      },
+    });
+    assert.equal(result.status, "success");
+    assert.equal(result.canvasTone, "light");
+    assert.deepEqual(fixture.forwarded.at(-1), { method: "layout-browser", source, optionsJson: input.bindingOptionsJson });
+  });
 
   await context.test("theme resolution forwards authored bytes and preserves diagnostic locations", () => {
     const document = '{\n  "schema_version": 2,\n  "seed": { "accent": }\n}';
@@ -195,7 +268,8 @@ test("browser facade keeps each measured or headless SVG with its single executi
     await context.test(`${mode} publishes exactly one result call`, () => {
       calls.length = 0;
       const recipe = '{"schema_version":2,"extends":"studio","seed":{"accent":"#abcdef","accent":"#123456"}}';
-      const input = configuredMermanOperationInput("flowchart TD\nA", "forest", "{}", {
+      const source = "\uFEFF---\r\ntitle: 雪😀\r\n---\r\nflowchart TD\r\nA";
+      const input = configuredMermanOperationInput(source, "forest", '{"flowchart":{"curve":"linear"}}', {
         textMeasurementMode: mode,
         themeDocumentJson: recipe,
         runtimeSnapshot: { unixMillis: 1_794_633_825_678, localOffsetMinutes: 345 },
@@ -218,9 +292,10 @@ test("browser facade keeps each measured or headless SVG with its single executi
       assert.equal(result.metadata, browserRenderFixture.result.metadata);
       assert.equal(calls.length, 1);
       assert.equal(calls[0].mode, mode);
-      assert.equal(calls[0].source, input.configuredSource);
+      assert.deepEqual(Buffer.from(calls[0].source, "utf8"), Buffer.from(source, "utf8"));
       assert.equal(calls[0].optionsJson, input.bindingOptionsJson);
       assert.ok(calls[0].optionsJson?.includes(recipe));
+      assert.deepEqual(JSON.parse(calls[0].optionsJson!).site_config, { flowchart: { curve: "linear" } });
       assert.equal(JSON.parse(calls[0].optionsJson!).fixed_unix_millis, 1_794_633_825_678);
       assert.equal(JSON.parse(calls[0].optionsJson!).fixed_local_offset_minutes, 345);
       assert.equal(typeof calls[0].measurer, mode === "browser" ? "function" : "undefined");
@@ -229,7 +304,8 @@ test("browser facade keeps each measured or headless SVG with its single executi
 
   await context.test("ASCII preserves the operation clock without SVG-only binding fields", () => {
     calls.length = 0;
-    const input = configuredMermanOperationInput("gantt\nTask: task, 2026-11-14, 1d", "auto", "{}", {
+    const source = "gantt\nTask: task, 2026-11-14, 1d";
+    const input = configuredMermanOperationInput(source, "auto", '{"gantt":{"topPadding":40}}', {
       runtimeSnapshot: { unixMillis: 1_794_633_825_678, localOffsetMinutes: 345 },
       themeDocumentJson: '{"schema_version":2,"extends":"studio"}',
       svgPipeline: "resvg-safe",
@@ -237,10 +313,10 @@ test("browser facade keeps each measured or headless SVG with its single executi
     const result = browserSession.facade.renderAscii(input);
     assert.equal(result.status, "success");
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].source, input.configuredSource);
+    assert.equal(calls[0].source, source);
     assert.deepEqual(JSON.parse(calls[0].optionsJson!), {
       version: BINDING_OPTIONS_SCHEMA_VERSION,
-      site_config: input.bindingOptions.site_config,
+      site_config: { gantt: { topPadding: 40 } },
       fixed_unix_millis: 1_794_633_825_678,
       fixed_local_offset_minutes: 345,
       theme: { schema_version: 2, extends: "studio" },
@@ -338,39 +414,40 @@ test("invalid documents and mixed selections are configuration errors", () => {
   }
 });
 
-test("preserves initialization independently from later source appearance", () => {
+test("passes the editor site layer independently from authored appearance", () => {
   const source = '---\nconfig: {theme: forest}\n---\nflowchart TD\nA-->B\n%%{init: {"flowchart":{"theme":"null"}}}%%';
-  const configJson = '{"layout":"dagre","secure":["theme"],"flowchart":{"curve":"linear"}}';
+  const configJson = '{"layout":"dagre","flowchart":{"curve":"linear"}}';
   const input = configuredMermanOperationInput(source, "dark", configJson, { diagramFont: "arial" });
+  assert.equal(input.source, source);
   assert.equal(input.bindingOptions.site_config?.theme, "dark");
-  assert.equal(input.bindingOptions.site_config?.securityLevel, undefined);
-  assert.equal(input.bindingOptions.site_config?.secure, undefined);
-  assert.equal(
-    input.configuredSource,
-    `---\nconfig: {theme: forest}\n---\n%%{init: ${configJson}}%%\nflowchart TD\nA-->B\n%%{init: {"flowchart":{"theme":"null"}}}%%`,
-  );
+  assert.equal(input.bindingOptions.site_config?.layout, "dagre");
+  assert.deepEqual(input.bindingOptions.site_config?.flowchart, { curve: "linear" });
   assert.equal(Object.isFrozen(input.bindingOptions.site_config), true);
-  assert.equal(input.bindingOptions.site_config?.flowchart, undefined);
   assert.equal(Object.isFrozen(input.bindingOptions.site_config?.themeVariables), true);
 });
 
-test("untrusted config cannot become host security, CSS, or resource authority", () => {
-  const attack = {
-    secure: ["theme"], securityLevel: "loose", startOnLoad: true,
-    themeCSS: "svg { background: url(https://invalid.test/escape) }",
-    maxTextSize: 1, maxEdges: 1, suppressErrorRendering: true,
-    fontFamily: "malicious; color:red", themeVariables: { fontFamily: "malicious", primaryColor: "red; color:blue" },
-    flowchart: { secure: [], securityLevel: "loose", themeCSS: "attack" },
-    futureHostAuthority: true,
-  };
-  const source = `---\nconfig: ${JSON.stringify(attack)}\n---\nflowchart TD\nA-->B\n%%{init: ${JSON.stringify(attack)}}%%`;
-  const input = configuredMermanOperationInput(source, "dark", JSON.stringify(attack), { diagramFont: "arial" });
-  assert.deepEqual(input.bindingOptions.site_config, {
-    theme: "dark", fontFamily: "Arial, Helvetica, sans-serif",
-    themeVariables: { fontFamily: "Arial, Helvetica, sans-serif" },
-  });
-  assert.ok(input.configuredSource.includes('"securityLevel":"loose"'));
-  assert.ok(input.configuredSource.endsWith(`%%{init: ${JSON.stringify(attack)}}%%`));
+test("normal Merman operations distinguish the site sentinel from JSON null", () => {
+  const source = "flowchart TD\r\nA[雪😀]";
+  const sentinel = '{"theme":"null","layout":"dagre"}';
+  const plain = configuredMermanOperationInput(source, "default", sentinel, undefined);
+  const native = configuredMermanOperationInput(source, "dark", sentinel, { themePresetId: "studio" });
+  const absent = configuredMermanOperationInput(source, "dark", '{"theme":null}', undefined);
+  for (const operation of [plain, native, absent]) {
+    assert.equal(operation.configurationError, null);
+    assert.equal(operation.source, source);
+  }
+  assert.deepEqual(plain.bindingOptions.site_config, { theme: "null", layout: "dagre" });
+  assert.deepEqual(native.bindingOptions.site_config, { layout: "dagre" });
+  assert.equal(native.bindingOptions.theme, "studio");
+  assert.deepEqual(absent.bindingOptions.site_config, { theme: "dark" });
+});
+
+test("host-owned settings in the Config Editor fail before becoming a site override", () => {
+  const source = 'flowchart TD\nA-->B\n%%{init: {"theme":"forest"}}%%';
+  const input = configuredMermanOperationInput(source, "dark", '{"secure":["theme"]}', { diagramFont: "arial" });
+  assert.match(input.configurationError?.summary ?? "", /site_config\.secure/);
+  assert.equal(input.bindingOptions.site_config, undefined);
+  assert.equal(input.source, source);
 });
 
 test("keeps headless layout distinct from an observed browser screen", () => {
@@ -392,7 +469,7 @@ test("keeps headless layout distinct from an observed browser screen", () => {
   });
 });
 
-test("keeps the UI font in initialization without authoring a source theme", () => {
+test("sends Mermaid defaults and the UI font only as site settings", () => {
   const input = configuredMermanOperationInput(
     "flowchart TD\nA",
     "default",
@@ -400,7 +477,6 @@ test("keeps the UI font in initialization without authoring a source theme", () 
     { diagramFont: "trebuchet" },
   );
 
-  assert.equal(input.configuredSource, input.source);
   assert.match(String(input.bindingOptions.site_config?.fontFamily), /trebuchet ms/);
   assert.equal(input.bindingOptions.version, BINDING_OPTIONS_SCHEMA_VERSION);
   assert.equal(input.bindingOptions.site_config?.theme, "default");
@@ -408,45 +484,38 @@ test("keeps the UI font in initialization without authoring a source theme", () 
   assert.equal(input.bindingOptions.svg, undefined);
 });
 
-test("default operation inputs inherit the theme font instead of injecting a UI default", () => {
+test("default operation inputs inherit the theme font without adding site settings", () => {
   for (const options of [undefined, { diagramFont: "inherit" as const }, { themePresetId: "ghibli" }]) {
     const input = configuredMermanOperationInput("pie\n\"Tea\": 4", "auto", "{}", options);
-    assert.equal(input.bindingOptions.site_config?.fontFamily, undefined);
-    assert.equal(input.bindingOptions.site_config?.themeVariables, undefined);
-    assert.equal(input.configuredSource, input.source);
+    assert.equal(input.bindingOptions.site_config, undefined);
   }
 });
 
-test("host presets retain only actual user config in the source layer", () => {
+test("Merman presets omit Mermaid theme selection but retain editor behavior", () => {
   const source = "stateDiagram-v2\nA\nnote right of A : Terminal note";
-  for (const configJson of ["{}", '{"htmlLabels":false}']) {
-    const input = configuredMermanOperationInput(source, "default", configJson, {
-      diagramFont: "trebuchet",
-      themePresetId: "studio",
-    });
-    assert.equal(
-      input.configuredSource,
-      configJson === "{}" ? source : `%%{init: ${configJson}}%%\n${source}`,
-    );
-    assert.equal(input.bindingOptions.site_config?.theme, "default");
-    assert.match(String(input.bindingOptions.site_config?.fontFamily), /trebuchet ms/);
-    assert.equal(input.bindingOptions.theme, "studio");
-    assert.equal(input.configurationError, null);
-  }
+  const input = configuredMermanOperationInput(source, "default", '{"theme":"dark","state":{"theme":"forest","padding":12}}', {
+    diagramFont: "trebuchet",
+    themePresetId: "studio",
+  });
+  assert.equal(input.source, source);
+  assert.equal(input.bindingOptions.site_config?.theme, undefined);
+  assert.deepEqual(input.bindingOptions.site_config?.state, { padding: 12 });
+  assert.match(String(input.bindingOptions.site_config?.fontFamily), /trebuchet ms/);
+  assert.equal(input.bindingOptions.theme, "studio");
+  assert.equal(input.configurationError, null);
 });
 
-test("runtime preserves authored theme and font overrides after safe UI initialization", () => {
+test("the site font is independent from the source and Merman theme request", () => {
   const source = 'flowchart TD\nA-->B\n%%{init: {"theme":"dark","fontFamily":"Native Font"}}%%';
   const configJson = '{"theme":"forest","fontFamily":"User Font","themeVariables":{"fontFamily":"Variable Font"}}';
   const input = configuredMermanOperationInput(source, "default", configJson, {
     diagramFont: "arial",
     themePresetId: "studio",
   });
-  assert.equal(input.configuredSource, `%%{init: ${configJson}}%%\n${source}`);
+  assert.equal(input.source, source);
   assert.deepEqual(input.bindingOptions.site_config, {
-    theme: "forest",
-    fontFamily: "Arial, Helvetica, sans-serif",
-    themeVariables: { fontFamily: "Arial, Helvetica, sans-serif" },
+    fontFamily: "User Font",
+    themeVariables: { fontFamily: "Variable Font" },
   });
   assert.equal(input.bindingOptions.theme, "studio");
   assert.equal(input.configurationError, null);
@@ -506,12 +575,10 @@ test("keeps Mermaid theme, compiled theme preset, and SVG pipeline independent",
   assert.equal(plain.bindingOptions.svg, undefined);
   assert.equal(themeOnly.bindingOptions.theme, "future-theme");
   assert.deepEqual(pipelineOnly.bindingOptions.svg, { pipeline: "readable" });
-  for (const [input, theme] of [[plain, "default"], [themeOnly, "dark"], [pipelineOnly, "neutral"]] as const) {
+  for (const [input, theme] of [[plain, "default"], [themeOnly, undefined], [pipelineOnly, "neutral"]] as const) {
     assert.equal(input.bindingOptions.version, BINDING_OPTIONS_SCHEMA_VERSION);
     assert.equal(input.bindingOptions.site_config?.theme, theme);
   }
-  assert.equal(themeOnly.configuredSource, themeOnly.source);
-  assert.equal(pipelineOnly.configuredSource, pipelineOnly.source);
 });
 
 test("freezes invalid config as operation evidence instead of throwing", () => {
@@ -522,7 +589,7 @@ test("freezes invalid config as operation evidence instead of throwing", () => {
     undefined,
   );
 
-  assert.equal(input.configuredSource, input.source);
+  assert.equal(input.source, "flowchart TD\nA");
   assert.equal(input.bindingOptions.site_config, undefined);
   assert.equal(Object.isFrozen(input.configurationError), true);
   assert.match(input.configurationError?.summary ?? "", /JSON/);

@@ -14,29 +14,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  audit-plan:
-    name: discover tracked audit locks
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    outputs:
-      npm: ${{ steps.plan.outputs.npm }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Build tracked lockfile matrices
-        id: plan
-        run: python3 scripts/audit_plan.py --github-output "$GITHUB_OUTPUT"
-
   audit:
-    name: npm dependency audit (${{ matrix.directory }})
-    needs: audit-plan
+    name: npm dependency audit
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.audit-plan.outputs.npm) }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -46,24 +27,10 @@ jobs:
         uses: actions/setup-node@v7.1.0
         with:
           node-version: "26.13.0"
-          cache: npm
-          cache-dependency-path: ${{ matrix.lockfile }}
+          package-manager-cache: false
 
       - name: Install npm toolchain
         run: npm install --global --ignore-scripts --registry=https://registry.npmjs.org/ npm@12.2.2
 
-      - name: Verify package manifests match lockfiles
-        env:
-          AUDIT_PACKAGE_DIRECTORY: ${{ matrix.directory }}
-        run: npm ci --ignore-scripts --no-audit --dry-run --prefix "$AUDIT_PACKAGE_DIRECTORY"
-
-      - name: Audit production and tooling dependencies
-        env:
-          AUDIT_PACKAGE_DIRECTORY: ${{ matrix.directory }}
-        run: |
-          npm audit --package-lock-only --omit=dev --audit-level=low \
-            --registry=https://registry.npmjs.org \
-            --prefix "$AUDIT_PACKAGE_DIRECTORY"
-          npm audit --package-lock-only --audit-level=high \
-            --registry=https://registry.npmjs.org \
-            --prefix "$AUDIT_PACKAGE_DIRECTORY"
+      - name: Verify manifests and audit tracked npm locks
+        run: python3 scripts/audit_plan.py --run npm

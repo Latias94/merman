@@ -2060,6 +2060,96 @@ fn folding_ranges_include_markdown_fences() {
     }));
 }
 
+#[test]
+fn folding_ranges_include_closed_frontmatter_without_the_diagram_body() {
+    for ending in ["\n", "\r\n", "\r"] {
+        let source = [
+            "\u{feff}  --- \t",
+            "  title: 图😀",
+            "  ---  ",
+            "",
+            "flowchart TD",
+            "A-->B",
+        ]
+        .join(ending);
+        let snapshot = SnapshotHarness::new()
+            .analyze(
+                "file:///tmp/frontmatter.mmd",
+                1,
+                source,
+                DocumentKind::Diagram,
+            )
+            .expect("test source should be accepted");
+        let ranges = folding_ranges(&snapshot);
+
+        assert_eq!(ranges.len(), 1, "{ending:?}");
+        assert_eq!(
+            ranges[0].range,
+            Range::new(Position::new(0, 1), Position::new(2, 5))
+        );
+        assert_eq!(ranges[0].fact_source, FenceTextIndexSource::ParserComplete);
+    }
+}
+
+#[test]
+fn folding_ranges_keep_frontmatter_inside_its_markdown_fence() {
+    let source = concat!(
+        "---\r\ntitle: Prose😀\r\n---\r\n\r\n  ```mermaid\r\n",
+        "\u{feff}  ---\r\n  title: Diagram\r\n  ---\r\nflowchart TD\r\nA-->B\r\n  ```\r\n",
+    );
+    let snapshot = SnapshotHarness::new()
+        .analyze(
+            "file:///tmp/frontmatter.md",
+            1,
+            source,
+            DocumentKind::Markdown,
+        )
+        .expect("test source should be accepted");
+    let ranges = folding_ranges(&snapshot);
+
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(
+        ranges[0].range,
+        Range::new(Position::new(4, 0), Position::new(10, 5))
+    );
+    assert_eq!(
+        ranges[1].range,
+        Range::new(Position::new(5, 1), Position::new(7, 5))
+    );
+}
+
+#[test]
+fn folding_ranges_do_not_fold_unclosed_or_mismatched_frontmatter() {
+    for source in [
+        "---\nconfig:\n  theme: dark\n",
+        "  ---\ntitle: Draft\n---\n",
+    ] {
+        let snapshot = SnapshotHarness::new()
+            .analyze("file:///tmp/unclosed.mmd", 1, source, DocumentKind::Diagram)
+            .expect("test source should be accepted");
+
+        assert!(folding_ranges(&snapshot).is_empty(), "{source:?}");
+    }
+}
+
+#[test]
+fn folding_ranges_locate_closed_frontmatter_without_a_diagram_body() {
+    let snapshot = SnapshotHarness::new()
+        .analyze(
+            "file:///tmp/frontmatter-only.mmd",
+            1,
+            "\u{feff}---\r\ntitle: Draft\r\n---\r\n",
+            DocumentKind::Diagram,
+        )
+        .expect("frontmatter-only source should remain analyzable");
+    let ranges = folding_ranges(&snapshot);
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(
+        ranges[0].range,
+        Range::new(Position::new(0, 1), Position::new(2, 3))
+    );
+}
+
 fn selection_chain_ranges(selection: &merman_editor_core::EditorSelectionRange) -> Vec<Range> {
     let mut ranges = Vec::new();
     let mut current = Some(selection);

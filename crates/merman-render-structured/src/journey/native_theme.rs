@@ -40,7 +40,7 @@ impl JourneyNativeStyle {
         let connector = text
             .clone()
             .or_else(|| source("themeVariables.lineColor"))
-            .unwrap_or_else(|| roles.stroke_guide.first_color().to_string());
+            .unwrap_or_else(|| roles.stroke_guide.to_string());
         let has_theme_variables = config.explicit_config_owns_path("themeVariables");
         let source_colors = |prefix: &str, count| {
             let mut colors = Vec::new();
@@ -67,14 +67,14 @@ impl JourneyNativeStyle {
             arrow: source("themeVariables.arrowheadColor").unwrap_or_else(|| connector.clone()),
             connector,
             border: source("themeVariables.nodeBorder")
-                .unwrap_or_else(|| roles.stroke_border.first_color().to_string()),
+                .unwrap_or_else(|| roles.stroke_border.to_string()),
             border_width: theme.form.stroke_width,
             radius: theme.form.radius,
             container_radius: theme.form.container_radius,
             label_weight: theme.typography.label_weight,
             title_weight: theme.typography.title_weight,
             task_fill: source("themeVariables.mainBkg")
-                .unwrap_or_else(|| roles.surface_node.first_color().to_string()),
+                .unwrap_or_else(|| roles.surface_node.to_string()),
         }
     }
 

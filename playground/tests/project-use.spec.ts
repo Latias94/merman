@@ -50,8 +50,8 @@ test("project use offers Rust, CLI and local Web consumers with complete config 
   expect(rustFiles["src/main.rs"]).toContain("RenderRequest::svg");
   expect(rustFiles["source.mmd"]).toBe(workspace.code);
   expect(rustFiles["playground-config.json"]).toBe(workspace.mermaidConfig);
-  expect(rustFiles["diagram.mmd"]).toContain('---\n%%{init: {"theme":"forest"');
-  expect(JSON.parse(rustFiles["site-config.json"]).flowchart).toBeUndefined();
+  expect(rustFiles["diagram.mmd"]).toBe(workspace.code);
+  expect(JSON.parse(rustFiles["site-config.json"]).flowchart).toEqual({ htmlLabels: false, look: "neo" });
   await dialog.getByRole("tab", { name: "CLI", exact: true }).click();
   await expect(dialog.getByTestId("project-use-code")).toContainText("--theme studio --appearance dark");
   await expect(dialog.getByTestId("project-use-code")).toContainText("--config-file site-config.json");
@@ -67,8 +67,8 @@ test("project use offers Rust, CLI and local Web consumers with complete config 
   const copied = await page.evaluate(() => navigator.clipboard.readText());
   const options = JSON.parse(copied);
   expect(options.theme).toEqual({ preset: "studio", appearance: "dark" });
-  expect(options.site_config.theme).toBe("forest");
-  expect(options.site_config.flowchart).toBeUndefined();
+  expect(options.site_config.theme).toBeUndefined();
+  expect(options.site_config.flowchart).toEqual({ htmlLabels: false, look: "neo" });
   const webFiles = await downloadFiles(page, dialog);
   expect(webFiles["main.js"]).toContain("assertNavigableSvgForDom(result.svg)");
   expect(webFiles["main.js"]).toContain("prepareNavigableSvgForDomMount(admission, root, document)");
@@ -99,10 +99,10 @@ test("editable theme documents retain their raw text and theme-only is a separat
   expect(theme["source.mmd"]).toBeUndefined();
   expect(theme["playground-config.json"]).toBeUndefined();
   expect(theme["diagram.mmd"]).not.toContain("Captured source");
-  expect(JSON.parse(theme["options.json"]).site_config.theme).toBe("default");
+  expect(JSON.parse(theme["options.json"]).site_config).toBeUndefined();
   expect(JSON.parse(theme["handoff.json"]).publication_id).toBeNull();
   expect(theme["main.js"]).toContain("renderSvgResult(source, optionsJson)");
-  await expect(dialog.getByTestId("project-use-config-provenance")).toContainText("source init directive");
+  await expect(dialog.getByTestId("project-use-config-provenance")).toContainText("site-config.json");
   errors.assertNone();
 });
 

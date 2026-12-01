@@ -1,5 +1,5 @@
 use merman_theme_contract::v2::{
-    Appearance, BuiltinPreset, Color, Paint, ResolvedThemeV2, ThemeCompiler, ThemeNotice,
+    Appearance, BuiltinPreset, Color, Elevation, Paint, ResolvedThemeV2, ThemeCompiler, ThemeNotice,
 };
 use serde_json::{Value, json};
 
@@ -51,6 +51,101 @@ fn builtin_presets_match_reference_colors_in_every_appearance() {
 }
 
 #[test]
+fn minimal_templates_expand_to_the_same_theme_in_every_preset_appearance() {
+    let compiler = ThemeCompiler::new().with_strict_contrast(true);
+    for &preset in BuiltinPreset::ALL {
+        let template = preset.minimal_document();
+        assert_eq!(
+            serde_json::to_value(&template).unwrap(),
+            json!({
+                "$schema": "https://merman.dev/schemas/theme-v2.schema.json",
+                "schema_version": 2,
+                "extends": preset,
+                "seed": {},
+                "typography": {},
+                "form": {}
+            }),
+        );
+        let expanded = template.clone().expand().unwrap();
+        assert_eq!(expanded.extends(), None);
+        assert_eq!(
+            preset.supported_appearances(),
+            expanded.appearances().collect::<Vec<_>>()
+        );
+        let encoded = serde_json::to_vec(&expanded).unwrap();
+        let decoded = compiler.parse_json(&encoded).unwrap();
+        assert_eq!(decoded, expanded, "{preset}");
+        for appearance in
+            std::iter::once(None).chain(preset.supported_appearances().iter().copied().map(Some))
+        {
+            let expected = compiler.compile(&template, appearance).unwrap();
+            let actual = compiler.compile(&decoded, appearance).unwrap();
+            assert_eq!(actual, expected, "{preset}: {appearance:?}");
+            let builtin = compiler.compile_preset(preset, appearance).unwrap();
+            assert_eq!(actual.contrast_rows(), builtin.contrast_rows(), "{preset}");
+        }
+    }
+}
+
+#[test]
+fn expansion_keeps_layer_precedence_and_ordered_family_overrides() {
+    let compiler = ThemeCompiler::new();
+    let document = compiler
+        .parse_json(br##"{
+            "schema_version": 2,
+            "extends": "paper-cut",
+            "id": "custom-paper",
+            "default_appearance": "dark",
+            "seed": {"accent": "#28619A"},
+            "roles": {"text.muted": "#5A4A46"},
+            "typography": {"base_size_px": 16},
+            "form": {"elevation": "flat", "chart": {"line_markers": false}},
+            "appearances": {
+                "light": {"canvas": {"padding_px": 6}, "data": {"fill_ink": "auto"}},
+                "dark": {
+                    "seed": {"canvas": "#121822", "ink": "#EFF2F8", "accent": "#74ADEF"},
+                    "roles": {"text.muted": "#B0C4D4"},
+                    "elevation": {"kind": "glow", "color": "#2288FF", "blur": 4}
+                }
+            },
+            "overrides": [
+                {"families": ["pie"], "form": {"chart": {"pie_opacity": 0.9}}},
+                {"families": ["pie"], "appearance": "light", "form": {"chart": {"pie_opacity": 0.8}}}
+            ]
+        }"##)
+        .unwrap();
+    let expanded = document.clone().expand().unwrap();
+    let encoded = serde_json::to_vec(&expanded).unwrap();
+    let light = compiler
+        .compile_json(&encoded, Some(Appearance::Light))
+        .unwrap();
+    let dark = compiler.compile_json(&encoded, None).unwrap();
+    assert_eq!(
+        light,
+        compiler
+            .compile(&document, Some(Appearance::Light))
+            .unwrap()
+    );
+    assert_eq!(dark, compiler.compile(&document, None).unwrap());
+
+    assert_eq!(dark.id(), Some("custom-paper"));
+    assert_eq!(dark.appearance(), Appearance::Dark);
+    assert_eq!(json!(dark.roles().status_info), "#74ADEF");
+    assert_eq!(json!(dark.roles().text_muted), "#B0C4D4");
+    assert!(matches!(dark.elevation(), Elevation::Glow { .. }));
+    assert_eq!(dark.family("pie").form.chart.pie_opacity, 0.9);
+    assert_eq!(json!(light.roles().status_info), "#28619A");
+    assert_eq!(json!(light.roles().text_muted), "#5A4A46");
+    assert_eq!(light.elevation(), &Elevation::Flat);
+    assert_eq!(light.canvas().padding_px, 6.0);
+    assert_eq!(light.canvas().textures.len(), 1);
+    assert_eq!(light.typography().base_size_px, 16.0);
+    assert_eq!(light.form().chart.bar_radius, 3.0);
+    assert!(!light.form().chart.line_markers);
+    assert_eq!(light.family("pie").form.chart.pie_opacity, 0.8);
+}
+
+#[test]
 fn extends_merges_fields_and_applies_shared_seed_to_each_appearance() {
     let compiler = ThemeCompiler::new();
     let patch = br##"{
@@ -80,6 +175,62 @@ fn extends_merges_fields_and_applies_shared_seed_to_each_appearance() {
         .compile_json(patch, Some(Appearance::Dark))
         .unwrap();
     assert_eq!(json!(dark.roles().surface_node), "#18202F");
+}
+
+#[test]
+fn appearance_seed_and_roles_override_the_same_documents_shared_values() {
+    let document = br##"{
+        "schema_version": 2,
+        "extends": "studio",
+        "seed": { "canvas": "#FFFFFF", "accent": "#334466" },
+        "roles": { "stroke.guide": "#445566" },
+        "appearances": { "dark": {
+            "seed": { "canvas": "#101820" },
+            "roles": { "stroke.guide": "#CCDDEE" }
+        } }
+    }"##;
+    let compiler = ThemeCompiler::new();
+    let light = compiler
+        .compile_json(document, Some(Appearance::Light))
+        .unwrap();
+    let dark = compiler
+        .compile_json(document, Some(Appearance::Dark))
+        .unwrap();
+    assert_eq!(json!(light.roles().canvas), "#FFFFFF");
+    assert_eq!(json!(dark.roles().canvas), "#101820");
+    assert_eq!(json!(light.roles().stroke_guide), "#445566");
+    assert_eq!(json!(dark.roles().stroke_guide), "#CCDDEE");
+    assert_eq!(json!(dark.roles().status_info), "#334466");
+}
+
+#[test]
+fn unassigned_surface_ink_uses_the_final_paints_and_is_opaque() {
+    let document = br##"{
+        "schema_version": 2,
+        "appearances": { "dark": { "seed": {
+            "canvas": "#00000000", "ink": "#FFFFFF", "accent": "#FFFFFF",
+            "callout": "#FFFFFF"
+        } } },
+        "roles": { "surface.emphasis": "#FFFFFF" },
+        "overrides": [
+            { "families": ["sequence"], "roles": {
+                "surface.callout": "#00000080", "surface.emphasis": "#00000080"
+            } },
+            { "families": ["flowchart"], "roles": { "text.callout": "#123456" } }
+        ]
+    }"##;
+    let theme = ThemeCompiler::new().compile_json(document, None).unwrap();
+    let roles = theme.roles();
+    assert_eq!(json!(roles.canvas), "#00000000");
+    assert_eq!(roles.text_callout, Color::rgb(0, 0, 0));
+    assert_eq!(roles.text_on_emphasis, Color::rgb(0, 0, 0));
+    let sequence = &theme.family("sequence").roles;
+    assert_eq!(sequence.text_callout, Color::rgb(255, 255, 255));
+    assert_eq!(sequence.text_on_emphasis, Color::rgb(255, 255, 255));
+    assert_eq!(
+        theme.family("flowchart").roles.text_callout,
+        Color::rgb(18, 52, 86)
+    );
 }
 
 #[test]
@@ -374,6 +525,10 @@ fn contrast_checks_between_canvas_stops_and_through_translucent_surfaces() {
     assert!((ratio - 2.75317).abs() < 0.001, "{ratio}");
     let shaded_ratio = low_contrast(&theme, "text.primary", "surface.node");
     assert!((shaded_ratio - 1.97468).abs() < 0.001, "{shaded_ratio}");
+    let rows = theme.contrast_rows();
+    assert_eq!(rows[0].ratio, ratio);
+    assert_eq!(rows[1].ratio, shaded_ratio);
+    assert_eq!(rows[12].ratio, shaded_ratio);
     assert_eq!(
         low_contrast(
             &theme,
@@ -524,23 +679,22 @@ fn derived_title_uses_the_resolved_canvas_and_keeps_authored_titles() {
 
 #[test]
 fn contrast_accounts_for_transparent_stop_color_before_compositing() {
-    let input = br##"{
-        "schema_version": 2,
-        "extends": "studio",
-        "roles": {
-            "canvas": "#818181",
-            "surface.node": {"kind": "linear_gradient", "stops": [
-                {"offset": 0.2, "color": "#00000000"},
-                {"offset": 0.8, "color": "#818181CC", "opacity": 0.9}
-            ]},
-            "text.primary": "#000000"
-        }
-    }"##;
-    let theme = ThemeCompiler::new().compile_json(input, None).unwrap();
-    let painted = theme.roles().surface_node.first_color();
-    assert_eq!(painted.channels()[3], 0);
+    let gradient = serde_json::from_value::<Paint>(json!({
+        "kind": "linear_gradient",
+        "stops": [
+            {"offset": 0.2, "color": "#00000000"},
+            {"offset": 0.8, "color": "#818181CC", "opacity": 0.9}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(gradient.first_color().channels()[3], 0);
     // Both stops composite to #818181. Halfway, the lighter stop's opacity and RGB are both halved.
-    let ratio = low_contrast(&theme, "text.primary", "surface.node");
+    let ratio = Paint::Solid(Color::rgb(0, 0, 0)).minimum_contrast_over(
+        &gradient,
+        1.0,
+        Some(&Paint::Solid(Color::rgb(129, 129, 129))),
+        Appearance::Light,
+    );
     assert!((ratio - 3.869905).abs() < 0.001, "{ratio}");
 }
 

@@ -793,13 +793,13 @@ fn finish_family_svg(
             rooted_svg,
             paint,
             textures,
-            &roles.stroke_guide,
+            roles.stroke_guide,
             diagram_id,
             meter,
         )?
     } else if let Some(background) = background {
         let paint = Paint::Solid(background);
-        apply_root_canvas(rooted_svg, &paint, &[], &paint, diagram_id, meter)?
+        apply_root_canvas(rooted_svg, &paint, &[], background, diagram_id, meter)?
     } else {
         rooted_svg
     };
@@ -811,7 +811,7 @@ fn apply_root_canvas(
     rooted_svg: root_svg::RootedSvg,
     paint: &merman_theme_contract::v2::Paint,
     textures: &[merman_theme_contract::v2::Texture],
-    guide: &merman_theme_contract::v2::Paint,
+    guide: merman_theme_contract::v2::Color,
     diagram_id: Option<SvgId<'_>>,
     work_meter: &crate::resources::OperationWorkMeter,
 ) -> Result<root_svg::RootedSvg> {
@@ -940,7 +940,7 @@ fn render_builtin_family_artifact_raw(
             artifact.label_sidecar(),
             artifact.routes(),
             artifact.style(),
-            effective_config.as_value(),
+            effective_config,
             title,
             measurer,
             options,

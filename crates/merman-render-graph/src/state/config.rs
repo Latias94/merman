@@ -1,7 +1,7 @@
 //! Shared helpers for state diagram layout.
 
 use super::StateNode;
-use merman_render_core::config::{config_f64, config_f64_css_px, config_string};
+use merman_render_core::config::{ConfigLookup, config_f64, config_f64_css_px};
 use merman_render_core::graph_layout::{Direction, direction_from_rank};
 use merman_render_core::text::WrapMode;
 use serde_json::Value;
@@ -88,13 +88,13 @@ pub(super) fn decode_html_entities_once(text: &str) -> std::borrow::Cow<'_, str>
 }
 
 pub struct StateConfigView<'a> {
-    effective_config: &'a Value,
+    effective_config: &'a dyn ConfigLookup,
     flowchart_config: &'a Value,
     state_config: &'a Value,
 }
 
 impl<'a> StateConfigView<'a> {
-    pub fn new(effective_config: &'a Value) -> Self {
+    pub fn new(effective_config: &'a dyn ConfigLookup) -> Self {
         Self {
             effective_config,
             flowchart_config: effective_config.get("flowchart").unwrap_or(&Value::Null),
@@ -145,7 +145,11 @@ impl<'a> StateConfigView<'a> {
             html_label_wrapping_width: self.html_label_wrapping_width(),
             label_min_width: self.state_label_min_width(),
             state_padding: self.state_padding() * compatibility.native_layout_scale[0],
-            security_level_loose: self.root_string("securityLevel").as_deref() == Some("loose"),
+            security_level_loose: self
+                .effective_config
+                .get("securityLevel")
+                .and_then(Value::as_str)
+                == Some("loose"),
         }
     }
 
@@ -173,10 +177,6 @@ impl<'a> StateConfigView<'a> {
         self.state_compat_f64("padding")
             .unwrap_or(DEFAULT_STATE_PADDING)
             .max(0.0)
-    }
-
-    fn root_string(&self, key: &str) -> Option<String> {
-        config_string(self.effective_config, &[key])
     }
 
     fn root_compat_f64(&self, key: &str) -> Option<f64> {
@@ -242,10 +242,76 @@ fn state_wrap_mode(html_labels: bool) -> WrapMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::StateCompatibilityPlan;
+    use merman_model::family::DiagramFamilyId;
+    use merman_model::presentation::PresentationConfig;
+    use merman_model::resources::InputResourcePolicy;
+    use merman_model::{MermaidConfig, OperationControl};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
     use serde_json::json;
 
     fn compatibility(config: &Value) -> super::super::StateCompatibilityPlan {
         super::super::StateCompatibilityPlan::from_value(config)
+    }
+
+    #[test]
+    fn state_layout_and_paint_borrow_section_backed_configuration() {
+        let base = MermaidConfig::from_value(json!({
+            "theme": "redux-dark-color",
+            "look": "neo",
+            "themeVariables": {
+                "borderColorArray": [" red ", 12],
+                "bkgColorArray": [" var(--tint) "],
+                "strokeWidth": 0
+            },
+            "flowchart": {"htmlLabels": false, "wrappingWidth": "208px"},
+            "state": {"padding": "12", "minNodeWidth": 0, "wrappingWidth": 0}
+        }));
+        let mut sections = base.clone().with_shared_sections();
+        sections.set_value("state.nodeSpacing", json!(64));
+        let control = OperationControl::new();
+        let config = PresentationConfig::from_config_controlled(
+            sections,
+            &InputResourcePolicy::default(),
+            &control,
+        )
+        .unwrap()
+        .unwrap();
+        let classic = StateCompatibilityPlan::from_config(&config);
+        let raw = StateConfigView::new(&config);
+        let layout = raw.layout_settings("LR", &classic);
+        assert_eq!(classic.diagram_look(), "neo");
+        assert_eq!(classic.redux_palette[1].0, "12");
+        assert_eq!(classic.redux_palette[1].1.as_deref(), Some("var(--tint)"));
+        assert_eq!(layout.node_spacing, 64.0);
+        assert_eq!(layout.state_padding, 12.0);
+        assert_eq!(layout.label_min_width, 0.0);
+        assert_eq!(layout.wrapping_width, 208.0);
+        assert_eq!(layout.wrap_mode, WrapMode::SvgLike);
+
+        let masked = config
+            .without_native_theme_keys_controlled(&control)
+            .unwrap()
+            .unwrap();
+        let masked_view = StateConfigView::new(&masked);
+        assert!(std::ptr::eq(
+            masked_view.flowchart_config,
+            base.get("flowchart").unwrap()
+        ));
+        assert!(std::ptr::eq(masked_view.state_config, raw.state_config));
+        let theme = ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Monograph, None)
+            .unwrap();
+        let native = StateCompatibilityPlan::from_native(
+            theme.family(DiagramFamilyId::STATE.as_str()),
+            &masked,
+            None,
+        );
+        let render = masked_view.render_settings(&native);
+        assert_eq!(render.diagram_look, "neo");
+        assert!(!render.html_labels);
+        assert_eq!(render.html_label_wrapping_width, 208.0);
+        assert!(native.redux_palette.is_empty());
     }
 
     #[test]

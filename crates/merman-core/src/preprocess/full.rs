@@ -16,15 +16,18 @@ fn registry_detector(
     }
 }
 
-pub fn preprocess_diagram(input: &str, registry: &DetectorRegistry) -> Result<PreprocessResult> {
+pub fn preprocess_diagram<'source>(
+    input: &'source str,
+    registry: &DetectorRegistry,
+) -> Result<PreprocessResult<'source>> {
     preprocess_diagram_with_known_type(input, registry, None)
 }
 
-pub fn preprocess_diagram_with_known_type(
-    input: &str,
+pub fn preprocess_diagram_with_known_type<'source>(
+    input: &'source str,
     registry: &DetectorRegistry,
     diagram_type: Option<&str>,
-) -> Result<PreprocessResult> {
+) -> Result<PreprocessResult<'source>> {
     let control = OperationControl::new();
     preprocess_diagram_with_known_type_and_directive_recovery_controlled(
         input,
@@ -36,13 +39,13 @@ pub fn preprocess_diagram_with_known_type(
     .expect("a private parse control cannot be cancelled")
 }
 
-pub(crate) fn preprocess_diagram_with_known_type_and_directive_recovery_controlled(
-    input: &str,
+pub(crate) fn preprocess_diagram_with_known_type_and_directive_recovery_controlled<'source>(
+    input: &'source str,
     registry: &DetectorRegistry,
     diagram_type: Option<&str>,
     directive_recovery: DirectiveRecoveryMode,
     control: &OperationControl,
-) -> OperationControlResult<Result<PreprocessResult>> {
+) -> OperationControlResult<Result<PreprocessResult<'source>>> {
     Ok(preprocess_source_capture_controlled(
         input,
         &registry_detector(registry),
@@ -57,13 +60,15 @@ pub(crate) fn preprocess_diagram_with_known_type_and_directive_recovery_controll
 }
 
 #[cfg(feature = "editor-facts")]
-pub(crate) fn preprocess_diagram_with_known_type_and_directive_recovery_evidence_controlled(
-    input: &str,
+pub(crate) fn preprocess_diagram_with_known_type_and_directive_recovery_evidence_controlled<
+    'source,
+>(
+    input: &'source str,
     registry: &DetectorRegistry,
     diagram_type: Option<&str>,
     directive_recovery: DirectiveRecoveryMode,
     control: &OperationControl,
-) -> OperationControlResult<PreprocessCaptureOutcome> {
+) -> OperationControlResult<PreprocessCaptureOutcome<'source>> {
     preprocess_source_capture_controlled(
         input,
         &registry_detector(registry),
