@@ -191,5 +191,9 @@ fn gantt_config_font_family_css(config: &dyn ConfigLookup) -> String {
         .and_then(|gantt| gantt.get("fontFamily"))
         .and_then(serde_json::Value::as_str)
         .and_then(merman_render_core::config::normalized_config_font_family);
-    value.unwrap_or_else(|| merman_render_core::config::config_font_family_css(config))
+    value.unwrap_or_else(|| {
+        merman_render_core::config::ResolvedRootConfig::from_config(config)
+            .font_family_css(merman_render_core::config::FontFamilyPolicy::ThemeThenRoot)
+            .to_owned()
+    })
 }

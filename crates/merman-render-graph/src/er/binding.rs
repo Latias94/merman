@@ -146,10 +146,11 @@ impl ErCssBinding {
     }
 
     pub fn resolve(config: &(impl ConfigLookup + ?Sized)) -> Self {
+        let root = config::ResolvedRootConfig::from_config(config);
         let option = |key: &str| config_string(config, &["themeVariables", key]);
         let color = |key: &str, fallback: &str| option(key).unwrap_or_else(|| fallback.to_owned());
-        let theme_name = config_string(config, &["theme"]).unwrap_or_else(|| "default".into());
-        let redux_color_theme = matches!(theme_name.as_str(), "redux-color" | "redux-dark-color");
+        let theme_name = root.theme().unwrap_or("default");
+        let redux_color_theme = matches!(theme_name, "redux-color" | "redux-dark-color");
         let text_color = color("textColor", "#333");
         let node_text_color = Self::node_text_color_source(config)
             .unwrap_or(&text_color)
@@ -173,24 +174,27 @@ impl ErCssBinding {
                     .unwrap_or_else(|| start.clone());
                 (start, stop)
             });
-        let font_family = config::config_font_family_css(config);
-        let font_size = config::configured_theme_or_root_font_size_px(config)
+        let font_family = root
+            .font_family_css(config::FontFamilyPolicy::ThemeThenRoot)
+            .to_owned();
+        let font_size = root
+            .theme_or_root_font_size_px()
             .map(|(size, _)| size)
             .or_else(|| config_f64_css_px(config, &["er", "fontSize"]).filter(|size| *size >= 0.0))
             .unwrap_or(16.0);
         Self {
             native: None,
-            render_settings: ErConfigView::new(config)
-                .render_settings_with_resolved_typography(None, None),
+            render_settings: ErConfigView::with_root(config, &root)
+                .render_settings_with_resolved_typography(Some(&font_family), Some(font_size)),
             common: PreparedCommonCss::with_resolved_typography(
                 config,
-                config::normalize_css_font_family(&font_family),
+                font_family.clone(),
                 format!("{font_size}px"),
             )
             .with_configured_root_font_family(config),
             font_family,
             source_fill_owns_odd_rows: matches!(
-                theme_name.as_str(),
+                theme_name,
                 "redux" | "redux-dark" | "redux-color" | "redux-dark-color"
             ),
             redux_border_colors: if redux_color_theme {

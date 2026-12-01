@@ -1,5 +1,6 @@
 use merman_theme_contract::v2::{EdgeLabelBackground, Elevation, Form};
 
+use merman_render_core::config::{HandDrawnSeedPolicy, HtmlLabelsPolicy, ResolvedRootConfig};
 use merman_render_core::mermaid_style::font_family_css;
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption;
@@ -19,7 +20,7 @@ impl BlockNativeStyle {
     pub(super) fn resolve(
         theme: &FamilyTheme,
         background: Option<Color>,
-        config: &serde_json::Value,
+        root: &ResolvedRootConfig,
     ) -> (Self, BlockCssThemeBinding) {
         let roles = &theme.roles;
         let canvas = background.unwrap_or_else(|| roles.canvas.first_color());
@@ -54,19 +55,13 @@ impl BlockNativeStyle {
                 edge_label_background,
                 cluster_bkg: roles.surface_container.to_string(),
                 cluster_border: border,
-                html_labels: merman_render_core::config::config_effective_html_labels(config),
+                html_labels: root.html_labels_with(HtmlLabelsPolicy::Effective),
                 palette_look: String::new(),
                 palette: Vec::new(),
                 root_font_family: font_family_css(typography.stack(typography.body_family)),
                 edge_stroke_width_px: Some(theme.form.connector_width),
-                look: config
-                    .get("look")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("classic")
-                    .to_owned(),
-                hand_drawn_seed: config
-                    .get("handDrawnSeed")
-                    .and_then(serde_json::Value::as_f64),
+                look: root.look().serialized().to_owned(),
+                hand_drawn_seed: root.hand_drawn_seed_with(HandDrawnSeedPolicy::JsonNumber),
             },
         )
     }

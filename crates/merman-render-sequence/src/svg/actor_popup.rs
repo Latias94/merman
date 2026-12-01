@@ -12,6 +12,7 @@ pub(super) struct SequenceActorPopupOptions<'a> {
     pub(super) is_neo: bool,
     pub(super) force_menus: bool,
     pub(super) mirror_actors: bool,
+    pub(super) security_level_loose: bool,
     pub(super) actor_text_style: &'a TextStyle,
 }
 
@@ -23,7 +24,6 @@ pub(super) fn render_sequence_actor_popup_menus(
     out: &mut impl SvgOutput,
     model: &SequenceSvgModel,
     nodes_by_id: &FxHashMap<&str, &LayoutNode>,
-    sanitize_config: &merman_model::presentation::PresentationConfig,
     options: SequenceActorPopupOptions,
     prepared: &crate::preparation::SequencePreparedArtifact,
     label_ctx: &super::actor_shapes::ActorLabelContext<'_>,
@@ -107,13 +107,13 @@ pub(super) fn render_sequence_actor_popup_menus(
             h = fmt(popup.height),
         );
 
+        let security_level_loose = options.security_level_loose;
         let mut row_index = 0;
         for (link_index, (label, url)) in actor.links.iter().enumerate() {
             checkpoints.checkpoint_loop(link_index)?;
             let Some(href) = url.as_str() else {
                 continue;
             };
-            let security_level_loose = sanitize_config.get_str("securityLevel") == Some("loose");
             let href =
                 merman_markup::url::sanitize_url_with_checkpoints(href, || out.checkpoint())?;
             let href = prepare_mermaid_navigation_href(

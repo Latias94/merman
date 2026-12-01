@@ -5,7 +5,7 @@ use merman_model::families::venn::VennDiagramModel;
 
 use merman_render_core::{
     Result,
-    config::{config_diagram_look, config_string},
+    config::{ConfigLookup, HandDrawnSeedPolicy, ResolvedRootConfig, config_string},
     mermaid_style::{
         is_safe_browser_css_color_value, is_safe_css_interpolation_value,
         is_supported_css_color_value, parse_style_declaration,
@@ -72,7 +72,7 @@ fn color_declaration(value: &str, svg_fill: bool) -> Option<VennColorDeclaration
 }
 
 fn intersection_text(
-    config: &serde_json::Value,
+    config: &(impl ConfigLookup + ?Sized),
     source: Option<&str>,
     stylesheet: Option<&VennColorDeclaration>,
 ) -> (Option<String>, bool) {
@@ -463,7 +463,9 @@ pub(in crate::venn) struct VennCssBinding {
 }
 
 impl VennCssBinding {
-    pub(super) fn title_color_source(config: &serde_json::Value) -> Option<(&'static str, String)> {
+    pub(super) fn title_color_source(
+        config: &(impl ConfigLookup + ?Sized),
+    ) -> Option<(&'static str, String)> {
         config_string(config, &["themeVariables", "vennTitleTextColor"])
             .filter(|color| !color.is_empty() && is_safe_css_interpolation_value(color))
             .map(|color| ("themeVariables.vennTitleTextColor", color))
@@ -486,8 +488,20 @@ impl VennCssBinding {
             .unwrap()
     }
 
+    #[cfg(test)]
     pub(super) fn resolve(
-        config: &serde_json::Value,
+        config: &(impl ConfigLookup + ?Sized),
+        model: &VennDiagramModel,
+        layout: &VennDiagramLayout,
+        work_meter: &OperationWorkMeter,
+    ) -> Result<Self> {
+        let root = ResolvedRootConfig::from_config(config);
+        Self::resolve_with_root(config, &root, model, layout, work_meter)
+    }
+
+    pub(super) fn resolve_with_root(
+        config: &(impl ConfigLookup + ?Sized),
+        root: &ResolvedRootConfig,
         model: &VennDiagramModel,
         layout: &VennDiagramLayout,
         work_meter: &OperationWorkMeter,
@@ -604,10 +618,8 @@ impl VennCssBinding {
             text_node_color: text_node_color.map(|color| color.css),
             areas,
             text_node_colors,
-            is_hand_drawn: config_diagram_look(config).as_str() == "handDrawn",
-            hand_drawn_seed: config
-                .get("handDrawnSeed")
-                .and_then(serde_json::Value::as_f64),
+            is_hand_drawn: root.look().is_hand_drawn(),
+            hand_drawn_seed: root.hand_drawn_seed_with(HandDrawnSeedPolicy::JsonNumber),
         })
     }
 }

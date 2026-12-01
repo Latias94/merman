@@ -1,12 +1,17 @@
 //! Flowchart render configuration preparation.
 
 use merman_model::{families::flowchart::FlowchartModel, presentation::PresentationConfig};
-use merman_render_core::text::{TextStyle, WrapMode};
+use merman_render_core::{
+    config::ResolvedRootConfig,
+    text::{TextStyle, WrapMode},
+};
 
 use super::{
     FlowchartBaseTypographyPlan, FlowchartBaseTypographyStyles, FlowchartConfigView, density_scales,
 };
-use crate::theme::{FlowchartCompatibilityBinding, FlowchartNativeStyle, default_curve};
+use crate::theme::{
+    FlowchartCompatibilityBinding, FlowchartNativeStyle, default_curve, default_curve_with_root,
+};
 
 #[derive(Debug)]
 pub struct FlowchartRenderConfig {
@@ -52,6 +57,25 @@ impl FlowchartRenderConfig {
             self.edge_corner_radius = native.form.radius.clamp(6.0, 12.0);
         }
     }
+
+    pub(crate) fn apply_native_with_root(
+        &mut self,
+        native: &FlowchartNativeStyle,
+        model: &FlowchartModel,
+        root: &ResolvedRootConfig,
+        uses_elk: bool,
+    ) {
+        self.node_padding *= density_scales(native.form.density).0;
+        self.cluster_fill_color = native.container.to_string();
+        if !uses_elk
+            && let Some(curve) = default_curve_with_root(native.form.edge_style, model, root)
+        {
+            self.default_edge_interpolate = curve.to_owned();
+        }
+        if native.form.radius > 0.0 {
+            self.edge_corner_radius = native.form.radius.clamp(6.0, 12.0);
+        }
+    }
 }
 
 pub fn prepare_flowchart_render_config(
@@ -61,7 +85,26 @@ pub fn prepare_flowchart_render_config(
     is_elk_layout: bool,
     base_typography: Option<&FlowchartBaseTypographyPlan>,
 ) -> FlowchartRenderConfig {
-    let config = FlowchartConfigView::new(effective_config);
+    let root = ResolvedRootConfig::from_presentation(effective_config);
+    prepare_flowchart_render_config_with_root(
+        model,
+        effective_config,
+        &root,
+        compatibility,
+        is_elk_layout,
+        base_typography,
+    )
+}
+
+pub(crate) fn prepare_flowchart_render_config_with_root(
+    model: &FlowchartModel,
+    effective_config: &PresentationConfig,
+    root: &ResolvedRootConfig,
+    compatibility: &FlowchartCompatibilityBinding,
+    is_elk_layout: bool,
+    base_typography: Option<&FlowchartBaseTypographyPlan>,
+) -> FlowchartRenderConfig {
+    let config = FlowchartConfigView::with_root(effective_config, root);
     let typography = base_typography.map_or_else(
         || {
             let font_family = config.font_family();
@@ -75,7 +118,7 @@ pub fn prepare_flowchart_render_config(
                 html_label_text_style,
             }
         },
-        |plan| plan.render_styles(effective_config),
+        |plan| plan.render_styles_with_root(effective_config, root),
     );
     let FlowchartBaseTypographyStyles {
         font_family,
@@ -104,8 +147,8 @@ pub fn prepare_flowchart_render_config(
 
     let node_border_color = compatibility.node_border.clone();
     let node_stroke_width = compatibility.node_stroke_width;
-    let node_stroke_width_config_override = compatibility.stroke_width_configured
-        && effective_config.explicit_config_owns_path("themeVariables.strokeWidth");
+    let node_stroke_width_config_override =
+        compatibility.stroke_width_configured && root.explicit().theme_stroke_width();
     let agentflow = model.keyword == "agentflow-beta";
     let cluster_fill_color = if agentflow {
         "none".to_owned()
@@ -117,8 +160,8 @@ pub fn prepare_flowchart_render_config(
     } else {
         compatibility.cluster_border.clone()
     };
-    let node_corner_radius_config_override = compatibility.node_corner_radius_configured
-        && effective_config.explicit_config_owns_path("themeVariables.radius");
+    let node_corner_radius_config_override =
+        compatibility.node_corner_radius_configured && root.explicit().theme_radius();
     let edge_corner_radius = 5.0;
 
     FlowchartRenderConfig {

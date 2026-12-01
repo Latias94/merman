@@ -7,7 +7,6 @@ use merman_model::{
 };
 use merman_render_core::{
     LayoutPoint,
-    config::mermaid_config_diagram_look,
     math::MathRenderer,
     mermaid_style::HtmlTextGeometryDeclarations,
     text::{
@@ -27,7 +26,7 @@ use crate::{
         CROSSED_CIRCLE_RADIUS, DelayGeometry, DisplayGeometry, HexagonGeometry,
         ImageSquareGeometry, LeanGeometry, LeanKind, OddGeometry, StadiumGeometry,
         brace::curly_brace_comment_intersection_points, flowchart_image_square_geometry,
-        flowchart_node_label_min_width, flowchart_node_render_dimensions,
+        flowchart_node_label_min_width_with_value, flowchart_node_render_dimensions,
         flowchart_stacked_document_geometry,
     },
     node_inventory::{FlowchartPreparedNodes, flowchart_node_source_text_style},
@@ -47,6 +46,8 @@ pub struct FlowchartEndpointContext<'a> {
     pub measurer: &'a dyn TextMeasurer,
     pub math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
     pub config: &'a PresentationConfig,
+    pub look_is_neo: bool,
+    pub min_node_width: f64,
     pub wrapping_width: f64,
     pub node_wrap_mode: WrapMode,
     pub node_padding: f64,
@@ -855,7 +856,11 @@ fn compute_node_label_metrics_for_intersection(
     let min_width = if ctx.subgraphs_by_id.contains_key(node_id) {
         0.0
     } else {
-        flowchart_node_label_min_width(label_text, flow_node.layout_shape.as_deref(), ctx.config)
+        flowchart_node_label_min_width_with_value(
+            label_text,
+            flow_node.layout_shape.as_deref(),
+            ctx.min_node_width,
+        )
     };
     if let Some(metrics) = ctx.svg_label_sidecar.and_then(|sidecar| {
         let owner = sidecar.node_owner(node_id, ctx.swimlane_label_owner)?;
@@ -992,7 +997,7 @@ fn intersect_stacked_rectangle(
         metrics.width,
         metrics.height,
         ctx.node_padding,
-        mermaid_config_diagram_look(ctx.config).is_neo(),
+        ctx.look_is_neo,
     );
     intersect_polygon(node, &points, query)
 }
@@ -1124,7 +1129,7 @@ pub(crate) fn intersect_for_layout_shape_with_query(
             metrics.width,
             metrics.height,
             ctx.node_padding,
-            mermaid_config_diagram_look(ctx.config).is_neo(),
+            ctx.look_is_neo,
         );
         let points: Vec<_> = geometry
             .outline()
@@ -1147,7 +1152,7 @@ pub(crate) fn intersect_for_layout_shape_with_query(
             Some("folder"),
             metrics,
             ctx.node_padding,
-            mermaid_config_diagram_look(ctx.config).is_neo(),
+            ctx.look_is_neo,
         );
         let width = render_w.max(node.width).max(1.0);
         let total_height = render_h.max(node.height).max(1.0);
@@ -1197,7 +1202,7 @@ pub(crate) fn intersect_for_layout_shape_with_query(
             Some("bucket"),
             metrics,
             ctx.node_padding,
-            mermaid_config_diagram_look(ctx.config).is_neo(),
+            ctx.look_is_neo,
         );
         let width = render_w.max(node.width).max(1.0);
         let total_height = render_h.max(node.height).max(1.0);
@@ -1218,7 +1223,7 @@ pub(crate) fn intersect_for_layout_shape_with_query(
             Some("person"),
             metrics,
             ctx.node_padding,
-            mermaid_config_diagram_look(ctx.config).is_neo(),
+            ctx.look_is_neo,
         );
         let width = render_w.max(node.width).max(1.0);
         let total_height = render_h.max(node.height).max(1.0);
@@ -1232,7 +1237,7 @@ pub(crate) fn intersect_for_layout_shape_with_query(
         node: &BoundaryNode,
         query: EndpointQuery<'_>,
     ) -> LayoutPoint {
-        let neo = mermaid_config_diagram_look(ctx.config).is_neo();
+        let neo = ctx.look_is_neo;
         // Source points precede updateNodeBounds; prefer the measured label when available.
         let geometry = match query.label_metrics(ctx, node_id) {
             Some(metrics) => {
@@ -1261,7 +1266,7 @@ pub(crate) fn intersect_for_layout_shape_with_query(
             metrics.width,
             metrics.height,
             ctx.node_padding,
-            mermaid_config_diagram_look(ctx.config).is_neo(),
+            ctx.look_is_neo,
         );
         let points: Vec<_> = geometry
             .points
@@ -1282,7 +1287,7 @@ pub(crate) fn intersect_for_layout_shape_with_query(
         };
 
         let p = ctx.node_padding;
-        let neo = mermaid_config_diagram_look(ctx.config).is_neo();
+        let neo = ctx.look_is_neo;
         let padding_x = if neo { 16.0 } else { p };
         let padding_y = if neo { 12.0 } else { p };
         let w = metrics.width + 2.0 * padding_x;
@@ -1396,7 +1401,7 @@ pub(crate) fn intersect_for_layout_shape_with_query(
         };
 
         let p = ctx.node_padding;
-        let look_is_neo = mermaid_config_diagram_look(ctx.config).is_neo();
+        let look_is_neo = ctx.look_is_neo;
         let padding_x = if look_is_neo { 16.0 } else { p };
         let padding_y = if look_is_neo { 12.0 } else { p };
         let w = metrics.width + 2.0 * padding_x;
@@ -1438,7 +1443,7 @@ pub(crate) fn intersect_for_layout_shape_with_query(
         };
 
         let p = ctx.node_padding;
-        let look_is_neo = mermaid_config_diagram_look(ctx.config).is_neo();
+        let look_is_neo = ctx.look_is_neo;
         let padding_x = if look_is_neo { 16.0 } else { p };
         let padding_y = if look_is_neo { 12.0 } else { p };
         let w = (metrics.width + 2.0 * padding_x).max(0.0);
@@ -1482,7 +1487,7 @@ pub(crate) fn intersect_for_layout_shape_with_query(
             return intersect_rect(node, query);
         };
 
-        let look_is_neo = mermaid_config_diagram_look(ctx.config).is_neo();
+        let look_is_neo = ctx.look_is_neo;
         let padding_x = if look_is_neo { 16.0 } else { ctx.node_padding };
         let padding_y = if look_is_neo { 12.0 } else { ctx.node_padding };
         let w = (metrics.width + 2.0 * padding_x).max(0.0);
@@ -1545,7 +1550,7 @@ pub(crate) fn intersect_for_layout_shape_with_query(
             metrics.width,
             metrics.height,
             ctx.node_padding,
-            mermaid_config_diagram_look(ctx.config).is_neo(),
+            ctx.look_is_neo,
         );
         let points: Vec<_> = geometry
             .points
@@ -1566,7 +1571,7 @@ pub(crate) fn intersect_for_layout_shape_with_query(
         };
 
         let p = ctx.node_padding;
-        let neo = mermaid_config_diagram_look(ctx.config).is_neo();
+        let neo = ctx.look_is_neo;
         let padding_x = if neo { 16.0 } else { p };
         let padding_y = if neo { 12.0 } else { p };
         let w = metrics.width + 2.0 * padding_x;
@@ -1615,7 +1620,7 @@ pub(crate) fn intersect_for_layout_shape_with_query(
             metrics.width,
             metrics.height,
             ctx.node_padding,
-            mermaid_config_diagram_look(ctx.config).is_neo(),
+            ctx.look_is_neo,
         );
         let points: Vec<_> = geometry
             .outer_points
@@ -1668,7 +1673,7 @@ pub(crate) fn intersect_for_layout_shape_with_query(
         };
 
         let p = ctx.node_padding;
-        let look_is_neo = mermaid_config_diagram_look(ctx.config).is_neo();
+        let look_is_neo = ctx.look_is_neo;
         let padding_x = if look_is_neo { 16.0 } else { p };
         let padding_y = if look_is_neo { 12.0 } else { p };
         let w = metrics.width + 2.0 * padding_x;
@@ -1706,7 +1711,7 @@ pub(crate) fn intersect_for_layout_shape_with_query(
                 metrics.width,
                 metrics.height,
                 ctx.node_padding,
-                mermaid_config_diagram_look(ctx.config).is_neo(),
+                ctx.look_is_neo,
                 query,
             )
         }
@@ -1718,7 +1723,7 @@ pub(crate) fn intersect_for_layout_shape_with_query(
                 Some(shape),
                 metrics,
                 ctx.node_padding,
-                mermaid_config_diagram_look(ctx.config).is_neo(),
+                ctx.look_is_neo,
             );
             intersect_circle(node, diameter / 2.0, query)
         }
@@ -1767,7 +1772,7 @@ pub(crate) fn intersect_for_layout_shape_with_query(
             let Some(metrics) = query.label_metrics(ctx, node_id) else {
                 return intersect_rect(node, query);
             };
-            let look_is_neo = mermaid_config_diagram_look(ctx.config).is_neo();
+            let look_is_neo = ctx.look_is_neo;
             let padding_x = if look_is_neo { 16.0 } else { ctx.node_padding };
             let padding_y = if look_is_neo { 20.0 } else { ctx.node_padding };
             intersect_wave_rectangle(

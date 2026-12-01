@@ -1,5 +1,5 @@
 use merman_render_core::{
-    config::{ConfigLookup, config_bool, config_f64},
+    config::{ConfigLookup, ResolvedRootConfig, config_bool, config_f64},
     svg_css::PreparedCommonCss,
     svg_security::MermaidNavigationSecurity,
     text::TextStyle,
@@ -25,23 +25,38 @@ pub(super) struct KanbanTicketSettings<'a> {
     pub(super) security: MermaidNavigationSecurity,
 }
 
+/// Upstream Mermaid 12.4.0 (`packages/mermaid/src/diagrams/kanban/kanbanRenderer.ts:92-97`)
+/// intentionally passes `conf.mindmap?.padding ?? defaultConfig.kanban.padding` and
+/// `conf.mindmap?.useMaxWidth ?? defaultConfig.kanban.useMaxWidth` into `setupGraphViewbox`.
+/// Keep this documented cross-family compatibility read isolated here so Kanban falls back
+/// directly to `kanban.{padding,useMaxWidth}` whenever `mindmap.*` is absent or null.
+fn resolve_upstream_mindmap_viewport_compat(
+    config: &(impl ConfigLookup + ?Sized),
+    kanban: &Value,
+) -> (f64, bool) {
+    let mindmap = config.get("mindmap").unwrap_or(&Value::Null);
+    let viewbox_padding = config_f64(mindmap, &["padding"])
+        .or_else(|| config_f64(kanban, &["padding"]))
+        .unwrap_or(DEFAULT_VIEWBOX_PADDING)
+        .max(0.0);
+    let use_max_width = config_bool(mindmap, &["useMaxWidth"])
+        .or_else(|| config_bool(kanban, &["useMaxWidth"]))
+        .unwrap_or(DEFAULT_USE_MAX_WIDTH);
+    (viewbox_padding, use_max_width)
+}
+
 impl<'a> KanbanPreparationSettings<'a> {
     pub(super) fn resolve(config: &'a (impl ConfigLookup + ?Sized), text_style: TextStyle) -> Self {
+        let root = ResolvedRootConfig::from_config(config);
         let kanban = config.get("kanban").unwrap_or(&Value::Null);
-        let mindmap = config.get("mindmap").unwrap_or(&Value::Null);
         let width = config_f64(kanban, &["sectionWidth"]).unwrap_or(DEFAULT_SECTION_WIDTH);
         let section_width = if width == 0.0 {
             DEFAULT_SECTION_WIDTH
         } else {
             width.max(1.0)
         };
-        let viewbox_padding = config_f64(mindmap, &["padding"])
-            .or_else(|| config_f64(kanban, &["padding"]))
-            .unwrap_or(DEFAULT_VIEWBOX_PADDING)
-            .max(0.0);
-        let use_max_width = config_bool(mindmap, &["useMaxWidth"])
-            .or_else(|| config_bool(kanban, &["useMaxWidth"]))
-            .unwrap_or(DEFAULT_USE_MAX_WIDTH);
+        let (viewbox_padding, use_max_width) =
+            resolve_upstream_mindmap_viewport_compat(config, kanban);
         let ticket = kanban
             .get("ticketBaseUrl")
             .and_then(Value::as_str)
@@ -49,7 +64,7 @@ impl<'a> KanbanPreparationSettings<'a> {
             .map(|base_url| KanbanTicketSettings {
                 base_url,
                 security: MermaidNavigationSecurity::from_security_level_loose(
-                    security_level_is_loose(config),
+                    root.is_security_level_loose(),
                 ),
             });
         Self {
@@ -57,7 +72,7 @@ impl<'a> KanbanPreparationSettings<'a> {
             viewbox_padding,
             use_max_width,
             text_style,
-            markdown_auto_wrap: config_bool(config, &["markdownAutoWrap"]).unwrap_or(true),
+            markdown_auto_wrap: root.markdown_auto_wrap(),
             ticket,
         }
     }
@@ -67,10 +82,6 @@ impl<'a> KanbanPreparationSettings<'a> {
         let common = PreparedCommonCss::new(config, None);
         Self::resolve(config, common_label_style(&common))
     }
-}
-
-pub(super) fn security_level_is_loose(config: &(impl ConfigLookup + ?Sized)) -> bool {
-    config.get("securityLevel").and_then(Value::as_str) == Some("loose")
 }
 
 pub(super) fn common_label_style(common: &PreparedCommonCss) -> TextStyle {
@@ -190,6 +201,32 @@ mod tests {
 
         assert_eq!(settings.viewbox_padding, 5.0);
         assert!(!settings.use_max_width);
+    }
+
+    #[test]
+    fn kanban_viewport_falls_back_to_kanban_section_when_mindmap_absent_or_null() {
+        for cfg in [
+            json!({
+                "kanban": {
+                    "padding": 14,
+                    "useMaxWidth": false
+                }
+            }),
+            json!({
+                "mindmap": {
+                    "padding": null,
+                    "useMaxWidth": null
+                },
+                "kanban": {
+                    "padding": 14,
+                    "useMaxWidth": false
+                }
+            }),
+        ] {
+            let settings = KanbanPreparationSettings::resolve_for_test(&cfg);
+            assert_eq!(settings.viewbox_padding, 14.0);
+            assert!(!settings.use_max_width);
+        }
     }
 
     #[test]

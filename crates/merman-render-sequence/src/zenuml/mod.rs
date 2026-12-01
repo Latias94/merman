@@ -431,7 +431,7 @@ pub fn prepare_zenuml_diagram(
     let mut style = if let Some(native) = native_theme {
         ZenumlSourceStyle::for_native(native, background)
     } else {
-        let style = ZenumlSourceStyle::new(effective_config.as_value());
+        let style = ZenumlSourceStyle::new(effective_config);
         if background.is_some() {
             style.with_canvas_replacement()
         } else {

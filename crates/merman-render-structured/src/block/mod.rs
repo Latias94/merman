@@ -1220,7 +1220,7 @@ fn prepare_block_layout_with_spacing<const ELASTIC: bool>(
 )> {
     let mut typography_theme = match native {
         Some((theme, background)) => {
-            BlockTypographyThemePlan::resolve_native(theme, background, config.as_value())
+            BlockTypographyThemePlan::resolve_native(theme, background, config)
         }
         None => BlockTypographyThemePlan::resolve(config)?,
     };
@@ -1248,8 +1248,7 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
     #[cfg_attr(not(feature = "layout-shoal"), allow(unused_variables))] edge_spacing: f64,
 ) -> Result<(BlockDiagramLayout, BlockPreparedLabels)> {
     let padding = typography.padding();
-    let shape_settings =
-        BlockShapeSettings::resolve(effective_config.as_value(), typography.native());
+    let shape_settings = BlockShapeSettings::resolve(effective_config, typography.native());
     let html_labels = typography.css_binding().html_labels;
     let root = model
         .blocks_flat

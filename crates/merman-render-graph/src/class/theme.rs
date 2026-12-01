@@ -38,13 +38,11 @@ impl ClassRelationThemePlan {
         config: &PresentationConfig,
         canvas: Option<Color>,
     ) -> Self {
+        let root = merman_render_core::config::ResolvedRootConfig::from_presentation(config);
         let relation_canvas = {
             use merman_theme_contract::v2::Paint;
 
-            let explicit_ink = config.explicit_config_owns_path("themeVariables.lineColor")
-                || config
-                    .get_str("themeCSS")
-                    .is_some_and(|css| !css.trim().is_empty());
+            let explicit_ink = root.explicit().theme_line_color() || root.has_non_blank_theme_css();
             (!explicit_ink).then(|| {
                 let background = canvas.or_else(|| match theme.map(|theme| &theme.roles.canvas) {
                     Some(Paint::Solid(color)) => Some(*color),
@@ -86,13 +84,11 @@ impl ClassRelationThemePlan {
         };
         let translucent_canvas = canvas.map_or_else(
             || {
-                config.explicit_config_owns_path("themeVariables.background")
-                    && config
-                        .get_str("themeVariables.background")
-                        .is_some_and(|value| {
-                            merman_model::css_color::parse(value)
-                                .is_some_and(|color| color.rgba.alpha < 1.0)
-                        })
+                root.explicit().theme_background()
+                    && root.theme_background().is_some_and(|value| {
+                        merman_model::css_color::parse(value)
+                            .is_some_and(|color| color.rgba.alpha < 1.0)
+                    })
             },
             |color| color.channels()[3] < u8::MAX,
         );

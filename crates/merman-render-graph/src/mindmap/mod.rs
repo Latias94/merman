@@ -227,7 +227,7 @@ impl MindmapPreparedLabels {
         work_meter: &Arc<resources::OperationWorkMeter>,
     ) -> Result<Self> {
         let mut prepared = Self::default();
-        if !config::config_effective_html_labels(config.as_value()) {
+        if !config::config_effective_html_labels(config) {
             return Ok(prepared);
         }
         for node in &model.nodes {

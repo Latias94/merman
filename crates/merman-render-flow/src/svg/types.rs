@@ -222,6 +222,9 @@ pub struct FlowchartRenderCtx<'a> {
     pub(in crate::svg) ty: f64,
     pub(in crate::svg) measurer: &'a dyn TextMeasurer,
     pub(in crate::svg) config: &'a merman_model::presentation::PresentationConfig,
+    pub(in crate::svg) root: merman_render_core::config::ResolvedRootConfig,
+    pub(in crate::svg) min_node_width: f64,
+    pub(in crate::svg) collapsed_agentflow_stroke_explicit: bool,
     pub(in crate::svg) effective_look_is_neo: bool,
     pub(in crate::svg) theme_css: &'a str,
     pub(in crate::svg) compatibility: &'a crate::theme::FlowchartCompatibilityBinding,
@@ -368,10 +371,10 @@ impl<'a> FlowchartRenderCtx<'a> {
             .get(id)
             .filter(|_| !self.subgraphs_by_id.contains_key(id))
             .map_or(0.0, |node| {
-                crate::node_geometry::label_min_width(
+                crate::node_geometry::label_min_width_with_value(
                     text,
                     node.layout_shape.as_deref(),
-                    self.config,
+                    self.min_node_width,
                     if self.layout.route_contract.is_canonical_axis() {
                         LabelMinimum::Canonical {
                             natural_decision: self.native.is_some()

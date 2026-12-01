@@ -364,12 +364,9 @@ impl StateStylePlan {
         };
         #[cfg(feature = "layout-shoal")]
         let transition_canvas = {
-            let custom_edge_ink = ["themeVariables.transitionColor", "themeVariables.lineColor"]
-                .into_iter()
-                .any(|path| config.explicit_config_owns_path(path));
-            let custom_css = config
-                .get_str("themeCSS")
-                .is_some_and(|css| !css.trim().is_empty());
+            let root = merman_render_core::config::ResolvedRootConfig::from_presentation(config);
+            let custom_edge_ink = root.explicit().transition_or_line_color();
+            let custom_css = root.has_non_blank_theme_css();
             (!custom_edge_ink && !custom_css).then(|| {
                 background
                     .or_else(|| {

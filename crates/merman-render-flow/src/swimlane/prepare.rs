@@ -8,7 +8,7 @@ use merman_model::families::flowchart::{
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
     Error, Result, SwimlaneDirection,
-    config::mermaid_config_diagram_look,
+    config::{DiagramLook, mermaid_config_diagram_look},
     math::MathRenderer,
     resources::OperationWorkMeter,
     text::{
@@ -26,7 +26,8 @@ use crate::{
     lane_title::zero_width_lane_title_rows,
     layout_config::{FlowchartConfigView, FlowchartLayoutSettings},
     node_geometry::{
-        LabelMinimum, NodeLayoutDimensionsRequest, flowchart_node_svg_width_mode, label_min_width,
+        LabelMinimum, NodeLayoutDimensionsRequest, configured_min_node_width,
+        flowchart_node_svg_width_mode, label_min_width_with_value,
         validate_flowchart_node_asset_dimensions,
     },
     projection::{
@@ -72,13 +73,13 @@ pub fn measure_zero_width_lane_titles(
     measurer: &dyn TextMeasurer,
     svg_label_sidecar: Option<&FlowchartSvgLabelSidecarBuilder>,
 ) {
-    let config_view = FlowchartConfigView::new(config.as_value());
+    let config_view = FlowchartConfigView::new(config);
     if config_view.swimlane_title_html_labels() {
         return;
     }
     let settings = svg_label_sidecar.map_or_else(
         || config_view.layout_settings(),
-        |sidecar| sidecar.layout_settings(config.as_value()),
+        |sidecar| sidecar.layout_settings(config),
     );
     let render_model = FlowchartRenderModelRef::new(model, render_context);
     for (index, subgraph) in model.subgraphs.iter().enumerate() {
@@ -126,6 +127,8 @@ pub fn normalize_direction(direction: Option<&str>) -> SwimlaneDirection {
 struct MeasureContext<'a> {
     model: &'a FlowchartRenderModelRef<'a>,
     config: &'a PresentationConfig,
+    look: DiagramLook<'static>,
+    min_node_width: f64,
     measurer: &'a dyn TextMeasurer,
     math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
     direction: SwimlaneDirection,
@@ -198,11 +201,16 @@ fn measure_content_node(
     )
     .with_label_min_width(
         label,
-        label_min_width(label, node.layout_shape.as_deref(), ctx.config, ctx.minimum),
+        label_min_width_with_value(
+            label,
+            node.layout_shape.as_deref(),
+            ctx.min_node_width,
+            ctx.minimum,
+        ),
         None,
     );
 
-    let look = mermaid_config_diagram_look(ctx.config);
+    let look = ctx.look;
     let ((width, height), _) = NodeLayoutDimensionsRequest {
         layout_shape: node.layout_shape.as_deref(),
         layout_direction: ctx.direction.as_str(),
@@ -449,6 +457,8 @@ pub fn prepare_working_layout(
     let measure_ctx = MeasureContext {
         model,
         config: effective_config,
+        look: mermaid_config_diagram_look(effective_config).into_static(),
+        min_node_width: configured_min_node_width(effective_config),
         measurer,
         math_renderer,
         direction,

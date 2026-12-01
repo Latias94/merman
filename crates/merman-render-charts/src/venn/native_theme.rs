@@ -1,7 +1,9 @@
 use merman_model::presentation::PresentationConfig;
 
 use merman_render_core::{
-    Result, config::config_f64_css_px, mermaid_style::font_family_css,
+    Result,
+    config::{ResolvedRootConfig, config_f64_css_px},
+    mermaid_style::font_family_css,
     resources::OperationWorkMeter,
 };
 use merman_theme_contract::v2::{Color, FamilyTheme};
@@ -19,7 +21,7 @@ pub(super) fn native_font_size(
 ) -> Option<f64> {
     let theme = theme?;
     if config.explicit_config_owns_path("fontSize") {
-        return config_f64_css_px(config.as_value(), &["fontSize"]);
+        return config_f64_css_px(config, &["fontSize"]);
     }
     Some(theme.typography.base_size_px)
 }
@@ -34,9 +36,14 @@ pub(super) struct VennNativeTypography {
 }
 
 impl VennNativeTypography {
-    pub(super) fn resolve(theme: &FamilyTheme, config: &PresentationConfig) -> Self {
+    pub(super) fn resolve(theme: &FamilyTheme, root: &ResolvedRootConfig) -> Self {
         let typography = &theme.typography;
-        let native_family = !config.explicit_config_owns_path("fontFamily");
+        let native_family = !root.explicit().root_font_family();
+        let base_size = if root.explicit().root_font_size() {
+            root.root_font_size_css_px()
+        } else {
+            Some(typography.base_size_px)
+        };
         Self {
             body_family: native_family
                 .then(|| font_family_css(typography.stack(typography.body_family))),
@@ -44,7 +51,7 @@ impl VennNativeTypography {
                 .then(|| font_family_css(typography.stack(typography.title_family))),
             title_weight: typography.title_weight,
             label_weight: typography.label_weight,
-            base_size: native_font_size(Some(theme), config),
+            base_size,
         }
     }
 }

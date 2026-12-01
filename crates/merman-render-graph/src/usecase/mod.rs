@@ -477,7 +477,7 @@ pub(crate) fn create_text_source(text: &str, kind: UsecaseLabelType) -> std::bor
 fn shoal_html_labels(config: &PresentationConfig) -> bool {
     cfg!(feature = "layout-shoal")
         && config.get_str("layout") == Some("shoal")
-        && config.as_value().get("htmlLabels").and_then(Value::as_bool) != Some(false)
+        && config.get_bool("htmlLabels") != Some(false)
 }
 
 fn label_source(
@@ -579,7 +579,7 @@ pub fn requires_math(
     model: &UsecaseDiagramModel,
     config: &merman_model::presentation::PresentationConfig,
 ) -> bool {
-    if config.as_value().get("htmlLabels").and_then(Value::as_bool) == Some(false) {
+    if config.get_bool("htmlLabels") == Some(false) {
         return false;
     }
     let has_math = |text: &str, kind, authored_html| {
