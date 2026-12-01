@@ -15,7 +15,7 @@ use merman_layout_shoal::{
     Axis, OrthogonalSpan, Rect as Obstacle, RoutePoint, Side, Spacing,
     route_grid_spans_with_blockers,
 };
-use merman_model::families::block::{BlockDiagramRenderModel, BlockEdge};
+use merman_model::families::block::{BlockDiagramRenderModel, BlockEdge, BlockEdgeThickness};
 use merman_render_core::graph_layout::{Endpoint, Marker};
 use merman_render_core::number_format::{canonical_number, canonicalize_number};
 use merman_render_core::route_paint::{
@@ -57,6 +57,27 @@ struct EdgePlacement {
     shared_enclosure: Option<u32>,
     exterior_composites: [Option<u32>; 2],
     marker_theme: BlockEdgeMarkerTheme,
+    stroke_width: f64,
+}
+
+fn edge_stroke_width(edge: &BlockEdge, typography: &BlockTypographyThemePlan) -> f64 {
+    let width = match typography.native() {
+        Some(style) => canonicalize_number(match edge.thickness {
+            BlockEdgeThickness::Normal => style.form.connector_width,
+            BlockEdgeThickness::Thick => style.form.connector_width * 2.0,
+        }),
+        None if edge.thickness == BlockEdgeThickness::Thick => 3.5,
+        None => typography
+            .css_binding()
+            .edge_stroke_width_px
+            .map(f64::abs)
+            .unwrap_or(1.0),
+    };
+    if width.is_finite() {
+        width.max(0.0)
+    } else {
+        0.0
+    }
 }
 
 impl EdgePlacement {
@@ -1337,7 +1358,7 @@ fn active_caption_wall(
     let label = if solved {
         caption.or_else(|| grid_label.filter(|_| fallback_to_grid_label))
     } else {
-        grid_label.filter(|_| !blocked_grid)
+        caption.or_else(|| grid_label.filter(|_| !blocked_grid || fallback_to_grid_label))
     };
     label.map(|label| Wall::label(label, occurrence))
 }
@@ -2071,6 +2092,7 @@ pub(super) fn prepare_with_shafts(
                     shared_enclosure: None,
                     exterior_composites: [None; 2],
                     marker_theme,
+                    stroke_width: edge_stroke_width(edge, typography),
                 })
             }),
     );
@@ -2079,11 +2101,12 @@ pub(super) fn prepare_with_shafts(
         let ancestry = containment::ancestry(model, &bodies, &mut work)?;
         work.charge_adapter(placements.len())?;
         for placement in &mut placements {
-            placement.enclosing_slot = containment::enclosing_slot(&ancestry, placement.bodies)
+            placement.enclosing_slot = ancestry
+                .enclosing_slot(placement.bodies)
                 .filter(|&slot| is_composite_body(placement.bodies[slot]));
             if placement.enclosing_slot.is_none() && !placement.is_loop() {
                 placement.shared_enclosure =
-                    containment::shared_enclosure(&ancestry, placement.bodies, is_composite_body);
+                    ancestry.shared_enclosure(placement.bodies, is_composite_body, &mut work)?;
                 placement.exterior_composites = placement
                     .bodies
                     .map(|body| is_composite_body(body).then_some(body));
@@ -2411,7 +2434,7 @@ pub(super) fn prepare_with_shafts(
         if !is_candidate && route.is_none() && grid.has_placement(occurrence) {
             let fallback_edge = grid.get(occurrence, &mut work)?;
             work.try_reserve_vec(&mut seating_walls, 3)?;
-            seating_walls.extend(fallback_edge.walls());
+            seating_walls.extend(fallback_edge.safe_walls());
         }
     }
     spread_face_terminals(
@@ -2453,7 +2476,7 @@ pub(super) fn prepare_with_shafts(
         } else {
             let fallback_edge = grid.get(original.placement.occurrence, &mut work)?;
             work.try_reserve_vec(&mut seating_walls, 3)?;
-            seating_walls.extend(fallback_edge.walls());
+            seating_walls.extend(fallback_edge.safe_walls());
         }
     }
     // Inner branches take their short corridors first. A farther branch can then leave the
@@ -2583,7 +2606,14 @@ pub(super) fn prepare_with_shafts(
         for (occurrence, route) in solved.iter().enumerate() {
             let markers = match route {
                 Some(route) => route.request.marker_walls(),
-                None if grid.has_placement(occurrence) => grid.get(occurrence, work)?.markers,
+                None if grid.has_placement(occurrence) => {
+                    let fallback_edge = grid.get(occurrence, work)?;
+                    if fallback_to_grid_label {
+                        fallback_edge.rendered_markers()
+                    } else {
+                        fallback_edge.safe_markers()
+                    }
+                }
                 None => [None; 2],
             };
             walls.extend(markers.into_iter().flatten());
@@ -2614,11 +2644,34 @@ pub(super) fn prepare_with_shafts(
     work.charge_adapter(placements.len())?;
     for &placement in &placements {
         let occurrence = placement.occurrence;
-        if placement.is_loop() || captions[occurrence].is_some() {
+        if placed_loops[occurrence] || captions[occurrence].is_some() {
             continue;
         }
         let frame = placement.enclosure().map(|body| frames[body as usize]);
         let edge = &layout.edges[placement.index];
+        if placement.is_loop() {
+            // Crowded self-loop fallback: preserve grid path, but displace any colliding caption.
+            if let Some(displaced) = captions::seat_fallback(
+                edge,
+                placement,
+                &bounds,
+                &label_walls,
+                &shafts,
+                true,
+                (margin, frame),
+                &mut work,
+            )? {
+                work.try_reserve_vec(&mut label_walls, 1)?;
+                label_walls.push(Wall::label(&displaced, occurrence));
+                captions[occurrence] = Some(displaced);
+            }
+            continue;
+        }
+        let blocked_grid = if solved[occurrence].is_none() {
+            grid.is_blocked(occurrence, &mut work)?
+        } else {
+            false
+        };
         if let Some(route) = &solved[occurrence] {
             let Some(label) = &edge.label else { continue };
             let wall_index = match &wall_index {
@@ -2643,11 +2696,35 @@ pub(super) fn prepare_with_shafts(
                 captions[occurrence] = Some(caption);
                 continue;
             }
-        } else if !grid.is_blocked(occurrence, &mut work)? {
+        } else if !blocked_grid {
+            // Unblocked fallback: keep the grid caption unless it collides with nodes,
+            // markers, or another edge's caption.
+            let base = label_walls.len();
+            work.try_reserve_vec(&mut label_walls, 2)?;
+            label_walls.extend(placement.exterior_walls(&bounds).into_iter().flatten());
+            let displaced = captions::seat_fallback(
+                edge,
+                placement,
+                &bounds,
+                &label_walls,
+                &shafts,
+                false,
+                (margin, frame),
+                &mut work,
+            )?;
+            label_walls.truncate(base);
+            if let Some(displaced) = displaced {
+                work.charge_adapter(label_walls.len())?;
+                label_walls.retain(|wall| wall.owner != ObstacleOwner::EdgeLabel(occurrence));
+                work.try_reserve_vec(&mut label_walls, 1)?;
+                label_walls.push(Wall::label(&displaced, occurrence));
+                wall_index = None;
+                captions[occurrence] = Some(displaced);
+            }
             continue;
         }
-        // A route with no nearby caption seat needs a clear bridge of its own.
-        // Exclude the current route's draft footprints during that retry.
+        // A route with no nearby caption seat (or a blocked grid fallback) needs a clear
+        // bridge of its own. Exclude the current route's draft footprints during that retry.
         work.charge_adapter(work.checked_add(label_walls.len(), solved.len())?)?;
         let mut repair_walls =
             work.try_vec_with_capacity(work.checked_add(label_walls.len(), 3)?)?;
@@ -2709,11 +2786,59 @@ pub(super) fn prepare_with_shafts(
             }
             solved[occurrence] = draft;
         }
-        if solved[occurrence].is_some()
-            && let Some(label) = edge.label.as_ref()
-        {
-            work.try_reserve_vec(&mut label_walls, 1)?;
-            label_walls.push(Wall::label(label, occurrence));
+        if solved[occurrence].is_some() {
+            let base = label_walls.len();
+            work.try_reserve_vec(&mut label_walls, 2)?;
+            label_walls.extend(placement.exterior_walls(&bounds).into_iter().flatten());
+            let displaced = captions::seat_fallback(
+                edge,
+                placement,
+                &bounds,
+                &label_walls,
+                &shafts,
+                false,
+                (margin, frame),
+                &mut work,
+            )?;
+            label_walls.truncate(base);
+            if let Some(label) = displaced.as_ref().or(edge.label.as_ref()) {
+                work.try_reserve_vec(&mut label_walls, 1)?;
+                label_walls.push(Wall::label(label, occurrence));
+            }
+            if let Some(displaced) = displaced {
+                captions[occurrence] = Some(displaced);
+            }
+        } else {
+            // Genuine fallback path: preserve the semantic edge on its grid path, while
+            // keeping its rendered markers and displaced caption registered in the shared scene.
+            let fallback_markers = if grid.has_placement(occurrence) {
+                grid.get(occurrence, &mut work)?.rendered_markers()
+            } else {
+                [None; 2]
+            };
+            work.try_reserve_vec(&mut label_walls, 2)?;
+            label_walls.extend(fallback_markers.into_iter().flatten());
+            let base = label_walls.len();
+            work.try_reserve_vec(&mut label_walls, 2)?;
+            label_walls.extend(placement.exterior_walls(&bounds).into_iter().flatten());
+            let displaced = captions::seat_fallback(
+                edge,
+                placement,
+                &bounds,
+                &label_walls,
+                &shafts,
+                blocked_grid,
+                (margin, frame),
+                &mut work,
+            )?;
+            label_walls.truncate(base);
+            if let Some(label) = displaced.as_ref().or(edge.label.as_ref()) {
+                work.try_reserve_vec(&mut label_walls, 1)?;
+                label_walls.push(Wall::label(label, occurrence));
+            }
+            if let Some(displaced) = displaced {
+                captions[occurrence] = Some(displaced);
+            }
         }
     }
     let clearance = if rounded {
@@ -2733,6 +2858,8 @@ pub(super) fn prepare_with_shafts(
     work.charge_adapter(solved.len())?;
     let mut routes = work.try_vec_with_capacity(model.edges.len())?;
     routes.resize_with(model.edges.len(), || None);
+    let mut was_solved = work.try_vec_with_capacity(solved.len())?;
+    was_solved.extend(solved.iter().map(Option::is_some));
     // A rough shaft has different geometry after its jitter is generated during emission.
     if edge_style == Some(EdgeStyle::Sketch) || typography.css_binding().is_hand_drawn() {
         recorded = None;
@@ -2742,8 +2869,10 @@ pub(super) fn prepare_with_shafts(
         *shafts = work.try_vec_with_capacity(model.edges.len())?;
         shafts.resize_with(model.edges.len(), Vec::new);
     }
-    let mut updates =
-        work.try_vec_with_capacity(work.checked_add(solved.len(), loop_plans.len())?)?;
+    let mut updates = work.try_vec_with_capacity(work.checked_add(
+        work.checked_add(solved.len(), loop_plans.len())?,
+        placements.len(),
+    )?)?;
     let mut scratch = route_paint::RoutePaintScratch::default();
     let mut paint_declined = false;
     for slot in &mut solved {
@@ -2756,7 +2885,7 @@ pub(super) fn prepare_with_shafts(
                 placement.occurrence,
                 (from, to),
                 Vec2::ZERO,
-                stroke_width / 2.0,
+                placement.stroke_width / 2.0,
             )
         });
         let shaft = recorded
@@ -2774,9 +2903,63 @@ pub(super) fn prepare_with_shafts(
     }
     if paint_declined {
         fallback::restore(&mut solved, &mut grid, margin, &mut work)?;
+        // Any route declined during paint or evicted by fallback restore now renders via its
+        // grid path; reset its route-seated caption and re-seat if its grid caption collides.
+        work.charge_adapter(placements.len())?;
+        for &placement in &placements {
+            let occurrence = placement.occurrence;
+            if was_solved[occurrence] && solved[occurrence].is_none() {
+                captions[occurrence] = None;
+            }
+        }
+        let mut fallback_walls = active_walls(&solved, &captions, &mut grid, true, &mut work)?;
+        let mut fallback_shafts = Vec::new();
+        for route in solved.iter().flatten() {
+            work.charge_adapter(route.points.len())?;
+            work.try_reserve_vec(&mut fallback_shafts, route.points.len())?;
+            fallback_shafts.extend(route.shafts());
+        }
+        work.charge_adapter(placements.len())?;
+        for &placement in &placements {
+            let occurrence = placement.occurrence;
+            if !was_solved[occurrence] || solved[occurrence].is_some() || placed_loops[occurrence] {
+                continue;
+            }
+            let edge = &layout.edges[placement.index];
+            if edge.label.is_none() {
+                continue;
+            }
+            let blocked_grid = if placement.is_loop() {
+                true
+            } else {
+                grid.is_blocked(occurrence, &mut work)?
+            };
+            let frame = placement.enclosure().map(|body| frames[body as usize]);
+            let base = fallback_walls.len();
+            work.try_reserve_vec(&mut fallback_walls, 2)?;
+            fallback_walls.extend(placement.exterior_walls(&bounds).into_iter().flatten());
+            let displaced = captions::seat_fallback(
+                edge,
+                placement,
+                &bounds,
+                &fallback_walls,
+                &fallback_shafts,
+                blocked_grid,
+                (margin, frame),
+                &mut work,
+            )?;
+            fallback_walls.truncate(base);
+            if let Some(displaced) = displaced {
+                work.charge_adapter(fallback_walls.len())?;
+                fallback_walls.retain(|wall| wall.owner != ObstacleOwner::EdgeLabel(occurrence));
+                work.try_reserve_vec(&mut fallback_walls, 1)?;
+                fallback_walls.push(Wall::label(&displaced, occurrence));
+                captions[occurrence] = Some(displaced);
+            }
+        }
     }
     drop(grid);
-    work.charge_adapter(solved.len())?;
+    work.charge_adapter(work.checked_add(solved.len(), placements.len())?)?;
     for (solved, painted) in solved.into_iter().zip(&mut routes) {
         let Some(solved) = solved else {
             *painted = None;
@@ -2792,19 +2975,26 @@ pub(super) fn prepare_with_shafts(
         );
         updates.push((
             placement.index,
-            points,
+            Some(points),
             captions[placement.occurrence].take(),
         ));
     }
+    for &placement in &placements {
+        if let Some(caption) = captions[placement.occurrence].take() {
+            updates.push((placement.index, None, Some(caption)));
+        }
+    }
     for (placement, plan) in loop_plans {
         routes[placement.occurrence] = Some(plan.route);
-        updates.push((placement.index, plan.points, plan.caption));
+        updates.push((placement.index, Some(plan.points), plan.caption));
     }
     work.charge_adapter(updates.len())?;
     work.finish()?;
     for (index, points, caption) in updates {
         let edge = &mut layout.edges[index];
-        edge.points = points;
+        if let Some(points) = points {
+            edge.points = points;
+        }
         if let Some(caption) = caption {
             edge.label = Some(caption);
         }

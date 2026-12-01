@@ -8,6 +8,14 @@ use super::{
 use merman_layout_shoal::geom::{Bounds, Bvh, BvhEntry};
 use std::ops::ControlFlow;
 
+/// Minimum visible clear gap between the painted strokes of two parallel edges.
+pub(super) const MIN_INK_GAP: f64 = 1.0;
+
+pub(super) fn pair_min_clearance(stroke_a: f64, stroke_b: f64, margin: f64) -> f64 {
+    let ink = stroke_a.max(0.0) / 2.0 + stroke_b.max(0.0) / 2.0 + MIN_INK_GAP;
+    margin.max(ink)
+}
+
 #[derive(Clone, Copy)]
 struct Leg {
     axis: Axis,
@@ -112,12 +120,18 @@ pub(super) fn separate(
         RouteStyle::Step | RouteStyle::StepBefore | RouteStyle::StepAfter => 0.0,
         _ => return Ok(None),
     };
-    let gap = minimum_pitch(margin);
+    work.charge_adapter(solved.len())?;
+    let max_stroke = solved
+        .iter()
+        .flatten()
+        .map(|route| route.request.placement.stroke_width.max(0.0))
+        .fold(0.0, f64::max);
+    let max_pair_clearance = pair_min_clearance(max_stroke, max_stroke, margin);
+    let gap = minimum_pitch(margin).max(max_pair_clearance);
     let pitch = parallel_spacing(margin).max(gap);
     let node_gap = gap.max(margin + pitch * 0.25);
     // Two rounded corners can consume up to two radii of straight track.
     let minimum_overlap = Spacing::default().corner_clearance;
-    work.charge_adapter(solved.len())?;
     if !solved.iter().flatten().any(can_shift) {
         return Ok(None);
     }
@@ -161,6 +175,10 @@ pub(super) fn separate(
         if !can_shift(route) {
             continue;
         }
+        let edge_stroke = placement.stroke_width.max(0.0);
+        let edge_half = edge_stroke / 2.0;
+        let edge_max_clearance = pair_min_clearance(edge_stroke, max_stroke, margin);
+        let wall_pad = margin.max(edge_half + 0.5);
         let count = route.points.len();
         // A bend can move along a terminal's lead if the full runway survives.
         for knot in 1..count - 2 {
@@ -220,8 +238,14 @@ pub(super) fn separate(
                 && bar.span[1] - bar.span[0] >= minimum_overlap + 2.0 * radius;
             let mut close_parallel = false;
             let mut coincident = false;
+            let mut coincident_blocked = [f64::INFINITY, f64::NEG_INFINITY];
+            let mut required_clearance = margin;
             if long_interior || bar.span[1] - bar.span[0] >= margin {
-                let query_pad = if long_interior { gap } else { margin };
+                let query_pad = if long_interior {
+                    gap
+                } else {
+                    edge_max_clearance
+                };
                 let _ = clear(
                     &index,
                     bar_bounds.inflate(query_pad, query_pad),
@@ -233,24 +257,33 @@ pub(super) fn separate(
                         let Some(other_leg) = Leg::between(a, b) else {
                             return false;
                         };
+                        let other_placement = solved[other.edge]
+                            .as_ref()
+                            .expect("indexed route")
+                            .request
+                            .placement;
+                        let other_stroke = other_placement.stroke_width.max(0.0);
+                        let pair_clearance = pair_min_clearance(edge_stroke, other_stroke, margin);
+                        let ink_touch = edge_half + other_stroke / 2.0;
+                        let dist = (bar.fixed - other_leg.fixed).abs();
                         if bar.axis == other_leg.axis
-                            && (bar.fixed - other_leg.fixed).abs() < margin
-                            && bar.overlap(other_leg) >= margin
+                            && dist < pair_clearance
+                            && (bar.overlap(other_leg) >= margin
+                                || (dist < ink_touch && bar.overlap(other_leg) > 0.0))
                         {
                             coincident = true;
-                            return true;
+                            required_clearance = required_clearance.max(pair_clearance);
+                            coincident_blocked = [
+                                coincident_blocked[0].min(other_leg.fixed - pair_clearance),
+                                coincident_blocked[1].max(other_leg.fixed + pair_clearance),
+                            ];
+                            return false;
                         }
                         if long_interior
                             && !close_parallel
-                            && !same_endpoint(
-                                placement,
-                                solved[other.edge]
-                                    .as_ref()
-                                    .expect("indexed route")
-                                    .request
-                                    .placement,
-                            )
-                            && bar.visible_overlap(other_leg, radius, gap) >= minimum_overlap
+                            && !same_endpoint(placement, other_placement)
+                            && bar.visible_overlap(other_leg, radius, gap.max(pair_clearance))
+                                >= minimum_overlap
                         {
                             close_parallel = true;
                         }
@@ -266,26 +299,39 @@ pub(super) fn separate(
             if (faces[0] - bar.fixed).abs() > (faces[1] - bar.fixed).abs() {
                 faces.swap(0, 1);
             }
+            let mut coincident_faces = [
+                coincident_blocked[0].next_down(),
+                coincident_blocked[1].next_up(),
+            ];
+            if (coincident_faces[0] - bar.fixed).abs() > (coincident_faces[1] - bar.fixed).abs() {
+                coincident_faces.swap(0, 1);
+            }
+            let has_coincident_faces = coincident && coincident_blocked[0] <= coincident_blocked[1];
             let offsets = [-gap, gap, -pitch, pitch].map(|offset| bar.fixed + offset);
-            let tight_offsets = [-margin, margin].map(|offset| bar.fixed + offset);
+            let tight_offsets =
+                [-required_clearance, required_clearance].map(|offset| bar.fixed + offset);
             let stays_inside = placement.enclosure().or_else(|| {
                 placement
                     .shared_enclosure
                     .filter(|&body| containment::encloses(frames[body as usize], bar_bounds))
             });
-            for fixed in faces
-                .into_iter()
-                .filter(|_| near_body)
-                .chain(offsets.into_iter().take(if gap == pitch { 2 } else { 4 }))
-                .chain(
-                    tight_offsets
-                        .into_iter()
-                        .filter(|_| coincident && margin > 0.0 && margin < gap),
-                )
+            for fixed in
+                faces
+                    .into_iter()
+                    .filter(|_| near_body)
+                    .chain(offsets.into_iter().take(if gap == pitch { 2 } else { 4 }))
+                    .chain(
+                        coincident_faces
+                            .into_iter()
+                            .filter(|_| has_coincident_faces),
+                    )
+                    .chain(tight_offsets.into_iter().filter(|_| {
+                        coincident && required_clearance > 0.0 && required_clearance < gap
+                    }))
             {
                 if fixed == bar.fixed
                     || !fixed.is_finite()
-                    || !(offsets[2]..=offsets[3]).contains(&fixed)
+                    || !(offsets[2].next_down()..=offsets[3].next_up()).contains(&fixed)
                 {
                     continue;
                 }
@@ -328,9 +374,9 @@ pub(super) fn separate(
                     .is_some_and(|body| !containment::encloses(frames[body as usize], swept))
                     || !walls.clear(
                         swept,
-                        node_gap,
+                        node_gap.max(wall_pad),
                         |wall| {
-                            intersects(swept, wall.rect.inflate(margin, margin))
+                            intersects(swept, wall.rect.inflate(wall_pad, wall_pad))
                                 || (near_body
                                     && !tight_shift
                                     && other_body(wall)
@@ -356,6 +402,15 @@ pub(super) fn separate(
                         let Some(leg) = Leg::between(u, v) else {
                             return touches(swept, Rect::from_points(u, v));
                         };
+                        let other_stroke = solved[other.edge]
+                            .as_ref()
+                            .expect("indexed route")
+                            .request
+                            .placement
+                            .stroke_width
+                            .max(0.0);
+                        let pair_clearance = pair_min_clearance(edge_stroke, other_stroke, margin);
+                        let pair_gap = gap.max(pair_clearance);
                         changed.into_iter().zip(originals).enumerate().any(
                             |(i, (trial, original))| {
                                 if other.edge == edge {
@@ -363,28 +418,32 @@ pub(super) fn separate(
                                     return start != trial_knot + 1
                                         && end != trial_knot
                                         && (trial.meets(leg)
-                                            || trial
-                                                .reduces_parallel_clearance(original, leg, gap));
+                                            || trial.reduces_parallel_clearance(
+                                                original, leg, pair_gap,
+                                            ));
                                 }
+                                let coincident_overlap = trial.axis == leg.axis
+                                    && (trial.fixed - leg.fixed).abs() < pair_clearance
+                                    && trial.overlap(leg) > 0.0;
                                 if tight_shift {
-                                    let coincident_overlap = trial.axis == leg.axis
-                                        && (trial.fixed - leg.fixed).abs() < margin
-                                        && trial.overlap(leg) > 0.0;
                                     return (trial.axis != leg.axis
                                         && trial.meets(leg)
                                         && !original.meets(leg))
-                                        || trial.reduces_parallel_clearance(original, leg, gap)
+                                        || trial
+                                            .reduces_parallel_clearance(original, leg, pair_gap)
                                         || (coincident_overlap
                                             && (i == 1
                                                 || trial.overlap(leg) > original.overlap(leg)));
                                 }
-                                let overlap = trial.visible_overlap(leg, radius, gap);
+                                let overlap = trial.visible_overlap(leg, radius, pair_gap);
                                 (trial.axis != leg.axis && trial.meets(leg) && !original.meets(leg))
-                                    || trial.reduces_parallel_clearance(original, leg, gap)
+                                    || trial.reduces_parallel_clearance(original, leg, pair_gap)
+                                    || (coincident_overlap
+                                        && (i == 1 || trial.overlap(leg) > original.overlap(leg)))
                                     || (overlap >= minimum_overlap
                                         && (i == 1
                                             || overlap
-                                                > original.visible_overlap(leg, radius, gap)))
+                                                > original.visible_overlap(leg, radius, pair_gap)))
                             },
                         )
                     },

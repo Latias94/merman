@@ -18,8 +18,27 @@ pub(super) struct GridEdge {
 }
 
 impl GridEdge {
-    pub(super) fn walls(&self) -> impl Iterator<Item = Wall> {
-        self.markers.into_iter().chain([self.caption]).flatten()
+    /// Returns fallback walls for an unobstructed grid edge that may reserve space or evict
+    /// conflicting orthogonal routes.
+    pub(super) fn safe_walls(&self) -> impl Iterator<Item = Wall> {
+        (!self.blocked)
+            .then(|| self.markers.into_iter().chain([self.caption]).flatten())
+            .into_iter()
+            .flatten()
+    }
+
+    pub(super) fn safe_markers(&self) -> [Option<Wall>; 2] {
+        if self.blocked {
+            [None; 2]
+        } else {
+            self.markers
+        }
+    }
+
+    /// Returns marker walls actually painted by the fallback renderer, even when the direct
+    /// shaft crosses an obstacle.
+    pub(super) fn rendered_markers(&self) -> [Option<Wall>; 2] {
+        self.markers
     }
 }
 
@@ -176,9 +195,6 @@ impl<'a> LazyGridEdges<'a> {
                 }
             }
         }
-        if grid.blocked {
-            return Ok(grid);
-        }
         for (slot, (marker, body)) in markers.into_iter().zip(bodies).enumerate() {
             let Some(marker) = marker.filter(|_| !fallback_points.suppressed_markers[slot]) else {
                 continue;
@@ -192,11 +208,10 @@ impl<'a> LazyGridEdges<'a> {
             if let Some((first, outward)) = terminal {
                 let rect = marker_bounds(marker, first, outward);
                 if rect.is_finite() {
-                    if Footprint::Marker(rect).blocked_by(self.fixed, bodies, work)? {
-                        return Ok(GridEdge {
-                            blocked: true,
-                            ..Default::default()
-                        });
+                    if !grid.blocked
+                        && Footprint::Marker(rect).blocked_by(self.fixed, bodies, work)?
+                    {
+                        grid.blocked = true;
                     }
                     // The grid path can approach diagonally, so it has no orthogonal face.
                     let contact = first - outward * marker.routing.trim;
@@ -209,7 +224,7 @@ impl<'a> LazyGridEdges<'a> {
                 }
             }
         }
-        if !grid.blocked && self.initial_captions[occurrence] {
+        if self.initial_captions[occurrence] {
             grid.caption = edge_layout
                 .label
                 .as_ref()
@@ -423,7 +438,7 @@ pub(super) fn restore(
     for (edge, route) in solved.iter().enumerate() {
         if route.is_none()
             && fallback.has_placement(edge)
-            && fallback.get(edge, work)?.walls().next().is_some()
+            && fallback.get(edge, work)?.safe_walls().next().is_some()
         {
             pending.push(edge);
         }
@@ -457,7 +472,7 @@ pub(super) fn restore(
             .map_err(|error| work.map_shoal_error(error))?;
     while let Some(edge) = pending.pop() {
         let grid = fallback.get(edge, work)?;
-        for wall in grid.walls() {
+        for wall in grid.safe_walls() {
             work.charge_adapter(1)?;
             let halo = wall.rect.inflate(margin, margin);
             let _ = footprints.visit(|entry| -> Result<ControlFlow<(), bool>> {

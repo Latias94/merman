@@ -158,6 +158,15 @@ fn separation_route(
     coordinates: &[(f64, f64)],
     sides: [Side; 2],
 ) -> Option<SolvedRequest> {
+    separation_route_with_stroke(edge, coordinates, sides, 1.0)
+}
+
+fn separation_route_with_stroke(
+    edge: u32,
+    coordinates: &[(f64, f64)],
+    sides: [Side; 2],
+    stroke_width: f64,
+) -> Option<SolvedRequest> {
     let points: Vec<_> = coordinates
         .iter()
         .map(|&(x, y)| RoutePoint::new(x, y, Axis::Horizontal))
@@ -180,6 +189,7 @@ fn separation_route(
                 shared_enclosure: None,
                 exterior_composites: [None; 2],
                 marker_theme: BlockEdgeMarkerTheme::CLASSIC,
+                stroke_width,
             },
             ends: [
                 terminal(points[0], sides[0]),
@@ -726,31 +736,59 @@ fn assert_enclosing_terminals(
 }
 
 #[test]
-fn cramped_grid_edges_keep_the_original_points_and_caption() {
+fn cramped_grid_edges_keep_original_points_and_displace_colliding_captions() {
     let studio = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, Some(Appearance::Dark))
         .unwrap();
-    for (config, edge, theme) in [
-        ("", "A -- \"long cross label\" --> B7", None),
+    for (config, edge, theme, labeled) in [
+        ("", "A -- \"long cross label\" --> B7", None, true),
         (
             "  block: {padding: 4}\n",
             "A --> B7",
             Some(studio.family("block")),
+            false,
         ),
         (
             "  block: {padding: 0}\n",
             "A --> B7",
             Some(studio.family("block")),
+            false,
         ),
     ] {
         let source = format!(
             "---\nconfig:\n  layout: shoal\n{config}---\nblock-beta\n  columns 4\n  B1 B2 B3 B4\n  B5 A B6 B7\n  B8 B9 B10 B11\n  {edge}\n"
         );
         let (model, mut layout, typography, meter) = placed_with_theme(&source, theme);
+        let original_edges = layout.edges.clone();
         let original = serde_json::to_value(&layout.edges).unwrap();
         let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
         assert!(matches!(routes.as_slice(), [None]));
-        assert_eq!(serde_json::to_value(&layout.edges).unwrap(), original);
+        assert_eq!(
+            serde_json::to_value(&layout.edges[0].points).unwrap(),
+            serde_json::to_value(&original_edges[0].points).unwrap(),
+        );
+        if labeled {
+            let displaced = layout.edges[0]
+                .label
+                .as_ref()
+                .expect("fallback edge preserves its caption");
+            let original_label = original_edges[0].label.as_ref().unwrap();
+            assert_eq!(
+                (displaced.width, displaced.height),
+                (original_label.width, original_label.height),
+            );
+            let caption = label_box(displaced);
+            for shape in &layout.shape_geometries {
+                let body = shape_box(shape);
+                assert!(
+                    !intersects(caption, body),
+                    "displaced fallback caption {caption:?} still overlaps node {} {body:?}",
+                    shape.id
+                );
+            }
+        } else {
+            assert_eq!(serde_json::to_value(&layout.edges).unwrap(), original);
+        }
     }
 }
 
@@ -1487,6 +1525,7 @@ fn tighter_batch_retry_keeps_first_pass_marker_walls() {
             shared_enclosure: None,
             exterior_composites: [None; 2],
             marker_theme: BlockEdgeMarkerTheme::CLASSIC,
+            stroke_width: 1.0,
         },
         ends,
         label: None,
@@ -1712,6 +1751,7 @@ fn restoring_failed_routes_evicts_conflicts_without_stale_markers() {
                 shared_enclosure: None,
                 exterior_composites: [None; 2],
                 marker_theme: BlockEdgeMarkerTheme::CLASSIC,
+                stroke_width: 1.0,
             },
             ends,
             label: None,
@@ -1949,5 +1989,464 @@ fn p10_block_orthogonal_work_stays_within_budget() {
         meter.used() <= 120_000,
         "P10 orthogonal work budget regressed: used={}",
         meter.used()
+    );
+}
+
+#[test]
+fn congested_three_column_parallel_edges_keep_all_captions_clear_of_middle_node() {
+    use crate::{environment::RenderEnvironment, svg::SvgRenderOptions};
+
+    for edge_labels in [
+        &["a", "b", "c", "d", "e"][..],
+        &["a", "b", "c", "d", "e", "f"][..],
+    ] {
+        let mut source = String::from(
+            "\
+---
+config:
+  layout: shoal
+  block:
+    padding: 0
+---
+block-beta
+  columns 3
+  A X B
+",
+        );
+        for label in edge_labels {
+            source.push_str(&format!("  A -- \"{label}\" --> B\n"));
+        }
+        for elastic in [true, false] {
+            let (model, mut layout, typography, meter) =
+                placed_with_spacing(&source, None, elastic);
+            let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+            assert_eq!(routes.len(), edge_labels.len());
+            assert_eq!(layout.edges.len(), edge_labels.len());
+            let node_boxes: Vec<(&str, Rect)> = layout
+                .shape_geometries
+                .iter()
+                .map(|shape| (shape.id.as_str(), shape_box(shape)))
+                .collect();
+            let mut caption_boxes = Vec::new();
+            for (index, edge) in layout.edges.iter().enumerate() {
+                let label = edge.label.as_ref().expect("every edge keeps its label");
+                let caption = label_box(label);
+                for &(node_id, body) in &node_boxes {
+                    assert!(
+                        !intersects(caption, body),
+                        "edges={} elastic={elastic} edge {index} ({}, routed={}) caption {caption:?} overlaps node {node_id} {body:?}",
+                        edge_labels.len(),
+                        edge.id,
+                        routes[index].is_some(),
+                    );
+                }
+                for (prev_idx, &prev) in caption_boxes.iter().enumerate() {
+                    assert!(
+                        !intersects(caption, prev),
+                        "edges={} elastic={elastic} edge {index} caption {caption:?} overlaps edge {prev_idx} caption {prev:?}",
+                        edge_labels.len()
+                    );
+                }
+                caption_boxes.push(caption);
+            }
+
+            // Verify end-to-end SVG emission preserves every semantic edge and paints every
+            // caption at its obstacle-free coordinates.
+            if elastic && edge_labels.len() == 5 {
+                let presentation = MermaidEngine::new()
+                    .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+                    .unwrap()
+                    .unwrap()
+                    .into_presentation();
+                let session = RenderEnvironment::deterministic().begin_session().unwrap();
+                let artifact = crate::family::prepare(
+                    &presentation,
+                    &crate::LayoutOptions::default(),
+                    session,
+                )
+                .unwrap();
+                let rendered = artifact
+                    .render_svg(
+                        &SvgRenderOptions {
+                            diagram_id: Some("congested-axb".into()),
+                            ..Default::default()
+                        },
+                        &Default::default(),
+                    )
+                    .unwrap();
+                let svg = rendered.svg();
+                assert_eq!(svg.matches(r#"data-edge="true""#).count(), 5);
+                assert_eq!(svg.matches(r#"<g class="edgeLabel""#).count(), 5);
+                let middle = node_boxes.iter().find(|&&(id, _)| id == "X").unwrap().1;
+                for label in layout.edges.iter().map(|edge| edge.label.as_ref().unwrap()) {
+                    let translate = format!(
+                        r#"<g class="edgeLabel" transform="translate({}, {})">"#,
+                        canonical_number(label.x),
+                        canonical_number(label.y)
+                    );
+                    assert!(
+                        svg.contains(&translate),
+                        "missing displaced caption transform {translate} in rendered SVG"
+                    );
+                    assert!(!intersects(label_box(label), middle));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn parallel_thick_strokes_keep_positive_ink_clearance() {
+    let margin = 2.0;
+    let (_, _, _, meter) = placed("block\nA\n");
+
+    // Case 1: 3px + 3px strokes initially 2px apart (1px ink overlap) must separate to >= 4px.
+    for (initial_y, other_y) in [(0.0, 2.0), (0.0, 0.0)] {
+        let mut solved = [
+            separation_route_with_stroke(
+                0,
+                &[
+                    (-10.0, -7.0),
+                    (0.0, -7.0),
+                    (0.0, initial_y),
+                    (24.0, initial_y),
+                    (24.0, 7.0),
+                ],
+                [Side::Right, Side::Top],
+                3.0,
+            ),
+            separation_route_with_stroke(
+                1,
+                &[(0.0, other_y), (24.0, other_y)],
+                [Side::Right, Side::Left],
+                3.0,
+            ),
+        ];
+        let walls = [
+            Wall {
+                rect: Rect::new(-5.0, -14.0, 30.0, -8.5),
+                owner: ObstacleOwner::Node(10),
+            },
+            Wall {
+                rect: Rect::new(-5.0, 8.5, 30.0, 14.0),
+                owner: ObstacleOwner::Node(11),
+            },
+        ];
+        let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+        separation::separate(
+            &mut solved,
+            &walls,
+            (&[], &[]),
+            (RouteStyle::Rounded(10.0), margin),
+            &mut work,
+        )
+        .unwrap();
+        let moved_y = solved[0].as_ref().unwrap().points[2].y;
+        let centerline_dist = (moved_y - other_y).abs();
+        let min_required = 1.5 + 1.5 + separation::MIN_INK_GAP;
+        assert!(
+            centerline_dist >= min_required,
+            "3px+3px (initial={initial_y}, other={other_y}) centerline_dist={centerline_dist} < {min_required} (moved_y={moved_y})"
+        );
+        assert!(
+            centerline_dist - 3.0 > 0.0,
+            "3px+3px strokes must have positive ink gap"
+        );
+    }
+
+    // Case 2: 3px + 1px strokes initially 2px apart (0px ink gap) or coincident must separate to >= 3px.
+    for (initial_y, other_y) in [(0.0, 2.0), (0.0, 0.0)] {
+        let mut solved = [
+            separation_route_with_stroke(
+                0,
+                &[
+                    (-10.0, -7.0),
+                    (0.0, -7.0),
+                    (0.0, initial_y),
+                    (24.0, initial_y),
+                    (24.0, 7.0),
+                ],
+                [Side::Right, Side::Top],
+                3.0,
+            ),
+            separation_route_with_stroke(
+                1,
+                &[(0.0, other_y), (24.0, other_y)],
+                [Side::Right, Side::Left],
+                1.0,
+            ),
+        ];
+        let walls = [
+            Wall {
+                rect: Rect::new(-5.0, -14.0, 30.0, -8.5),
+                owner: ObstacleOwner::Node(10),
+            },
+            Wall {
+                rect: Rect::new(-5.0, 8.5, 30.0, 14.0),
+                owner: ObstacleOwner::Node(11),
+            },
+        ];
+        let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+        separation::separate(
+            &mut solved,
+            &walls,
+            (&[], &[]),
+            (RouteStyle::Rounded(10.0), margin),
+            &mut work,
+        )
+        .unwrap();
+        let moved_y = solved[0].as_ref().unwrap().points[2].y;
+        let centerline_dist = (moved_y - other_y).abs();
+        let min_required = 1.5 + 0.5 + separation::MIN_INK_GAP;
+        assert!(
+            centerline_dist >= min_required,
+            "3px+1px (initial={initial_y}, other={other_y}) centerline_dist={centerline_dist} < {min_required} (moved_y={moved_y})"
+        );
+        assert!(
+            centerline_dist - 2.0 > 0.0,
+            "3px+1px strokes must have positive ink gap"
+        );
+    }
+
+    // Case 3: A 2px shift for 3px+3px strokes must not be accepted when walls block the >= 4px track.
+    let mut cramped_thick = [
+        separation_route_with_stroke(
+            0,
+            &[
+                (-10.0, -3.5),
+                (0.0, -3.5),
+                (0.0, 0.0),
+                (24.0, 0.0),
+                (24.0, 3.5),
+            ],
+            [Side::Right, Side::Top],
+            3.0,
+        ),
+        separation_route_with_stroke(
+            1,
+            &[(0.0, 0.0), (24.0, 0.0)],
+            [Side::Right, Side::Left],
+            3.0,
+        ),
+    ];
+    let cramped_walls = [
+        Wall {
+            rect: Rect::new(-5.0, -11.0, 30.0, -5.5),
+            owner: ObstacleOwner::Node(10),
+        },
+        Wall {
+            rect: Rect::new(-5.0, 5.5, 30.0, 11.0),
+            owner: ObstacleOwner::Node(11),
+        },
+    ];
+    let mut work = OperationLayoutWorkControl::new(meter);
+    separation::separate(
+        &mut cramped_thick,
+        &cramped_walls,
+        (&[], &[]),
+        (RouteStyle::Rounded(10.0), margin),
+        &mut work,
+    )
+    .unwrap();
+    let shifted_y = cramped_thick[0].as_ref().unwrap().points[2].y;
+    assert!(
+        shifted_y == 0.0 || shifted_y.abs() >= 4.0,
+        "must not accept an ink-overlapping 2px shift for 3px+3px strokes: y={shifted_y}"
+    );
+
+    // Verify per-edge stroke width resolution matches rendered classic and native stroke widths.
+    let classic_source = "block-beta\n  columns 2\n  A B\n  A --> B\n  A ==> B\n";
+    let (classic_model, _, classic_typography, _) = placed(classic_source);
+    assert_eq!(
+        edge_stroke_width(&classic_model.edges[0], &classic_typography),
+        1.0
+    );
+    assert_eq!(
+        edge_stroke_width(&classic_model.edges[1], &classic_typography),
+        3.5
+    );
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let (studio_model, _, studio_typography, _) =
+        placed_with_theme(classic_source, Some(studio.family("block")));
+    let base_width = studio_typography.native().unwrap().form.connector_width;
+    assert_eq!(
+        edge_stroke_width(&studio_model.edges[0], &studio_typography),
+        canonicalize_number(base_width)
+    );
+    assert_eq!(
+        edge_stroke_width(&studio_model.edges[1], &studio_typography),
+        canonicalize_number(base_width * 2.0)
+    );
+}
+
+#[test]
+fn composite_ancestry_shared_enclosure_is_metered_and_fast_for_top_level_blocks() {
+    use merman_model::families::block::{BlockDiagramModel, BlockNode};
+
+    // Build a 20-level composite chain with two sibling branches at level 10 plus two top-level nodes.
+    let depth = 20usize;
+    let mut blocks_flat = Vec::new();
+    blocks_flat.push(BlockNode {
+        id: "root".into(),
+        block_type: "composite".into(),
+        children: vec![1, 2, 3],
+        ..Default::default()
+    });
+    // index 1: TopA, index 2: TopB (outside any composite)
+    blocks_flat.push(BlockNode {
+        id: "TopA".into(),
+        block_type: "square".into(),
+        ..Default::default()
+    });
+    blocks_flat.push(BlockNode {
+        id: "TopB".into(),
+        block_type: "square".into(),
+        ..Default::default()
+    });
+    // index 3..3+depth: C0 -> C1 -> ... -> C19
+    let chain_start = blocks_flat.len();
+    for level in 0..depth {
+        let mut children = Vec::new();
+        if level + 1 < depth {
+            children.push(chain_start + level + 1);
+        }
+        blocks_flat.push(BlockNode {
+            id: format!("C{level}"),
+            block_type: "composite".into(),
+            children,
+            ..Default::default()
+        });
+    }
+    // Attach DeepL under C19, and a side branch S0..S4 -> DeepR under C10.
+    let deep_l = blocks_flat.len();
+    blocks_flat.push(BlockNode {
+        id: "DeepL".into(),
+        block_type: "square".into(),
+        ..Default::default()
+    });
+    blocks_flat[chain_start + depth - 1].children.push(deep_l);
+
+    let side_start = blocks_flat.len();
+    for step in 0..5 {
+        let mut children = Vec::new();
+        if step + 1 < 5 {
+            children.push(side_start + step + 1);
+        }
+        blocks_flat.push(BlockNode {
+            id: format!("S{step}"),
+            block_type: "composite".into(),
+            children,
+            ..Default::default()
+        });
+    }
+    let deep_r = blocks_flat.len();
+    blocks_flat.push(BlockNode {
+        id: "DeepR".into(),
+        block_type: "square".into(),
+        ..Default::default()
+    });
+    blocks_flat[side_start + 4].children.push(deep_r);
+    blocks_flat[chain_start + 10].children.push(side_start);
+
+    let model = BlockDiagramRenderModel::from_parts(
+        BlockDiagramModel {
+            blocks_flat,
+            edges: Vec::new(),
+            warning_facts: Vec::new(),
+            class_defs: Default::default(),
+            root: Some(0),
+        },
+        Default::default(),
+        Default::default(),
+    );
+    let mut bodies = HashMap::new();
+    let mut composite_flags = Vec::new();
+    for block in model.blocks_flat.iter().skip(1) {
+        let body = u32::try_from(composite_flags.len()).unwrap();
+        bodies.insert(block.id.as_str(), body);
+        composite_flags.push(block.block_type == "composite");
+    }
+    let is_composite_body = |body: u32| composite_flags[body as usize];
+
+    let unbounded = Arc::new(OperationWorkMeter::new(
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    ));
+    let mut work = OperationLayoutWorkControl::new(Arc::clone(&unbounded));
+    let ancestry = containment::ancestry(&model, &bodies, &mut work).unwrap();
+    work.flush_adapter().unwrap();
+
+    let top_a = bodies["TopA"];
+    let top_b = bodies["TopB"];
+    let c0 = bodies["C0"];
+    let c9 = bodies["C9"];
+    let c10 = bodies["C10"];
+    let deep_l_body = bodies["DeepL"];
+    let deep_r_body = bodies["DeepR"];
+
+    // Verify exact LCA and enclosing_slot semantics.
+    assert_eq!(ancestry.enclosing_slot([c10, deep_l_body]), Some(0));
+    assert_eq!(ancestry.enclosing_slot([deep_r_body, c10]), Some(1));
+    assert_eq!(ancestry.enclosing_slot([deep_l_body, deep_r_body]), None);
+    assert_eq!(
+        ancestry
+            .shared_enclosure([deep_l_body, deep_r_body], is_composite_body, &mut work)
+            .unwrap(),
+        Some(c10)
+    );
+    // Strict enclosure of ancestor + descendant returns the ancestor's parent composite.
+    assert_eq!(
+        ancestry
+            .shared_enclosure([c10, deep_l_body], is_composite_body, &mut work)
+            .unwrap(),
+        Some(c9)
+    );
+    // Top-level composite + its descendant has no strictly enclosing composite.
+    assert_eq!(
+        ancestry
+            .shared_enclosure([c0, deep_l_body], is_composite_body, &mut work)
+            .unwrap(),
+        None
+    );
+
+    // O(1) fast path: top-level blocks outside any composite do zero parent-walk work.
+    work.flush_adapter().unwrap();
+    let before_top_level = unbounded.used();
+    for pair in [[top_a, top_b], [top_a, deep_l_body], [deep_r_body, top_b]] {
+        assert_eq!(
+            ancestry
+                .shared_enclosure(pair, is_composite_body, &mut work)
+                .unwrap(),
+            None
+        );
+    }
+    work.flush_adapter().unwrap();
+    assert_eq!(
+        unbounded.used(),
+        before_top_level,
+        "top-level endpoints must exit shared_enclosure in O(1) with zero parent-walk work"
+    );
+
+    // Tight WorkControl ceiling interrupts deep composite LCA queries cleanly.
+    let tight_policy = RenderResourcePolicy::constrained()
+        .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 4)
+        .unwrap();
+    let tight_meter = Arc::new(OperationWorkMeter::new(tight_policy));
+    let mut tight_work = OperationLayoutWorkControl::new(tight_meter);
+    let error = ancestry
+        .shared_enclosure(
+            [deep_l_body, deep_r_body],
+            is_composite_body,
+            &mut tight_work,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            crate::Error::ResourceLimitExceeded(ref limit)
+                if limit.limit == "max_layout_work_units"
+        ),
+        "expected layout work budget interruption on deep LCA walk, got {error:?}"
     );
 }

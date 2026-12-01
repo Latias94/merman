@@ -916,6 +916,7 @@ mod tests {
             shared_enclosure: None,
             exterior_composites: [None; 2],
             marker_theme: BlockEdgeMarkerTheme::CLASSIC,
+            stroke_width: 1.0,
         }
     }
 
