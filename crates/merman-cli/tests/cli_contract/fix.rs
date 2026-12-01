@@ -1,4 +1,4 @@
-mod support;
+use super::support;
 
 use assert_cmd::cargo::cargo_bin;
 use std::fs;

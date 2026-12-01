@@ -29,4 +29,4 @@ mod rustdoc;
 mod theme;
 
 #[doc(hidden)]
-pub use app::run_system;
+pub use app::{CLI_MANPAGE_DATE, run_system};

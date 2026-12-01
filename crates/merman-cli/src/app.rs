@@ -11,6 +11,10 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 
+/// Canonical manual-page release date shared by generated distribution assets
+/// and distribution asset contract tests.
+pub const CLI_MANPAGE_DATE: &str = "2026-08-15";
+
 #[cfg(all(
     test,
     feature = "analysis",

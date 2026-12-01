@@ -1,16 +1,7 @@
+use super::support::repo_root;
 use assert_cmd::prelude::*;
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::Command;
-
-fn repo_root() -> PathBuf {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    manifest_dir
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("expected crates/<name> layout")
-        .to_path_buf()
-}
 
 fn jpeg_dimensions(bytes: &[u8]) -> Option<(u16, u16)> {
     let mut offset = 2;

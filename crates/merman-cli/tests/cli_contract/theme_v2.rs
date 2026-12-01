@@ -1,6 +1,4 @@
-#![cfg(feature = "svg")]
-
-mod support;
+use super::support;
 
 use merman::theme::{BuiltinPreset, ThemeCompiler};
 use serde_json::Value;

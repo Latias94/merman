@@ -1,8 +1,7 @@
+use merman_cli::CLI_MANPAGE_DATE as MANPAGE_DATE;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-
-const MANPAGE_DATE: &str = "2026-08-15";
 
 fn asset_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")

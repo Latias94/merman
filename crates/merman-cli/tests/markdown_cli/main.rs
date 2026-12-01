@@ -1,5 +1,10 @@
 #![cfg(feature = "markdown")]
 
+#[path = "../support/mod.rs"]
+mod support;
+
+mod scanner;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
