@@ -813,8 +813,8 @@ fn only_the_selected_compound_width_attempts_refinement() {
     options.width_policy = fit(600.0, true, false);
     let wide = layout_geometry_with_control(&graph, &options, &mut scratch, &mut first).unwrap();
     assert_eq!(wide.border_stitches.len(), 2);
-    // One frame comparison and one seam comparison on the selected drawing.
-    assert_eq!(first.declined_comparisons, 2);
+    // One frame comparison on the selected drawing.
+    assert_eq!(first.declined_comparisons, 1);
 
     let mut retry = Meter::default();
     let max_width = wide.bounds.width * 0.9;
@@ -823,9 +823,9 @@ fn only_the_selected_compound_width_attempts_refinement() {
     assert_eq!(narrow.border_stitches.len(), 2);
     assert!(narrow.bounds.width <= max_width);
     assert!(retry.used > first.used);
-    // A rejected width only draws its initial frames. The selected width owns both
-    // the port-order comparison and the seam comparison.
-    assert_eq!(retry.declined_comparisons, 2);
+    // A rejected width only draws its initial frames. The selected width owns the
+    // port-order comparison.
+    assert_eq!(retry.declined_comparisons, 1);
 
     let mut exhausted = Meter::default();
     options.width_policy = fit(1.0, true, false);
@@ -833,8 +833,8 @@ fn only_the_selected_compound_width_attempts_refinement() {
         layout_geometry_with_control(&graph, &options, &mut scratch, &mut exhausted).unwrap();
     assert_eq!(fallback.border_stitches.len(), 2);
     assert!(fallback.bounds.width > 1.0);
-    // A width fallback still runs the local seam comparison.
-    assert_eq!(exhausted.declined_comparisons, 1);
+    // A width fallback skips frame comparisons.
+    assert_eq!(exhausted.declined_comparisons, 0);
 }
 
 #[test]

@@ -1,6 +1,6 @@
+use super::pair_set::PairSet;
 use super::{Bounds, Group, record_crossings};
 use crate::WorkError;
-use crate::compound::PairSet;
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use std::ops::Range;
 

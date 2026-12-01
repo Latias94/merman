@@ -28,7 +28,7 @@ fn numeric_cmp(a: f64, b: f64) -> Ordering {
 }
 
 fn synthetic(node: &NodeSpec) -> bool {
-    node.boundary.is_some() || node.group_proxy
+    node.boundary.is_some() || (node.group_proxy && node.order_hint.is_none())
 }
 
 fn stateless_hint(node: &NodeSpec) -> Option<f64> {

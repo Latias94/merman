@@ -42,9 +42,7 @@ impl WidthTrial {
             )
             .map(|output| output.map(Solved::flat))
         } else {
-            let mut output =
-                crate::solve(graph, &self.options, expanded, LayoutDetail::Full, work)?;
-            crate::compound::relax_seams(graph, &self.options, &mut output, work)?;
+            let output = crate::solve(graph, &self.options, expanded, LayoutDetail::Full, work)?;
             Ok(Some(output))
         }
     }
@@ -102,29 +100,20 @@ pub(crate) fn run(
         trial,
         editor_choice,
     } = candidates(graph, options, expanded, detail, work)?;
-    let (mut drawing, adapted) = match drawing {
-        WidthDrawing::Flat(drawing) => (Solved::flat(drawing), None),
+    let drawing = match drawing {
+        WidthDrawing::Flat(drawing) => Solved::flat(drawing),
         WidthDrawing::Compound {
             drawing,
             topology,
             adapted,
-        } => {
-            let drawing = drawing.finish(
-                adapted.as_deref().unwrap_or(graph),
-                &trial.options,
-                &topology,
-                expanded,
-                work,
-            )?;
-            (drawing, adapted)
-        }
+        } => drawing.finish(
+            adapted.as_deref().unwrap_or(graph),
+            &trial.options,
+            &topology,
+            expanded,
+            work,
+        )?,
     };
-    crate::compound::relax_seams(
-        adapted.as_deref().unwrap_or(graph),
-        &trial.options,
-        &mut drawing,
-        work,
-    )?;
     work.editor_choice |= editor_choice;
     Ok((drawing, trial))
 }

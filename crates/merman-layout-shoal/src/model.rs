@@ -405,8 +405,9 @@ impl NodeSpec {
     }
 
     pub(crate) fn editor_order_hint(&self) -> Option<OrderHint> {
-        self.order_hint
-            .filter(|_| self.boundary.is_none() && !self.group_proxy)
+        self.order_hint.filter(|_| {
+            self.boundary.is_none() && (!self.group_proxy || self.cross_only_order_hint)
+        })
     }
 
     pub(crate) fn order_hint_in(&self, direction: Direction) -> Option<OrderHint> {

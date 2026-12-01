@@ -6,6 +6,7 @@ use crate::{
     BorderStitch, EdgeGeometry, EdgeId, Endpoint, GroupGeometry, GroupId, LayoutError,
     LayoutOutput, LayoutStats, Point, Rect, RoutePoint, Side, TruncatedRoute, WorkError,
 };
+use std::rc::Rc;
 
 const PRECISION: LayoutError =
     LayoutError::InvalidInput("compound coordinates exceed finite precision");
@@ -88,7 +89,11 @@ struct Coordinates {
 }
 
 impl Coordinates {
-    fn new(ctx: &Pass<'_>, frames: &[Option<Frame>], work: &mut Work<'_>) -> LayoutResult<Self> {
+    fn new(
+        ctx: &Pass<'_>,
+        frames: &[Option<Rc<Frame>>],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
         let hierarchy = ctx.hierarchy;
         let mut groups = reserved(ctx.graph.groups.len())?;
         groups.extend(
@@ -208,7 +213,7 @@ fn stitch(
     ctx: &Pass<'_>,
     path: &[(usize, usize)],
     coordinates: &Coordinates,
-    frames: &[Option<Frame>],
+    frames: &[Option<Rc<Frame>>],
     stitches: &mut Vec<BorderStitch>,
     work: &mut Work<'_>,
 ) -> LayoutResult<EdgeGeometry> {
@@ -298,7 +303,7 @@ fn stitch(
 
 pub(super) fn drawing(
     ctx: &Pass<'_>,
-    frames: &[Option<Frame>],
+    frames: &[Option<Rc<Frame>>],
     work: &mut Work<'_>,
 ) -> LayoutResult<LayoutOutput> {
     let root = frames[ctx.graph.groups.len()]

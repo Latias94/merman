@@ -1,9 +1,10 @@
 //! Count distinct pairs of crossing routing centerlines before interpolation by a painter.
 use super::*;
 use crate::RoutePoint;
-use crate::compound::PairSet;
+use pair_set::PairSet;
 
 mod index;
+mod pair_set;
 
 const MIN_INDEX_FRONT: usize = 128;
 const MIN_FAN_SIZE: usize = 32;

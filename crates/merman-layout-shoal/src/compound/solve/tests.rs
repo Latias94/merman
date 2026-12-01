@@ -1,4 +1,4 @@
-use super::{fit::Fit, *};
+use super::{fit_title as fit, fit_title as ports, fit_title::Fit, *};
 use crate::compound::{hierarchy, sides};
 use crate::{
     Direction, EdgeId, GroupId, GroupSpec, Insets, MarkerMetrics, NoopWorkControl, Options,
@@ -119,7 +119,8 @@ fn measured_parallel_ports_enter_flat_as_boundary_ranks_and_perpendicular_ports_
         ports: &hints,
         ordered_by_editor: false,
         lane_order_cache: None,
-        leaf_order: None,
+        leaf_orders: None,
+        memo: None,
     };
     let (local, wires) = measure(0, &pass, &[], &mut work).unwrap();
     assert_eq!(local.direction, Direction::Right);
@@ -186,7 +187,8 @@ fn a_proxy_cross_key_does_not_change_the_feedback_edge_in_a_local_cycle() {
         ports: &[],
         ordered_by_editor: false,
         lane_order_cache: None,
-        leaf_order: None,
+        leaf_orders: None,
+        memo: None,
     };
     let (local, _) = measure(0, &pass, &[], &mut work).unwrap();
     let layout = layout(&local, &options).unwrap();
@@ -219,7 +221,7 @@ fn parent_and_child_legs_use_the_same_resolved_contacts_in_all_directions() {
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
         let hierarchy = hierarchy::build(&graph, &options, &mut work).unwrap();
-        let (sides, _) = sides::assign(&graph, &hierarchy, &options, &mut work).unwrap();
+        let sides = sides::assign(&graph, &hierarchy, &options, &mut work).unwrap();
         let ports = vec![None; sides.len()];
         let pass = Pass {
             graph: &graph,
@@ -230,9 +232,10 @@ fn parent_and_child_legs_use_the_same_resolved_contacts_in_all_directions() {
             ports: &ports,
             ordered_by_editor: false,
             lane_order_cache: None,
-            leaf_order: None,
+            leaf_orders: None,
+            memo: None,
         };
-        let mut frames: Vec<Option<Frame>> = (0..3).map(|_| None).collect();
+        let mut frames: Vec<Option<Rc<Frame>>> = (0..3).map(|_| None).collect();
         let mut expanded = Expanded::default();
         for &id in hierarchy.order.iter().rev() {
             frames[id] = Some(level(id, &pass, &frames, &mut expanded, &mut work).unwrap());
@@ -414,7 +417,7 @@ fn a_caption_on_an_ancestor_boundary_does_not_replace_the_nested_member_route() 
     let mut control = NoopWorkControl;
     let mut work = Work::new(&mut control);
     let hierarchy = hierarchy::build(&graph, &options, &mut work).unwrap();
-    let (sides, _) = sides::assign(&graph, &hierarchy, &options, &mut work).unwrap();
+    let sides = sides::assign(&graph, &hierarchy, &options, &mut work).unwrap();
     let pass = Pass {
         graph: &graph,
         hierarchy: &hierarchy,
@@ -424,7 +427,8 @@ fn a_caption_on_an_ancestor_boundary_does_not_replace_the_nested_member_route() 
         ports: &[None; 4],
         ordered_by_editor: false,
         lane_order_cache: None,
-        leaf_order: None,
+        leaf_orders: None,
+        memo: None,
     };
     let (inner, wires) = measure(1, &pass, &[], &mut work).unwrap();
     assert_eq!(inner.edges.len(), 2);
@@ -608,7 +612,10 @@ fn right_aligned_titles_keep_an_isolated_port_on_its_trunk() {
             .rect;
         let trunk = inner.at.x + fit.offset.x;
         assert!(trunk < title.x - fit.title_margin(), "{position:?}");
-        ports::beside_title(&wires, &mut ports, title, side, &fit, &options, &mut work).unwrap();
+        ports::beside_title(
+            &wires, &mut ports, title, position, &fit, &options, &mut work,
+        )
+        .unwrap();
         assert_eq!(ports[0].x, trunk);
     }
 }
@@ -1009,7 +1016,7 @@ fn fixed_contacts_under_a_title_do_not_consume_either_clear_port_run() {
         &wires,
         &mut points,
         title,
-        Side::Top,
+        TitlePosition::TopCenter,
         &frame,
         &options,
         &mut work,
@@ -1662,4 +1669,63 @@ fn fit_width_preserves_marker_room_when_moving_a_port_beside_the_title() {
     assert!(footprint.x >= title.x + title.width + TITLE_CLEAR);
     assert!(footprint.x + footprint.width <= group.rect.x + group.rect.width);
     assert!(!overlap(footprint, drawing.nodes[1]));
+}
+
+#[test]
+fn beside_title_reports_needs_room_when_shoulders_have_zero_capacity() {
+    let options = Options::default();
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let fit = fit::Fit::new(None, size(100.0, 60.0), &[], &[], 0.0, &options, &mut work).unwrap();
+    let wire = Wire {
+        ends: [
+            End::Border {
+                slot: 0,
+                side: Side::Top,
+                flat: None,
+                hint: PortSideHint::Auto,
+            },
+            End::Item {
+                slot: 0,
+                hint: PortSideHint::Auto,
+                child: None,
+            },
+        ],
+        spec: edge(NodeId(0), NodeId(1)),
+        route: None,
+        contacts: [
+            None,
+            Some(Contact {
+                at: Point { x: 50.0, y: 20.0 },
+                side: Side::Top,
+            }),
+        ],
+    };
+    let mut ports = vec![Point { x: 50.0, y: 0.0 }];
+    // Title spans the entire container width -> zero capacity on both left and right shoulders.
+    let title = Rect {
+        x: 0.0,
+        y: 4.0,
+        width: fit.size.width,
+        height: 16.0,
+    };
+    let yielded = fit_title::beside_title(
+        &[wire],
+        &mut ports,
+        title,
+        TitlePosition::TopCenter,
+        &fit,
+        &options,
+        &mut work,
+    )
+    .unwrap();
+    match yielded {
+        fit_title::TitleYield::NeedsRoom {
+            extra_width,
+            extra_header,
+        } => {
+            assert!(extra_width > 0.0 && extra_header > 0.0);
+        }
+        other => panic!("expected NeedsRoom on zero shoulder capacity, got {other:?}"),
+    }
 }

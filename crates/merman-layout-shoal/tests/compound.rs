@@ -1,6 +1,7 @@
 use merman_layout_shoal::{
-    Direction, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec, Insets, NodeId, NodeSpec, Options,
-    Point, RankConstraint, Rect, RoutePoint, Size, TitlePosition, layout,
+    Direction, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec, Insets, MarkerMetrics, NodeId,
+    NodeSpec, Options, OrderHint, Point, PortSideHint, RankConstraint, Rect, RoutePoint, Side,
+    Size, TitlePosition, WidthPolicy, layout,
 };
 
 const EPS: f64 = 1e-7;
@@ -366,4 +367,296 @@ fn repaired_parentage_and_sparse_truncation_identify_physical_contacts() {
         assert!(on_border(intact.first().unwrap(), drawing.nodes[0]));
         assert!(on_border(intact.last().unwrap(), drawing.nodes[1]));
     }
+}
+
+#[test]
+fn beside_title_zero_shoulder_capacity_widens_or_reserves_header_and_flags_fixed_strikes() {
+    // Part A & B: TopLeft wide title with a FixedOffset port consuming the shoulder alongside
+    // movable top border ports forces `beside_title` into its capacity-shortfall path.
+    let mut graph = Graph::default();
+    let mut g = group(0, None, size(160.0, 20.0));
+    g.title_position = TitlePosition::TopLeft;
+    g.padding = Insets {
+        top: 12.0,
+        right: 12.0,
+        bottom: 12.0,
+        left: 12.0,
+    };
+    graph.groups = vec![g];
+    graph.nodes = vec![
+        node(0, None),
+        node(1, None),
+        node(2, None),
+        node(3, None),
+        node(4, Some(0)),
+        node(5, Some(0)),
+        node(6, Some(0)),
+        node(7, Some(0)),
+    ];
+    graph.edges = vec![
+        edge(NodeId(1), NodeId(5)),
+        edge(NodeId(2), NodeId(6)),
+        edge(NodeId(3), NodeId(7)),
+    ];
+
+    // Natural width: container widens so every movable border port clears the title cleanly.
+    let mut natural = Options::default();
+    natural.group_policy.adaptive_title_clearance = false;
+    let solved = layout(&graph, &natural).unwrap();
+    let title = label(
+        solved.groups[0].title_center.unwrap(),
+        graph.groups[0].title.unwrap(),
+    );
+    assert!(!solved.groups[0].title_struck);
+    for (ei, route) in solved.edges.iter().enumerate() {
+        assert!(
+            route
+                .points
+                .windows(2)
+                .all(|p| !enters(&p[0], &p[1], title)),
+            "movable edge {ei} struck title under Natural: {route:?}, title={title:?}"
+        );
+    }
+
+    // Tight FitWidth: container cannot widen past `max_width`, so `solve_shell` reserves header
+    // room instead of panicking or overflowing.
+    let mut fitted = natural;
+    fitted.width_policy = WidthPolicy::FitWidth {
+        max_width: 190.0,
+        allow_turn: false,
+        turn_breakpoint: 0.0,
+        fold_wide_ranks: false,
+    };
+    let compact = layout(&graph, &fitted).unwrap();
+    let compact_title = label(
+        compact.groups[0].title_center.unwrap(),
+        graph.groups[0].title.unwrap(),
+    );
+    assert!(contains(compact.groups[0].rect, compact_title));
+    assert!(!compact.groups[0].title_struck);
+
+    // Part C: An unmovable FixedOffset port aimed dead-center through a TopCenter title
+    // cannot yield horizontally and must still report `title_struck == true`.
+    let mut pinned_graph = Graph::default();
+    let mut centered = group(0, None, size(180.0, 20.0));
+    centered.title_position = TitlePosition::TopCenter;
+    pinned_graph.groups = vec![centered];
+    pinned_graph.nodes = vec![node(0, Some(0))];
+    let mut straight_through = edge(GroupId(0), NodeId(0));
+    straight_through.source_port = PortSideHint::FixedOffset {
+        side: Side::Top,
+        offset: 0.0,
+    };
+    pinned_graph.edges = vec![straight_through];
+    let struck = layout(&pinned_graph, &natural).unwrap();
+    assert!(
+        struck.groups[0].title_struck,
+        "fixed-offset center port through TopCenter title must flag title_struck"
+    );
+}
+
+#[test]
+fn group_proxy_order_hint_propagates_descendant_cross_order() {
+    // 1. Symmetric connected two-cluster fork (Entry -> S1, Entry -> S2): flipping member
+    //    OrderHint cross_key values must flip the side-by-side order of Group 0 and Group 1
+    //    via Endpoint::Group proxy hints.
+    let make_symmetric = |s1_key: f64, s2_key: f64| {
+        let mut graph = Graph::default();
+        graph.groups = vec![
+            group(0, None, size(64.0, 16.0)),
+            group(1, None, size(64.0, 16.0)),
+        ];
+        graph.nodes = vec![
+            node(0, None),    // Entry
+            node(1, Some(0)), // S1 member 0
+            node(2, Some(0)), // S1 member 1
+            node(3, Some(1)), // S2 member 0
+            node(4, Some(1)), // S2 member 1
+        ];
+        for (i, rank, key) in [
+            (0, 0, 200.0),
+            (1, 1, s1_key),
+            (2, 2, s1_key),
+            (3, 1, s2_key),
+            (4, 2, s2_key),
+        ] {
+            graph.nodes[i].order_hint = Some(OrderHint {
+                rank,
+                cross_key: key,
+            });
+            graph.nodes[i].order_hint_direction = Some(Direction::Down);
+        }
+        graph.edges = vec![
+            edge(NodeId(0), NodeId(1)),
+            edge(NodeId(0), NodeId(3)),
+            edge(NodeId(1), NodeId(2)),
+            edge(NodeId(3), NodeId(4)),
+        ];
+        graph
+    };
+    let left_first = layout(&make_symmetric(10.0, 400.0), &Options::default()).unwrap();
+    let right_first = layout(&make_symmetric(400.0, 10.0), &Options::default()).unwrap();
+    assert!(
+        left_first.groups[0].rect.center().x < left_first.groups[1].rect.center().x,
+        "expected S1 left of S2: {:?}",
+        left_first.groups
+    );
+    assert!(
+        right_first.groups[1].rect.center().x < right_first.groups[0].rect.center().x,
+        "expected S2 left of S1 when descendant OrderHints are swapped: {:?}",
+        right_first.groups
+    );
+
+    // 2. G16 base -> edit scenario: adding A4 inside S1 with OrderHints copied from G16 base
+    //    keeps S1 and S2's relative ordering stable across the edit.
+    let mut base = Graph::default();
+    base.groups = vec![
+        group(0, None, size(72.0, 18.0)),
+        group(1, None, size(72.0, 18.0)),
+    ];
+    base.nodes = vec![
+        node(0, Some(0)), // A1
+        node(1, Some(0)), // A2
+        node(2, Some(0)), // A3
+        node(3, Some(1)), // B1
+        node(4, Some(1)), // B2
+    ];
+    base.edges = vec![
+        edge(NodeId(0), NodeId(1)),
+        edge(NodeId(1), NodeId(2)),
+        edge(NodeId(3), NodeId(4)),
+        edge(NodeId(1), NodeId(3)),
+        edge(NodeId(4), NodeId(2)),
+    ];
+    let mut opts = Options::default();
+    opts.capture_node_ranks = true;
+    let base_out = layout(&base, &opts).unwrap();
+
+    let mut edit = base.clone();
+    edit.nodes.push(node(5, Some(0))); // A4
+    edit.edges.push(edge(NodeId(1), NodeId(5)));
+    edit.edges.push(edge(NodeId(5), NodeId(4)));
+    for i in 0..5 {
+        edit.nodes[i].order_hint = Some(OrderHint {
+            rank: base_out.node_ranks[i] as i32,
+            cross_key: base_out.nodes[i].center().x,
+        });
+        edit.nodes[i].order_hint_direction = Some(Direction::Down);
+    }
+    let edit_out = layout(&edit, &opts).unwrap();
+    assert_eq!(
+        base_out.groups[0].rect.center().y <= base_out.groups[1].rect.center().y,
+        edit_out.groups[0].rect.center().y <= edit_out.groups[1].rect.center().y,
+        "G16 edit flipped vertical cluster order"
+    );
+    assert_eq!(
+        base_out.groups[0].rect.center().x <= base_out.groups[1].rect.center().x,
+        edit_out.groups[0].rect.center().x <= edit_out.groups[1].rect.center().x,
+        "G16 edit flipped horizontal cluster order"
+    );
+}
+
+#[test]
+fn p09b_six_cluster_compound_projects_flow_ports_cleanly_with_low_crossings() {
+    let mut graph = Graph::default();
+    graph.direction = Direction::Down;
+    for c in 0..6_u32 {
+        let mut g = group(c, None, size(58.0, 18.0));
+        g.title_position = TitlePosition::TopCenter;
+        graph.groups.push(g);
+        for k in 0..6_u32 {
+            let mut n = NodeSpec::new(size(88.0, 40.0), c * 6 + k);
+            n.parent = Some(GroupId(c));
+            graph.nodes.push(n);
+        }
+        for k in 0..5_u32 {
+            let mut e = edge(NodeId(c * 6 + k), NodeId(c * 6 + k + 1));
+            e.end_marker = MarkerMetrics {
+                length: 8.0,
+                width: 8.0,
+            };
+            graph.edges.push(e);
+        }
+    }
+    let idx = |c: u32, k: u32| NodeId(c * 6 + k);
+    let cross_edges = [
+        (idx(0, 0), idx(1, 0), true),
+        (idx(2, 0), idx(3, 0), true),
+        (idx(4, 0), idx(5, 0), true),
+        (idx(1, 1), idx(2, 2), true),
+        (idx(3, 1), idx(4, 2), true),
+        (idx(0, 2), idx(1, 2), true),
+        (idx(2, 2), idx(3, 2), true),
+        (idx(4, 2), idx(5, 2), true),
+        (idx(1, 3), idx(2, 4), true),
+        (idx(3, 3), idx(4, 4), true),
+        (idx(0, 4), idx(1, 4), true),
+        (idx(2, 4), idx(3, 4), true),
+        (idx(4, 4), idx(5, 4), true),
+        (idx(1, 5), idx(2, 5), true),
+        (idx(3, 5), idx(4, 5), true),
+        // Feedback edges fb0..fb7
+        (idx(5, 2), idx(0, 0), false),
+        (idx(4, 3), idx(1, 1), false),
+        (idx(3, 4), idx(2, 2), false),
+        (idx(2, 5), idx(1, 3), false),
+        (idx(1, 2), idx(0, 0), false),
+        (idx(5, 3), idx(0, 1), false),
+        (idx(4, 4), idx(2, 2), false),
+        (idx(3, 5), idx(1, 3), false),
+    ];
+    for (src, dst, _fwd) in cross_edges {
+        let mut e = edge(src, dst);
+        e.label = Some(size(34.0, 16.0));
+        e.end_marker = MarkerMetrics {
+            length: 8.0,
+            width: 8.0,
+        };
+        graph.edges.push(e);
+    }
+
+    let options = Options::default();
+    let first = layout(&graph, &options).unwrap();
+    let second = layout(&graph, &options).unwrap();
+    assert_eq!(first, second, "P09b layout must be strictly deterministic");
+    assert!(
+        first.stats.routed_crossings <= 25,
+        "P09b routed crossings regressed: {}",
+        first.stats.routed_crossings
+    );
+    assert!(
+        !first.border_stitches.is_empty(),
+        "P09b cross-cluster edges must emit border stitches"
+    );
+    for stitch in &first.border_stitches {
+        let pts = &first.edges[stitch.edge.0 as usize].points;
+        let p = pts[stitch.point];
+        let rect = first.groups[stitch.group.0 as usize].rect;
+        assert!(
+            on_border(&p, rect),
+            "stitch {:?} off group border {:?}",
+            stitch,
+            rect
+        );
+        // Flow-face stitches must meet the group border cleanly along the flow axis.
+        if matches!(stitch.side, Side::Top | Side::Bottom) && stitch.point > 0 {
+            let prev = pts[stitch.point - 1];
+            assert!(
+                (prev.x - p.x).abs() <= EPS || (prev.y - p.y).abs() <= EPS,
+                "non-axis-aligned segment into border stitch {:?}",
+                stitch
+            );
+        }
+    }
+
+    // FitWidth 520 also finishes cleanly without errors.
+    let mut fitted = options;
+    fitted.width_policy = WidthPolicy::FitWidth {
+        max_width: 520.0,
+        allow_turn: false,
+        turn_breakpoint: 0.0,
+        fold_wide_ranks: true,
+    };
+    let fit_out = layout(&graph, &fitted).unwrap();
+    assert_eq!(fit_out.edges.len(), graph.edges.len());
 }

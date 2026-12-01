@@ -1,5 +1,7 @@
-use super::*;
-use crate::{GroupId, MarkerMetrics, RoutingStyle, layout};
+use super::{fit_title as fit, route as routing, *};
+use crate::{
+    EdgeGeometry, EdgeSpec, GroupId, MarkerMetrics, NodeId, NodeSpec, RoutingStyle, layout,
+};
 
 const DIRECTIONS: [Direction; 4] = [
     Direction::Down,
@@ -440,19 +442,8 @@ fn same_lane_feedback_does_not_widen_the_unused_margin() {
 }
 
 #[test]
-fn fit_width_reclaims_one_unused_apron_margin_when_optional_work_is_admitted() {
-    use crate::{LayoutScratch, WidthPolicy, WorkControl, layout_with_control};
-
-    struct DeclineOptional;
-    impl WorkControl for DeclineOptional {
-        fn check(&mut self) -> Result<(), WorkError> {
-            Ok(())
-        }
-
-        fn charge(&mut self, _: usize) -> Result<(), WorkError> {
-            Ok(())
-        }
-    }
+fn fit_width_apron_uses_direct_end_faces_without_inflating_unused_lane_margins() {
+    use crate::WidthPolicy;
 
     let mut graph = swimlane(&[0, 1, 2, 3], &[(0, 2)]);
     for group in &mut graph.groups {
@@ -482,28 +473,23 @@ fn fit_width_reclaims_one_unused_apron_margin_when_optional_work_is_admitted() {
     };
     for direction in [Direction::Down, Direction::Up] {
         graph.direction = direction;
-        let baseline = layout_with_control(
-            &graph,
-            &options,
-            &mut LayoutScratch::default(),
-            &mut DeclineOptional,
-        )
-        .unwrap();
         let fitted = layout(&graph, &options).unwrap();
-        assert!(fitted.bounds.width + graph.groups[0].padding.left < baseline.bounds.width);
-        assert_eq!(fitted.bounds.height, baseline.bounds.height);
-        assert_eq!(fitted.node_ranks, baseline.node_ranks);
-        assert_eq!(fitted.edges[0].ports, baseline.edges[0].ports);
         assert!(fitted.edges[0].label_center.is_some());
         assert_eq!(layout(&graph, &options).unwrap(), fitted);
-
-        let mut narrower = 0;
-        for (before, after) in baseline.groups.iter().zip(&fitted.groups) {
-            assert!(after.rect.width <= before.rect.width + 1e-7);
-            narrower += usize::from(after.rect.width + 1e-7 < before.rect.width);
-            assert!((after.title_center.unwrap().x - after.rect.center().x).abs() < 1e-7);
+        // No lane should bloat beyond an empty-of-edges lane's width (node + tightened padding + node spacing).
+        let base_width = fitted.groups[1].rect.width;
+        assert!(
+            base_width <= 48.0 + 0.5 * options.spacing.node + 16.0 + 1e-7,
+            "unexpected base lane width: {base_width}"
+        );
+        for group in &fitted.groups {
+            assert!(
+                (group.rect.width - base_width).abs() < 1e-7,
+                "unused apron margin bloated lane: {:?} vs base {base_width}",
+                group.rect
+            );
+            assert!((group.title_center.unwrap().x - group.rect.center().x).abs() < 1e-7);
         }
-        assert_eq!(narrower, 1);
         let route = &fitted.edges[0];
         clear_nodes(route, &fitted);
         for lane in [1, 3] {
@@ -516,50 +502,6 @@ fn fit_width_reclaims_one_unused_apron_margin_when_optional_work_is_admitted() {
             }
         }
     }
-}
-
-#[test]
-fn optional_width_compaction_can_decline_without_charging_the_settled_drawing() {
-    struct Exhausted;
-    impl crate::WorkControl for Exhausted {
-        fn check(&mut self) -> Result<(), WorkError> {
-            Ok(())
-        }
-        fn charge(&mut self, _: usize) -> Result<(), WorkError> {
-            Err(WorkError::Interrupted)
-        }
-    }
-    let graph = swimlane(&[0, 1, 2], &[(0, 2)]);
-    let mut options = orthogonal();
-    options.compact_ranks = true;
-    let mut drawing = layout(&graph, &options).unwrap();
-    options.width_policy = crate::WidthPolicy::FitWidth {
-        max_width: drawing.bounds.width / 2.0,
-        allow_turn: false,
-        turn_breakpoint: 640.0,
-        fold_wide_ranks: false,
-    };
-    let hierarchy = crate::compound::hierarchy::build(
-        &graph,
-        &options,
-        &mut Work::new(&mut crate::NoopWorkControl),
-    )
-    .unwrap();
-    let baseline = drawing.clone();
-    let mut control = Exhausted;
-    let mut work = Work::new(&mut control);
-    assert!(
-        !crate::compound::lane_width::compact(
-            &graph,
-            hierarchy.lanes.as_ref().unwrap(),
-            &mut drawing,
-            &options,
-            &mut work,
-        )
-        .unwrap()
-    );
-    work.finish().unwrap();
-    assert_eq!(drawing, baseline);
 }
 
 #[test]

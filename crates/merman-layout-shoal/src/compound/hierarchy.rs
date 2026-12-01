@@ -15,6 +15,7 @@ pub(super) struct Hierarchy {
     pub(super) truncated: usize,
     pub(super) node_slots: Vec<usize>,
     pub(super) group_slots: Vec<usize>,
+    pub(super) group_order_hints: Vec<Option<f64>>,
     pub(super) lanes: Option<LaneMembership>,
 }
 
@@ -417,6 +418,18 @@ impl Hierarchy {
         }
     }
 
+    pub(super) fn group_order_hint(
+        &self,
+        group: GroupId,
+        direction: Direction,
+    ) -> Option<crate::OrderHint> {
+        let index = group.0 as usize;
+        if self.levels[index].direction != direction {
+            return None;
+        }
+        self.group_order_hints[index].map(|cross_key| crate::OrderHint { rank: 0, cross_key })
+    }
+
     fn new(
         graph: &Graph,
         parent: &[usize],
@@ -509,6 +522,7 @@ impl Hierarchy {
             truncated: 0,
             node_slots,
             group_slots,
+            group_order_hints: Vec::new(),
             lanes,
         })
     }
@@ -802,6 +816,45 @@ pub(super) fn build(
             level.direction
         };
     }
+    work.charge(graph.groups.len())?;
+    let mut group_order_hints = filled(graph.groups.len(), None)?;
+    let mut hint_counts = filled(graph.groups.len(), 0_usize)?;
+    for &group in hierarchy.order[1..].iter().rev() {
+        work.visit(1)?;
+        let direction = hierarchy.levels[group].direction;
+        let (mut sum, mut count) = (0.0_f64, 0_usize);
+        for &item in &hierarchy.levels[group].items {
+            work.visit(1)?;
+            match item {
+                Endpoint::Node(id) => {
+                    if let Some(hint) = graph.nodes[id.0 as usize].order_hint_in(direction)
+                        && hint.cross_key.is_finite()
+                    {
+                        sum += hint.cross_key;
+                        count += 1;
+                    }
+                }
+                Endpoint::Group(child) => {
+                    let child = child.0 as usize;
+                    if hierarchy.levels[child].direction == direction
+                        && let Some(mean) = group_order_hints[child]
+                    {
+                        let n = hint_counts[child];
+                        sum += mean * n as f64;
+                        count += n;
+                    }
+                }
+            }
+        }
+        if count > 0 {
+            let mean = sum / count as f64;
+            if mean.is_finite() {
+                group_order_hints[group] = Some(mean);
+                hint_counts[group] = count;
+            }
+        }
+    }
+    hierarchy.group_order_hints = group_order_hints;
     work.finish()?;
     Ok(hierarchy)
 }

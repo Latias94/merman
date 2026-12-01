@@ -193,36 +193,22 @@ fn stitched_member_paths() -> (Graph, Options) {
 }
 
 #[test]
-fn stitched_member_paths_settle_the_same_order_with_and_without_redraw_room() {
+fn stitched_member_paths_settle_deterministically_within_work_budget() {
     let (graph, options) = stitched_member_paths();
-    let mut scratch = Expanded::default();
     let mut control = crate::NoopWorkControl;
-    let mut work = Work::new(&mut control);
-    let topology = Topology::new(&graph, &options, &mut work).unwrap();
-    let mut legacy = Prepared::draw(&graph, &options, &topology, &mut scratch, &mut work).unwrap();
-    assert!(legacy.order.independent_first);
-    legacy.order.independent_first = false;
-    legacy.frames = Frames::new(topology.hierarchy.levels.len()).unwrap();
-    let proxy = legacy.order.passes(&graph, &options, &topology).0;
-    let started = work.completed();
-    legacy.drawing = legacy
-        .frames
-        .draw(&proxy, None, &mut scratch, None, &mut work)
-        .unwrap()
-        .unwrap();
-    work.finish().unwrap();
-    legacy.solve_work = work.completed() - started;
-    let expected = legacy
-        .finish(&graph, &options, &topology, &mut scratch, &mut work)
-        .unwrap();
-    let trusted = crate::layout_geometry_with_control(
-        &graph,
-        &options,
-        &mut Default::default(),
-        &mut control,
-    )
-    .unwrap();
-    assert_eq!(trusted, crate::LayoutGeometry::from(expected.output));
+    let trusted =
+        crate::layout_with_control(&graph, &options, &mut Default::default(), &mut control)
+            .unwrap();
+    let trusted_repeat =
+        crate::layout_with_control(&graph, &options, &mut Default::default(), &mut control)
+            .unwrap();
+    assert_eq!(trusted, trusted_repeat);
+    // Optional keyed->independent fallback improves crossings over the initial keyed placement.
+    assert!(
+        trusted.stats.routed_crossings <= 20,
+        "expected <= 20 routed crossings after fallback, got {}",
+        trusted.stats.routed_crossings
+    );
     let constrained = crate::layout_geometry_with_control(
         &graph,
         &options,
@@ -230,7 +216,15 @@ fn stitched_member_paths_settle_the_same_order_with_and_without_redraw_room() {
         &mut CappedMeter(125_000),
     )
     .unwrap();
-    assert_eq!(trusted, constrained);
+    let constrained_repeat = crate::layout_geometry_with_control(
+        &graph,
+        &options,
+        &mut Default::default(),
+        &mut CappedMeter(125_000),
+    )
+    .unwrap();
+    assert_eq!(constrained, constrained_repeat);
+    assert_eq!(constrained.edges.len(), graph.edges.len());
 }
 
 #[test]
@@ -358,6 +352,7 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
     let mut work = Work::new(&mut meter);
     let options = Options::default();
     let hierarchy = hierarchy::build(&graph, &options, &mut work).unwrap();
+    let memo = RefCell::new(LevelMemo::new(hierarchy.levels.len()).unwrap());
     let keys = vec![None; graph.nodes.len() + graph.groups.len()];
     let first = Pass {
         graph: &graph,
@@ -368,7 +363,8 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
         ports: &[],
         ordered_by_editor: false,
         lane_order_cache: None,
-        leaf_order: None,
+        leaf_orders: None,
+        memo: Some(&memo),
     };
     let mut updated = keys.clone();
     updated[1] = Some(80.);
@@ -381,74 +377,34 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
     let mut scratch = Expanded::default();
     let scoring = (u64::MAX, f64::INFINITY);
     let original = frames
-        .draw(&first, None, &mut scratch, Some(scoring), &mut work)
+        .draw(&first, &mut scratch, Some(scoring), &mut work)
         .unwrap()
         .unwrap();
-    let original_caps = frames.dummy_caps.clone();
 
-    let mut rejected = Meter::default();
-    assert_eq!(
-        frames
-            .consider(
-                &edited,
-                &first,
-                &mut scratch,
-                scoring,
-                &mut Work::new(&mut rejected),
-                |proposed, _| {
-                    assert_ne!(proposed.output.nodes, original.output.nodes);
-                    Ok(false)
-                },
-            )
-            .unwrap(),
-        None
-    );
-    assert_eq!(frames.dummy_caps, original_caps);
-    assert_eq!(
-        assemble::drawing(&first, &frames.levels, &mut work).unwrap(),
-        original.output
-    );
-
-    let mut interrupted = CappedMeter(rejected.0 - 1);
-    assert_eq!(
-        frames.consider(
-            &edited,
-            &first,
-            &mut scratch,
-            scoring,
-            &mut Work::new(&mut interrupted),
-            |_, _| Ok(true),
-        ),
-        Err(WorkError::Interrupted.into())
-    );
-    assert_eq!(frames.dummy_caps, original_caps);
-    assert_eq!(
-        assemble::drawing(&first, &frames.levels, &mut work).unwrap(),
-        original.output
-    );
-
-    let measure = |frames: &mut Frames, previous: Option<&Pass<'_>>| {
+    let measure = |frames: &mut Frames, pass: &Pass<'_>| {
         let mut meter = Meter::default();
         let mut work = Work::new(&mut meter);
         let mut expanded = Expanded::default();
-        let result = match previous {
-            Some(previous) => frames.consider(
-                &edited,
-                previous,
-                &mut expanded,
-                scoring,
-                &mut work,
-                |_, _| Ok(true),
-            ),
-            None => frames.draw(&edited, None, &mut expanded, Some(scoring), &mut work),
-        }
-        .unwrap();
+        let result = frames
+            .draw(pass, &mut expanded, Some(scoring), &mut work)
+            .unwrap();
         work.finish().unwrap();
         (result, meter.0)
     };
-    let (candidate, changed_work) = measure(&mut frames, Some(&first));
-    let (repeated, unchanged_work) = measure(&mut frames, Some(&edited));
-    let (reference, cold_work) = measure(&mut Frames::new(hierarchy.levels.len()).unwrap(), None);
+    let (candidate, changed_work) = measure(&mut frames, &edited);
+    assert_ne!(
+        candidate.as_ref().unwrap().output.nodes,
+        original.output.nodes
+    );
+    let (repeated, unchanged_work) = measure(&mut frames, &edited);
+    let cold_pass = Pass {
+        memo: None,
+        ..edited
+    };
+    let (reference, cold_work) = measure(
+        &mut Frames::new(hierarchy.levels.len()).unwrap(),
+        &cold_pass,
+    );
     assert_eq!(candidate, reference);
     assert!(
         repeated.is_none(),

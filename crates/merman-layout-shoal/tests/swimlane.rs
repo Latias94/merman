@@ -1,8 +1,8 @@
 use merman_layout_shoal::{
     Axis, Direction, EdgeGeometry, EdgeId, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec, Insets,
     LayoutError, LayoutScratch, MarkerMetrics, NodeId, NodeSpec, Options, Point, PortSideHint,
-    RankConstraint, Rect, RoutePoint, RoutingStyle, Side, Size, WidthPolicy, WorkControl,
-    WorkError, layout, layout_with_control,
+    RankConstraint, Rect, RoutePoint, RoutingStyle, ShapeContourHint, Side, Size, WidthPolicy,
+    WorkControl, WorkError, layout, layout_with_control,
 };
 
 const EPS: f64 = 1e-7;
@@ -669,4 +669,130 @@ fn lane_errors_leave_scratch_reusable_and_empty_shells_keep_extent() {
         },
         drawing.groups[0].rect
     ));
+}
+
+#[test]
+fn s43_fit_width_swimlane_turns_within_980px_with_zero_foreign_lane_crossings() {
+    let mut graph = Graph::default();
+    graph.direction = Direction::Right;
+    // Four swimlanes matching S43_fitwidth_500_swimlane_lr.mmd (measured LR titles get
+    // swapped on turn from Right -> Down, so LR sizes have height > width).
+    let lane_titles = [
+        size(22.0, 128.0), // Customer Portal
+        size(22.0, 140.0), // Automated Triage
+        size(22.0, 124.0), // Claims Adjuster
+        size(22.0, 160.0), // Treasury & Settlement
+    ];
+    graph.groups = lane_titles
+        .into_iter()
+        .enumerate()
+        .map(|(i, title)| {
+            let mut spec = GroupSpec::new(i as u32);
+            spec.padding = Insets {
+                top: 8.0,
+                right: 8.0,
+                bottom: 8.0,
+                left: 8.0,
+            };
+            spec.title = Some(title);
+            spec
+        })
+        .collect();
+    graph.lane_order = [0, 1, 2, 3].map(GroupId).into();
+
+    let node_specs = [
+        (0, size(152.0, 41.0)),  // 0: C1 Submit Claim
+        (0, size(152.0, 56.4)),  // 1: C2 Upload Extra Docs
+        (0, size(152.0, 56.4)),  // 2: C3 Receive Payout Notice
+        (1, size(167.0, 167.0)), // 3: T1 Risk Score? (diamond)
+        (1, size(152.0, 41.0)),  // 4: T2 Auto Approve
+        (2, size(152.0, 41.0)),  // 5: A1 Manual Inspection
+        (2, size(152.0, 56.4)),  // 6: A2 Escalate Fraud Team
+        (3, size(152.0, 41.0)),  // 7: P1 Disburse Wire
+        (3, size(144.0, 68.0)),  // 8: P2 Audit Ledger (cylinder)
+    ];
+    graph.nodes = node_specs
+        .into_iter()
+        .enumerate()
+        .map(|(seq, (lane, sz))| {
+            let mut n = NodeSpec::new(sz, seq as u32);
+            n.parent = Some(GroupId(lane));
+            n
+        })
+        .collect();
+    graph.nodes[3].contour = ShapeContourHint::Diamond;
+
+    let edge_specs = [
+        (0, 3, size(96.0, 18.0)), // C1 -->|initial payload| T1
+        (3, 4, size(58.0, 18.0)), // T1 -->|low risk| T2
+        (3, 5, size(86.0, 18.0)), // T1 -->|medium risk| A1
+        (3, 6, size(62.0, 18.0)), // T1 -->|high risk| A2
+        (5, 1, size(74.0, 18.0)), // A1 -->|need proof| C2 (non-adjacent)
+        (1, 5, size(64.0, 18.0)), // C2 -->|resubmit| A1 (non-adjacent)
+        (5, 7, size(66.0, 18.0)), // A1 -->|approved| P1
+        (4, 7, size(78.0, 18.0)), // T2 -->|instant pay| P1 (non-adjacent)
+        (7, 8, size(48.0, 18.0)), // P1 -->|record| P2
+        (7, 2, size(44.0, 18.0)), // P1 -->|notify| C3 (non-adjacent)
+        (6, 2, size(44.0, 18.0)), // A2 -.->|reject| C3 (non-adjacent)
+    ];
+    graph.edges = edge_specs
+        .into_iter()
+        .map(|(s, t, lbl)| {
+            let mut e = edge(NodeId(s), NodeId(t));
+            e.label = Some(lbl);
+            e.end_marker = MarkerMetrics {
+                length: 6.0,
+                width: 8.0,
+            };
+            e
+        })
+        .collect();
+
+    let mut options = Options::default();
+    options.spacing.node = 50.0;
+    options.spacing.rank = 50.0;
+    options.width_policy = WidthPolicy::FitWidth {
+        max_width: 500.0,
+        allow_turn: true,
+        turn_breakpoint: 640.0,
+        fold_wide_ranks: true,
+    };
+
+    let drawing = layout(&graph, &options).unwrap();
+    assert_eq!(drawing.direction, Direction::Down);
+    assert!(
+        drawing.bounds.width <= 980.0,
+        "S43 FitWidth swimlane exceeded 980px target: width={:.2}",
+        drawing.bounds.width
+    );
+    assert_eq!(
+        drawing,
+        layout(&graph, &options).unwrap(),
+        "S43 FitWidth swimlane layout must be deterministic"
+    );
+
+    // Verify 0 foreign-lane crossings: no edge may cut through any lane other than its endpoints'.
+    for (ei, (spec, route)) in graph.edges.iter().zip(&drawing.edges).enumerate() {
+        let Endpoint::Node(s) = spec.source else {
+            unreachable!()
+        };
+        let Endpoint::Node(t) = spec.target else {
+            unreachable!()
+        };
+        let s_lane = graph.nodes[s.0 as usize].parent.unwrap().0 as usize;
+        let t_lane = graph.nodes[t.0 as usize].parent.unwrap().0 as usize;
+        for (lane, shell) in drawing.groups.iter().enumerate() {
+            if lane == s_lane || lane == t_lane {
+                continue;
+            }
+            assert!(
+                !enters(&route.points, shell.rect),
+                "edge {ei} ({}->{}) crossed foreign lane {lane} ({:?}): {:?}",
+                s.0,
+                t.0,
+                shell.rect,
+                route.points
+            );
+        }
+    }
 }
