@@ -25,6 +25,31 @@ sequenceDiagram
     Note over Server: Plain note
 "#;
 
+#[test]
+fn sequence_carbon_copy_margin_rule_keeps_its_one_pixel_pen() {
+    use merman::theme::{BuiltinPreset, ThemeSelection};
+
+    fn margin_width(group: &usvg::Group) -> Option<f32> {
+        group.children().iter().find_map(|node| match node {
+            usvg::Node::Group(group) => margin_width(group),
+            usvg::Node::Path(path) => path.stroke().and_then(|stroke| {
+                let margin = usvg::Paint::Color(usvg::Color::new_rgb(179, 75, 66));
+                (stroke.paint() == &margin).then(|| stroke.width().get())
+            }),
+            _ => None,
+        })
+    }
+
+    let output = standalone(
+        SEQUENCE,
+        SvgRequest::default()
+            .with_native_theme(ThemeSelection::preset(BuiltinPreset::CarbonCopy, None)),
+    )
+    .unwrap();
+    let svg = usvg::Tree::from_str(output.svg(), &usvg::Options::default()).unwrap();
+    assert_eq!(margin_width(svg.root()), Some(1.0));
+}
+
 #[cfg(feature = "native-compact")]
 #[test]
 fn sequence_typography_is_admitted_by_both_inline_contracts() {
@@ -878,7 +903,7 @@ fn compact_sequence_admits_original_presets_on_a_transparent_canvas() {
     use merman::theme::{BuiltinPreset, Color, ThemeSelection};
 
     for (preset, arrow_path) in [
-        (BuiltinPreset::Blueprint, "M0 0 L10 5 L0 10"),
+        (BuiltinPreset::Blueprint, "M1 1 L10 5 L1 9"),
         (BuiltinPreset::Cyberpunk, "M-1 0 L10 5 L-1 10 L2 5 Z"),
     ] {
         let theme = ThemeSelection::preset(preset, None);
@@ -1060,20 +1085,104 @@ fn compact_sequence_admits_exact_svg_bytes_but_rejects_one_less() {
 
 #[cfg(feature = "native-compact")]
 #[test]
-fn compact_sequence_self_messages_keep_prepared_geometry_and_badges() {
-    use merman::theme::{Color, ThemeCompiler, ThemeSelection};
+fn native_sequence_headless_signals_omit_the_open_marker() {
+    use merman::theme::{BuiltinPreset, Color, ThemeSelection};
 
-    let native = ThemeCompiler::new()
+    let source = "---\nconfig: {look: classic, theme: default}\n---\nsequenceDiagram\nA->B: Headless\nB-->A: Dotted headless\n";
+    let theme = ThemeSelection::preset(BuiltinPreset::Paper, None);
+    for request in [SvgRequest::default(), compact_request()] {
+        let svg = standalone(
+            source,
+            request
+                .with_native_theme(theme.clone())
+                .with_background(Color::TRANSPARENT),
+        )
+        .unwrap();
+        let document = roxmltree::Document::parse(svg.svg()).unwrap();
+        assert!(document.descendants().all(|node| {
+            node.attribute("marker-start").is_none() && node.attribute("marker-end").is_none()
+        }));
+        assert!(
+            document
+                .descendants()
+                .filter(|node| node.has_tag_name("marker"))
+                .all(|node| {
+                    let id = node.attribute("id").unwrap();
+                    !id.ends_with("-arrowhead") && !id.contains("-scene-marker-")
+                })
+        );
+    }
+}
+
+#[cfg(feature = "native-compact")]
+fn native_open_theme() -> merman::theme::ThemeSelection {
+    use merman::theme::{ThemeCompiler, ThemeSelection};
+
+    ThemeCompiler::new()
         .compile_json(
             br##"{
                 "schema_version": 2, "extends": "paper",
                 "roles": {"stroke.connector": "#345678"},
-                "form": {"connector_width": 3.5, "marker_style": "open"}
+                "form": {"stroke_width": 1, "connector_width": 3, "marker_style": "open"}
             }"##,
             None,
         )
         .map(ThemeSelection::compiled)
+        .unwrap()
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
+fn native_sequence_open_self_marker_fits_a_zero_margin_viewport() {
+    use merman::theme::Color;
+
+    let source = r#"---
+config:
+  look: classic
+  theme: default
+  sequence:
+    rightAngles: true
+    mirrorActors: false
+    boxMargin: 0
+    diagramMarginX: 0
+    diagramMarginY: 0
+---
+sequenceDiagram
+    participant A
+    A->>A: Retry
+"#;
+    let theme = native_open_theme();
+    for (request, compact) in [(SvgRequest::default(), false), (compact_request(), true)] {
+        let svg = standalone(
+            source,
+            request
+                .with_native_theme(theme.clone())
+                .with_background(Color::TRANSPARENT),
+        )
         .unwrap();
+        let document = roxmltree::Document::parse(svg.svg()).unwrap();
+        let root = document.root_element();
+        let shaft = root
+            .descendants()
+            .find(|node| node.has_tag_name("path") && node.attribute("marker-end").is_some())
+            .unwrap();
+        let path = shaft.attribute("d").unwrap();
+        let tokens = path.split_ascii_whitespace().collect::<Vec<_>>();
+        let end_y = if compact { tokens[7] } else { tokens[5] }
+            .parse::<f64>()
+            .unwrap();
+        let [_, top, _, height] = paint::view_box(root);
+        // The horizontal return's marker extends four glyph units plus a round cap in y.
+        assert!(top + height + 1e-6 >= end_y + 4.0 * 1.2 + 1.5, "{path}");
+    }
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
+fn compact_sequence_self_messages_keep_prepared_geometry_and_badges() {
+    use merman::theme::Color;
+
+    let native = native_open_theme();
     let orthogonal = SELF_MESSAGES.replace("rightAngles: false", "rightAngles: true");
     for source in [SELF_MESSAGES, orthogonal.as_str()] {
         for native in [None, Some(&native)] {
@@ -1114,10 +1223,49 @@ fn compact_sequence_self_messages_keep_prepared_geometry_and_badges() {
                 .find(|node| node.has_tag_name("marker"))
                 .unwrap();
             let marker_url = format!("url(#{})", marker.attribute("id").unwrap());
+            let activation_edge = native.map(|_| {
+                let activation = root
+                    .children()
+                    .find(|node| node.attribute("data-scene-role") == Some("activation"))
+                    .unwrap()
+                    .first_element_child()
+                    .unwrap();
+                let number = |name| activation.attribute(name).unwrap().parse::<f64>().unwrap();
+                number("x") + number("width") + number("stroke-width") / 2.0
+            });
             if native.is_some() {
+                let full_marker = parity
+                    .descendants()
+                    .find(|node| {
+                        node.has_tag_name("marker")
+                            && node.attribute("id").unwrap().ends_with("-arrowhead")
+                    })
+                    .unwrap();
+                for attr in [
+                    "viewBox",
+                    "refX",
+                    "refY",
+                    "markerUnits",
+                    "orient",
+                    "markerWidth",
+                    "markerHeight",
+                    "overflow",
+                ] {
+                    assert_eq!(
+                        marker.attribute(attr),
+                        full_marker.attribute(attr),
+                        "{attr}"
+                    );
+                }
+                assert_eq!(marker.attribute("viewBox"), Some("0 0 10 10"));
+                assert_eq!(marker.attribute("markerWidth"), Some("12"));
+                assert_eq!(marker.attribute("overflow"), Some("visible"));
                 let tip = marker.first_element_child().unwrap();
                 assert_eq!(tip.attribute("fill"), Some("none"));
                 assert_eq!(tip.attribute("stroke"), Some("#345678"));
+                assert_eq!(tip.attribute("stroke-width"), Some("2.5"));
+                assert_eq!(tip.attribute("stroke-linecap"), Some("round"));
+                assert_eq!(tip.attribute("stroke-linejoin"), Some("round"));
             }
             for (index, (edge, original)) in edges.iter().zip(loops).enumerate() {
                 let shaft = edge.first_element_child().unwrap();
@@ -1141,7 +1289,17 @@ fn compact_sequence_self_messages_keep_prepared_geometry_and_badges() {
                     _ => panic!("unexpected parity self-message path {reference}"),
                 };
                 assert_eq!(shaft.attribute("d"), Some(expected.as_str()));
-                let width = if native.is_some() { "3.5" } else { "1.5" };
+                if let Some(contact_x) = activation_edge {
+                    let start_x = tokens[1].split_once(',').unwrap().0;
+                    let end = tokens.last().unwrap();
+                    let end_x = end.split_once(',').map_or(*end, |(x, _)| x);
+                    for (attr, x) in [("marker-start", start_x), ("marker-end", end_x)] {
+                        if original.attribute(attr).is_some() {
+                            assert_eq!(x.parse::<f64>().unwrap() - 1.5, contact_x);
+                        }
+                    }
+                }
+                let width = if native.is_some() { "3" } else { "1.5" };
                 assert_eq!(shaft.attribute("stroke-width"), Some(width));
                 assert_eq!(
                     shaft.attribute("stroke-dasharray"),

@@ -52,9 +52,10 @@ pub fn visit_css_resource_urls(
     })
 }
 
+#[inline(never)]
 fn visit_urls(
     parser: &mut Parser<'_>,
-    observe: &mut impl FnMut(CssResourceUrl<'_>),
+    observe: &mut dyn FnMut(CssResourceUrl<'_>),
     depth: u8,
     error_location: &mut SourceLocation,
 ) -> Result<(), ParseError<ScanFailure>> {
@@ -102,7 +103,7 @@ fn visit_urls(
     }
 }
 
-fn observe_url(url: &str, observe: &mut impl FnMut(CssResourceUrl<'_>)) {
+fn observe_url(url: &str, observe: &mut dyn FnMut(CssResourceUrl<'_>)) {
     let url = url.trim();
     if let Some(fragment) = url
         .strip_prefix('#')

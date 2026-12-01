@@ -30,7 +30,8 @@ pub(super) fn render(
         canvas_background,
         options.work_meter(),
         options.family.session().operation_context(),
-    );
+    )
+    .with_legacy_boundary_measurer(options.text_measurer());
     #[cfg(feature = "layout-shoal")]
     let context = {
         let text_measurer = options.text_measurer();
@@ -38,7 +39,7 @@ pub(super) fn render(
             Some(geometry) => context
                 .with_shoal(geometry.routed(), text_measurer)
                 .with_rough_centerlines(geometry.rough_centerlines()),
-            None => context.with_legacy_boundary_measurer(text_measurer),
+            None => context,
         }
     };
     render_c4(

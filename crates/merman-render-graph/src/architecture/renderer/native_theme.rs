@@ -15,11 +15,8 @@ pub struct ArchitectureNativeStyle {
     pub(crate) node_stroke: String,
     pub(crate) text_ink: String,
     pub(crate) icon_ink: String,
-    #[cfg(feature = "layout-shoal")]
     pub(crate) title_family: String,
-    #[cfg(feature = "layout-shoal")]
     pub(crate) title_weight: u16,
-    #[cfg(feature = "layout-shoal")]
     pub(crate) title_ink: String,
     pub(crate) stroke_width: f64,
     pub radius: f64,
@@ -45,7 +42,6 @@ impl ArchitectureNativeStyle {
             .into_iter()
             .filter_map(|path| authored(config, &[path]))
             .find_map(merman_render_core::config::normalized_config_font_family);
-        #[cfg(feature = "layout-shoal")]
         let title_family = authored_font
             .clone()
             .unwrap_or_else(|| font_family_css(typography.stack(typography.title_family)));
@@ -91,11 +87,8 @@ impl ArchitectureNativeStyle {
             ),
             text_ink: authored_ink.map_or_else(|| roles.text_primary.to_string(), str::to_owned),
             icon_ink: roles.text_title.to_string(),
-            #[cfg(feature = "layout-shoal")]
             title_family,
-            #[cfg(feature = "layout-shoal")]
             title_weight: typography.title_weight,
-            #[cfg(feature = "layout-shoal")]
             title_ink: authored_ink.map_or_else(|| roles.text_title.to_string(), str::to_owned),
             stroke_width: theme.form.stroke_width,
             radius: theme.form.radius,

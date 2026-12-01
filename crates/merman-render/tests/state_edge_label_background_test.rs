@@ -303,7 +303,7 @@ fn state_edge_label_paint_keeps_native_and_mermaid_defaults_independent() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
-fn state_shoal_backplate_keeps_neo_transition_masks_and_marker_geometry() {
+fn state_shoal_backplate_keeps_native_neo_transition_and_marker_geometry() {
     let config = json!({"layout": "shoal", "look": "neo", "htmlLabels": false});
     let source = "stateDiagram-v2\nA --> B: move\n";
     let auto = render(source, config.clone(), Some("auto"));
@@ -318,7 +318,7 @@ fn state_shoal_backplate_keeps_neo_transition_masks_and_marker_geometry() {
         ["style", "d", "data-points", "marker-end"]
             .map(|attr| path.attribute(attr).unwrap().to_owned())
     };
-    assert!(edge(&auto)[0].contains("stroke-dasharray"));
+    assert!(!edge(&auto)[0].contains("stroke-dasharray"));
     assert_eq!(edge(&auto), edge(&transparent));
     assert_eq!(
         backplate(label(&auto, "move")).unwrap().attribute("fill"),

@@ -4120,6 +4120,8 @@ def contrast_segment_backdrops(a, b, layers, boundaries, canvas, work):
     work.charge(len(cuts) - 1)
     samples = [((start + end) / 2, geo.lerp(geo.lerp(a, b, start), geo.lerp(a, b, end), .5))
                for start, end in pairwise(cuts) if (end - start) * length > geo.EPSILON]
+    if not samples:
+        return
 
     clips = {}
     events = []

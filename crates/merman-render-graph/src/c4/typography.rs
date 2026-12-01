@@ -311,7 +311,6 @@ impl C4TypographyThemePlan {
         &self.common_css
     }
 
-    #[cfg(feature = "layout-shoal")]
     pub(super) fn title_text_style(&self) -> TextStyle {
         use merman_render_core::mermaid_style::{CssFontSizeContext, resolve_mermaid_font_size_px};
 

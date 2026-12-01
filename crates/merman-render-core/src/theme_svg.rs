@@ -13,6 +13,7 @@ pub mod edge_label_background;
 pub mod elevation;
 pub mod marker;
 pub mod pattern;
+pub mod viewport;
 
 pub use canvas::{write_canvas, write_color};
 pub use pattern::data_pattern;

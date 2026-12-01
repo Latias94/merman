@@ -1,4 +1,21 @@
-use super::ParsedStyleDeclaration;
+use super::{ParsedStyleDeclaration, visit_parsed_style_declarations};
+
+/// Resolve an ordered SVG style against the longhands required by a paint consumer.
+/// The observer can check other declarations for effects on the painted geometry.
+pub fn parse_authored_style<'a, const N: usize>(
+    source: &'a str,
+    longhands: [&str; N],
+    mut observe: impl FnMut(&ParsedStyleDeclaration<'a>),
+) -> [Option<CssDeclarationWinner<'a>>; N] {
+    let mut winners = [None; N];
+    visit_parsed_style_declarations(source, |declaration| {
+        observe(&declaration);
+        for (property, winner) in longhands.into_iter().zip(&mut winners) {
+            CssDeclarationWinner::observe(winner, property, &declaration);
+        }
+    });
+    winners
+}
 
 /// A longhand's winning declaration within one ordered list at the same origin and specificity.
 #[derive(Clone, Copy, Debug)]
@@ -94,13 +111,8 @@ impl<'a> CssDeclarationWinner<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mermaid_style::visit_parsed_style_declarations;
-
     fn winner<'a>(property: &str, source: &'a str) -> Option<CssDeclarationWinner<'a>> {
-        let mut winner = None;
-        visit_parsed_style_declarations(source, |declaration| {
-            CssDeclarationWinner::observe(&mut winner, property, &declaration);
-        });
+        let [winner] = parse_authored_style(source, [property], |_| {});
         winner
     }
 

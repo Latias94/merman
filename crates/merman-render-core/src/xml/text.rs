@@ -58,18 +58,22 @@ pub fn escape_xml_into(out: &mut impl SvgOutput, text: &str) {
     escape_xml_raw_into(out, decoded.as_ref());
 }
 
-pub fn escape_xml_raw_into(out: &mut impl SvgOutput, text: &str) {
+pub fn escape_xml_raw_into(out: &mut (impl SvgOutput + ?Sized), text: &str) {
     escape_xml_raw_into_mode(out, text, false);
 }
 
 /// Serialize a text node with the same conservative escaping used by browser XMLSerializer.
 /// Chromium emits `&gt;` for every literal greater-than character in text content, even though
 /// XML only requires that escape when it would close a CDATA section.
-pub fn escape_xml_serialized_text_into(out: &mut impl SvgOutput, text: &str) {
+pub fn escape_xml_serialized_text_into(out: &mut (impl SvgOutput + ?Sized), text: &str) {
     escape_xml_raw_into_mode(out, text, true);
 }
 
-fn escape_xml_raw_into_mode(out: &mut impl SvgOutput, text: &str, escape_greater_than: bool) {
+fn escape_xml_raw_into_mode(
+    out: &mut (impl SvgOutput + ?Sized),
+    text: &str,
+    escape_greater_than: bool,
+) {
     let plain_ascii = if escape_greater_than {
         text.bytes().all(|b| {
             matches!(b, b'\t' | b'\n' | b'\r' | 0x20..=0x7f)

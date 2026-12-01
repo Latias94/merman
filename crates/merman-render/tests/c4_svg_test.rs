@@ -199,14 +199,25 @@ Rel(user, system, "Uses")
                 .attribute("d")
                 .is_some_and(|path| path.contains('H') && path.contains('V'))
     }));
-    assert!(document.descendants().any(|node| {
-        node.has_tag_name("path")
-            && node.attribute("fill") == Some("none")
-            && node.attribute("stroke") == Some("#405060")
-            && node
-                .parent_element()
-                .is_some_and(|parent| parent.has_tag_name("marker"))
-    }));
+    let markers: Vec<_> = document
+        .descendants()
+        .filter(|node| node.has_tag_name("marker"))
+        .collect();
+    let [marker] = markers.as_slice() else {
+        panic!("only the referenced marker is emitted");
+    };
+    assert_eq!(marker.attribute("overflow"), Some("visible"));
+    assert_eq!(marker.attribute("orient"), Some("auto-start-reverse"));
+    let glyph = marker.first_element_child().unwrap();
+    for (name, value) in [
+        ("fill", "none"),
+        ("stroke", "#405060"),
+        ("stroke-width", "3"),
+        ("stroke-linecap", "round"),
+        ("stroke-linejoin", "round"),
+    ] {
+        assert_eq!(glyph.attribute(name), Some(value));
+    }
 }
 
 fn render_c4_svg_with_environment(source: &str, environment: &RenderEnvironment) -> String {
@@ -556,16 +567,24 @@ UpdateRelStyle(b, c, $textColor="#112233", $lineColor="#2468AC")
     let outline_ink = Color::parse(outline.attribute("stroke").unwrap()).unwrap();
     let surface = Color::parse("#141B25").unwrap();
     for side in ["marker-start", "marker-end"] {
-        let tip_paint = marker(shaft, side).first_element_child().unwrap();
+        let marker = marker(shaft, side);
+        let tip_paint = marker.last_element_child().unwrap();
+        let casing = marker.first_element_child().unwrap();
         assert_eq!(tip_paint.attribute("fill"), shaft.attribute("stroke"));
-        assert_eq!(tip_paint.attribute("stroke"), outline.attribute("stroke"));
-        assert_eq!(tip_paint.attribute("stroke-width"), Some("1"));
+        assert_eq!(casing.attribute("stroke"), outline.attribute("stroke"));
+        assert_eq!(casing.attribute("stroke-linejoin"), Some("round"));
+        assert!(
+            casing
+                .attribute("transform")
+                .unwrap()
+                .starts_with("translate(-")
+        );
     }
     let authored_tip = marker(authored, "marker-end")
         .first_element_child()
         .unwrap();
     assert_eq!(authored_tip.attribute("fill"), Some("#2468AC"));
-    assert_eq!(authored_tip.attribute("stroke"), Some("#2468AC"));
+    assert_eq!(authored_tip.attribute("stroke"), Some("none"));
 
     for mut host in [Color::rgb(248, 250, 252), Color::rgb(15, 20, 28)] {
         for _ in 0..=3 {
@@ -707,13 +726,19 @@ UpdateRelStyle(b, c, $textColor="#112233", $lineColor="#2468AC")
         .filter(|node| node.has_tag_name("path"))
         .collect();
     assert_eq!(open_paths.len(), 2);
-    for (path, stroke, width) in [
-        (open_paths[0], outline.attribute("stroke"), "1"),
-        (open_paths[1], shaft.attribute("stroke"), "0.5"),
-    ] {
+    let bare_shaft = bare_document
+        .descendants()
+        .find(|node| {
+            node.attribute("data-id") == Some("c4-rel-0")
+                && node.attribute("data-et") == Some("edge")
+        })
+        .unwrap();
+    let bare_outline = bare_shaft.prev_sibling_element().unwrap();
+    for (path, shaft_layer) in open_paths.iter().zip([bare_outline, bare_shaft]) {
         assert_eq!(path.attribute("fill"), Some("none"));
-        assert_eq!(path.attribute("stroke"), stroke);
-        assert_eq!(path.attribute("stroke-width"), Some(width));
+        assert_eq!(path.attribute("stroke"), shaft_layer.attribute("stroke"));
+        let width = number(*path, "stroke-width") * number(open_marker, "markerWidth") / 10.0;
+        assert!((width - number(shaft_layer, "stroke-width")).abs() < 1e-6);
     }
     assert_eq!(open_paths[0].attribute("d"), open_paths[1].attribute("d"));
 }
@@ -2722,6 +2747,85 @@ System(queue, "Queue", "SQS", $shape="queue")
 }
 
 #[test]
+fn native_c4_viewport_contains_each_rough_shape_with_zero_diagram_margin() {
+    use merman_render::theme::{Appearance, BuiltinPreset};
+
+    let body = r#"%%{init: {"look":"handDrawn","handDrawnSeed":19,"c4":{"diagramMarginX":0,"diagramMarginY":0}}}%%
+C4Context
+Boundary(zone, "Zone") {
+  Person(person, "Person")
+  ContainerDb(database, "Database", "PostgreSQL")
+  System(component, "Component", "Rust", $shape="component")
+  System(queue, "Queue", "SQS", $shape="queue")
+}
+"#;
+    for prefix in c4_layout_prefixes() {
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&format!("{prefix}{body}"), ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let theme = ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme))
+            .unwrap();
+        let svg = family::prepare(
+            parsed.presentation(),
+            &LayoutOptions::headless_svg_defaults(),
+            session,
+        )
+        .unwrap()
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+        let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+        let frame = doc
+            .root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .parse::<svgtypes::ViewBox>()
+            .unwrap();
+        let mut count = 0;
+        for path in doc.descendants().filter(|node| {
+            node.has_tag_name("path")
+                && matches!(
+                    node.attribute("class"),
+                    Some("rough-stroke" | "rough-frame" | "c4-boundary-outline")
+                )
+        }) {
+            count += 1;
+            let bounds = merman_render_core::svg_bounds::svg_path_bounds_from_d(
+                path.attribute("d").unwrap(),
+            )
+            .unwrap();
+            let half_width = path
+                .attribute("stroke-width")
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+                / 2.0;
+            let (x, y) = path
+                .ancestors()
+                .filter_map(|node| node.attribute("transform"))
+                .fold((0.0, 0.0), |(x, y), value| {
+                    let transform = value.parse::<svgtypes::Transform>().unwrap();
+                    assert_eq!(
+                        (transform.a, transform.b, transform.c, transform.d),
+                        (1.0, 0.0, 0.0, 1.0)
+                    );
+                    (x + transform.e, y + transform.f)
+                });
+            let pad = half_width - 1e-6;
+            assert!(bounds.min_x + x - pad >= frame.x);
+            assert!(bounds.min_y + y - pad >= frame.y);
+            assert!(bounds.max_x + x + pad <= frame.x + frame.w);
+            assert!(bounds.max_y + y + pad <= frame.y + frame.h);
+        }
+        assert!(count >= 8, "only {count} painted outlines");
+    }
+}
+
+#[test]
 fn c4_hand_drawn_look_honors_configured_seed() {
     fn rough_stroke_paths(svg: &str) -> Vec<String> {
         let document = roxmltree::Document::parse(svg).expect("valid hand-drawn C4 SVG");
@@ -3145,4 +3249,61 @@ fn c4_svg_preserves_db_accessibility_text() {
         let svg = render_c4_svg_with_environment(&source, &RenderEnvironment::deterministic());
         common::assert_svg_accessibility(&svg, None, expected);
     }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn c4_authored_dark_boundary_adapts_title_ink_unless_font_color_authored() {
+    use merman_render::theme::{BuiltinPreset, Color};
+
+    let source = r##"---
+config:
+  layout: shoal
+---
+C4Context
+System_Boundary(vault, "Dark Vault") {
+  System(a, "Core")
+}
+System_Boundary(explicit, "Authored Title") {
+  System(b, "Edge")
+}
+UpdateElementStyle(vault, $bgColor="#0f172a")
+UpdateElementStyle(explicit, $bgColor="#0f172a", $fontColor="#f59e0b")
+"##;
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Paper, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let svg = family::prepare(
+        parsed.presentation(),
+        &LayoutOptions::headless_svg_defaults(),
+        session,
+    )
+    .unwrap()
+    .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+    .unwrap()
+    .svg()
+    .to_owned();
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let dark = Color::parse("#0f172a").unwrap();
+    let vault_title = doc
+        .descendants()
+        .find(|n| n.has_tag_name("text") && svg_text_content(*n) == "Dark Vault")
+        .expect("Dark Vault boundary title");
+    let vault_ink = Color::parse(vault_title.attribute("fill").unwrap()).unwrap();
+    assert!(
+        vault_ink.contrast(dark) >= 4.5,
+        "Dark Vault title ink {vault_ink:?} must contrast against {dark:?}"
+    );
+    let explicit_title = doc
+        .descendants()
+        .find(|n| n.has_tag_name("text") && svg_text_content(*n) == "Authored Title")
+        .expect("Authored Title boundary title");
+    assert_eq!(explicit_title.attribute("fill"), Some("#f59e0b"));
 }

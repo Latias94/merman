@@ -6,6 +6,7 @@ use super::messages::{
 use super::metrics::{
     SequenceMathHeightMode, measure_prepared_sequence_math_label, measure_svg_like_with_html_br,
 };
+use super::native_theme::SequenceOpenMarkerLayout;
 use super::notes::{SequenceNoteHorizontalContext, sequence_note_horizontal_model};
 use super::{
     SequenceLayoutCheckpoints, bracketize_sequence_block_label, sequence_block_label_wrap_width,
@@ -142,6 +143,7 @@ pub(super) struct BlockStepPlanContext<'a> {
     pub(super) wrap_padding: f64,
     pub(super) note_margin: f64,
     pub(super) is_neo: bool,
+    pub(super) open_marker: Option<SequenceOpenMarkerLayout>,
     pub(super) measurer: &'a dyn TextMeasurer,
     pub(super) msg_text_style: &'a TextStyle,
     pub(super) note_text_style: &'a TextStyle,
@@ -282,6 +284,7 @@ struct BlockFrameWidthContext<'a> {
     wrap_padding: f64,
     note_margin: f64,
     is_neo: bool,
+    open_marker: Option<SequenceOpenMarkerLayout>,
     measurer: &'a dyn TextMeasurer,
     msg_text_style: &'a TextStyle,
     note_text_style: &'a TextStyle,
@@ -314,6 +317,7 @@ impl<'a> BlockStepPlanContext<'a> {
             wrap_padding: self.wrap_padding,
             note_margin: self.note_margin,
             is_neo: self.is_neo,
+            open_marker: self.open_marker,
             measurer: self.measurer,
             msg_text_style: self.msg_text_style,
             note_text_style: self.note_text_style,
@@ -561,6 +565,7 @@ fn calculate_sequence_block_bounds(
                 default_width: ctx.sequence_default_width,
                 wrap_padding: ctx.wrap_padding,
                 is_neo: ctx.is_neo,
+                open_marker: ctx.open_marker,
                 measurer: ctx.measurer,
                 msg_text_style: ctx.msg_text_style,
                 premeasured_bound: ctx
@@ -655,6 +660,7 @@ mod tests {
                 wrap_padding: 0.0,
                 note_margin: 0.0,
                 is_neo: false,
+                open_marker: None,
                 measurer: &measurer,
                 msg_text_style: &msg_style,
                 note_text_style: &note_style,
@@ -835,6 +841,7 @@ mod tests {
                 wrap_padding: 0.0,
                 note_margin: 0.0,
                 is_neo: false,
+                open_marker: None,
                 measurer: &measurer,
                 msg_text_style: &text_style,
                 note_text_style: &text_style,

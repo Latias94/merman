@@ -263,6 +263,79 @@ fn compact_flowchart_edge_strokes_mirror_the_native_open_start_marker() {
     );
 }
 
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_open_point_markers_share_shaft_width_and_contact_in_both_profiles() {
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"blueprint","form":{"connector_width":3}}"#,
+            None,
+        )
+        .map(ThemeSelection::compiled)
+        .unwrap();
+    let mut full_shafts = Vec::new();
+    for (index, profile) in [
+        SvgOutputProfile::MermaidV12Parity,
+        SvgOutputProfile::NativeCompact,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let svg = render_with_config(
+            SHOAL_CONFIG,
+            "flowchart LR\nA <-.-> B\nC <==> D",
+            SvgRequest::default()
+                .with_output_profile(profile)
+                .with_native_theme(theme.clone())
+                .with_background(Color::TRANSPARENT),
+        )
+        .unwrap();
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let root = doc.root_element();
+        let strokes = shafts(root);
+        if index == 0 {
+            full_shafts = strokes;
+        } else {
+            assert_eq!(strokes, full_shafts);
+        }
+        let mut used = std::collections::BTreeSet::new();
+        let edges: Vec<_> = shaft_nodes(root).collect();
+        assert_eq!(edges.len(), 2);
+        for (edge, width) in edges.into_iter().zip([3.0, 3.5]) {
+            for side in ["marker-start", "marker-end"] {
+                let marker = referenced_marker(root, edge, side).unwrap();
+                assert_eq!(marker.attribute("overflow"), Some("visible"));
+                assert_eq!(marker.attribute("refX"), Some("10"));
+                assert_eq!(marker.attribute("orient"), Some("auto-start-reverse"));
+                assert!(marker.parent().unwrap().has_tag_name("defs"));
+                used.insert(marker.attribute("id").unwrap());
+                let glyph = marker.first_element_child().unwrap();
+                let scale = marker
+                    .attribute("markerWidth")
+                    .unwrap()
+                    .parse::<f64>()
+                    .unwrap()
+                    / 10.0;
+                let stroke = glyph.attribute("stroke-width").unwrap_or_else(|| {
+                    glyph
+                        .attribute("style")
+                        .unwrap()
+                        .split(';')
+                        .find_map(|style| style.strip_prefix("stroke-width:"))
+                        .unwrap()
+                });
+                assert!((stroke.parse::<f64>().unwrap() * scale - width).abs() < 1e-8);
+            }
+        }
+        let defined: std::collections::BTreeSet<_> = root
+            .descendants()
+            .filter(|node| node.has_tag_name("marker"))
+            .map(|node| node.attribute("id").unwrap())
+            .collect();
+        assert_eq!(defined, used);
+    }
+}
+
 #[cfg(feature = "layout-dagre")]
 #[test]
 fn compact_flowchart_edge_strokes_keep_both_arrowheads_in_a_tight_viewport() {
@@ -1516,7 +1589,11 @@ fn compact_shoal_uses_surface_ink_for_shafts_and_markers() {
             .first_element_child()
             .unwrap();
         assert_eq!(glyph.attribute("fill"), Some(ink));
-        assert_eq!(glyph.attribute("stroke"), Some(ink));
+        assert!(
+            glyph
+                .attribute("stroke")
+                .is_none_or(|stroke| stroke == "none")
+        );
     }
     let crossing = paths
         .iter()

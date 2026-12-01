@@ -5,6 +5,7 @@ use super::metrics::{
     SequenceDrawnTextNode, SequenceMathHeightMode, measure_drawn_svg_like_with_html_br,
     measure_sequence_label_for_layout_with_prepared, measure_svg_like_with_html_br,
 };
+use super::native_theme::SequenceOpenMarkerLayout;
 use super::wrap_sequence_label_like_mermaid_lines;
 use crate::activation::SequenceActivationState;
 use merman_model::families::sequence::{
@@ -39,6 +40,7 @@ pub(super) struct SequenceMessageHorizontalContext<'a> {
     pub(super) default_width: f64,
     pub(super) wrap_padding: f64,
     pub(super) is_neo: bool,
+    pub(super) open_marker: Option<SequenceOpenMarkerLayout>,
     pub(super) measurer: &'a dyn TextMeasurer,
     pub(super) msg_text_style: &'a TextStyle,
     pub(super) premeasured_bound: Option<SequenceMessageBoundMetrics>,
@@ -54,6 +56,7 @@ struct MessageHorizontalRequest {
     is_self: bool,
     from_bounds: (f64, f64),
     to_bounds: (f64, f64),
+    open_marker_bounds: [Option<(f64, f64)>; 2],
     activation_width: f64,
     text_width: f64,
     wrap: bool,
@@ -84,6 +87,24 @@ pub(super) fn sequence_message_horizontal_model(
     let to_bounds = ctx
         .activation_state
         .actor_bounds(to_index, ctx.actor_centers_x[to_index]);
+    // The native theme styles the source grammar's full arrowhead.
+    let open_marker_bounds = ctx.open_marker.map_or([None; 2], |marker| {
+        [
+            (semantics.source_marker, from_index, false),
+            (semantics.target_marker, to_index, msg.activate),
+        ]
+        .map(|(style, index, starts_activation)| {
+            (style == SequenceMessageMarker::Filled).then(|| {
+                ctx.activation_state.actor_attachment_bounds(
+                    index,
+                    ctx.actor_centers_x[index],
+                    marker.activation_width,
+                    starts_activation,
+                    marker.endpoint_outset,
+                )
+            })
+        })
+    });
     let text_width = if msg.wrap || msg.message_text().is_empty() {
         0.0
     } else if let Some(metrics) = ctx.premeasured_bound {
@@ -108,6 +129,7 @@ pub(super) fn sequence_message_horizontal_model(
             is_self: from == to,
             from_bounds,
             to_bounds,
+            open_marker_bounds,
             activation_width: ctx.activation_state.width(),
             text_width,
             wrap: msg.wrap,
@@ -152,11 +174,12 @@ fn message_horizontal_model_from_request(
         }
     }
 
-    start_x += central_decoration_start_offset(
+    let central_offset = central_decoration_start_offset(
         req.central_decoration,
         req.semantics.direction,
         is_arrow_to_right,
     );
+    start_x += central_offset;
     let is_arrow_to_activation = (to_left - to_right).abs() > 2.0;
     let adjust_value = |value: f64| if is_arrow_to_right { -value } else { value };
 
@@ -172,6 +195,26 @@ fn message_horizontal_model_from_request(
         if marker_shortens_endpoint(req.semantics.source_marker) {
             start_x -= adjust_value(3.0);
         }
+    }
+
+    // Both tips of a self-message face the right side of its actor's lifeline or activation.
+    let [source, target] = req.open_marker_bounds;
+    if let Some((left, right)) = source {
+        let attachment = if req.is_self || is_arrow_to_right {
+            right
+        } else {
+            left
+        };
+        start_x = attachment + central_offset;
+    }
+    if let Some((left, right)) = target {
+        stop_x = if req.is_self {
+            right + central_offset
+        } else if is_arrow_to_right {
+            left
+        } else {
+            right
+        };
     }
 
     let bounded_width = (start_x - stop_x).abs();
@@ -215,6 +258,7 @@ pub(super) struct SequenceMessageLayoutContext<'a> {
     pub(super) box_margin: f64,
     pub(super) wrap_padding: f64,
     pub(super) is_neo: bool,
+    pub(super) open_marker: Option<SequenceOpenMarkerLayout>,
     pub(super) right_angles: bool,
     pub(super) message_font_size: f64,
     pub(super) cursor_y: f64,
@@ -270,6 +314,7 @@ pub(super) fn layout_sequence_message(
             default_width: ctx.actor_width_min,
             wrap_padding: ctx.wrap_padding,
             is_neo: ctx.is_neo,
+            open_marker: ctx.open_marker,
             measurer: ctx.measurer,
             msg_text_style: ctx.msg_text_style,
             premeasured_bound: ctx.premeasured_bound,
@@ -705,6 +750,7 @@ mod tests {
             is_self: false,
             from_bounds: (99.0, 101.0),
             to_bounds: (199.0, 201.0),
+            open_marker_bounds: [None; 2],
             activation_width: 10.0,
             text_width: 0.0,
             wrap: false,

@@ -35,7 +35,6 @@ use merman_model::presentation::PresentationConfig;
 use merman_render_core::graph_layout::shoal::{
     Constraints, Placement, project_input, project_output,
 };
-use merman_theme_contract::v2::MarkerStyle;
 use rustc_hash::FxHashMap;
 
 pub(crate) use measure::ArchitectureShoalText;
@@ -259,23 +258,6 @@ fn endpoint(parents: &[Option<u32>], node: u32, is_group: Option<bool>) -> Endpo
     }
 }
 
-fn marker(arrow: Option<bool>, size: f64, style: MarkerStyle) -> Marker {
-    if arrow == Some(true) {
-        let trim = match style {
-            MarkerStyle::Classic | MarkerStyle::Filled => size,
-            MarkerStyle::Stealth => size * 0.72,
-            MarkerStyle::Open => 0.0,
-        };
-        Marker {
-            trim,
-            depth: size - trim,
-            width: size,
-        }
-    } else {
-        Marker::default()
-    }
-}
-
 fn translate_bounds(rect: Rect) -> Bounds {
     Bounds {
         min_x: rect.x,
@@ -316,12 +298,27 @@ pub(crate) fn layout_architecture_shoal(
     let measurer = execution.text_measurer();
     let icon = binding.icon_size_px;
     let arrow = icon / 6.0;
-    let marker_style = native.map_or(MarkerStyle::Classic, |style| style.marker_style);
+    let native_marker = native.and_then(|style| binding.arrow_marker(style.marker_style));
     let route_style = native.map_or(RouteStyle::Step, |style| {
         RouteStyle::from_theme(style.edge_style())
     });
     let edge_stroke_outset = binding.edge_stroke_outset();
     let marker_port_width = arrow + 2.0 * edge_stroke_outset.max(1.0);
+    let terminal_marker = native_marker.map_or(
+        Marker {
+            trim: arrow,
+            depth: 0.0,
+            width: arrow,
+        },
+        |spec| spec.routing(),
+    );
+    let marker = |enabled| {
+        if enabled == Some(true) {
+            terminal_marker
+        } else {
+            Default::default()
+        }
+    };
     // The deterministic measurer can supply a neutral middle baseline. Leave half an em for
     // differences in the browser's x-height and keep the visible shaft outside that allowance.
     let label_clearance = (style.font_size / 2.0 + edge_stroke_outset).max(TEXT_CLEARANCE);
@@ -504,8 +501,8 @@ pub(crate) fn layout_architecture_shoal(
             label,
             start_label: None,
             end_label: None,
-            start_marker: marker(edge.lhs_into, arrow, marker_style),
-            end_marker: marker(edge.rhs_into, arrow, marker_style),
+            start_marker: marker(edge.lhs_into),
+            end_marker: marker(edge.rhs_into),
         });
     }
 

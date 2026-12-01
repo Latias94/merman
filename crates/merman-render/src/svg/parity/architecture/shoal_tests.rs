@@ -132,6 +132,107 @@ a:T -- T:b
 }
 
 #[test]
+fn architecture_shoal_view_box_contains_neo_stroke_and_shadow_at_zero_padding() {
+    let source = r#"---
+config:
+  layout: shoal
+  theme: neo
+  architecture: {padding: 0}
+  themeVariables: {archGroupBorderWidth: 12px}
+---
+architecture-beta
+group network
+service api(server) in network
+"#;
+    let (_, svg) = render_configured(source, None);
+    let doc = Document::parse(&svg).unwrap();
+    let group = element(&doc, "cluster", "network");
+    assert_eq!(
+        group.parent_element().unwrap().attribute("data-look"),
+        Some("neo")
+    );
+    let group_ink = rect(group).inflate(6.0, 6.0);
+    let css = doc
+        .descendants()
+        .find(|node| node.has_tag_name("style"))
+        .and_then(|style| style.text())
+        .unwrap();
+    assert!(css.contains("filter:drop-shadow( 0px 1px 2px"));
+    let ink = group_ink.inset(kurbo::Insets::new(6.0, 5.0, 6.0, 7.0));
+    assert_contains_rect(root_view_box(&doc), ink);
+}
+
+#[test]
+fn architecture_shoal_view_box_uses_translated_icon_viewports() {
+    use crate::svg::{IconPack, IconRegistry};
+
+    let pack = br##"{
+        "prefix":"asset", "width":16, "height":16,
+        "icons":{"tile":{"body":"<g transform=\"translate(-48 -48)\"><rect data-icon=\"tile\" width=\"112\" height=\"112\" fill=\"#000\"/></g>"}}
+    }"##;
+    let registry = IconRegistry::from_packs([IconPack::new(pack)]).unwrap();
+    let source = r#"---
+config:
+  layout: shoal
+  architecture: {iconSize: 24, padding: 20}
+  themeVariables: {archGroupBorderWidth: 10px}
+---
+architecture-beta
+group fleet(asset:tile)
+service outside(asset:tile)
+service authored "Ops" in fleet
+"#;
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .with_icon_registry(registry)
+        .begin_session()
+        .unwrap();
+    let rendered = family::prepare(parsed.presentation(), &LayoutOptions::default(), session)
+        .unwrap()
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    let doc = Document::parse(rendered.svg()).unwrap();
+    let icons: Vec<_> = doc
+        .descendants()
+        .filter(|node| {
+            node.has_tag_name("svg")
+                && node.parent_element().is_some()
+                && node
+                    .descendants()
+                    .any(|child| child.attribute("data-icon") == Some("tile"))
+        })
+        .collect();
+    assert_eq!(icons.len(), 2);
+    let authored = doc
+        .descendants()
+        .find(|node| node.has_tag_name("foreignObject"))
+        .unwrap();
+    let viewport = |node: Node<'_, '_>| {
+        let to_world = node
+            .ancestors()
+            .fold(Affine::IDENTITY, |local, parent| transform(parent) * local);
+        to_world.transform_rect_bbox(Rect::new(
+            0.0,
+            0.0,
+            number(node, "width"),
+            number(node, "height"),
+        ))
+    };
+    let group = rect(element(&doc, "cluster", "fleet")).inflate(5.0, 5.0);
+    let ink = group
+        .union(viewport(authored))
+        .union(viewport(icons[0]))
+        .union(viewport(icons[1]));
+    let expected = ink.inflate(20.0, 20.0);
+    let actual = root_view_box(&doc);
+    assert_contains_rect(actual, expected);
+    assert_contains_rect(expected, actual);
+}
+
+#[test]
 fn architecture_shoal_places_diagram_title_above_exterior_edge_ink() {
     use crate::environment::TextMeasurementPhase;
     use merman_render_core::text::{
@@ -408,6 +509,21 @@ fn transform(node: Node<'_, '_>) -> Affine {
 
 fn number(node: Node<'_, '_>, key: &str) -> f64 {
     node.attribute(key).unwrap().parse().unwrap()
+}
+
+fn root_view_box(doc: &Document<'_>) -> Rect {
+    let view: svgtypes::ViewBox = doc
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .parse()
+        .unwrap();
+    Rect::new(view.x, view.y, view.x + view.w, view.y + view.h)
+}
+
+fn assert_contains_rect(view: Rect, ink: Rect) {
+    let tolerated = view.inflate(1e-6, 1e-6);
+    assert_eq!(tolerated.union(ink), tolerated, "{view:?} clips {ink:?}");
 }
 
 fn shaft(node: Node<'_, '_>) -> Vec<Line> {
@@ -1150,21 +1266,35 @@ fn architecture_shoal_open_markers_keep_canonical_contacts_under_theme_v2() {
     let legs = shaft(path);
     let start = points[0];
     let end = *points.last().unwrap();
-    assert!(near(legs[0].start(), start));
-    assert!(near(legs.last().unwrap().end(), end));
+    let references = [legs[0].start(), legs.last().unwrap().end()];
     let markers: Vec<_> = path
         .parent_element()
         .unwrap()
         .children()
-        .filter(|node| node.has_tag_name("polyline"))
+        .filter(|node| node.has_tag_name("path") && node.attribute("marker-end").is_some())
         .collect();
     assert_eq!(markers.len(), 2);
-    for (marker, tip) in markers.into_iter().zip([start, end]) {
-        assert_eq!(marker.attribute("class"), Some("arrow arrow-open"));
-        let (x, y) = svgtypes::PointsParser::from(marker.attribute("points").unwrap())
-            .nth(1)
+    for ((carrier, tip), reference) in markers.into_iter().zip([start, end]).zip(references) {
+        let line = shaft(carrier)[0];
+        assert!(near(line.end(), reference));
+        let url = carrier.attribute("marker-end").unwrap();
+        let id = url
+            .strip_prefix("url(#")
+            .unwrap()
+            .strip_suffix(')')
             .unwrap();
-        assert!(near(transform(marker) * Point::new(x, y), tip));
+        let marker = doc
+            .descendants()
+            .find(|node| node.attribute("id") == Some(id))
+            .unwrap();
+        let glyph = marker.first_element_child().unwrap();
+        assert_eq!(marker.attribute("overflow"), Some("visible"));
+        let radius = number(glyph, "stroke-width") * number(marker, "markerWidth") / 20.0;
+        assert!((radius - 2.0).abs() < 1e-9);
+        assert!(near(
+            reference + (line.end() - line.start()).normalize() * radius,
+            tip
+        ));
     }
 }
 

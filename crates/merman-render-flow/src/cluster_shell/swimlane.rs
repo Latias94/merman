@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use kurbo::{Point, Vec2};
+use kurbo::{Point, Rect, Vec2};
 use merman_model::{families::flowchart::FlowSubgraph, presentation::PresentationConfig};
 use merman_render_core::{
     Error, Result, SwimlaneDirection, SwimlaneLaneLayout,
@@ -128,6 +128,7 @@ pub fn write_swimlane_cluster(
         None,
         FlowchartClusterPass::Complete,
     )
+    .map(|_| ())
 }
 
 pub(crate) fn write_swimlane_cluster_with_label_ink(
@@ -136,7 +137,7 @@ pub(crate) fn write_swimlane_cluster_with_label_ink(
     color_slot: Option<usize>,
     label_ink: Option<&str>,
     pass: FlowchartClusterPass,
-) -> Result<()> {
+) -> Result<Option<Rect>> {
     let lane = input.lane;
     let model = input.model;
     let source = input.subgraph.zip(input.subgraph_index);
@@ -206,7 +207,7 @@ pub(crate) fn write_swimlane_cluster_with_label_ink(
     }
     out.push('>');
 
-    if pass != FlowchartClusterPass::Label {
+    let bounds = if pass != FlowchartClusterPass::Label {
         write_swimlane_shell(
             out,
             [body, title],
@@ -217,11 +218,14 @@ pub(crate) fn write_swimlane_cluster_with_label_ink(
             input
                 .shape
                 .hand_drawn(input.look, canonical, color_slot.is_some()),
-        );
-    }
+        )?
+    } else {
+        None
+    };
     if pass == FlowchartClusterPass::Background {
         out.push_str("</g>");
-        return out.checkpoint();
+        out.checkpoint()?;
+        return Ok(bounds);
     }
     if pass == FlowchartClusterPass::Label {
         let _ = write!(
@@ -391,5 +395,5 @@ pub(crate) fn write_swimlane_cluster_with_label_ink(
         out.push_str("</g>");
     }
     out.push_str("</g>");
-    Ok(())
+    Ok(bounds)
 }

@@ -1,5 +1,7 @@
 use merman_render_core::config::{config_css_number_or_string, config_f64};
 use merman_render_core::svg_css::PreparedCommonCss;
+use merman_render_core::theme_svg::marker::CanonicalMarkerSpec;
+use merman_theme_contract::v2::MarkerStyle;
 
 #[derive(Debug)]
 pub struct ArchitectureCssBinding {
@@ -16,11 +18,28 @@ pub struct ArchitectureCssBinding {
 }
 
 impl ArchitectureCssBinding {
+    #[doc(hidden)]
+    pub fn arrow_marker(&self, style: MarkerStyle) -> Option<CanonicalMarkerSpec> {
+        CanonicalMarkerSpec::new(
+            style,
+            self.icon_size_px / 6.0,
+            2.0 * self.edge_stroke_outset(),
+        )
+    }
+
     pub fn edge_stroke_outset(&self) -> f64 {
+        self.stroke_outset(&self.edge_width, 3.0)
+    }
+
+    pub(super) fn group_stroke_outset(&self) -> f64 {
+        self.stroke_outset(&self.group_border_width, 2.0)
+    }
+
+    fn stroke_outset(&self, width: &str, fallback: f64) -> f64 {
         use merman_render_core::mermaid_style::{CssFontSizeContext, resolve_mermaid_font_size_px};
 
         let base = CssFontSizeContext::uniform(16.0);
-        let width = self.edge_width.trim();
+        let width = width.trim();
         let resolved = if width.contains('%') {
             // SVG resolves stroke percentages against its viewport, not its font.
             None
@@ -29,7 +48,7 @@ impl ArchitectureCssBinding {
                 resolve_mermaid_font_size_px(self.common.font_size_css(), base).unwrap_or(16.0);
             resolve_mermaid_font_size_px(width, CssFontSizeContext::new(font_size, 16.0))
         };
-        resolved.unwrap_or(3.0) / 2.0
+        resolved.unwrap_or(fallback) / 2.0
     }
 
     pub(super) fn apply_native(

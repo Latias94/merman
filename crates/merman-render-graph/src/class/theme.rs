@@ -27,6 +27,7 @@ pub struct ClassRelationThemePlan {
     pub(crate) native_edge_label_fill: Option<Color>,
     #[cfg(feature = "layout-shoal")]
     pub(crate) automatic_caption: Option<TransparentCanvasCaption>,
+    pub(crate) relation_canvas: Option<(Color, bool)>,
     pub(crate) sketch_edges: bool,
     pub(crate) rough_backing: bool,
 }
@@ -37,6 +38,24 @@ impl ClassRelationThemePlan {
         config: &PresentationConfig,
         canvas: Option<Color>,
     ) -> Self {
+        let relation_canvas = {
+            use merman_theme_contract::v2::Paint;
+
+            let explicit_ink = config.explicit_config_owns_path("themeVariables.lineColor")
+                || config
+                    .get_str("themeCSS")
+                    .is_some_and(|css| !css.trim().is_empty());
+            (!explicit_ink).then(|| {
+                let background = canvas.or_else(|| match theme.map(|theme| &theme.roles.canvas) {
+                    Some(Paint::Solid(color)) => Some(*color),
+                    _ => None,
+                });
+                (
+                    background.unwrap_or(Color::TRANSPARENT),
+                    canvas.is_some() || theme.is_some(),
+                )
+            })
+        };
         if let Some(theme) = theme {
             let roles = &theme.roles;
             let border = roles.stroke_border.first_color().to_string();
@@ -56,6 +75,7 @@ impl ClassRelationThemePlan {
                 native_edge_label_fill: Some(label_fill),
                 #[cfg(feature = "layout-shoal")]
                 automatic_caption: TransparentCanvasCaption::for_theme(theme, canvas),
+                relation_canvas,
                 sketch_edges: theme.form.edge_style == EdgeStyle::Sketch,
                 rough_backing: true,
             };
@@ -92,6 +112,7 @@ impl ClassRelationThemePlan {
             native_edge_label_fill: None,
             #[cfg(feature = "layout-shoal")]
             automatic_caption: None,
+            relation_canvas,
             sketch_edges: false,
             // Keep Mermaid's hachure-only shapes in the compatibility presentation.
             rough_backing: translucent_canvas,

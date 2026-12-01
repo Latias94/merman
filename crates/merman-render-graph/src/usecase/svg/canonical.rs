@@ -1,7 +1,7 @@
-use super::super::UsecaseMarker;
-use super::{RELATIONSHIP_DASH, SvgId, SvgOutput, fmt, paint::MarkerPaint, write_marker_paint};
+use super::super::{UsecaseMarker, marker::UsecaseMarkerShape};
+use super::{SvgId, SvgOutput, fmt, paint::MarkerPaint, write_marker_paint, write_themed_marker};
 use kurbo::Rect;
-use merman_render_core::LayoutPoint;
+use merman_render_core::{LayoutPoint, Result};
 
 pub struct UsecasePaintedEdge {
     pub path: String,
@@ -20,9 +20,17 @@ pub(super) fn write_marker(
     start: bool,
     index: usize,
     paint: MarkerPaint<'_>,
-) -> String {
-    let name = marker.name();
+    default_ink: &str,
+) -> Result<String> {
     let side = if start { "Start" } else { "End" };
+    let marker = match &marker.shape {
+        UsecaseMarkerShape::Themed(spec) => {
+            let id = format!("{diagram_id}_usecase-point{side}-shoal-{index}");
+            return write_themed_marker(out, &id, *spec, paint.stroke.unwrap_or(default_ink));
+        }
+        UsecaseMarkerShape::Named(marker) => marker,
+    };
+    let name = marker.name();
     let id = format!("{diagram_id}_usecase-{name}{side}-shoal-{index}");
     let (width, height) = marker.dimensions();
     let _ = write!(
@@ -49,7 +57,7 @@ pub(super) fn write_marker(
         r#" style="stroke-width:{};stroke-dasharray:0;stroke-linecap:round;stroke-linejoin:round;"#,
         fmt(marker.stroke_width),
     );
-    if marker.is_hollow() {
+    if marker.is_extension() {
         if let Some(fill) = paint.extension_fill {
             let _ = write!(out, "fill:{fill};");
         } else {
@@ -57,25 +65,9 @@ pub(super) fn write_marker(
         }
     }
     out.push('"');
-    write_marker_paint(out, paint.stroke, !marker.is_hollow());
+    write_marker_paint(out, paint.stroke, !marker.is_extension());
     out.push_str("/>");
-    if marker.is_open()
-        && let Some(width) = paint.solid_stem_width
-    {
-        // The final dash can end up to one dash length from the open tip.
-        let gap = f64::from(RELATIONSHIP_DASH);
-        let end = marker.ref_x + if start { gap } else { -gap };
-        let _ = write!(
-            out,
-            r#"<path d="M{} {}H{}" style="fill:none;stroke-width:{};stroke-dasharray:none""#,
-            fmt(marker.ref_x),
-            fmt(marker.ref_y()),
-            fmt(end),
-            fmt(width),
-        );
-        write_marker_paint(out, paint.stroke, false);
-        out.push_str("/>");
-    }
     out.push_str("</marker></defs>");
-    format!("url(#{id})")
+    out.checkpoint()?;
+    Ok(format!("url(#{id})"))
 }
