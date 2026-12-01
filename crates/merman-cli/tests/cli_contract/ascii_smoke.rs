@@ -1,5 +1,3 @@
-#![cfg(feature = "ascii")]
-
 use std::fs;
 #[cfg(unix)]
 use std::io::Read;
@@ -1725,7 +1723,7 @@ fn fixed_flowchart_routing_space_is_applied_to_cli_reports() {
 #[test]
 fn adaptive_graph_report_distinguishes_missing_geometry_from_width_overflow() {
     let source = include_str!(
-        "../../merman-ascii/tests/testdata/local-semantic/flowchart/scene_planning/dense-minimized.mmd"
+        "../../../merman-ascii/tests/testdata/local-semantic/flowchart/scene_planning/dense-minimized.mmd"
     );
     let output = run_with_stdin(
         &[

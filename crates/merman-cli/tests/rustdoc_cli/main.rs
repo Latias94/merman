@@ -1,3 +1,5 @@
+mod package;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -451,19 +453,20 @@ fn build_check_repair_and_stale_cleanup_preserve_owned_boundaries() {
     assert!(check.stdout.is_empty());
     assert!(check.stderr.is_empty());
 
-    let one_identity = same_file::Handle::from_path(&one).expect("one identity");
-    let receipt_identity = same_file::Handle::from_path(&receipt).expect("receipt identity");
+    let one_identity = merman_fs_tx::same_file::Handle::from_path(&one).expect("one identity");
+    let receipt_identity =
+        merman_fs_tx::same_file::Handle::from_path(&receipt).expect("receipt identity");
     let one_mtime = fs::metadata(&one).unwrap().modified().unwrap();
     let receipt_mtime = fs::metadata(&receipt).unwrap().modified().unwrap();
     let no_op = run(root.path(), &["rustdoc", "build", "--quiet"]);
     assert_eq!(exit_code(&no_op), 0, "stderr: {:?}", no_op.stderr);
     assert_eq!(
-        same_file::Handle::from_path(&one).unwrap(),
+        merman_fs_tx::same_file::Handle::from_path(&one).unwrap(),
         one_identity,
         "no-op build must not replace an unchanged fragment"
     );
     assert_eq!(
-        same_file::Handle::from_path(&receipt).unwrap(),
+        merman_fs_tx::same_file::Handle::from_path(&receipt).unwrap(),
         receipt_identity,
         "no-op build must not replace an unchanged receipt"
     );

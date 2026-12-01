@@ -58,16 +58,13 @@ fn marked_section<'source>(
     let mut end_offset = None;
     let mut offset = 0;
     for line in input.split_inclusive('\n') {
-        match line.trim_end_matches(['\r', '\n']) {
-            marker if marker == begin => {
-                if start_offset.replace(offset + line.len()).is_some() {
-                    return Err(invalid_markers());
-                }
-            }
-            marker if marker == end && end_offset.replace(offset).is_some() => {
+        let marker = line.trim_end_matches(['\r', '\n']);
+        if marker == begin {
+            if start_offset.replace(offset + line.len()).is_some() {
                 return Err(invalid_markers());
             }
-            _ => {}
+        } else if marker == end && end_offset.replace(offset).is_some() {
+            return Err(invalid_markers());
         }
         offset += line.len();
     }

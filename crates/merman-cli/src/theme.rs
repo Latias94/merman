@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "svg")]
 use crate::invocation::{ResolvedDestination, ResolvedThemeCheck};
 #[cfg(feature = "svg")]
-use crate::runtime::{ExecutionContext, SharedWriter};
+use crate::runtime::{RunContext, SharedWriter};
 #[cfg(feature = "svg")]
 use merman::theme::{
     Category, Color, ResolvedThemeV2, ThemeNotice, ThemeOutcome, ThemeOutcomeNotice,
@@ -125,9 +125,7 @@ fn read_document(
     } else {
         crate::input::read_bytes_with_limit_controlled(stdin, "theme stdin", limit, None, control)
             .map_err(|error| match error {
-                InputReadError::Cancelled(cancelled) => {
-                    CliError::Render(merman::RenderError::Cancelled(cancelled))
-                }
+                InputReadError::Cancelled(cancelled) => CliError::cancelled(cancelled),
                 error => CliError::auxiliary_input(error),
             })
     }
@@ -196,8 +194,7 @@ pub(crate) fn export(
     minimal: bool,
     output: ResolvedDestination,
     publications: &crate::output::PublicationGuards,
-    control: &OperationControl,
-    context: &mut ExecutionContext,
+    context: &mut RunContext,
 ) -> Result<(), CliError> {
     let mut document = if minimal {
         let template =
@@ -207,10 +204,11 @@ pub(crate) fn export(
         preset.json().trim_end().to_owned()
     };
     document.push('\n');
+    let control = context.operation_control().clone();
     crate::io::write_output(
         &output,
         document.as_bytes(),
-        control,
+        &control,
         publications,
         &context.stdout,
         context.publication.as_mut(),
@@ -218,20 +216,17 @@ pub(crate) fn export(
 }
 
 #[cfg(feature = "svg")]
-pub(crate) fn check(
-    args: ResolvedThemeCheck,
-    control: &OperationControl,
-    context: &mut ExecutionContext,
-) -> Result<i32, CliError> {
+pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Result<i32, CliError> {
+    let control = context.operation_control().clone();
     let compiler = ThemeCompiler::new();
     let document = read_document(
         args.input.file(),
         context.stdin.as_mut(),
         &compiler,
-        control,
+        &control,
     )?;
     let resolved = compiler.compile_json(&document, args.appearance);
-    crate::operation::checkpoint(control, OperationPhase::Emit)?;
+    crate::operation::checkpoint(&control, OperationPhase::Emit)?;
     let resolved = match resolved {
         Ok(resolved) => resolved,
         Err(error) if args.json => {

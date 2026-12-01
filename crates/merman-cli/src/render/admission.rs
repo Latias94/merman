@@ -297,10 +297,8 @@ impl BackendAdmission {
         self.budget
             .acquire_controlled(requested, control)
             .map_err(|error| match error {
-                ControlledAcquireError::Cancelled(error) => {
-                    CliError::Render(merman::RenderError::Cancelled(error))
-                }
-                ControlledAcquireError::Resource(error) => CliError::Resource(error),
+                ControlledAcquireError::Cancelled(error) => CliError::cancelled(error),
+                ControlledAcquireError::Resource(error) => CliError::from(error),
             })
     }
 
@@ -650,10 +648,8 @@ impl BackendPermit {
         self.budget
             .resize_controlled(&mut self.weight, requested, control)
             .map_err(|error| match error {
-                ControlledAcquireError::Cancelled(error) => {
-                    CliError::Render(merman::RenderError::Cancelled(error))
-                }
-                ControlledAcquireError::Resource(error) => CliError::Resource(error),
+                ControlledAcquireError::Cancelled(error) => CliError::cancelled(error),
+                ControlledAcquireError::Resource(error) => CliError::from(error),
             })
     }
 

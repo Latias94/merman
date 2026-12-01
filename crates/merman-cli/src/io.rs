@@ -1,6 +1,8 @@
 use crate::error::CliError;
 use crate::input::{InputLimit, InputReadError, read_utf8, read_utf8_controlled};
 use crate::runtime::SharedWriter;
+#[cfg(feature = "fixes")]
+use merman_fs_tx::same_file;
 use std::fs::File;
 use std::io::Read;
 #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
@@ -241,27 +243,8 @@ fn read_primary_input_impl(
             read_utf8_with_control(stdin, "stdin", limit, None, control)
         }
         Some(path) => {
-            let resource = format!("Input file {}", crate::error::safe_path(path));
-            let file = File::open(path).map_err(|source| {
-                if source.kind() == std::io::ErrorKind::NotFound {
-                    InputReadError::NotFound {
-                        resource: resource.clone(),
-                    }
-                } else {
-                    InputReadError::Io {
-                        resource: resource.clone(),
-                        source,
-                    }
-                }
-            })?;
-            let metadata = file.metadata().map_err(|source| InputReadError::Io {
-                resource: resource.clone(),
-                source,
-            })?;
-            if !metadata.file_type().is_file() {
-                return Err(InputReadError::NotRegularFile { resource });
-            }
-            read_utf8_with_control(file, resource, limit, Some(metadata.len()), control)
+            let (file, resource, length_hint) = open_regular_file(path, "Input file")?;
+            read_utf8_with_control(file, resource, limit, Some(length_hint), control)
         }
     }
 }
@@ -279,26 +262,7 @@ pub(crate) fn read_fix_source(
             snapshot: None,
         });
     };
-    let resource = format!("Input file {}", crate::error::safe_path(path));
-    let file = File::open(path).map_err(|source| {
-        if source.kind() == std::io::ErrorKind::NotFound {
-            InputReadError::NotFound {
-                resource: resource.clone(),
-            }
-        } else {
-            InputReadError::Io {
-                resource: resource.clone(),
-                source,
-            }
-        }
-    })?;
-    let metadata = file.metadata().map_err(|source| InputReadError::Io {
-        resource: resource.clone(),
-        source,
-    })?;
-    if !metadata.file_type().is_file() {
-        return Err(InputReadError::NotRegularFile { resource });
-    }
+    let (file, resource, length_hint) = open_regular_file(path, "Input file")?;
     let identity =
         same_file::Handle::from_file(file.try_clone().map_err(|source| InputReadError::Io {
             resource: resource.clone(),
@@ -308,7 +272,7 @@ pub(crate) fn read_fix_source(
             resource: resource.clone(),
             source,
         })?;
-    let text = read_utf8(file, resource, limit, Some(metadata.len()))?;
+    let text = read_utf8(file, resource, limit, Some(length_hint))?;
     Ok(AcquiredFixSource {
         text,
         snapshot: Some(FixSourceSnapshot { identity }),
@@ -367,10 +331,10 @@ pub(crate) fn read_named_bytes_file_controlled(
     .map_err(controlled_auxiliary_input_error)
 }
 
-fn open_named_regular_file(path: &Path, label: &str) -> Result<(File, String, u64), CliError> {
+fn open_regular_file(path: &Path, label: &str) -> Result<(File, String, u64), InputReadError> {
     let resource = format!("{label} {}", crate::error::safe_path(path));
     let file = File::open(path).map_err(|source| {
-        CliError::auxiliary_input(if source.kind() == std::io::ErrorKind::NotFound {
+        if source.kind() == std::io::ErrorKind::NotFound {
             InputReadError::NotFound {
                 resource: resource.clone(),
             }
@@ -379,20 +343,20 @@ fn open_named_regular_file(path: &Path, label: &str) -> Result<(File, String, u6
                 resource: resource.clone(),
                 source,
             }
-        })
+        }
     })?;
-    let metadata = file.metadata().map_err(|source| {
-        CliError::auxiliary_input(InputReadError::Io {
-            resource: resource.clone(),
-            source,
-        })
+    let metadata = file.metadata().map_err(|source| InputReadError::Io {
+        resource: resource.clone(),
+        source,
     })?;
     if !metadata.file_type().is_file() {
-        return Err(CliError::auxiliary_input(InputReadError::NotRegularFile {
-            resource,
-        }));
+        return Err(InputReadError::NotRegularFile { resource });
     }
     Ok((file, resource, metadata.len()))
+}
+
+fn open_named_regular_file(path: &Path, label: &str) -> Result<(File, String, u64), CliError> {
+    open_regular_file(path, label).map_err(CliError::auxiliary_input)
 }
 
 fn read_utf8_with_control(
@@ -411,9 +375,7 @@ fn read_utf8_with_control(
 #[cfg(any(feature = "svg", feature = "ascii"))]
 fn controlled_primary_input_error(error: InputReadError) -> CliError {
     match error {
-        InputReadError::Cancelled(cancelled) => {
-            CliError::Render(merman::RenderError::Cancelled(cancelled))
-        }
+        InputReadError::Cancelled(cancelled) => CliError::cancelled(cancelled),
         error => CliError::primary_input(error),
     }
 }
@@ -421,9 +383,7 @@ fn controlled_primary_input_error(error: InputReadError) -> CliError {
 #[cfg(any(feature = "svg", feature = "ascii"))]
 fn controlled_auxiliary_input_error(error: InputReadError) -> CliError {
     match error {
-        InputReadError::Cancelled(cancelled) => {
-            CliError::Render(merman::RenderError::Cancelled(cancelled))
-        }
+        InputReadError::Cancelled(cancelled) => CliError::cancelled(cancelled),
         error => CliError::auxiliary_input(error),
     }
 }
@@ -621,14 +581,14 @@ mod controlled_stdout_tests {
             control: control.clone(),
         });
 
+        let error = write_stdout_controlled(b"complete artifact", &stdout, &control)
+            .expect_err("cancelled stdout write must fail");
         assert!(matches!(
-            write_stdout_controlled(b"complete artifact", &stdout, &control),
-            Err(CliError::Render(merman::RenderError::Cancelled(
-                merman::OperationCancelled {
-                    phase: merman::OperationPhase::Emit,
-                    reason: merman::CancelReason::Requested,
-                }
-            )))
+            error.as_cancelled(),
+            Some(merman::OperationCancelled {
+                phase: merman::OperationPhase::Emit,
+                reason: merman::CancelReason::Requested,
+            })
         ));
         assert!(
             bytes

@@ -314,7 +314,7 @@ fn is_windows_device_name(name: &std::ffi::OsStr) -> bool {
     let stem = stem.to_ascii_uppercase();
     matches!(
         stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
     ) || stem
         .strip_prefix("COM")
         .or_else(|| stem.strip_prefix("LPT"))
