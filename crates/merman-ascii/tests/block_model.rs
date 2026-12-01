@@ -491,3 +491,35 @@ fn narrow_fallback_keeps_hierarchy_spans_spaces_markers_and_exact_metadata() {
         assert!(!report.text.contains("children["));
     }
 }
+
+#[test]
+fn wide_span_block_at_end_of_fixed_column_row_clamps_to_consumed_columns() {
+    // 3 columns: A takes col 0, B asks for span 5 at col 1 (clamped to remaining 2 cols),
+    // C sits on the next row spanning 3 cols. B must NOT extend past C's right edge.
+    let model = parse("block-beta\ncolumns 3\nA B:5\nC:3\n");
+    let report = render(
+        &model,
+        AsciiRenderOptions::ascii(),
+        AsciiViewportPolicy::unrestricted(),
+        AsciiResourcePolicy::default(),
+        &OperationControl::new(),
+    )
+    .expect("clamped wide-span block should render cleanly");
+    assert_eq!(report.projection, AsciiProjection::Diagrammatic);
+    let b_line = report
+        .text
+        .lines()
+        .find(|line| line.contains("| B") || line.contains(" B "))
+        .expect("row containing B");
+    let c_line = report
+        .text
+        .lines()
+        .find(|line| line.contains("| C") || line.contains(" C "))
+        .expect("row containing C");
+    assert_eq!(
+        b_line.trim_end().len(),
+        c_line.trim_end().len(),
+        "clamped wide-span block B must align flush with the 3-column grid:\n{}",
+        report.text
+    );
+}

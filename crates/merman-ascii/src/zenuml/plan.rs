@@ -67,6 +67,7 @@ pub(super) enum EventKind<'a> {
     },
     Divider {
         statement: &'a ZenumlStatement,
+        depth: usize,
     },
 }
 
@@ -356,7 +357,6 @@ pub(super) fn prepare<'a>(
                             return Ok(None);
                         };
                         if from == to
-                            || depth != 0
                             || created_at[to].replace(key).is_some()
                             || first_use[to].is_some()
                         {
@@ -499,7 +499,7 @@ pub(super) fn prepare<'a>(
                             right,
                         }
                     }
-                    ZenumlStatementKind::Divider { .. } => EventKind::Divider { statement },
+                    ZenumlStatementKind::Divider { .. } => EventKind::Divider { statement, depth },
                 };
                 push(&mut events, Event { key, kind })?;
             }

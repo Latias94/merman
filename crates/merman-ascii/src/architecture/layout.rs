@@ -44,6 +44,8 @@ enum Spacing {
     ContainStart { parent: usize, child: usize },
     ContainEnd { child: usize },
     Separate { before: usize, after: usize },
+    BandExit { before: usize, fan: usize },
+    BandEnter { after: usize },
 }
 
 struct Constraint {
@@ -270,43 +272,17 @@ impl LayoutPlan {
             axes[0].snapshot(&metrics, resources)?,
             axes[1].snapshot(&metrics, resources)?,
         ];
-        // Freeze a separation for EVERY sibling pair, including pairs that happen not to
-        // overlap at abstract sizes. Incidental separation would not survive measurement.
+        // Separate siblings in O(S log S) via snapshot-sorted Y-bands, X-strips, and
+        // transitive adjacent chains rather than an O(S^4) all-pairs clique.
         for siblings in children {
             resources.charge_layout_work(1)?;
-            for (offset, &a) in siblings.iter().enumerate() {
-                for &b in &siblings[offset + 1..] {
-                    resources.charge_layout_work(1)?;
-                    let mut preferred = [(0, a, b), (1, a, b), (0, b, a), (1, b, a)];
-                    for (axis_index, axis) in axes.iter().enumerate() {
-                        let (a_min, a_max) =
-                            axis.plan
-                                .extent(a, &positions[axis_index], &metrics, resources)?;
-                        let (b_min, b_max) =
-                            axis.plan
-                                .extent(b, &positions[axis_index], &metrics, resources)?;
-                        if a_max < b_min || b_max < a_min {
-                            let (before, after) = if a_max < b_min { (a, b) } else { (b, a) };
-                            if let Some(index) = preferred
-                                .iter()
-                                .position(|&entry| entry == (axis_index, before, after))
-                            {
-                                preferred.swap(0, index);
-                            }
-                            break;
-                        }
-                    }
-                    let mut separated = false;
-                    for (axis, before, after) in preferred {
-                        if axes[axis].separate(before, after, resources)? {
-                            separated = true;
-                            break;
-                        }
-                    }
-                    if !separated {
-                        return Ok(None);
-                    }
-                }
+            if siblings.len() <= 1 {
+                continue;
+            }
+            if !separate_siblings_sorted(
+                siblings, &mut axes, &positions, &metrics, demand, resources,
+            )? {
+                return Ok(None);
             }
         }
         let [horizontal, vertical] = axes;
@@ -366,6 +342,287 @@ fn port_index(side: char) -> Result<usize> {
         'B' => Ok(3),
         _ => Err(super::invalid_projection()),
     }
+}
+
+#[derive(Clone, Copy)]
+struct SiblingSnapshot {
+    item: usize,
+    x_min: usize,
+    x_max: usize,
+    y_min: usize,
+    y_max: usize,
+}
+
+fn separate_siblings_sorted(
+    siblings: &[usize],
+    axes: &mut [AxisBuilder; 2],
+    positions: &[Vec<usize>; 2],
+    metrics: &Metrics<'_>,
+    demand: &[[usize; 4]],
+    resources: &ResourceContext,
+) -> Result<bool> {
+    let mut entries = Vec::new();
+    reserve(&mut entries, siblings.len())?;
+    for &item in siblings {
+        resources.charge_layout_work(1)?;
+        let (x_min, x_max) = axes[0]
+            .plan
+            .extent(item, &positions[0], metrics, resources)?;
+        let (y_min, y_max) = axes[1]
+            .plan
+            .extent(item, &positions[1], metrics, resources)?;
+        entries.push(SiblingSnapshot {
+            item,
+            x_min,
+            x_max,
+            y_min,
+            y_max,
+        });
+    }
+
+    // 1. Partition siblings into strictly separated horizontal bands by snapshot Y interval.
+    entries.sort_unstable_by_key(|entry| (entry.y_min, entry.x_min, entry.item));
+    let mut y_bands: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut band_start = 0usize;
+    let mut band_max_y = entries[0].y_max;
+    for index in 1..entries.len() {
+        resources.charge_layout_work(1)?;
+        if entries[index].y_min > band_max_y {
+            reserve(&mut y_bands, 1)?;
+            y_bands.push(band_start..index);
+            band_start = index;
+            band_max_y = entries[index].y_max;
+        } else {
+            band_max_y = band_max_y.max(entries[index].y_max);
+        }
+    }
+    reserve(&mut y_bands, 1)?;
+    y_bands.push(band_start..entries.len());
+
+    // Connect adjacent Y-bands in O(S) edges via a virtual separator when larger than 1x1.
+    for pair in y_bands.windows(2) {
+        if !connect_strict_groups(
+            &mut axes[1],
+            &entries[pair[0].clone()],
+            &entries[pair[1].clone()],
+            demand,
+            resources,
+        )? {
+            return Ok(false);
+        }
+    }
+
+    // 2. Within each Y-band, partition into strictly separated vertical strips by snapshot X.
+    for band_range in y_bands {
+        let band = &mut entries[band_range];
+        if band.len() <= 1 {
+            continue;
+        }
+        band.sort_unstable_by_key(|entry| (entry.x_min, entry.y_min, entry.item));
+        let mut x_strips: Vec<std::ops::Range<usize>> = Vec::new();
+        let mut strip_start = 0usize;
+        let mut strip_max_x = band[0].x_max;
+        for index in 1..band.len() {
+            resources.charge_layout_work(1)?;
+            if band[index].x_min > strip_max_x {
+                reserve(&mut x_strips, 1)?;
+                x_strips.push(strip_start..index);
+                strip_start = index;
+                strip_max_x = band[index].x_max;
+            } else {
+                strip_max_x = strip_max_x.max(band[index].x_max);
+            }
+        }
+        reserve(&mut x_strips, 1)?;
+        x_strips.push(strip_start..band.len());
+
+        for pair in x_strips.windows(2) {
+            if !connect_strict_groups(
+                &mut axes[0],
+                &band[pair[0].clone()],
+                &band[pair[1].clone()],
+                demand,
+                resources,
+            )? {
+                return Ok(false);
+            }
+        }
+
+        // 3. Within each overlapping X-strip, group items sharing an X-boundary (e.g. column
+        // alignment) to chain vertically on Y, and chain distinct X-boundary groups horizontally.
+        for strip_range in x_strips {
+            let strip = &band[strip_range];
+            if strip.len() <= 1 {
+                continue;
+            }
+            if !separate_overlapping_strip(strip, axes, demand, resources)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn connect_strict_groups(
+    axis: &mut AxisBuilder,
+    before: &[SiblingSnapshot],
+    after: &[SiblingSnapshot],
+    demand: &[[usize; 4]],
+    resources: &ResourceContext,
+) -> Result<bool> {
+    if before.len() == 1 && after.len() == 1 {
+        return axis.separate(before[0].item, after[0].item, resources);
+    }
+    let mut max_fan = 0usize;
+    for entry in before.iter().chain(after.iter()) {
+        resources.charge_layout_work(1)?;
+        let item_fan = demand[entry.item]
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .saturating_sub(1);
+        max_fan = max_fan.max(item_fan);
+    }
+    let sep = axis.add_separator_vertex(resources)?;
+    for entry in before {
+        let from = axis.plan.boundary(entry.item, true);
+        axis.add(
+            from,
+            sep,
+            Spacing::BandExit {
+                before: entry.item,
+                fan: max_fan,
+            },
+            resources,
+        )?;
+    }
+    for entry in after {
+        let to = axis.plan.boundary(entry.item, false);
+        axis.add(sep, to, Spacing::BandEnter { after: entry.item }, resources)?;
+    }
+    Ok(true)
+}
+
+fn separate_overlapping_strip(
+    strip: &[SiblingSnapshot],
+    axes: &mut [AxisBuilder; 2],
+    demand: &[[usize; 4]],
+    resources: &ResourceContext,
+) -> Result<bool> {
+    // Group items that share the exact same X-start boundary (column-aligned siblings cannot be
+    // separated on X, so they must form a Y-chain).
+    let mut grouped = Vec::new();
+    reserve(&mut grouped, strip.len())?;
+    for &entry in strip {
+        resources.charge_layout_work(1)?;
+        let x_key = axes[0].plan.boundary(entry.item, false);
+        grouped.push((x_key, entry));
+    }
+    grouped.sort_unstable_by_key(|&(x_key, entry)| (x_key, entry.y_min, entry.item));
+
+    let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut start = 0usize;
+    for index in 1..grouped.len() {
+        resources.charge_layout_work(1)?;
+        if grouped[index].0 != grouped[start].0 {
+            reserve(&mut groups, 1)?;
+            groups.push(start..index);
+            start = index;
+        }
+    }
+    reserve(&mut groups, 1)?;
+    groups.push(start..grouped.len());
+
+    // Chain items within each shared-X group vertically on Y.
+    for group_range in &groups {
+        let group = &grouped[group_range.clone()];
+        for pair in group.windows(2) {
+            let a = pair[0].1.item;
+            let b = pair[1].1.item;
+            if !axes[1].separate(a, b, resources)? && !axes[1].separate(b, a, resources)? {
+                return Ok(false);
+            }
+        }
+    }
+
+    // Order distinct X-boundary groups by their original snapshot order, then chain adjacent groups
+    // horizontally on X (falling back to Y if an existing DAG path prevents X-separation).
+    groups.sort_unstable_by_key(|range| {
+        let first = grouped[range.start].1;
+        (first.x_min, first.y_min, first.item)
+    });
+    for pair in groups.windows(2) {
+        let left_group = &grouped[pair[0].clone()];
+        let right_group = &grouped[pair[1].clone()];
+        if left_group.len() == 1 && right_group.len() == 1 {
+            let a = left_group[0].1.item;
+            let b = right_group[0].1.item;
+            if !axes[0].separate(a, b, resources)?
+                && !axes[0].separate(b, a, resources)?
+                && !axes[1].separate(a, b, resources)?
+                && !axes[1].separate(b, a, resources)?
+            {
+                return Ok(false);
+            }
+        } else {
+            let left_items: Vec<SiblingSnapshot> = left_group.iter().map(|&(_, e)| e).collect();
+            let right_items: Vec<SiblingSnapshot> = right_group.iter().map(|&(_, e)| e).collect();
+            // Verify acyclicity before adding a virtual X separator between multi-item groups.
+            if groups_acyclic_on_axis(&mut axes[0], &left_items, &right_items, resources)? {
+                connect_strict_groups(&mut axes[0], &left_items, &right_items, demand, resources)?;
+            } else if groups_acyclic_on_axis(&mut axes[0], &right_items, &left_items, resources)? {
+                connect_strict_groups(&mut axes[0], &right_items, &left_items, demand, resources)?;
+            } else if groups_acyclic_on_axis(&mut axes[1], &left_items, &right_items, resources)? {
+                connect_strict_groups(&mut axes[1], &left_items, &right_items, demand, resources)?;
+            } else if groups_acyclic_on_axis(&mut axes[1], &right_items, &left_items, resources)? {
+                connect_strict_groups(&mut axes[1], &right_items, &left_items, demand, resources)?;
+            } else {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn groups_acyclic_on_axis(
+    axis: &mut AxisBuilder,
+    before: &[SiblingSnapshot],
+    after: &[SiblingSnapshot],
+    resources: &ResourceContext,
+) -> Result<bool> {
+    if axis.epoch == usize::MAX {
+        resources.charge_layout_work(axis.seen.len())?;
+        axis.seen.fill(0);
+        axis.epoch = 0;
+    }
+    axis.epoch += 1;
+    let epoch = axis.epoch;
+    axis.stack.clear();
+    for entry in after {
+        let to = axis.plan.boundary(entry.item, false);
+        if axis.seen[to] != epoch {
+            axis.seen[to] = epoch;
+            axis.stack.push(to);
+        }
+    }
+    while let Some(index) = axis.stack.pop() {
+        resources.charge_layout_work(1)?;
+        for edge in &axis.plan.outgoing[index] {
+            resources.charge_layout_work(1)?;
+            if axis.seen[edge.to] != epoch {
+                axis.seen[edge.to] = epoch;
+                axis.stack.push(edge.to);
+            }
+        }
+    }
+    for entry in before {
+        let from = axis.plan.boundary(entry.item, true);
+        if axis.seen[from] == epoch {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 struct Metrics<'a> {
@@ -449,6 +706,12 @@ impl Metrics<'_> {
                     self.radius(after, axis, resources)?,
                 )
             }
+            Spacing::BandExit { before, fan } => {
+                let gap =
+                    resources.checked_grid_add(axis.gap(), resources.checked_grid_mul(fan, 2)?)?;
+                resources.checked_grid_add(self.radius(before, axis, resources)?, gap)
+            }
+            Spacing::BandEnter { after } => self.radius(after, axis, resources),
         }
     }
 }
@@ -538,6 +801,17 @@ impl AxisBuilder {
             stack,
             epoch: 0,
         })
+    }
+
+    fn add_separator_vertex(&mut self, resources: &ResourceContext) -> Result<usize> {
+        resources.charge_layout_work(1)?;
+        let id = self.plan.outgoing.len();
+        reserve(&mut self.plan.outgoing, 1)?;
+        self.plan.outgoing.push(Vec::new());
+        reserve(&mut self.seen, 1)?;
+        self.seen.push(0);
+        reserve(&mut self.stack, 1)?;
+        Ok(id)
     }
 
     fn add(
