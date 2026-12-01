@@ -11,9 +11,10 @@ pub(crate) use merman_render_core::mermaid_style::font_family_css;
 pub(crate) use merman_render_core::theme_svg::canvas as canvas_svg;
 
 pub use merman_theme_contract::v2::{
-    Appearance, BuiltinPreset, Color, FamilyTheme, ResolvedThemeV2, ThemeCapabilityFlags,
-    ThemeCompiler, ThemeDocumentV2, ThemeError, ThemeNotice,
+    Appearance, Color, FamilyTheme, ResolvedThemeV2, ThemeCapabilityFlags, ThemeNotice,
 };
+#[cfg(any(test, feature = "presets"))]
+pub use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler, ThemeDocumentV2, ThemeError};
 
 /// An operation-local projection of the configuration used by native layout and text admission.
 #[doc(hidden)]

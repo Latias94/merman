@@ -84,12 +84,10 @@ impl ClassRelationThemePlan {
         };
         let translucent_canvas = canvas.map_or_else(
             || {
-                use merman_markup::theme_color::{ColorChannel, ThemeColor};
-
                 root.explicit().theme_background()
                     && root.theme_background().is_some_and(|value| {
-                        ThemeColor::parse(value)
-                            .is_ok_and(|color| color.channel(ColorChannel::Alpha) < 1.0)
+                        merman_model::css_color::parse(value)
+                            .is_some_and(|color| color.rgba.alpha < 1.0)
                     })
             },
             |color| color.channels()[3] < u8::MAX,

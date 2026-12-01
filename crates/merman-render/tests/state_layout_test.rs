@@ -81,7 +81,8 @@ fn rect_contains(outer: (f64, f64, f64, f64), inner: (f64, f64, f64, f64), eps: 
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_state_keeps_choice_departures_distinct_beside_a_return() {
-    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let source = include_str!(
         "../../../fixtures/_verification/shoal-stress/mmd/S95_state_multi_choice_fork_join_handdrawn.mmd"
@@ -244,7 +245,8 @@ fn shoal_state_keeps_left_and_right_notes_by_their_declared_hosts() {
 fn shoal_state_fit_width_turns_bars_and_preserves_note_sides() {
     use merman_render::LayoutAdaptation;
     use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
-    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     const WIDTH: f64 = 520.0;
     let theme = ThemeCompiler::new()
@@ -488,7 +490,8 @@ fn shoal_state_concurrency_bars_reserve_room_for_the_busy_face() {
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn native_shoal_state_notes_sit_across_horizontal_flow() {
-    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, None)

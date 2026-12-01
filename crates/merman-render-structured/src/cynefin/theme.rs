@@ -338,8 +338,7 @@ impl CynefinBaseDarkInk {
 }
 
 fn parse_color(paint: &str) -> Option<Color> {
-    let [r, g, b, a] = merman_model::css_color::parse(paint)?.rgba.to_rgba8();
-    Some(Color::rgba(r, g, b, a))
+    merman_render_core::theme_svg::parse_css_to_color(paint)
 }
 
 fn repair_ink(ink: Color, backdrops: impl Iterator<Item = Color> + Clone) -> Option<&'static str> {

@@ -7,8 +7,9 @@ use merman_model::presentation::{PresentationDiagram, RenderSemanticModel};
 use merman_model::resources::InputResourcePolicy;
 use merman_render::environment::RenderEnvironment;
 use merman_render::model::SwimlaneLayout;
-use merman_render::theme::{NativeTheme, ThemeCompiler};
+use merman_render::theme::NativeTheme;
 use merman_render::{LayoutAdaptation, LayoutAdaptationObservation, LayoutOptions, family};
+use merman_theme_contract::v2::ThemeCompiler;
 use roxmltree::Document;
 
 fn render_pool(direction: &str, title: &str, nested: bool) -> (String, SwimlaneLayout) {

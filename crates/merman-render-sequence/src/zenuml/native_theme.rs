@@ -32,8 +32,6 @@ impl ZenumlNativeStyle {
             background.unwrap_or_else(|| roles.canvas.first_color()),
             1.0,
         );
-        let black = Color::rgb(0, 0, 0);
-        let white = Color::rgb(255, 255, 255);
         Self {
             form: theme.form,
             elevation: theme.elevation.clone(),
@@ -49,11 +47,7 @@ impl ZenumlNativeStyle {
             title: roles.text_title,
             callout_text: roles.text_callout,
             emphasis_text: roles.text_on_emphasis,
-            number_text: if badge.contrast(black) >= badge.contrast(white) {
-                black
-            } else {
-                white
-            },
+            number_text: merman_render_core::theme_svg::best_ink(badge, None, &[], 4.5),
             number_widths: FxHashMap::default(),
         }
     }

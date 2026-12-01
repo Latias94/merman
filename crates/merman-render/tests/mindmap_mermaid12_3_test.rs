@@ -188,7 +188,8 @@ fn mindmap_registered_icons_reserve_room_and_scope_internal_ids() {
 #[test]
 fn mindmap_only_paints_unregistered_icon_backings_in_mermaid_parity() {
     use merman_render::svg::{SvgGeneration, SvgOutputProfile};
-    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, None)

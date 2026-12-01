@@ -7,8 +7,9 @@
 use kurbo::{BezPath, PathSeg};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
-use merman_render::theme::{NativeTheme, ThemeCompiler};
+use merman_render::theme::NativeTheme;
 use merman_render::{LayoutOptions, family};
+use merman_theme_contract::v2::ThemeCompiler;
 
 fn render_path(layout: &str, diagram: &str, edge_style: &str) -> (BezPath, String) {
     let source = format!(

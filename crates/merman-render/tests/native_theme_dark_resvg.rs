@@ -12,8 +12,9 @@
 use merman_core::{MermaidEngine, ParseOptions, presentation::SourcePresentationConfig};
 use merman_render::environment::RenderEnvironment;
 use merman_render::svg::{SvgDebugOptions, SvgOutputPolicy, SvgPipelinePreset, SvgRenderOptions};
-use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Appearance, NativeTheme};
 use merman_render::{LayoutOptions, family};
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 use serde_json::Value;
 
 fn dark_native_theme() -> NativeTheme {

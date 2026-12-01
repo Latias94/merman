@@ -182,7 +182,12 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
     ("merman-markup", &["html", "url", "color"]),
     (
         "merman-render",
-        &["benchmark-stages", "markdown-labels", "native-compact"],
+        &[
+            "benchmark-stages",
+            "markdown-labels",
+            "native-compact",
+            "presets",
+        ],
     ),
     ("merman-rustdoc", &["complete-svg", "complete-svg-elk"]),
     ("merman-typst-plugin", &[]),
@@ -591,6 +596,12 @@ const DEPENDENCY_FEATURE_CONTRACTS: &[DependencyFeatureContract] = &[
         dependency: "roughr-merman",
         expected_features: &[],
         expected_uses_default_features: Some(false),
+    },
+    DependencyFeatureContract {
+        package: "merman-render",
+        dependency: "merman-theme-contract",
+        expected_features: &[],
+        expected_uses_default_features: None,
     },
 ];
 

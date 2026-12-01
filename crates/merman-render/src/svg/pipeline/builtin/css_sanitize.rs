@@ -1,6 +1,6 @@
 use crate::Result;
 use crate::svg::pipeline::{SvgPostprocessContext, SvgPostprocessExecution, SvgPostprocessor};
-use merman_render_core::svg_safety::sanitize_style_elements;
+use merman_render_core::svg_safety::{StyleElementRewriter, sanitize_style_elements};
 use std::borrow::Cow;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -18,6 +18,13 @@ impl SvgPostprocessor for SanitizeCssPostprocessor {
     ) -> Result<Cow<'a, str>> {
         apply_sanitize_style_elements(svg, ctx.execution())
     }
+}
+
+pub(crate) fn apply_rewrite_style_elements<'a>(
+    svg: Cow<'a, str>,
+    execution: SvgPostprocessExecution<'_>,
+) -> Result<Cow<'a, str>> {
+    StyleElementRewriter::resvg_safe().rewrite(svg, execution.work_meter())
 }
 
 pub(crate) fn apply_sanitize_style_elements<'a>(

@@ -20,7 +20,8 @@ use merman_render::text::{
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_state_resolves_transition_shaft_and_arrow_against_their_own_surfaces() {
-    use merman_render::theme::{Appearance, BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, Color, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Paper, Some(Appearance::Light))
@@ -127,7 +128,8 @@ fn shoal_state_resolves_transition_shaft_and_arrow_against_their_own_surfaces() 
 #[test]
 fn shoal_state_native_open_markers_meet_the_contour_in_both_looks() {
     use kurbo::{BezPath, ParamCurve, PathSeg};
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     for (look, suffix) in [("classic", ""), ("neo", "-margin")] {
         let source = format!(
@@ -246,7 +248,8 @@ fn shoal_state_native_open_markers_meet_the_contour_in_both_looks() {
 #[test]
 fn shoal_state_native_solid_markers_preserve_authored_stroke_css() {
     use kurbo::{BezPath, ParamCurve, Point};
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let authored_shaft = ".transition { stroke: #157a55; }";
     let authored_marker = r##"defs [id$="-barbEnd-margin"] { fill: #8c1650; }"##;
@@ -327,7 +330,8 @@ fn shoal_state_native_solid_markers_preserve_authored_stroke_css() {
 #[test]
 fn native_state_open_marker_trims_prepared_neo_routes() {
     use kurbo::{BezPath, ParamCurve, Point};
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let theme = ThemeCompiler::new()
         .compile_json(
@@ -423,7 +427,8 @@ fn shoal_composite_state_html_title_keeps_its_inline_paint() {
 #[cfg(feature = "layout-dagre")]
 #[test]
 fn state_native_dagre_resolves_ink_on_authored_composites_and_leaves() {
-    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Paper, Some(Appearance::Light))

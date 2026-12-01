@@ -7,7 +7,8 @@ use merman_render::resources::{
     RenderResourcePolicy, ResourceLimitCause, ResourceLimitId, ResourceLimitPhase,
 };
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
-use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Appearance, NativeTheme};
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
 fn kanban_root_font_size_css(svg: &str, diagram_id: &str) -> String {
     let document = roxmltree::Document::parse(svg).expect("valid Kanban SVG");

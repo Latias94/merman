@@ -4,8 +4,9 @@ use kurbo::{BezPath, Point, Shape};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
 use merman_render::svg::SvgPipeline;
-use merman_render::theme::{Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Color, NativeTheme};
 use merman_render::{LayoutOptions, family};
+use merman_theme_contract::v2::ThemeCompiler;
 use roxmltree::{Document, Node};
 
 fn render(source: &str, canvas: Color, resvg: bool) -> String {
@@ -56,7 +57,7 @@ fn text_content(node: Node<'_, '_>) -> String {
 #[test]
 fn cutout_marker_carriers_keep_authored_edge_visibility() {
     let preset = ThemeCompiler::new()
-        .compile_preset(merman_render::theme::BuiltinPreset::Studio, None)
+        .compile_preset(merman_theme_contract::v2::BuiltinPreset::Studio, None)
         .unwrap();
     for effect in [
         "opacity:0",
@@ -295,8 +296,9 @@ fn shoal_transparent_edge_labels_cut_their_shaft_in_svg_and_resvg() {
 
 #[test]
 fn shoal_auto_labels_keep_light_text_legible_on_an_exterior_transparent_canvas() {
-    use merman_render::theme::{Appearance, BuiltinPreset};
+    use merman_render::theme::Appearance;
     use merman_render_core::mermaid_style::visit_parsed_style_declarations;
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, Some(Appearance::Dark))
@@ -367,7 +369,8 @@ fn shoal_auto_labels_keep_light_text_legible_on_an_exterior_transparent_canvas()
 
 #[test]
 fn shoal_light_auto_labels_keep_the_transparent_canvas_and_authored_colors() {
-    use merman_render::theme::{Appearance, BuiltinPreset};
+    use merman_render::theme::Appearance;
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))

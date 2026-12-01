@@ -17,8 +17,9 @@ use merman_render::family;
 use merman_render::model::ArchitectureDiagramLayout;
 use merman_render::svg::{IconPack, IconRegistry, SvgDebugOptions, SvgRenderOptions};
 use merman_render::text::{TextMetrics, TextStyle};
-use merman_render::theme::{NativeTheme, ThemeCompiler};
+use merman_render::theme::NativeTheme;
 use merman_render::{DiagramFamilyId, LayoutOptions};
+use merman_theme_contract::v2::ThemeCompiler;
 use regex::Regex;
 use serde_json::json;
 use std::collections::HashSet;
@@ -149,7 +150,7 @@ api:R -[Write Stream<br/>Parquet]-> L:worker
 fn shoal_architecture_fan_reserves_room_for_the_straight_spoke_caption() {
     use kurbo::{BezPath, ParamCurveNearest, Point};
     use merman_render::LayoutAdaptation;
-    use merman_render::theme::BuiltinPreset;
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let source = include_str!(
         "../../../fixtures/_verification/shoal-stress/mmd/S92_arch_5to1_junction_and_fitwidth_420.mmd"

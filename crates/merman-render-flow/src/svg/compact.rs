@@ -3,7 +3,6 @@
 use std::ops::Range;
 
 use kurbo::{Rect, Vec2};
-use merman_markup::theme_color::ThemeColor;
 use merman_model::{
     OperationPhase,
     families::flowchart::{FlowEdgeMarker, FlowEdgeStroke, FlowEdgeVisibility},
@@ -100,9 +99,9 @@ fn admit_token(text: &str, meter: &OperationWorkMeter) -> Result<()> {
 
 fn resolved_color(text: &str, meter: &OperationWorkMeter) -> Result<SceneColor> {
     admit_token(text, meter)?;
-    let color = ThemeColor::parse(text.trim())
-        .map_err(|_| unsupported(meter, "flowchart-paint"))?
-        .rgba_channels();
+    let color = merman_model::css_color::parse(text.trim())
+        .ok_or_else(|| unsupported(meter, "flowchart-paint"))?
+        .rgba;
     meter.checkpoint(OperationPhase::Emit)?;
     Ok(color)
 }

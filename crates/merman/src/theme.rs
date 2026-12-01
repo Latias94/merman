@@ -8,8 +8,8 @@ use merman_theme_contract::v2::SCHEMA_VERSION;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 pub use merman_theme_contract::v2::{
-    Appearance, BuiltinPreset, Category, Color, Paint, ResolvedThemeV2, ThemeCapabilityFlags,
-    ThemeCompiler, ThemeDocumentV2, ThemeError, ThemeNotice,
+    Appearance, BuiltinPreset, Category, Color, ContrastGrade, ContrastRow, Paint, ResolvedThemeV2,
+    ThemeCapabilityFlags, ThemeCompiler, ThemeDocumentV2, ThemeError, ThemeNotice,
 };
 
 /// Parses a solid CSS color for an SVG canvas or export backdrop.
@@ -343,6 +343,22 @@ mod tests {
                 .unwrap_err()
                 .to_string(),
             "unknown variant `SOURCE`, expected `host` or `source`"
+        );
+    }
+
+    #[test]
+    fn theme_contract_family_constants_match_model_family_catalog() {
+        let selectable_families = merman_model::family::FAMILY_CATALOG
+            .iter()
+            .filter(|family| family.selector.is_some())
+            .count();
+        assert_eq!(
+            merman_theme_contract::v2::MAX_FAMILIES_PER_OVERRIDE,
+            selectable_families
+        );
+        assert_eq!(
+            merman_theme_contract::v2::PIE_FAMILY_ID,
+            merman_model::family::DiagramFamilyId::PIE.as_str()
         );
     }
 }

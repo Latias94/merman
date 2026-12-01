@@ -1,11 +1,10 @@
 use super::SvgStructureMetrics;
 use super::builtin::{
-    css_sanitize::apply_sanitize_style_elements,
+    css_sanitize::apply_rewrite_style_elements,
     foreign_object::{
         apply_drop_switch_native_fallbacks, apply_foreign_object_fallback_with_outcome,
         apply_strip_foreign_objects,
     },
-    id_suffix::apply_lower_id_suffix_selectors,
     quadrant_resvg_fallback::resolve_quadrant_resvg_fallbacks_with_checkpoints,
     timeline_marker::resolve_timeline_marker_references,
 };
@@ -53,8 +52,7 @@ pub(crate) enum BuiltinSvgStage {
     ForeignObjectFallback,
     StripForeignObject,
     DropSwitchNativeFallbacks,
-    SanitizeCss,
-    LowerIdSuffixSelectors,
+    RewriteStyleElements,
     ResolveQuadrantResvgFallbacks,
     SanitizeAttributes,
 }
@@ -126,11 +124,10 @@ impl BuiltinSvgStage {
             Self::DropSwitchNativeFallbacks => {
                 apply_drop_switch_native_fallbacks(svg, execution).map(|svg| (svg, true))
             }
-            Self::SanitizeCss => {
-                apply_sanitize_style_elements(svg, execution).map(|svg| (svg, true))
-            }
-            Self::LowerIdSuffixSelectors => {
-                apply_lower_id_suffix_selectors(svg, execution).map(|svg| (svg, true))
+            Self::RewriteStyleElements => {
+                let output = apply_rewrite_style_elements(svg, execution)?;
+                let changed = matches!(output, Cow::Owned(_));
+                Ok((output, changed))
             }
             Self::ResolveQuadrantResvgFallbacks => {
                 resolve_quadrant_resvg_fallbacks_with_checkpoints(svg, metadata, &mut checkpoint)
@@ -168,8 +165,7 @@ pub(crate) fn builtin_stages_for_preset(preset: SvgPipelinePreset) -> &'static [
             BuiltinSvgStage::ForeignObjectFallback,
             BuiltinSvgStage::StripForeignObject,
             BuiltinSvgStage::DropSwitchNativeFallbacks,
-            BuiltinSvgStage::SanitizeCss,
-            BuiltinSvgStage::LowerIdSuffixSelectors,
+            BuiltinSvgStage::RewriteStyleElements,
             BuiltinSvgStage::ResolveQuadrantResvgFallbacks,
             BuiltinSvgStage::SanitizeAttributes,
         ],
@@ -245,8 +241,7 @@ mod tests {
                 BuiltinSvgStage::ForeignObjectFallback,
                 BuiltinSvgStage::StripForeignObject,
                 BuiltinSvgStage::DropSwitchNativeFallbacks,
-                BuiltinSvgStage::SanitizeCss,
-                BuiltinSvgStage::LowerIdSuffixSelectors,
+                BuiltinSvgStage::RewriteStyleElements,
                 BuiltinSvgStage::ResolveQuadrantResvgFallbacks,
                 BuiltinSvgStage::SanitizeAttributes
             ]

@@ -690,7 +690,8 @@ fn sankey_without_native_theme_keeps_mermaid_compositing_and_order() {
 
 #[test]
 fn native_theme_v2_sankey_keeps_flows_beneath_nodes_and_uses_source_colors() {
-    use merman_render::theme::{BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Color, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let source = concat!(
         "---\nconfig:\n  sankey:\n    nodeColors:\n      A: '#112233'\n",

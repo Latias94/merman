@@ -57,22 +57,11 @@ impl VennNativeTypography {
 }
 
 fn css_color(css: &str) -> Option<Color> {
-    let [r, g, b, a] = merman_model::css_color::parse(css.trim())?.rgba.to_rgba8();
-    Some(Color::rgba(r, g, b, a))
+    merman_render_core::theme_svg::parse_css_to_color(css)
 }
 
 fn contrast_ink(ink: Color, background: Color) -> String {
-    if ink.contrast(background) >= 4.5 {
-        return ink.to_string();
-    }
-    let black = Color::rgb(0, 0, 0);
-    let white = Color::rgb(255, 255, 255);
-    if white.contrast(background) > black.contrast(background) {
-        white
-    } else {
-        black
-    }
-    .to_string()
+    merman_render_core::theme_svg::best_ink(background, Some(ink), &[], 4.5).to_string()
 }
 
 fn canvas_for_contrast(

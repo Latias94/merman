@@ -1656,7 +1656,8 @@ jobs:
           swiftc -typecheck -swift-version 5 -module-name Merman \
             -I "$merman_headers" \
             "$merman_generated/Merman.swift" \
-            "$merman_generated/MermanResourceContract.swift"
+            "$merman_generated/MermanResourceContract.swift" \
+            "$GITHUB_WORKSPACE/platforms/apple/Sources/Merman/MermanThemeAuthoring.swift"
 
   apple-uniffi-smoke:
     name: apple-uniffi-smoke

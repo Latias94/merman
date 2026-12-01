@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use merman_model::{
-    config::MermaidThemeId, css_color, families::c4::C4Boundary, presentation::PresentationConfig,
+    config::MermaidThemeId, families::c4::C4Boundary, presentation::PresentationConfig,
 };
 use merman_theme_contract::v2::{Color, FamilyTheme};
 
@@ -157,8 +157,7 @@ impl C4ClusterThemePlan {
 }
 
 pub(super) fn literal_color(value: &str) -> Option<Color> {
-    let [r, g, b, a] = css_color::parse(value.trim())?.rgba.to_rgba8();
-    Some(Color::rgba(r, g, b, a))
+    merman_render_core::theme_svg::parse_css_to_color(value)
 }
 
 pub(super) fn readable_opaque_background(preferred: Color, ink: Option<Color>) -> Color {

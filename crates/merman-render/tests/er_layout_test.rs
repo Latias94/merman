@@ -333,8 +333,9 @@ fn er_shoal_reserves_the_physical_axis_of_a_nested_direction() {
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn er_shoal_keeps_rough_crowsfeet_clear_and_ordered_on_assigned_faces() {
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
     use merman_render_graph::er::er_canonical_marker;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let body = r#"erDiagram
 direction LR

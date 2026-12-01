@@ -59,7 +59,7 @@ fn valid_property(name: &str, value: &str) -> bool {
         "fill" | "stroke" => {
             matches!(value, "none" | "currentColor")
                 || ((value.starts_with("rgb(") || value.starts_with("rgba("))
-                    && merman_markup::theme_color::ThemeColor::parse(value).is_ok())
+                    && merman_model::css_color::parse(value).is_some())
         }
         "fill-opacity" | "stroke-opacity" | "opacity" => {
             finite().is_some_and(|value| (0.0..=1.0).contains(&value))

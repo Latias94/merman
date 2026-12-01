@@ -103,12 +103,7 @@ impl UsecaseCssBinding {
         canonical: bool,
     ) -> &UsecaseCssPaint {
         if canonical && self.mermaid_look.is_some() && !self.actor_border.is_authored(config) {
-            let color = |paint: &str| {
-                let [r, g, b, a] = merman_model::css_color::parse(paint.trim())?
-                    .rgba
-                    .to_rgba8();
-                Some(Color::rgba(r, g, b, a))
-            };
+            let color = merman_render_core::theme_svg::parse_css_to_color;
             let backdrop = self
                 .canvas_background
                 .or_else(|| color(config.get_str("themeVariables.background")?));
