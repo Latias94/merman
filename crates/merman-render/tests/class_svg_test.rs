@@ -67,7 +67,8 @@ fn render_class_svg_from_text_with_session(
 #[cfg(feature = "layout-dagre")]
 #[test]
 fn native_theme_v2_class_owns_global_paints_and_keeps_local_styles() {
-    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let source = |theme_config: &str| {
         format!(
@@ -181,7 +182,8 @@ Customer <|-- Invoice
 #[cfg(feature = "layout-dagre")]
 #[test]
 fn native_theme_v2_class_density_scales_default_padding() {
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let render = |density: &str, padding: &str| {
         let theme =

@@ -88,6 +88,17 @@ sealed class MermanThemeResolution {
                 return List(array.length()) { index -> array.getJSONObject(index) }
             }
 
+        /** Returns a fresh list of compiler contrast rows, when present in the native response. */
+        val contrastRows: List<JSONObject>?
+            get() {
+                val root = JSONObject(rawJson)
+                if (!root.has("contrast_rows") || root.isNull("contrast_rows")) {
+                    return null
+                }
+                val array = root.getJSONArray("contrast_rows")
+                return List(array.length()) { index -> array.getJSONObject(index) }
+            }
+
         override fun equals(other: Any?): Boolean =
             this === other || (other is Success && rawJson == other.rawJson)
 
@@ -155,6 +166,21 @@ sealed class MermanThemeResolution {
                     }
                 }
                 val contrastGrade = optionalStringField(snapshot, "contrast_grade")
+                if (snapshot.has("contrast_rows") && !snapshot.isNull("contrast_rows")) {
+                    val rows = snapshot.opt("contrast_rows")
+                    if (rows !is JSONArray) {
+                        throw MermanException(
+                            "Invalid theme resolution response: `contrast_rows` must be a JSON array or null",
+                        )
+                    }
+                    for (index in 0 until rows.length()) {
+                        if (rows.opt(index) !is JSONObject) {
+                            throw MermanException(
+                                "Invalid theme resolution response: contrast row at index $index must be a JSON object",
+                            )
+                        }
+                    }
+                }
                 val expandedDocument = optionalDocumentField(snapshot, "expanded_document")
                 val fixedDocument = optionalDocumentField(snapshot, "fixed_document")
                 Success(

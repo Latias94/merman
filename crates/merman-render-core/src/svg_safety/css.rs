@@ -201,14 +201,11 @@ impl StyleElementRewriter {
             execution.checkpoint()?;
             return Ok(svg);
         }
-        if need_id_suffix {
+        let mut ids_collected = need_id_suffix;
+        if ids_collected {
             ids.sort_unstable();
             ids.dedup();
         }
-        let lowerer = need_id_suffix.then_some(IdSuffixLowerer {
-            ids: &ids,
-            execution,
-        });
 
         let mut out = String::with_capacity(svg.len());
         let mut cursor = 0usize;
@@ -220,7 +217,26 @@ impl StyleElementRewriter {
                 &mut checkpoint,
             )? {
                 let logical_css = normalize_stylesheet_line_endings(&logical_css, &mut checkpoint)?;
-                let sanitized = sanitize_css_with_lowerer(&logical_css, lowerer, execution)?;
+                if self.lower_id_suffix_selectors
+                    && !ids_collected
+                    && find_with_checkpoints(&logical_css, "$=", &mut checkpoint)?.is_some()
+                {
+                    let mut id_scanner = SvgTagScanner::new(&svg);
+                    while let Some(tag) = id_scanner.next_with_checkpoints(&mut checkpoint)? {
+                        if start_tag_name(tag.raw()).is_some() {
+                            collect_tag_ids(tag.raw(), &mut ids, &mut checkpoint)?;
+                        }
+                    }
+                    ids.sort_unstable();
+                    ids.dedup();
+                    ids_collected = true;
+                }
+                let lowerer = ids_collected.then_some(IdSuffixLowerer {
+                    ids: &ids,
+                    execution,
+                });
+                let sanitized =
+                    sanitize_css_with_lowerer(&logical_css, lowerer, out.len(), execution)?;
                 let mut encoded_len = 0usize;
                 for (index, character) in sanitized.chars().enumerate() {
                     checkpoint_loop(index, &mut checkpoint)?;
@@ -266,6 +282,7 @@ impl StyleElementRewriter {
 fn sanitize_css_with_lowerer(
     css: &str,
     lowerer: Option<IdSuffixLowerer<'_, '_>>,
+    emitted_svg_bytes: usize,
     execution: PostprocessWork<'_>,
 ) -> crate::Result<String> {
     execution.checkpoint()?;
@@ -283,6 +300,7 @@ fn sanitize_css_with_lowerer(
             css,
             CssProcessingMode::Sanitize,
             lowerer,
+            Some((execution, emitted_svg_bytes)),
             &mut control,
         );
         (rewritten, control.terminal_error.take())
@@ -682,7 +700,39 @@ struct ResvgCssRuleParser<'source, 'control, 'checkpoint, 'ids, 'work> {
     mode: CssProcessingMode,
     depth: CssNestingDepth,
     id_suffix_lowerer: Option<IdSuffixLowerer<'ids, 'work>>,
+    output_budget: Option<(PostprocessWork<'work>, usize)>,
     control: &'control mut CssParseControl<'checkpoint>,
+}
+
+impl ResvgCssRuleParser<'_, '_, '_, '_, '_> {
+    fn preflight_additional_bytes(
+        &mut self,
+        additional: usize,
+    ) -> std::result::Result<(), ParseError<CssViolation>> {
+        if let Some((execution, emitted)) = self.output_budget
+            && let Err(error) =
+                execution.preflight_svg_byte_count(emitted.saturating_add(additional))
+        {
+            self.control.abort_with_error(error);
+            return Err(ParseError::custom(CssViolation::Cancelled));
+        }
+        Ok(())
+    }
+
+    fn charge_emitted_bytes(
+        &mut self,
+        additional: usize,
+    ) -> std::result::Result<(), ParseError<CssViolation>> {
+        if let Some((execution, emitted)) = &mut self.output_budget {
+            let next = emitted.saturating_add(additional);
+            if let Err(error) = execution.preflight_svg_byte_count(next) {
+                self.control.abort_with_error(error);
+                return Err(ParseError::custom(CssViolation::Cancelled));
+            }
+            *emitted = next;
+        }
+        Ok(())
+    }
 }
 
 impl<'i> AtRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_, '_, '_> {
@@ -755,14 +805,26 @@ impl<'i> AtRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_, '_, '_> {
             AtRuleBody::Declarations => {
                 rewrite_declaration_list(input, self.mode, depth, self.control, false)?
             }
-            AtRuleBody::RuleList => {
-                rewrite_rule_list(input, self.source, self.mode, depth, None, self.control)?
-            }
+            AtRuleBody::RuleList => rewrite_rule_list(
+                input,
+                self.source,
+                self.mode,
+                depth,
+                None,
+                self.output_budget,
+                self.control,
+            )?,
         };
         if self.mode == CssProcessingMode::Validate {
             require_rule_close(input, self.source)?;
             return Ok(String::new());
         }
+        let rule_len = 1usize
+            .saturating_add(name.len())
+            .saturating_add(prelude.len())
+            .saturating_add(body.len())
+            .saturating_add(2);
+        self.preflight_additional_bytes(rule_len)?;
         Ok(format!("@{name}{prelude}{{{body}}}"))
     }
 }
@@ -793,6 +855,7 @@ impl<'i> QualifiedRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_, '_, '_> {
                     if lowered.trim().is_empty() {
                         return Ok(None);
                     }
+                    self.preflight_additional_bytes(lowered.len())?;
                     return Ok(Some(lowered));
                 }
                 Err(error) => {
@@ -827,6 +890,11 @@ impl<'i> QualifiedRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_, '_, '_> {
             require_rule_close(input, self.source)?;
             return Ok(String::new());
         }
+        let rule_len = prelude
+            .len()
+            .saturating_add(declarations.len())
+            .saturating_add(2);
+        self.preflight_additional_bytes(rule_len)?;
         Ok(format!("{prelude}{{{declarations}}}"))
     }
 }
@@ -843,13 +911,14 @@ fn process_stylesheet_with_control(
     mode: CssProcessingMode,
     control: &mut CssParseControl<'_>,
 ) -> std::result::Result<String, String> {
-    process_stylesheet_with_control_and_lowerer(css, mode, None, control)
+    process_stylesheet_with_control_and_lowerer(css, mode, None, None, control)
 }
 
 fn process_stylesheet_with_control_and_lowerer(
     css: &str,
     mode: CssProcessingMode,
     id_suffix_lowerer: Option<IdSuffixLowerer<'_, '_>>,
+    output_budget: Option<(PostprocessWork<'_>, usize)>,
     control: &mut CssParseControl<'_>,
 ) -> std::result::Result<String, String> {
     let mut input = Parser::new(css);
@@ -859,6 +928,7 @@ fn process_stylesheet_with_control_and_lowerer(
         mode,
         CssNestingDepth::default(),
         id_suffix_lowerer,
+        output_budget,
         control,
     )
     .map_err(format_parse_error)
@@ -870,6 +940,7 @@ fn rewrite_rule_list<'i>(
     mode: CssProcessingMode,
     depth: CssNestingDepth,
     id_suffix_lowerer: Option<IdSuffixLowerer<'_, '_>>,
+    output_budget: Option<(PostprocessWork<'_>, usize)>,
     control: &mut CssParseControl<'_>,
 ) -> std::result::Result<String, ParseError<CssViolation>> {
     let mut parser = ResvgCssRuleParser {
@@ -877,6 +948,7 @@ fn rewrite_rule_list<'i>(
         mode,
         depth,
         id_suffix_lowerer,
+        output_budget,
         control,
     };
     let mut output = String::new();
@@ -889,7 +961,10 @@ fn rewrite_rule_list<'i>(
         }
         let Some(rule) = rules.next() else { break };
         match rule {
-            Ok(rule) => output.push_str(&rule),
+            Ok(rule) => {
+                rules.parser.charge_emitted_bytes(rule.len())?;
+                output.push_str(&rule);
+            }
             Err((error, _, _)) if is_cancelled_parse_error(&error) => return Err(error),
             Err((error, _, _)) if mode == CssProcessingMode::Validate => return Err(error),
             Err(_) => {}
@@ -2212,6 +2287,57 @@ mod tests {
             .unwrap();
         let error = StyleElementRewriter::resvg_safe()
             .rewrite(Cow::Borrowed(svg), &OperationWorkMeter::new(tight))
+            .unwrap_err();
+        assert!(
+            matches!(error, crate::Error::ResourceLimitExceeded(_)),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn style_element_rewriter_lowers_xml_encoded_and_split_id_suffix_selectors() {
+        use crate::resources::RenderResourcePolicy;
+
+        let work_meter =
+            OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        for encoded in [
+            r#"<svg><style>[id&#36;='-end']{fill:red}</style><path id="a-end"/></svg>"#,
+            r#"<svg><style>[id$<!-- -->='-end']{fill:red}</style><path id="a-end"/></svg>"#,
+            r#"<svg><style><![CDATA[[id$]]>='-end']{fill:red}</style><path id="a-end"/></svg>"#,
+        ] {
+            let rewritten = StyleElementRewriter::resvg_safe()
+                .rewrite(Cow::Borrowed(encoded), &work_meter)
+                .unwrap();
+            assert!(!rewritten.contains("$="), "{encoded} -> {rewritten}");
+            assert!(
+                rewritten.contains(r#"[id="a-end"]{fill:red}"#),
+                "{encoded} -> {rewritten}"
+            );
+        }
+    }
+
+    #[test]
+    fn style_element_rewriter_enforces_cumulative_svg_byte_budget_across_lowered_rules() {
+        use crate::resources::{RenderResourcePolicy, ResourceLimitId};
+
+        let mut svg = String::from("<svg><style>");
+        for _ in 0..40 {
+            svg.push_str("[id$='-x']{fill:red}");
+        }
+        svg.push_str("</style>");
+        for index in 0..40 {
+            svg.push_str(&format!(
+                r#"<path id="long-node-identifier-{index:04}-x"/>"#
+            ));
+        }
+        svg.push_str("</svg>");
+        // Input itself fits comfortably under the limit, while cumulative lowered rules exceed it.
+        let limit = svg.len() + 2048;
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+            .with_limit(ResourceLimitId::MaxSvgBytes, limit)
+            .unwrap();
+        let error = StyleElementRewriter::resvg_safe()
+            .rewrite(Cow::Borrowed(&svg), &OperationWorkMeter::new(policy))
             .unwrap_err();
         assert!(
             matches!(error, crate::Error::ResourceLimitExceeded(_)),

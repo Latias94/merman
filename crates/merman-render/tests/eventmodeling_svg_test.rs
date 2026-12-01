@@ -10,8 +10,9 @@ use merman_render::resources::{
     RenderResourcePolicy, ResourceLimitCause, ResourceLimitId, ResourceLimitPhase,
 };
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
-use merman_render::theme::{Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Color, NativeTheme};
 use merman_render::{DiagramFamilyId, LayoutOptions};
+use merman_theme_contract::v2::ThemeCompiler;
 
 const THEME_TEXT_SOURCE: &str = r#"eventmodeling
 tf 01 ui View

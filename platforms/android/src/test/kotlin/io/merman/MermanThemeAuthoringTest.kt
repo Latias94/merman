@@ -53,11 +53,16 @@ class MermanThemeAuthoringTest {
         val notice = JSONObject().put("kind", "future_notice").put("value", true)
         val expanded = JSONObject().put("schema_version", 2).put("id", "custom-expanded")
         val fixed = JSONObject().put("schema_version", 2).put("id", "custom-fixed")
+        val contrastRow = JSONObject()
+            .put("foreground", "text.primary")
+            .put("background", "surface.canvas")
+            .put("ratio", 8.5)
         val input = JSONObject()
             .put("ok", true)
             .put("resolved", resolved)
             .put("notices", JSONArray().put(notice))
-            .put("contrast_grade", "aa")
+            .put("contrast_grade", "AA")
+            .put("contrast_rows", JSONArray().put(contrastRow))
             .put("expanded_document", expanded)
             .put("fixed_document", fixed)
             .put("future_field", 42)
@@ -73,7 +78,8 @@ class MermanThemeAuthoringTest {
         val success = resolution as MermanThemeResolution.Success
         assertEquals("dark", success.resolved.getString("appearance"))
         assertEquals("future_notice", success.notices.single().getString("kind"))
-        assertEquals("aa", success.contrastGrade)
+        assertEquals("AA", success.contrastGrade)
+        assertEquals("text.primary", success.contrastRows?.single()?.getString("foreground"))
         assertEquals("custom-expanded", success.expandedDocument?.jsonObject?.getString("id"))
         assertEquals("custom-fixed", success.fixedDocument?.jsonObject?.getString("id"))
         assertEquals(42, success.jsonObject.getInt("future_field"))
@@ -115,6 +121,8 @@ class MermanThemeAuthoringTest {
             """{"ok":true,"resolved":[],"notices":[]}""",
             """{"ok":true,"resolved":{},"notices":["invalid"]}""",
             """{"ok":true,"resolved":{},"notices":[],"contrast_grade":42}""",
+            """{"ok":true,"resolved":{},"notices":[],"contrast_rows":"not-array"}""",
+            """{"ok":true,"resolved":{},"notices":[],"contrast_rows":["not-object"]}""",
             """{"ok":true,"resolved":{},"notices":[],"expanded_document":"not-object"}""",
             """{"ok":false,"message":"invalid theme","line":"3"}""",
             """{"ok":false,"message":"invalid theme","line":true}""",
@@ -172,14 +180,14 @@ class MermanThemeAuthoringTest {
             capturedSource = src
             fakeResult(
                 op,
-                """{"ok":true,"resolved":{"appearance":"dark"},"notices":[],"contrast_grade":"aaa","expanded_document":{"schema_version":2,"id":"studio"}}""",
+                """{"ok":true,"resolved":{"appearance":"dark"},"notices":[],"contrast_grade":"AAA","expanded_document":{"schema_version":2,"id":"studio"}}""",
             )
         }
         assertEquals("resolve-theme", capturedOp)
         assertNotNull(capturedSource)
         assertEquals("dark", JSONObject(capturedSource!!).getString("appearance"))
         assertTrue(resolved is MermanThemeResolution.Success)
-        assertEquals("aaa", (resolved as MermanThemeResolution.Success).contrastGrade)
+        assertEquals("AAA", (resolved as MermanThemeResolution.Success).contrastGrade)
     }
 
     @Test

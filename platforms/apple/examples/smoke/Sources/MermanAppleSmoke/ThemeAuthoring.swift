@@ -80,6 +80,11 @@ func verifyThemeV2(client: Merman, engine: MermanEngine) throws {
                 MermanThemeResolveOptions(autoFixContrast: autoFix)
             )
             guard case let .success(success) = resolution,
+                  let grade = success.contrastGrade,
+                  (autoFix ? grade != "warning" : grade == "warning"),
+                  let rows = try success.contrastRows(),
+                  rows.count == 13,
+                  (autoFix ? success.fixedDocument != nil : success.fixedDocument == nil),
                   try success.notices().contains(where: {
                       $0["kind"] as? String == noticeKind && $0["foreground"] as? String == "text.primary"
                   }) else {
@@ -153,13 +158,14 @@ private func verifyThemeAuthoringContract() throws {
 
     let successData = Data(
         """
-        {"ok":true,"resolved":{"appearance":"dark"},"notices":[{"kind":"future_notice"}],"contrast_grade":"aa","future_field":42}
+        {"ok":true,"resolved":{"appearance":"dark"},"notices":[{"kind":"future_notice"}],"contrast_grade":"AA","contrast_rows":[{"foreground":"text.primary","background":"surface.canvas","ratio":8.5}],"future_field":42}
         """.utf8
     )
     guard case let .success(success) = try MermanThemeResolution.decode(from: successData),
           try success.resolvedObject()["appearance"] as? String == "dark",
           try success.notices().first?["kind"] as? String == "future_notice",
-          success.contrastGrade == "aa",
+          success.contrastGrade == "AA",
+          try success.contrastRows()?.first?["foreground"] as? String == "text.primary",
           try success.jsonObject()["future_field"] as? Int == 42 else {
         throw ThemeSmokeError.failed("MermanThemeResolution.decode lost success fields")
     }

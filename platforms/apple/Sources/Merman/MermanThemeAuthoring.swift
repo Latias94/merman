@@ -1,4 +1,4 @@
-#if canImport(CoreFoundation)
+#if canImport(Darwin)
 import CoreFoundation
 #endif
 import Foundation
@@ -46,7 +46,7 @@ public struct MermanThemeDocument: Equatable, Hashable, Sendable {
         }
         let data: Data
         do {
-            data = try JSONSerialization.data(withJSONObject: jsonObject)
+            data = try JSONSerialization.data(withJSONObject: jsonObject, options: [.sortedKeys])
         } catch {
             throw MermanThemeAuthoringError.invalidJsonObject(
                 "failed to encode theme document JSON: \(error.localizedDescription)"
@@ -133,6 +133,30 @@ public struct MermanThemeResolutionSuccess: Equatable, Hashable, Sendable {
         }
         return notices
     }
+
+    /// Decodes a fresh list of compiler contrast rows, when present in the native response.
+    public func contrastRows() throws -> [[String: Any]]? {
+        let root = try jsonObject()
+        guard let rawValue = root["contrast_rows"], !(rawValue is NSNull) else {
+            return nil
+        }
+        guard let rawRows = rawValue as? [Any] else {
+            throw MermanThemeAuthoringError.invalidResolutionResponse(
+                "theme resolution `contrast_rows` must be a JSON array or null"
+            )
+        }
+        var rows: [[String: Any]] = []
+        rows.reserveCapacity(rawRows.count)
+        for item in rawRows {
+            guard let row = item as? [String: Any] else {
+                throw MermanThemeAuthoringError.invalidResolutionResponse(
+                    "theme resolution `contrast_rows` entries must be JSON objects"
+                )
+            }
+            rows.append(row)
+        }
+        return rows
+    }
 }
 
 /// A compiler diagnostic for an invalid Theme v2 document, with any source location.
@@ -202,6 +226,14 @@ public enum MermanThemeResolution: Equatable, Hashable, Sendable {
                 )
             }
             let contrastGrade = try optionalJsonString(root["contrast_grade"], field: "contrast_grade")
+            if let rawRows = root["contrast_rows"], !(rawRows is NSNull) {
+                guard let rows = rawRows as? [Any],
+                      rows.allSatisfy({ $0 is [String: Any] }) else {
+                    throw MermanThemeAuthoringError.invalidResolutionResponse(
+                        "theme resolution `contrast_rows` must be a JSON array of objects or null"
+                    )
+                }
+            }
             let expandedDocument = try optionalThemeDocument(
                 root["expanded_document"],
                 field: "expanded_document"
@@ -399,25 +431,32 @@ private func decodeJsonObject(
 }
 
 private func strictJsonBool(_ value: Any?) -> Bool? {
+    #if canImport(Darwin)
     guard let number = value as? NSNumber else { return nil }
-    #if canImport(CoreFoundation)
     guard CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
-    #else
-    guard type(of: number) == type(of: NSNumber(value: true)) else { return nil }
-    #endif
     return number.boolValue
+    #else
+    return value as? Bool
+    #endif
 }
 
 private func strictJsonInt(_ value: Any?) -> Int? {
+    #if canImport(Darwin)
     guard let number = value as? NSNumber else { return nil }
-    #if canImport(CoreFoundation)
     guard CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
-    #else
-    guard type(of: number) != type(of: NSNumber(value: true)) else { return nil }
-    #endif
     let doubleValue = number.doubleValue
     guard doubleValue.isFinite, doubleValue.rounded() == doubleValue else { return nil }
     return Int(exactly: number)
+    #else
+    if value is Bool { return nil }
+    if let integer = value as? Int { return integer }
+    if let number = value as? NSNumber {
+        let doubleValue = number.doubleValue
+        guard doubleValue.isFinite, doubleValue.rounded() == doubleValue else { return nil }
+        return Int(exactly: number)
+    }
+    return nil
+    #endif
 }
 
 private func optionalJsonString(_ value: Any?, field: String) throws -> String? {

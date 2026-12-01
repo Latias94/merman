@@ -3,8 +3,9 @@
 use kurbo::{BezPath, PathEl, Rect, Shape};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
-use merman_render::theme::{Appearance, Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Appearance, Color, NativeTheme};
 use merman_render::{LayoutOptions, family};
+use merman_theme_contract::v2::ThemeCompiler;
 use roxmltree::{Document, Node};
 
 fn render(body: &str, html: bool, mode: &str, canvas: Color) -> String {

@@ -95,7 +95,9 @@ impl ThemeDocumentV2 {
                         }
                         let layer = ensure_layer_mut(&mut next.fields, other);
                         let target = layer.roles.get_or_insert_with(RoleOverrides::default);
-                        role.set_override(target, existing);
+                        if role.get_override(target).is_none() {
+                            role.set_override(target, existing);
+                        }
                     }
                 }
             }
@@ -105,7 +107,21 @@ impl ThemeDocumentV2 {
         }
 
         let ink_changed = before.data().ink != after.data().ink;
-        let fill_ink_changed = before.data().fill_ink != after.data().fill_ink;
+        let pie_fill_ink_changed = after
+            .family_overrides
+            .get("pie")
+            .map(|family| family.data.fill_ink.as_ref())
+            .is_some_and(|after_pie_ink| {
+                let before_pie_ink = before
+                    .family_overrides
+                    .get("pie")
+                    .map_or(before.data().fill_ink.as_ref(), |family| {
+                        family.data.fill_ink.as_ref()
+                    });
+                before_pie_ink != after_pie_ink
+            });
+        let fill_ink_changed =
+            before.data().fill_ink != after.data().fill_ink || pie_fill_ink_changed;
         let has_role_changes = changed_roles != RoleOverrides::default();
         if has_role_changes || ink_changed || fill_ink_changed {
             let layer = ensure_layer_mut(&mut next.fields, appearance);
@@ -123,6 +139,9 @@ impl ThemeDocumentV2 {
             }
         }
         next.fields.overrides = overrides;
+        if next == *self {
+            return Ok(None);
+        }
         validate::document(&next.fields)?;
         Ok(Some(next))
     }
@@ -272,15 +291,16 @@ fn fix_family_overrides(
             let Some(before_family) = before.family_overrides.get(id) else {
                 continue;
             };
-            let current = if last_writer.contains_key(id.as_str()) {
-                role.get_resolved(&before_family.roles)
-            } else {
-                role.get_resolved(after.roles())
-            };
+            let before_color = role.get_resolved(&before_family.roles);
             let target = role.get_resolved(&after_family.roles);
-            if current != target {
-                corrections.insert(id.as_str(), target);
+            if before_color == target {
+                continue;
             }
+            if !last_writer.contains_key(id.as_str()) && role.get_resolved(after.roles()) == target
+            {
+                continue;
+            }
+            corrections.insert(id.as_str(), target);
         }
         if corrections.is_empty() {
             continue;

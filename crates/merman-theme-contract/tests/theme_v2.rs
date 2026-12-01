@@ -988,3 +988,80 @@ fn apply_contrast_fix_scopes_changes_and_respects_override_capacity() {
         MAX_FAMILY_OVERRIDES
     );
 }
+
+#[test]
+fn apply_contrast_fix_preserves_sibling_explicit_override_and_auto_derived_family_roles() {
+    let compiler = ThemeCompiler::new();
+    let fixer = ThemeCompiler::new().with_auto_fix_contrast(true);
+
+    // 1. Sibling explicit dark role override must NOT be overwritten when demoting shared top-level role.
+    let sibling_raw = serde_json::to_vec(&json!({
+        "schema_version": 2,
+        "extends": "studio",
+        "roles": { "text.primary": "#EEEEEE" },
+        "appearances": {
+            "dark": { "roles": { "text.primary": "#F8FAFC" } }
+        }
+    }))
+    .unwrap();
+    let sibling_doc = compiler.parse_json(&sibling_raw).unwrap();
+    let before = compiler
+        .compile(&sibling_doc, Some(Appearance::Light))
+        .unwrap();
+    let after = fixer
+        .compile(&sibling_doc, Some(Appearance::Light))
+        .unwrap();
+    let fixed = sibling_doc
+        .apply_contrast_fix(&before, &after)
+        .unwrap()
+        .expect("light fix should produce a document");
+    let fixed_json = serde_json::to_value(&fixed).unwrap();
+    assert_eq!(
+        fixed_json["appearances"]["dark"]["roles"]["text.primary"], "#F8FAFC",
+        "sibling appearance's explicit override must be preserved"
+    );
+
+    // 2. Unchanged auto-derived family role (e.g. text.on_emphasis from dark surface.emphasis
+    // override) must NOT be spuriously pinned when only base text.primary is contrast-adjusted.
+    let family_raw = serde_json::to_vec(&json!({
+        "schema_version": 2,
+        "extends": "studio",
+        "roles": { "text.primary": "#EEEEEE" },
+        "overrides": [
+            {
+                "families": ["flowchart"],
+                "appearance": "light",
+                "roles": { "surface.emphasis": "#101828" }
+            }
+        ]
+    }))
+    .unwrap();
+    let family_doc = compiler.parse_json(&family_raw).unwrap();
+    let fam_before = compiler
+        .compile(&family_doc, Some(Appearance::Light))
+        .unwrap();
+    let fam_after = fixer.compile(&family_doc, Some(Appearance::Light)).unwrap();
+    assert_eq!(
+        fam_before.family("flowchart").roles.text_on_emphasis,
+        fam_after.family("flowchart").roles.text_on_emphasis,
+        "auto-derived family text.on_emphasis should remain unchanged across base fix"
+    );
+    assert_ne!(
+        fam_after.family("flowchart").roles.text_on_emphasis,
+        fam_after.roles().text_on_emphasis,
+        "family text.on_emphasis must differ from base so the non-pinning guard is exercised"
+    );
+    let fam_fixed = family_doc
+        .apply_contrast_fix(&fam_before, &fam_after)
+        .unwrap()
+        .expect("light base text.primary fix should produce a document");
+    let fam_fixed_json = serde_json::to_value(&fam_fixed).unwrap();
+    assert_eq!(fam_fixed_json["overrides"].as_array().unwrap().len(), 1);
+    assert!(
+        fam_fixed_json["overrides"][0]["roles"]
+            .get("text.on_emphasis")
+            .is_none(),
+        "untouched auto-derived family role should not be spuriously pinned: {}",
+        fam_fixed_json["overrides"][0]
+    );
+}

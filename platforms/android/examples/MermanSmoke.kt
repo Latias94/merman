@@ -196,6 +196,9 @@ private fun checkThemeV2(
     listOf(false to "low_contrast", true to "contrast_adjusted").forEach { (autoFix, expectedKind) ->
         val checked = resolveTheme(lowContrast, MermanThemeResolveOptions(autoFixContrast = autoFix))
         check(checked is MermanThemeResolution.Success &&
+            (if (autoFix) checked.contrastGrade != "warning" else checked.contrastGrade == "warning") &&
+            checked.contrastRows?.size == 13 &&
+            (if (autoFix) checked.fixedDocument != null else checked.fixedDocument == null) &&
             checked.notices.any {
                 it.optString("kind") == expectedKind && it.optString("foreground") == "text.primary"
             }) {

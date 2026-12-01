@@ -3,8 +3,9 @@
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
-use merman_render::theme::{NativeTheme, ThemeCompiler};
+use merman_render::theme::NativeTheme;
 use merman_render::{LayoutOptions, family};
+use merman_theme_contract::v2::ThemeCompiler;
 use roxmltree::{Document, Node};
 
 #[test]
@@ -73,7 +74,7 @@ fn native_shoal_open_arrows_touch_both_contours() {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use kurbo::{BezPath, ParamCurve, Point};
     use merman_render::model::LayoutPoint;
-    use merman_render::theme::BuiltinPreset;
+    use merman_theme_contract::v2::BuiltinPreset;
 
     for (kind, body) in [
         ("flowchart", "flowchart LR\nA <--> B"),

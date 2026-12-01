@@ -3,7 +3,8 @@ use merman_render::LayoutOptions;
 use merman_render::environment::RenderEnvironment;
 use merman_render::family;
 use merman_render::svg::{SvgDebugOptions, SvgPipeline, SvgRenderOptions};
-use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Appearance, NativeTheme};
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
 fn render_journey(source: &str, config: serde_json::Value) -> family::RenderedFamilySvg {
     let parsed = MermaidEngine::new()
