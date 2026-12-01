@@ -143,7 +143,10 @@ fn remove_secure_keys_recursive(
         visited += 1;
         match current {
             Value::Object(map) => {
-                for &key in RESERVED_SOURCE_KEYS.iter().chain(&secure_keys) {
+                for (index, &key) in RESERVED_SOURCE_KEYS.iter().chain(&secure_keys).enumerate() {
+                    if index != 0 && index.is_multiple_of(64) {
+                        control.checkpoint()?;
+                    }
                     if matches!(position, ConfigPosition::GridPlacements)
                         && key == "dompurifyConfig"
                     {

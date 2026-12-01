@@ -72,9 +72,23 @@ impl FrontmatterFields {
 
     /// Moves routed values into the projected config when the caller can discard the original fields.
     pub fn take_config_values(&mut self) -> MermaidConfig {
+        let control = OperationControl::new();
+        self.take_config_values_controlled(&control)
+            .expect("a private frontmatter control cannot be cancelled")
+    }
+
+    /// Controlled variant of [`Self::take_config_values`].
+    pub fn take_config_values_controlled(
+        &mut self,
+        control: &OperationControl,
+    ) -> OperationControlResult<MermaidConfig> {
+        control.checkpoint()?;
         let mut config = MermaidConfig::empty_object();
         let routes = frontmatter_config_routes();
         for (index, &(key, namespace)) in routes.iter().enumerate() {
+            if index != 0 && index.is_multiple_of(64) {
+                control.checkpoint()?;
+            }
             let Some(value) = self.fields.get_mut(key) else {
                 continue;
             };
@@ -90,7 +104,7 @@ impl FrontmatterFields {
             };
             config.set_value(namespace, projected);
         }
-        self.merge_explicit_config(config)
+        self.merge_explicit_config_controlled(config, control)
     }
 
     fn merge_explicit_config(&self, mut config: MermaidConfig) -> MermaidConfig {
@@ -98,6 +112,17 @@ impl FrontmatterFields {
             config.deep_merge(value);
         }
         config
+    }
+
+    fn merge_explicit_config_controlled(
+        &self,
+        mut config: MermaidConfig,
+        control: &OperationControl,
+    ) -> OperationControlResult<MermaidConfig> {
+        if let Some(value) = self.config() {
+            config.deep_merge_controlled(value, control)?;
+        }
+        Ok(config)
     }
 }
 

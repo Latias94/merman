@@ -615,7 +615,7 @@ impl SemanticParser {
         }
         let mut semantic_config = self.site_config.clone();
         if !admitted_source.is_empty_object() {
-            semantic_config.deep_merge(admitted_source.as_value());
+            semantic_config.deep_merge_controlled(admitted_source.as_value(), control)?;
         }
         crate::config::resolve_semantic_appearance(
             diagram_type,

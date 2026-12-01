@@ -81,7 +81,7 @@ impl FrontmatterInsertOrder {
             return Ok(None);
         };
         let mut replay = MermaidConfig::from_value(compatibility);
-        replay.deep_merge(config);
+        replay.deep_merge_controlled(config, control)?;
         crate::config::mirror_legacy_font_family_into_theme_variables(&mut replay);
         if let Some(mode) = display_mode {
             replay.set_value("gantt.displayMode", Value::String(mode.to_owned()));
