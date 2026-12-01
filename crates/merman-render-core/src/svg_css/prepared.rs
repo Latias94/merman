@@ -18,16 +18,22 @@ use super::{
 
 // Keep Mermaid@11.16.0 ordering quirks to preserve DOM parity.
 
-fn theme_token(
-    effective_config: &(impl ConfigLookup + ?Sized),
-    key: &str,
-    fallback: &str,
-) -> String {
+struct DynConfigRef<'a, C: ?Sized>(&'a C);
+
+impl<C: ConfigLookup + ?Sized> ConfigLookup for DynConfigRef<'_, C> {
+    fn get(&self, key: &str) -> Option<&serde_json::Value> {
+        self.0.get(key)
+    }
+}
+
+#[inline(never)]
+fn theme_token(effective_config: &dyn ConfigLookup, key: &str, fallback: &str) -> String {
     config_string(effective_config, &["themeVariables", key])
         .unwrap_or_else(|| fallback.to_string())
 }
 
-fn mermaid_stroke_width_px(effective_config: &(impl ConfigLookup + ?Sized)) -> String {
+#[inline(never)]
+fn mermaid_stroke_width_px(effective_config: &dyn ConfigLookup) -> String {
     let value = config_css_number_or_string(effective_config, &["themeVariables", "strokeWidth"])
         .unwrap_or_else(|| "1".to_string());
     let value = value.trim();
@@ -51,7 +57,7 @@ pub struct PreparedCommonNeoCss(MermaidCommonNeoCss);
 
 impl PreparedCommonNeoCss {
     pub fn new(config: &(impl ConfigLookup + ?Sized)) -> Self {
-        Self(MermaidCommonNeoCss::new(config))
+        Self(MermaidCommonNeoCss::new(&DynConfigRef(config)))
     }
 
     pub fn native_node_stroke(color: &str, width_px: &str) -> Self {
@@ -106,7 +112,8 @@ impl PreparedCommonNeoCss {
 }
 
 impl MermaidCommonNeoCss {
-    fn new(effective_config: &(impl ConfigLookup + ?Sized)) -> Self {
+    #[inline(never)]
+    fn new(effective_config: &dyn ConfigLookup) -> Self {
         Self {
             node_border: theme_token(effective_config, "nodeBorder", "#9370DB"),
             use_gradient: value_at(effective_config, &["themeVariables", "useGradient"])
@@ -241,16 +248,21 @@ pub struct PreparedCommonCss {
 
 impl PreparedCommonCss {
     pub fn new(config: &(impl ConfigLookup + ?Sized), resolved_font_family: Option<&str>) -> Self {
+        Self::new_dyn(&DynConfigRef(config), resolved_font_family)
+    }
+
+    #[inline(never)]
+    fn new_dyn(config: &dyn ConfigLookup, resolved_font_family: Option<&str>) -> Self {
         let font_family =
             resolved_font_family.map_or_else(|| config_font_family_css(config), str::to_owned);
         let font_size_css = config_theme_font_size_css_or_root_number_px_opt(config)
             .map(|size| format!("{}px", canonical_number(size)))
             .unwrap_or_else(|| "16px".to_owned());
-        let values = Self::with_resolved_typography(config, font_family, font_size_css);
+        let values = Self::with_resolved_typography_dyn(config, font_family, font_size_css);
         if resolved_font_family.is_some() {
             values
         } else {
-            values.with_configured_root_font_family(config)
+            values.with_configured_root_font_family_dyn(config)
         }
     }
 
@@ -275,21 +287,139 @@ impl PreparedCommonCss {
         self.neo.drop_shadow.contains(super::id::DROP_SHADOW_URL)
     }
 
+    /// Neo shadow extensions in left, top, right, bottom order.
+    pub fn neo_shadow_outsets(&self) -> [f64; 4] {
+        use cssparser::{ParseError, Parser, Token};
+
+        const MAX_FILTER_TOKENS: usize = 256;
+        let builtin_url_shadow = |url: &str| match url.trim() {
+            "#drop-shadow" => Some((4.0, 4.0, 0.0)),
+            "#drop-shadow-small" => Some((2.0, 2.0, 0.0)),
+            _ => None,
+        };
+        let is_css_color_fn = |name: &str| {
+            [
+                "rgb",
+                "rgba",
+                "hsl",
+                "hsla",
+                "hwb",
+                "lab",
+                "lch",
+                "oklab",
+                "oklch",
+                "color",
+                "color-mix",
+            ]
+            .iter()
+            .any(|func| name.eq_ignore_ascii_case(func))
+        };
+
+        let mut parser = Parser::new(&self.neo.drop_shadow);
+        let mut outsets = [0.0; 4];
+        let mut seen = 0usize;
+        while let Ok(filter) = parser.next() {
+            seen += 1;
+            if seen > MAX_FILTER_TOKENS {
+                break;
+            }
+            let (dx, dy, blur) = match filter {
+                Token::UnquotedUrl(url) => {
+                    let Some(shadow) = builtin_url_shadow(url.as_ref()) else {
+                        continue;
+                    };
+                    shadow
+                }
+                Token::Function(name) if name.eq_ignore_ascii_case("url") => {
+                    let parsed = parser.parse_nested_block(|body| match body.next() {
+                        Ok(Token::QuotedString(url)) => builtin_url_shadow(url.as_ref())
+                            .ok_or_else(|| ParseError::<()>::custom(())),
+                        _ => Err(ParseError::custom(())),
+                    });
+                    let Ok(shadow) = parsed else { continue };
+                    shadow
+                }
+                Token::Function(name) if name.eq_ignore_ascii_case("drop-shadow") => {
+                    let shadow = parser.parse_nested_block(|body| {
+                        let mut lengths = [0.0; 3];
+                        let mut count = 0;
+                        let mut inner_seen = 0usize;
+                        while let Ok(token) = body.next() {
+                            inner_seen += 1;
+                            if inner_seen > MAX_FILTER_TOKENS {
+                                return Err(ParseError::<()>::custom(()));
+                            }
+                            let length = match token {
+                                Token::Dimension { unit, value, .. }
+                                    if unit.eq_ignore_ascii_case("px") =>
+                                {
+                                    f64::from(*value)
+                                }
+                                Token::Number { value: 0.0, .. } => 0.0,
+                                Token::Ident(_) | Token::Hash(_) | Token::IDHash(_) => continue,
+                                Token::Function(func) if is_css_color_fn(func.as_ref()) => {
+                                    continue;
+                                }
+                                _ => return Err(ParseError::<()>::custom(())),
+                            };
+                            if count == lengths.len() || !length.is_finite() {
+                                return Err(ParseError::custom(()));
+                            }
+                            lengths[count] = length;
+                            count += 1;
+                        }
+                        match lengths {
+                            [dx, dy, blur] if count >= 2 && blur >= 0.0 => Ok((dx, dy, blur)),
+                            _ => Err(ParseError::custom(())),
+                        }
+                    });
+                    let Ok(shadow) = shadow else { continue };
+                    shadow
+                }
+                _ => continue,
+            };
+            let blur = 3.0 * blur;
+            for (outset, extension) in
+                outsets
+                    .iter_mut()
+                    .zip([blur - dx, blur - dy, blur + dx, blur + dy])
+            {
+                *outset += extension.max(0.0);
+            }
+        }
+        outsets
+    }
+
     pub fn with_text_color(mut self, text_color: &str) -> Self {
         self.text_color = text_color.to_owned();
         self
     }
 
-    pub fn with_configured_root_font_family(
-        mut self,
-        config: &(impl ConfigLookup + ?Sized),
-    ) -> Self {
+    pub fn with_configured_root_font_family(self, config: &(impl ConfigLookup + ?Sized)) -> Self {
+        self.with_configured_root_font_family_dyn(&DynConfigRef(config))
+    }
+
+    #[inline(never)]
+    fn with_configured_root_font_family_dyn(mut self, config: &dyn ConfigLookup) -> Self {
         self.root_font_family = Some(config_root_font_family_css(config));
         self
     }
 
     pub fn with_resolved_typography(
         effective_config: &(impl ConfigLookup + ?Sized),
+        font_family: String,
+        font_size_css: String,
+    ) -> Self {
+        Self::with_resolved_typography_dyn(
+            &DynConfigRef(effective_config),
+            font_family,
+            font_size_css,
+        )
+    }
+
+    #[inline(never)]
+    fn with_resolved_typography_dyn(
+        effective_config: &dyn ConfigLookup,
         font_family: String,
         font_size_css: String,
     ) -> Self {
@@ -369,4 +499,28 @@ fn emit_prepared_common_root(
     let drop_shadow = scoped_drop_shadow(fragment_id, &css.drop_shadow);
     write_mermaid_common_neo_css_values(out, selector_id, &neo_stroke, &drop_shadow, css)?;
     emit_mermaid_base_css_root_rule(out, selector_id, root_font_family)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn neo_shadow_outsets_handles_quoted_small_and_rejects_calc_lengths() {
+        let outsets = |drop_shadow: &str| {
+            let mut css = PreparedCommonCss::new(&serde_json::json!({}), None);
+            css.neo.drop_shadow = drop_shadow.to_owned();
+            css.neo_shadow_outsets()
+        };
+        assert_eq!(outsets(r##"url("#drop-shadow")"##), [0.0, 0.0, 4.0, 4.0]);
+        assert_eq!(outsets("url(#drop-shadow-small)"), [0.0, 0.0, 2.0, 2.0]);
+        assert_eq!(
+            outsets("drop-shadow(calc(2px + 2px) 4px 6px #000)"),
+            [0.0, 0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            outsets("drop-shadow(2px 4px 3px rgba(0, 0, 0, 0.2))"),
+            [7.0, 5.0, 11.0, 13.0]
+        );
+    }
 }

@@ -1,12 +1,195 @@
 use super::UsecaseEdgePlan;
-use kurbo::{Affine, BezPath, Point, Rect, Vec2};
+#[cfg(feature = "layout-shoal")]
+use kurbo::{BezPath, Point, Rect, Vec2};
+#[cfg(any(feature = "layout-grid", feature = "layout-layered"))]
+use merman_render_core::resources::OperationWorkMeter;
 use merman_render_core::{
-    LayoutPoint,
-    graph_layout::Marker,
-    theme_svg::marker::{arrow_path, open_arrow_ref_x},
+    Bounds, LayoutPoint, Result, route_types::Marker, svg_output::SvgOutput,
+    theme_svg::marker::CanonicalMarkerSpec,
 };
 use merman_theme_contract::v2::MarkerStyle;
+#[cfg(any(feature = "layout-grid", feature = "layout-layered"))]
+use std::borrow::Cow;
 
+pub(super) const RELATIONSHIP_DASH: u8 = 3;
+const ARROW_SIZE: f64 = 8.0;
+
+#[derive(Clone, Copy)]
+pub(super) struct ThemedArrow {
+    spec: CanonicalMarkerSpec,
+    stem_radius: Option<f64>,
+}
+
+impl ThemedArrow {
+    pub(super) fn routing(self) -> Marker {
+        let mut marker = self.spec.routing();
+        if let Some(radius) = self.stem_radius {
+            marker.depth = marker.depth.max(stem_back(radius));
+        }
+        marker
+    }
+
+    pub(super) fn bounds(self, tip: [f64; 2], direction: [f64; 2]) -> Option<Bounds> {
+        let head = self.spec.bounds(tip, direction)?;
+        let Some(radius) = self.stem_radius else {
+            return Some(head);
+        };
+        let [dx, dy] = direction;
+        let length = dx.hypot(dy);
+        let (u, v) = (dx / length, dy / length);
+        let corners = [radius, stem_back(radius)].into_iter().flat_map(|back| {
+            [-radius, radius].map(move |across| {
+                (
+                    tip[0] - u * back - v * across,
+                    tip[1] - v * back + u * across,
+                )
+            })
+        });
+        Bounds::from_points(head.corner_points().into_iter().chain(corners))
+    }
+
+    pub(super) fn write_definition(
+        self,
+        out: &mut impl SvgOutput,
+        id: &str,
+        ink: &str,
+    ) -> Result<()> {
+        if let Some(radius) = self.stem_radius {
+            self.spec
+                .write_definition_with_solid_stem(out, id, ink, stem_back(radius))
+        } else {
+            self.spec.write_definition(out, id, ink)
+        }
+    }
+}
+
+fn stem_back(radius: f64) -> f64 {
+    // Cover a full dash gap with overlap, while the front stays behind the apex.
+    f64::from(RELATIONSHIP_DASH) + 2.0 * radius
+}
+
+impl UsecaseEdgePlan {
+    pub(super) fn themed_arrow(&self, start: bool, style: MarkerStyle) -> Option<ThemedArrow> {
+        if self.marker_name(start) != Some("arrow_point") {
+            return None;
+        }
+        let spec = CanonicalMarkerSpec::new(style, ARROW_SIZE, self.stroke_width())?;
+        let stem_radius =
+            (self.solid_marker_stem && style == MarkerStyle::Open).then(|| spec.routing().trim);
+        Some(ThemedArrow { spec, stem_radius })
+    }
+
+    pub(super) fn legacy_marker_name(&self, start: bool, style: MarkerStyle) -> Option<&str> {
+        self.marker_name(start)
+            .filter(|name| *name != "arrow_point" || style == MarkerStyle::Classic)
+    }
+
+    pub(super) fn trim_themed_arrows(&self, points: &mut [LayoutPoint], style: MarkerStyle) {
+        if points.len() < 2 || style == MarkerStyle::Classic {
+            return;
+        }
+        let last = points.len() - 1;
+        for (start, index, next) in [(true, 0, 1), (false, last, last - 1)] {
+            let Some(spec) = self.themed_arrow(start, style) else {
+                continue;
+            };
+            let dx = points[next].x - points[index].x;
+            let dy = points[next].y - points[index].y;
+            let length = dx.hypot(dy);
+            if length > 0.0 {
+                let ratio = (spec.routing().trim / length).min(0.5);
+                points[index].x += dx * ratio;
+                points[index].y += dy * ratio;
+            }
+        }
+    }
+
+    #[cfg(any(feature = "layout-grid", feature = "layout-layered"))]
+    pub(super) fn points_with_themed_trim<'a>(
+        &self,
+        points: &'a [LayoutPoint],
+        style: MarkerStyle,
+        work: &OperationWorkMeter,
+    ) -> Result<Cow<'a, [LayoutPoint]>> {
+        if style != MarkerStyle::Open
+            || (self.marker_name(true) != Some("arrow_point")
+                && self.marker_name(false) != Some("arrow_point"))
+        {
+            return Ok(Cow::Borrowed(points));
+        }
+        work.charge_emit_work(points.len())?;
+        let mut points = points.to_vec();
+        self.trim_themed_arrows(&mut points, style);
+        Ok(Cow::Owned(points))
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+pub struct UsecaseMarker {
+    pub(super) shape: UsecaseMarkerShape,
+}
+
+#[cfg(feature = "layout-shoal")]
+pub(super) enum UsecaseMarkerShape {
+    Themed(ThemedArrow),
+    Named(NamedMarker),
+}
+
+#[cfg(feature = "layout-shoal")]
+impl UsecaseMarker {
+    pub(super) fn for_edge(
+        plan: &UsecaseEdgePlan,
+        start: bool,
+        neo: bool,
+        style: MarkerStyle,
+    ) -> Option<Self> {
+        let shape = if let Some(marker) = plan.themed_arrow(start, style) {
+            UsecaseMarkerShape::Themed(marker)
+        } else {
+            UsecaseMarkerShape::Named(NamedMarker::new(
+                plan.marker_name(start)?,
+                start,
+                neo && !plan.animated,
+            )?)
+        };
+        Some(Self { shape })
+    }
+
+    pub(super) fn is_extension(&self) -> bool {
+        matches!(&self.shape, UsecaseMarkerShape::Named(marker) if marker.is_extension())
+    }
+
+    pub fn metrics(&self) -> Marker {
+        match &self.shape {
+            UsecaseMarkerShape::Themed(marker) => marker.routing(),
+            UsecaseMarkerShape::Named(marker) => marker.metrics(),
+        }
+    }
+
+    pub(super) fn contact_radius(&self) -> f64 {
+        let metrics = self.metrics();
+        (metrics.trim + metrics.depth).hypot(metrics.width / 2.0)
+    }
+
+    pub fn paint_bounds(&self, reference: &LayoutPoint, shoulder: &LayoutPoint) -> Rect {
+        let reference = Point::new(reference.x, reference.y);
+        let shoulder = Point::new(shoulder.x, shoulder.y);
+        match &self.shape {
+            UsecaseMarkerShape::Themed(marker) => marker
+                .bounds(
+                    [reference.x, reference.y],
+                    [reference.x - shoulder.x, reference.y - shoulder.y],
+                )
+                .map_or_else(
+                    || Rect::from_points(reference, reference),
+                    |b| Rect::new(b.min_x, b.min_y, b.max_x, b.max_y),
+                ),
+            UsecaseMarkerShape::Named(marker) => marker.paint_bounds(reference, shoulder),
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Point,
@@ -15,32 +198,22 @@ enum Kind {
     Extension,
 }
 
-pub struct UsecaseMarker {
+#[cfg(feature = "layout-shoal")]
+/// The explicitly named terminals and the classic arrow used with Shoal routing.
+pub(super) struct NamedMarker {
     kind: Kind,
-    style: MarkerStyle,
     start: bool,
     width: f64,
     height: f64,
-    pub stroke_width: f64,
-    pub ref_x: f64,
+    pub(super) stroke_width: f64,
+    pub(super) ref_x: f64,
     footprint: Rect,
 }
 
-impl UsecaseMarker {
-    pub(super) fn for_edge(
-        plan: &UsecaseEdgePlan,
-        start: bool,
-        neo: bool,
-        style: MarkerStyle,
-    ) -> Option<Self> {
-        let name = if start {
-            plan.start_marker.as_deref()
-        } else {
-            plan.end_marker.as_deref()
-        }?;
-        let neo = neo && !plan.animated;
+#[cfg(feature = "layout-shoal")]
+impl NamedMarker {
+    fn new(name: &str, start: bool, neo: bool) -> Option<Self> {
         let (kind, width, height, stroke_width) = match (name, neo, start) {
-            ("arrow_point", _, _) if style != MarkerStyle::Classic => (Kind::Point, 8.0, 8.0, 1.0),
             ("arrow_point", false, _) => (Kind::Point, 8.0, 8.0, 0.8),
             ("arrow_point", true, true) => (Kind::Point, 11.5, 14.0, 0.0),
             ("arrow_point", true, false) => (Kind::Point, 10.5, 14.0 * 10.5 / 11.5, 0.0),
@@ -53,20 +226,13 @@ impl UsecaseMarker {
             _ => return None,
         };
         let stroke_radius = stroke_width / 2.0;
-        let ref_x = match kind {
-            Kind::Point if style == MarkerStyle::Open => open_arrow_ref_x(start, width),
-            Kind::Extension => {
-                if start {
-                    width
-                } else {
-                    0.0
-                }
-            }
+        let ref_x = match (kind, start) {
+            (Kind::Extension, true) => width,
+            (Kind::Extension, false) => 0.0,
             _ => width / 2.0,
         };
         Some(Self {
             kind,
-            style,
             start,
             width,
             height,
@@ -76,7 +242,7 @@ impl UsecaseMarker {
         })
     }
 
-    pub fn name(&self) -> &'static str {
+    pub(super) fn name(&self) -> &'static str {
         match self.kind {
             Kind::Point => "point",
             Kind::Circle => "circle",
@@ -85,30 +251,19 @@ impl UsecaseMarker {
         }
     }
 
-    pub fn ref_y(&self) -> f64 {
+    pub(super) fn ref_y(&self) -> f64 {
         self.height / 2.0
     }
 
-    pub fn dimensions(&self) -> (f64, f64) {
+    pub(super) fn dimensions(&self) -> (f64, f64) {
         (self.footprint.width(), self.footprint.height())
     }
 
-    pub fn radius(&self) -> Option<f64> {
+    pub(super) fn radius(&self) -> Option<f64> {
         (self.kind == Kind::Circle).then_some(self.width / 2.0)
     }
 
-    pub fn path(&self) -> BezPath {
-        if self.kind == Kind::Point
-            && let Some(d) = arrow_path(self.style)
-            && let Ok(path) = BezPath::from_svg(d)
-        {
-            let scale = Affine::scale_non_uniform(self.width / 10.0, self.height / 10.0);
-            return if self.start {
-                Affine::translate((self.width, 0.0)) * Affine::FLIP_X * scale * path
-            } else {
-                scale * path
-            };
-        }
+    pub(super) fn path(&self) -> BezPath {
         let mut path = BezPath::new();
         let (back, tip) = if self.start {
             (self.width, 0.0)
@@ -129,19 +284,11 @@ impl UsecaseMarker {
         path
     }
 
-    pub(super) fn is_hollow(&self) -> bool {
-        self.is_extension() || self.is_open()
-    }
-
     pub(super) fn is_extension(&self) -> bool {
         self.kind == Kind::Extension
     }
 
-    pub(super) fn is_open(&self) -> bool {
-        self.kind == Kind::Point && self.style == MarkerStyle::Open
-    }
-
-    pub fn metrics(&self) -> Marker {
+    fn metrics(&self) -> Marker {
         let before = self.ref_x - self.footprint.x0;
         let after = self.footprint.x1 - self.ref_x;
         let (trim, depth) = if self.start {
@@ -156,14 +303,7 @@ impl UsecaseMarker {
         }
     }
 
-    pub(super) fn contact_radius(&self) -> f64 {
-        let metrics = self.metrics();
-        (metrics.trim + metrics.depth).hypot(metrics.width / 2.0)
-    }
-
-    pub fn paint_bounds(&self, reference: &LayoutPoint, shoulder: &LayoutPoint) -> Rect {
-        let reference = Point::new(reference.x, reference.y);
-        let shoulder = Point::new(shoulder.x, shoulder.y);
+    fn paint_bounds(&self, reference: Point, shoulder: Point) -> Rect {
         let along = if self.start {
             shoulder - reference
         } else {

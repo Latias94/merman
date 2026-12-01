@@ -84,13 +84,110 @@ pub fn validate_well_formed_svg_with_controls(
     visit_well_formed_svg_with_controls(svg, checkpoint, check_structure, &mut ())
 }
 
+trait DynElementAttrSink<'elem> {
+    fn begin(&mut self, local_name: &'elem str, is_svg: bool) -> bool;
+    fn attribute(
+        &mut self,
+        namespace: ResolveResult<'_>,
+        local_name: &str,
+        value: Cow<'elem, str>,
+        checkpoint: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()>;
+}
+
+struct TypedElementAttrSink<'a, 'elem, V: SvgXmlVisitor> {
+    visitor: &'a mut V,
+    attributes: Option<V::Attributes<'elem>>,
+}
+
+impl<'elem, V: SvgXmlVisitor> DynElementAttrSink<'elem> for TypedElementAttrSink<'_, 'elem, V> {
+    fn begin(&mut self, local_name: &'elem str, is_svg: bool) -> bool {
+        self.attributes = self.visitor.begin(local_name, is_svg);
+        self.attributes.is_some()
+    }
+
+    fn attribute(
+        &mut self,
+        namespace: ResolveResult<'_>,
+        local_name: &str,
+        value: Cow<'elem, str>,
+        checkpoint: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        if let Some(attrs) = self.attributes.as_mut() {
+            self.visitor
+                .attribute(attrs, namespace, local_name, value, checkpoint)?;
+        }
+        Ok(())
+    }
+}
+
+type StructureCheckFn<'a> = dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()> + 'a;
+
+struct XmlElementContext<'a, 'elem> {
+    element: &'elem BytesStart<'elem>,
+    namespace: ResolveResult<'a>,
+    resolver: &'a NamespaceResolver,
+    is_root: bool,
+    depth: usize,
+}
+
+trait DynXmlElementHandler {
+    fn handle_element<'a, 'elem>(
+        &mut self,
+        context: XmlElementContext<'a, 'elem>,
+        checkpoint: &mut dyn FnMut() -> Result<()>,
+        check_structure: &mut StructureCheckFn<'_>,
+    ) -> Result<()>;
+}
+
+struct TypedXmlElementHandler<'a, V: SvgXmlVisitor>(&'a mut V);
+
+impl<V: SvgXmlVisitor> DynXmlElementHandler for TypedXmlElementHandler<'_, V> {
+    fn handle_element<'a, 'elem>(
+        &mut self,
+        context: XmlElementContext<'a, 'elem>,
+        checkpoint: &mut dyn FnMut() -> Result<()>,
+        check_structure: &mut StructureCheckFn<'_>,
+    ) -> Result<()> {
+        let mut sink = TypedElementAttrSink {
+            visitor: &mut *self.0,
+            attributes: None,
+        };
+        validate_well_formed_element_dyn(
+            context.element,
+            context.namespace,
+            context.resolver,
+            context.is_root,
+            checkpoint,
+            &mut sink,
+        )?;
+        let attributes = sink.attributes;
+        let built = attributes.map(|attrs| self.0.finish(attrs));
+        check_structure(checkpoint)?;
+        if let Some(built) = built {
+            self.0.element(built, context.depth)?;
+        }
+        Ok(())
+    }
+}
+
 /// Checks XML grammar and projects elements in preorder during the same walk.
-#[inline(never)]
 pub fn visit_well_formed_svg_with_controls<V: SvgXmlVisitor>(
     svg: &str,
     checkpoint: &mut dyn FnMut() -> Result<()>,
     check_structure: &mut dyn FnMut(usize, usize) -> Result<()>,
     visitor: &mut V,
+) -> Result<SvgStructureMetrics> {
+    let mut handler = TypedXmlElementHandler(visitor);
+    visit_well_formed_svg_dyn(svg, checkpoint, check_structure, &mut handler)
+}
+
+#[inline(never)]
+fn visit_well_formed_svg_dyn(
+    svg: &str,
+    checkpoint: &mut dyn FnMut() -> Result<()>,
+    check_structure: &mut dyn FnMut(usize, usize) -> Result<()>,
+    visitor: &mut dyn DynXmlElementHandler,
 ) -> Result<SvgStructureMetrics> {
     let mut reader = NsReader::from_str(svg);
     reader.config_mut().enable_all_checks(true);
@@ -116,25 +213,31 @@ pub fn visit_well_formed_svg_with_controls<V: SvgXmlVisitor>(
                     ));
                 }
                 let (namespace, _) = reader.resolver().resolve_element(element.name());
-                let references = validate_well_formed_element(
-                    &element,
-                    namespace,
-                    reader.resolver(),
-                    is_root,
+                let next_elements = elements.saturating_add(1);
+                let next_depth = depth + 1;
+                let next_max_tree_depth = max_tree_depth.max(next_depth.saturating_sub(1));
+                let mut verify_structure =
+                    |checkpoint: &mut dyn FnMut() -> Result<()>| -> Result<()> {
+                        if is_root {
+                            root_seen = true;
+                        }
+                        elements = next_elements;
+                        depth = next_depth;
+                        max_tree_depth = next_max_tree_depth;
+                        checkpoint()?;
+                        check_structure(elements, max_tree_depth)
+                    };
+                visitor.handle_element(
+                    XmlElementContext {
+                        element: &element,
+                        namespace,
+                        resolver: reader.resolver(),
+                        is_root,
+                        depth: next_depth - 1,
+                    },
                     checkpoint,
-                    visitor,
+                    &mut verify_structure,
                 )?;
-                if is_root {
-                    root_seen = true;
-                }
-                elements = elements.saturating_add(1);
-                depth += 1;
-                max_tree_depth = max_tree_depth.max(depth.saturating_sub(1));
-                checkpoint()?;
-                check_structure(elements, max_tree_depth)?;
-                if let Some(references) = references {
-                    visitor.element(references, depth - 1)?;
-                }
             }
             Event::Empty(element) => {
                 document_started = true;
@@ -145,21 +248,26 @@ pub fn visit_well_formed_svg_with_controls<V: SvgXmlVisitor>(
                     ));
                 }
                 let (namespace, _) = reader.resolver().resolve_element(element.name());
-                let references = validate_well_formed_element(
-                    &element,
-                    namespace,
-                    reader.resolver(),
-                    is_root,
+                let next_elements = elements.saturating_add(1);
+                let next_max_tree_depth = max_tree_depth.max(depth);
+                let mut verify_structure =
+                    |checkpoint: &mut dyn FnMut() -> Result<()>| -> Result<()> {
+                        elements = next_elements;
+                        max_tree_depth = next_max_tree_depth;
+                        checkpoint()?;
+                        check_structure(elements, max_tree_depth)
+                    };
+                visitor.handle_element(
+                    XmlElementContext {
+                        element: &element,
+                        namespace,
+                        resolver: reader.resolver(),
+                        is_root,
+                        depth,
+                    },
                     checkpoint,
-                    visitor,
+                    &mut verify_structure,
                 )?;
-                elements = elements.saturating_add(1);
-                max_tree_depth = max_tree_depth.max(depth);
-                checkpoint()?;
-                check_structure(elements, max_tree_depth)?;
-                if let Some(references) = references {
-                    visitor.element(references, depth)?;
-                }
                 if is_root {
                     root_seen = true;
                     root_closed = true;
@@ -261,14 +369,14 @@ pub fn visit_well_formed_svg_with_controls<V: SvgXmlVisitor>(
 }
 
 #[inline(never)]
-fn validate_well_formed_element<V: SvgXmlVisitor>(
-    element: &BytesStart<'_>,
+fn validate_well_formed_element_dyn<'elem>(
+    element: &'elem BytesStart<'elem>,
     namespace: ResolveResult<'_>,
     resolver: &NamespaceResolver,
     is_root: bool,
     checkpoint: &mut dyn FnMut() -> Result<()>,
-    visitor: &mut V,
-) -> Result<Option<V::Element>> {
+    sink: &mut dyn DynElementAttrSink<'elem>,
+) -> Result<()> {
     let is_svg_element = is_svg_element_namespace(&namespace);
     match namespace {
         ResolveResult::Unknown(prefix) => {
@@ -285,14 +393,13 @@ fn validate_well_formed_element<V: SvgXmlVisitor>(
     }
 
     validate_xml_qname(element.name().as_ref())?;
-    let local_name = element.local_name();
-    let element_name = local_name.as_ref();
+    let element_name = element.local_name().into_inner();
     if is_root && element_name != "svg" {
         return Err(xml_validation_error(
             "the document root is not an SVG element",
         ));
     }
-    let mut attributes = visitor.begin(element_name, is_svg_element);
+    let collect_attributes = sink.begin(element_name, is_svg_element);
     let mut first_namespaced_attribute = None;
     let mut additional_namespaced_attributes = HashSet::new();
     for attribute in element.attributes() {
@@ -346,18 +453,12 @@ fn validate_well_formed_element<V: SvgXmlVisitor>(
                 first_namespaced_attribute = Some(expanded_name);
             }
         }
-        if let Some(attributes) = attributes.as_mut() {
+        if collect_attributes {
             let (namespace, local_name) = resolver.resolve_attribute(attribute.key);
-            visitor.attribute(
-                attributes,
-                namespace,
-                local_name.as_ref(),
-                value,
-                checkpoint,
-            )?;
+            sink.attribute(namespace, local_name.as_ref(), value, checkpoint)?;
         }
     }
-    Ok(attributes.map(|attributes| visitor.finish(attributes)))
+    Ok(())
 }
 
 fn validate_xml_declaration(declaration: &BytesDecl<'_>) -> Result<()> {

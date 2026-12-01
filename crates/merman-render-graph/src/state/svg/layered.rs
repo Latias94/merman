@@ -22,6 +22,7 @@ pub(super) struct StateLayeredEdgePaint<'a> {
     pub(super) axes: &'a [Axis],
     pub(super) path: String,
     pub(super) hopped: Option<String>,
+    native_shaft: Option<Vec<LayoutPoint>>,
 }
 
 pub(super) fn prepare_edges<'a>(
@@ -68,7 +69,9 @@ pub(super) fn prepare_edges<'a>(
             *start = clip(ctx, &edge.from, *start)?;
             *end = clip(ctx, &edge.to, *end)?;
         }
-        let trim = layered_route::marker_trim(Some(&semantic.arrow_type_end));
+        let native = state_transition_marker_trim(ctx, &semantic.arrow_type_end);
+        let trim =
+            native.unwrap_or_else(|| layered_route::marker_trim(Some(&semantic.arrow_type_end)));
         let path = layered_route::path(&knots, routes.curve, 0.0, trim, work)?;
         work.charge_emit_work(knots.len())?;
         let mut points = buffer(knots.len(), "layered")?;
@@ -76,6 +79,15 @@ pub(super) fn prepare_edges<'a>(
             x: point.x,
             y: point.y,
         }));
+        let native_shaft = if let Some(trim) = native {
+            work.charge_emit_work(points.len())?;
+            let mut adjusted = buffer(points.len(), "layered")?;
+            adjusted.extend_from_slice(&points);
+            state_trim_native_end(&mut adjusted, trim, routes.curve.as_str());
+            Some(adjusted)
+        } else {
+            None
+        };
         painted.insert(
             edge.id.as_str(),
             StateLayeredEdgePaint {
@@ -83,6 +95,7 @@ pub(super) fn prepare_edges<'a>(
                 axes: &route.axes,
                 path,
                 hopped: None,
+                native_shaft,
             },
         );
     }
@@ -95,12 +108,16 @@ pub(super) fn prepare_edges<'a>(
         let mut hops = buffer(routes.edges.len(), "layered")?;
         for (edge, route) in layout.edges.iter().zip(&routes.edges) {
             let owner = &ctx.edges[route.source_slot];
+            let paint = &painted[edge.id.as_str()];
             hops.push(LineHopEdge {
                 id: &edge.id,
-                points: &painted[edge.id.as_str()].points,
+                points: paint.native_shaft.as_deref().unwrap_or(&paint.points),
                 curve: Some(routes.curve.as_str()),
                 arrow_type_start: None,
-                arrow_type_end: Some(&owner.arrow_type_end),
+                arrow_type_end: paint
+                    .native_shaft
+                    .is_none()
+                    .then_some(&owner.arrow_type_end),
             });
         }
         let overrides = layered_route::line_hops(&hops, style, work)?;

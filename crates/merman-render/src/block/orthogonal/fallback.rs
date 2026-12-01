@@ -23,7 +23,7 @@ impl GridEdge {
     }
 }
 
-/// Inspect the unmodified grid path, including the legacy painter's marker insets.
+/// Inspect the grid fallback with the same terminal insets as the painter.
 pub(super) fn grid_edges(
     model: &BlockDiagramRenderModel,
     layout: &BlockDiagramLayout,
@@ -66,14 +66,14 @@ pub(super) fn grid_edges(
         for body in bodies {
             work.charge_adapter(contact_work(&layout.shape_geometries[body as usize]))?;
         }
-        let points = block_render_marked_edge_points(
+        let fallback_points = block_render_marked_edge_points(
             edge,
             edge_layout,
             &geometries,
             style,
-            placement.marker_style,
-        )
-        .rendered_points;
+            placement.marker_theme,
+        );
+        let points = fallback_points.rendered_points;
         if matches!(style, None | Some(EdgeStyle::Curved)) {
             work.charge_adapter(points.len())?;
             let path = curve_basis_bez_path(&points);
@@ -97,7 +97,7 @@ pub(super) fn grid_edges(
             continue;
         }
         for (slot, (marker, body)) in markers.into_iter().zip(bodies).enumerate() {
-            let Some(marker) = marker else {
+            let Some(marker) = marker.filter(|_| !fallback_points.suppressed_markers[slot]) else {
                 continue;
             };
             work.charge_adapter(points.len())?;

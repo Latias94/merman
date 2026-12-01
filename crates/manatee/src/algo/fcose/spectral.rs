@@ -830,7 +830,8 @@ fn regularized_inverse_from_svd<W: WorkControl + ?Sized>(
         return Ok(None);
     }
 
-    let Some(svd) = svd_jama_controlled(phi, work_control)? else {
+    let mut dyn_work_control = crate::work::DynWorkControlRef(work_control);
+    let Some(svd) = svd_jama_controlled(phi, &mut dyn_work_control)? else {
         return Ok(None);
     };
     if svd.s.is_empty() {
@@ -1103,9 +1104,10 @@ pub(super) fn svd_jama(a_in: &[Vec<f64>]) -> Option<SvdResult> {
     svd_jama_controlled(a_in, &mut work_control).ok().flatten()
 }
 
-fn svd_jama_controlled<W: WorkControl + ?Sized>(
+#[inline(never)]
+fn svd_jama_controlled(
     a_in: &[Vec<f64>],
-    work_control: &mut W,
+    work_control: &mut dyn WorkControl,
 ) -> Result<Option<SvdResult>, WorkFailure> {
     let m = a_in.len();
     if m == 0 {

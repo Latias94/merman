@@ -1869,6 +1869,24 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["summary"]["counts"]["errors"], 0)
 
+    def test_contrast_segment_backdrops_ignores_subdivided_sub_epsilon_sections(self):
+        work = aesthetic.geo.Work()
+        cover = aesthetic.geo.Fill((((-10.0, -10.0), (10.0, -10.0), (10.0, 10.0), (-10.0, 10.0)),))
+        cutter = aesthetic.geo.Fill((((0.0, -1.0), (1.0, -1.0), (1.0, 1.0), (0.0, 1.0)),))
+        self.assertEqual(
+            list(aesthetic.geo.line_fill_sample_runs(
+                (-7.5e-8, 0.0), (7.5e-8, 0.0), (-7.5e-8, 0.0, 7.5e-8, 0.0), [], cover, work, boundary=False
+            )),
+            [],
+        )
+        dummy_item = aesthetic.SimpleNamespace(clips=()) if hasattr(aesthetic, "SimpleNamespace") else type("I", (), {"clips": ()})()
+        layers = [(dummy_item, cover, (0.0, 0.0, 0.0, 1.0))]
+        boundaries = (cover, cutter)
+        backdrops = list(aesthetic.contrast_segment_backdrops(
+            (-7.5e-8, 0.0), (7.5e-8, 0.0), layers, boundaries, (1.0, 1.0, 1.0), work
+        ))
+        self.assertEqual(backdrops, [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,7 +18,6 @@ pub fn constrained_rough_edge_path(
 }
 
 /// Produce the SVG shaft and the same centerlines for caption ownership and bounds checks.
-#[cfg(feature = "layout-shoal")]
 pub fn constrained_rough_edge_with_geometry(
     path: &str,
     markers: (Marker, Marker),
@@ -67,7 +66,7 @@ pub fn constrained_rough_edge_with_geometry(
     ))
 }
 
-#[cfg(all(test, feature = "layout-shoal"))]
+#[cfg(test)]
 #[test]
 fn compact_edge_keeps_exact_contacts_and_matches_its_painted_geometry() {
     use crate::resources::RenderResourcePolicy;

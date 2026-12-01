@@ -7,7 +7,7 @@ const POSTPROCESS_CHECKPOINT_BATCH: usize = 64;
 
 pub fn checkpoint_loop<E>(
     iteration: usize,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
+    checkpoint: &mut (impl FnMut() -> Result<(), E> + ?Sized),
 ) -> Result<(), E> {
     if iteration.is_multiple_of(POSTPROCESS_CHECKPOINT_BATCH) {
         checkpoint()?;
@@ -15,11 +15,11 @@ pub fn checkpoint_loop<E>(
     Ok(())
 }
 
-fn fill_pattern_prefix_table<E>(
+fn fill_pattern_prefix_table(
     pattern: &[u8],
     prefix: &mut [usize],
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<(), E> {
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<(), ()> {
     let mut matched = 0usize;
     for index in 1..pattern.len() {
         checkpoint_loop(index, checkpoint)?;
@@ -40,6 +40,29 @@ fn find_pattern_with_checkpoints<E>(
     find_last: bool,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Option<usize>, E> {
+    let mut error = None;
+    let mut dyn_checkpoint = || -> Result<(), ()> {
+        match checkpoint() {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                error = Some(err);
+                Err(())
+            }
+        }
+    };
+    match find_pattern_with_checkpoints_dyn(haystack, needle, find_last, &mut dyn_checkpoint) {
+        Ok(found) => Ok(found),
+        Err(()) => Err(error.expect("find_pattern_with_checkpoints_dyn failed without error")),
+    }
+}
+
+#[inline(never)]
+fn find_pattern_with_checkpoints_dyn(
+    haystack: &str,
+    needle: &str,
+    find_last: bool,
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<Option<usize>, ()> {
     if needle.is_empty() {
         checkpoint()?;
         return Ok(Some(if find_last { haystack.len() } else { 0 }));

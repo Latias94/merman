@@ -458,12 +458,13 @@ fn intrinsic_boundary_for(inputs: BlockShapeInputs<'_>) -> Option<BlockShapeBoun
         "space" => return None,
         "circle" => {
             // Mermaid uses the label width. Shoal reserves the measured corners
-            // as well as the individual padded dimensions.
+            // with proportional padding as well as the individual padded dimensions.
+            let corner_clearance = (padding / 2.0).max(0.0);
             let mut diameter = (label_width + padding).max(1.0);
-            if shape_settings.shoal {
+            if shape_settings.shoal && (label_width > 0.0 || label_height > 0.0) {
                 diameter = diameter
                     .max(label_height + padding)
-                    .max(label_width.hypot(label_height));
+                    .max(label_width.hypot(label_height) + 2.0 * corner_clearance);
             }
             BlockShapeBoundary::Circle {
                 radius: diameter / 2.0,
@@ -472,11 +473,12 @@ fn intrinsic_boundary_for(inputs: BlockShapeInputs<'_>) -> Option<BlockShapeBoun
             }
         }
         "doublecircle" => {
+            let corner_clearance = (padding / 2.0).max(0.0);
             let mut outer_radius = (label_width / 2.0 + padding).max(1.0);
             if shape_settings.shoal && (label_width > 0.0 || label_height > 0.0) {
-                // Fit the measured corners inside the inner ring while keeping the
-                // same vertical padding as a single circle.
-                let corner_radius = label_width.hypot(label_height) / 2.0;
+                // Fit the measured corners inside the inner ring with proportional padding
+                // while keeping the same vertical padding as a single circle.
+                let corner_radius = label_width.hypot(label_height) / 2.0 + corner_clearance;
                 let label_radius = corner_radius.max((label_height + padding) / 2.0);
                 outer_radius = outer_radius.max(label_radius + DOUBLE_CIRCLE_INSET);
             }
@@ -1939,9 +1941,14 @@ mod tests {
     #[test]
     fn shoal_block_shapes_use_fixed_width_only_and_full_allocation() {
         let settings = BlockShapeSettings::resolve(&serde_json::json!({"layout": "shoal"}), None);
+        let circle_diameter = 64.0_f64.hypot(24.0) + 8.0;
+        let doublecircle_diameter = circle_diameter + 2.0 * DOUBLE_CIRCLE_INSET;
         for (block_type, expected) in [
-            ("circle", (72.0, 72.0)),
-            ("doublecircle", (80.0, 80.0)),
+            ("circle", (circle_diameter, circle_diameter)),
+            (
+                "doublecircle",
+                (doublecircle_diameter, doublecircle_diameter),
+            ),
             ("diamond", (104.0, 104.0)),
             ("stadium", (240.0, 32.0)),
             ("hexagon", (240.0, 32.0)),

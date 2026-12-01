@@ -13,6 +13,8 @@ use super::node::paint_bounds::NodePaintBounds;
 use super::node::{render_flowchart_node_depth, render_node_with_paint};
 use crate::markers::FlowchartMarkerEmissionPlan;
 use merman_render_core::svg_output::timing::RenderTiming;
+#[cfg(feature = "canonical-edge-paint")]
+use merman_render_core::theme_svg::viewport::ViewportSolver;
 
 pub(crate) struct FlowchartRootPaint<'a, 'data> {
     pub ctx: &'a FlowchartRenderCtx<'data>,
@@ -33,6 +35,8 @@ pub(crate) struct FlowchartRootPaint<'a, 'data> {
     pub depth_filters: merman_render_core::theme_svg::elevation::DepthFilters,
     #[cfg(feature = "canonical-edge-paint")]
     pub(in crate::svg) node_paint: Option<NodePaintBounds>,
+    #[cfg(feature = "canonical-edge-paint")]
+    pub(in crate::svg) cluster_paint: ViewportSolver<'data>,
 }
 
 impl FlowchartRootPaint<'_, '_> {
@@ -65,13 +69,54 @@ impl FlowchartRootPaint<'_, '_> {
     }
 
     pub(crate) fn write_cluster(
-        &self,
+        &mut self,
         out: &mut impl SvgOutput,
         cluster: &LayoutCluster,
         (x, y): (f64, f64),
         pass: FlowchartClusterPass,
     ) -> Result<()> {
-        render_flowchart_cluster_pass(out, self.ctx, cluster, x, y, pass)
+        let bounds = render_flowchart_cluster_pass(out, self.ctx, cluster, x, y, pass)?;
+        #[cfg(feature = "canonical-edge-paint")]
+        if let Some(bounds) = bounds {
+            let id = cluster.id.as_str();
+            let root = if self.ctx.recursive_clusters.contains(id) {
+                Some(id)
+            } else {
+                self.hierarchy_plan.effective_parent(id)
+            };
+            let world_y = root
+                .and_then(|root| self.hierarchy_plan.root_offsets(root))
+                .map_or(0.0, |root| root.abs_top_transform);
+            self.cluster_paint.include(
+                Bounds {
+                    min_x: bounds.x0 + x,
+                    min_y: bounds.y0 + world_y,
+                    max_x: bounds.x1 + x,
+                    max_y: bounds.y1 + world_y,
+                },
+                0.0,
+            )?;
+        }
+        #[cfg(not(feature = "canonical-edge-paint"))]
+        let _ = bounds;
+        Ok(())
+    }
+
+    pub(in crate::svg) fn into_paint_bounds(self) -> Option<Bounds> {
+        #[cfg(feature = "canonical-edge-paint")]
+        {
+            Bounds::from_points(
+                self.node_paint
+                    .and_then(NodePaintBounds::finish)
+                    .into_iter()
+                    .chain(self.cluster_paint.into_bounds())
+                    .flat_map(|bounds| bounds.corner_points()),
+            )
+        }
+        #[cfg(not(feature = "canonical-edge-paint"))]
+        {
+            None
+        }
     }
 
     pub(crate) fn prepare_edges(&mut self, edges: &[FlowchartRenderEdgeRef<'_>]) -> Result<()> {

@@ -25,8 +25,8 @@ mod typography;
 
 pub use css_binding::BlockCssThemeBinding;
 pub use edge_geometry::{
-    BlockEdgeMarkerGeometry, BlockEdgePoints, BlockOrthogonalRoute, block_render_edge_points,
-    block_render_marked_edge_points,
+    BlockEdgeMarkerGeometry, BlockEdgeMarkerTheme, BlockEdgePoints, BlockOrthogonalRoute,
+    BlockSvgRoutes, block_render_edge_points, block_render_marked_edge_points,
 };
 #[cfg(feature = "layout-shoal")]
 pub use elastic::{BlockLoopFootprint, BlockLoopPorts};
@@ -36,6 +36,8 @@ pub use node_binding::BlockNodeBindings;
 pub(crate) use config::BlockShapeSettings;
 pub use model::BlockDiagramLayout;
 pub use source::{BlockNodeSource, resolve_block_node_sources};
+#[doc(hidden)]
+pub use svg::render_block_diagram_svg_model_with_route_paint;
 pub use svg::{BlockSvgContext, render_block_diagram_svg_model_with_theme};
 
 pub use theme::BlockTypographyThemePlan;
@@ -1356,7 +1358,7 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
                 edge_spacing,
                 typography.css_binding(),
                 shape_settings.native_radii,
-                typography.shoal_marker_style(),
+                typography.edge_marker_theme(),
             ),
             |block| resolve_geometry(&block.layout_node(), Some(block.width_in_columns)),
             work_meter,

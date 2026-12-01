@@ -8,6 +8,7 @@ use merman_render_core::{
     Bounds,
     rough_svg::{constrained_rough_edge_path, element_randomness},
     svg_bounds::svg_path_bounds_from_d,
+    theme_svg::{marker::CanonicalMarkerSpec, viewport::ViewportSolver},
 };
 use merman_render_core::{root_svg, text::TextMeasurer};
 use merman_render_graph::requirement as graph;
@@ -16,8 +17,7 @@ use merman_render_graph::requirement as graph;
 fn paint_canonical_edge(
     routes: &crate::graph_layout::canonical::CanonicalRoutes,
     edge: &crate::model::LayoutEdge,
-    stroke_outset: f64,
-    edge_style: Option<merman_theme_contract::v2::EdgeStyle>,
+    paint: RequirementRoutePaint,
     work_meter: &crate::resources::OperationWorkMeter,
     sketch: Option<&roughr::core::RoughRandomness>,
     centerline: &mut Option<String>,
@@ -26,8 +26,10 @@ fn paint_canonical_edge(
     use kurbo::{Point, Rect, Vec2};
 
     work_meter.charge(edge.points.len())?;
-    let style = edge_style.map_or(RouteStyle::Curved, RouteStyle::from_theme);
-    let geometry = routes.paint(edge, Vec2::ZERO, stroke_outset, style, work_meter)?;
+    let style = paint
+        .edge_style
+        .map_or(RouteStyle::Curved, RouteStyle::from_theme);
+    let geometry = routes.paint(edge, Vec2::ZERO, paint.stroke_outset, style, work_meter)?;
     let (d, shaft) = if let Some(sketch) = sketch {
         work_meter.charge_emit_work(edge.id.len())?;
         let randomness = element_randomness(sketch, "requirement.edge", &edge.id);
@@ -56,20 +58,46 @@ fn paint_canonical_edge(
             Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
         )
     };
-    let outset = stroke_outset * std::f64::consts::SQRT_2;
-    let mut bounds = shaft.inflate(outset, outset);
+    let mut viewport = ViewportSolver::new(work_meter);
+    viewport.include(
+        Bounds {
+            min_x: shaft.x0,
+            min_y: shaft.y0,
+            max_x: shaft.x1,
+            max_y: shaft.y1,
+        },
+        paint.stroke_outset * std::f64::consts::SQRT_2,
+    )?;
     let [start_ref, start_lead, end_lead, end_ref] = geometry.marker_points;
-    for (marker, reference, lead) in [
+    for ((marker, reference, lead), spec) in [
         (geometry.markers.0, start_ref, start_lead),
         (geometry.markers.1, end_ref, end_lead),
-    ] {
+    ]
+    .into_iter()
+    .zip(paint.markers)
+    {
         if marker.depth > 0.0 {
             let reference = Point::new(reference.x, reference.y);
-            let normal = (Point::new(lead.x, lead.y) - reference).normalize();
+            let inward = Point::new(lead.x, lead.y) - reference;
+            if let Some(spec) = spec {
+                viewport.include_marker(
+                    spec,
+                    [reference.x, reference.y],
+                    [-inward.x, -inward.y],
+                )?;
+                continue;
+            }
+            let normal = inward.normalize();
             let across = Vec2::new(-normal.y, normal.x) * (marker.width / 2.0);
-            for axial_distance in [-marker.trim, marker.depth] {
-                let center = reference + normal * axial_distance;
-                bounds = bounds.union_pt(center + across).union_pt(center - across);
+            if let Some(bounds) = Bounds::from_points(
+                [-marker.trim, marker.depth]
+                    .into_iter()
+                    .flat_map(|distance| {
+                        let center = reference + normal * distance;
+                        [center + across, center - across].map(|point| (point.x, point.y))
+                    }),
+            ) {
+                viewport.include(bounds, 0.0)?;
             }
         }
     }
@@ -77,14 +105,16 @@ fn paint_canonical_edge(
         d,
         graph::RequirementCanonicalEdge {
             points: geometry.data_points,
-            bounds: Bounds {
-                min_x: bounds.x0,
-                min_y: bounds.y0,
-                max_x: bounds.x1,
-                max_y: bounds.y1,
-            },
+            bounds: viewport.into_bounds().expect("shaft was included"),
         },
     ))
+}
+
+#[cfg(feature = "layout-shoal")]
+struct RequirementRoutePaint {
+    stroke_outset: f64,
+    edge_style: Option<merman_theme_contract::v2::EdgeStyle>,
+    markers: [Option<CanonicalMarkerSpec>; 2],
 }
 
 pub(crate) fn render_requirement_diagram_svg_model(
@@ -104,6 +134,7 @@ pub(crate) fn render_requirement_diagram_svg_model(
     #[cfg(feature = "layout-shoal")]
     let canonical_routes = prepared.canonical_routes().map(|routes| {
         let randomness = &randomness;
+        let markers = paint_theme.css().native_relation_markers();
         let hand_drawn = merman_render_core::config::mermaid_config_diagram_look(sanitize_config)
             .is_hand_drawn();
         move |edge: &merman_render_core::LayoutEdge,
@@ -113,8 +144,11 @@ pub(crate) fn render_requirement_diagram_svg_model(
             paint_canonical_edge(
                 routes,
                 edge,
-                stroke_outset,
-                edge_style,
+                RequirementRoutePaint {
+                    stroke_outset,
+                    edge_style,
+                    markers,
+                },
                 work_meter,
                 (hand_drawn || edge_style == Some(merman_theme_contract::v2::EdgeStyle::Sketch))
                     .then_some(randomness),

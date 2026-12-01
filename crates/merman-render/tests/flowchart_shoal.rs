@@ -493,7 +493,7 @@ fn shoal_compact_open_markers_anchor_at_the_tip_and_scale_thick_edges() {
         "flowchart LR\nA <--> B\nB ==> C\n",
     ));
     let theme = ThemeCompiler::new().compile_json(
-        br#"{"schema_version":2,"extends":"paper","form":{"marker_style":"open","edge_style":"straight","connector_width":4}}"#,
+        br#"{"schema_version":2,"extends":"paper","form":{"marker_style":"open","edge_style":"straight","connector_width":3}}"#,
         None,
     ).unwrap();
     let session = RenderEnvironment::deterministic()
@@ -530,7 +530,8 @@ fn shoal_compact_open_markers_anchor_at_the_tip_and_scale_thick_edges() {
         assert_eq!(marker.attribute("refX"), Some("10"));
         assert_eq!(marker.attribute("overflow"), Some("visible"));
         if let Some(start) = find_marker("marker-start") {
-            assert_eq!(start.attribute("refX"), Some("0"));
+            assert_eq!(start.attribute("refX"), Some("10"));
+            assert_eq!(start.attribute("orient"), Some("auto-start-reverse"));
             assert_eq!(start.attribute("overflow"), Some("visible"));
         }
         let path = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
@@ -548,7 +549,10 @@ fn shoal_compact_open_markers_anchor_at_the_tip_and_scale_thick_edges() {
             .min_by(f64::total_cmp)
             .unwrap();
         let width = numeric(marker, "markerWidth");
-        let radius = width.min(numeric(marker, "markerHeight")) / 20.0;
+        let glyph = marker.first_element_child().unwrap();
+        let radius =
+            width.min(numeric(marker, "markerHeight")) * numeric(glyph, "stroke-width") / 20.0;
+        assert!((2.0 * radius - numeric(edge, "stroke-width")).abs() < 1e-6);
         assert!(
             (left - tip.x - radius).abs() < 1e-6,
             "{left} {tip:?} {radius}"
@@ -2497,5 +2501,107 @@ classDiagram\n\
             class_svg.contains("text-align: left;"),
             "Shoal Class member foreignObject divs must include explicit left alignment"
         );
+    }
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
+fn shoal_hand_drawn_loop_shafts_fit_the_zero_padding_viewport() {
+    let parsed = parse(
+        "---\nconfig: {layout: shoal, look: handDrawn, handDrawnSeed: 11, htmlLabels: false, flowchart: {diagramPadding: 0}}\n---\nflowchart LR\nA --- A\nA --- A\nlinkStyle default stroke-width:8px\n",
+    );
+    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+    let output = family::prepare(&parsed, &LayoutOptions::default(), session)
+        .unwrap()
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(output.svg()).unwrap();
+    let mut loops = 0;
+    for edge in document.descendants().filter(|node| {
+        node.has_tag_name("path") && node.attribute("data-merman-centerline").is_some()
+    }) {
+        assert!(
+            edge.attribute("style")
+                .unwrap()
+                .contains("stroke-width:8px")
+        );
+        assert_path_inside_viewport(&document, edge, 4.0);
+        loops += 1;
+    }
+    assert_eq!(loops, 2);
+}
+
+#[cfg(feature = "layout-shoal")]
+fn assert_path_inside_viewport(
+    document: &roxmltree::Document<'_>,
+    path: roxmltree::Node<'_, '_>,
+    half_stroke: f64,
+) {
+    let [x, y, width, height]: [f64; 4] = document
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .split_ascii_whitespace()
+        .map(|number| number.parse().unwrap())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let d = path.attribute("d").unwrap();
+    let bounds = merman_render_core::svg_bounds::svg_path_bounds_from_d(d).unwrap();
+    assert!(
+        bounds.min_x - half_stroke >= x - 1e-8,
+        "{d} exceeds the left root edge"
+    );
+    assert!(
+        bounds.min_y - half_stroke >= y - 1e-8,
+        "{d} exceeds the top root edge"
+    );
+    assert!(
+        bounds.max_x + half_stroke <= x + width + 1e-8,
+        "{d} exceeds the right root edge"
+    );
+    assert!(
+        bounds.max_y + half_stroke <= y + height + 1e-8,
+        "{d} exceeds the bottom root edge"
+    );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_hand_drawn_container_shells_fit_the_zero_padding_viewport() {
+    for (keyword, declaration, count) in [
+        #[cfg(feature = "diagram-flowchart")]
+        ("flowchart", "subgraph", 1),
+        #[cfg(feature = "diagram-agentflow")]
+        ("agentflow-beta", "flow", 1),
+        #[cfg(feature = "diagram-swimlane")]
+        ("swimlane-beta", "subgraph", 2),
+    ] {
+        let parsed = parse(&format!(
+            "---\nconfig: {{layout: shoal, look: handDrawn, handDrawnSeed: 11, htmlLabels: false, flowchart: {{diagramPadding: 0}}, agentflow: {{diagramPadding: 0}}, swimlane: {{diagramPadding: 0}}}}\n---\n{keyword} TB\n{declaration} Shell[Shell]\nA\nend\nstyle Shell stroke-width:8px\n",
+        ));
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let output = family::prepare(&parsed, &LayoutOptions::default(), session)
+            .unwrap()
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let document = roxmltree::Document::parse(output.svg()).unwrap();
+        let cluster = document
+            .descendants()
+            .find(|node| {
+                node.attribute("data-et") == Some("cluster")
+                    && node.attribute("data-id") == Some("Shell")
+            })
+            .unwrap();
+        let painted = cluster
+            .descendants()
+            .filter(|node| node.has_tag_name("path") && node.attribute("stroke-width").is_some());
+        let mut actual = 0;
+        for path in painted {
+            let width: f64 = path.attribute("stroke-width").unwrap().parse().unwrap();
+            assert_path_inside_viewport(&document, path, width / 2.0);
+            actual += 1;
+        }
+        assert_eq!(actual, count, "{keyword}: drawn container outlines");
     }
 }

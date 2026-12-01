@@ -507,7 +507,8 @@ impl<'a> SvgExecution<'a> {
         family: crate::DiagramFamilyId,
         diagram_id: SvgDiagramId<'execution>,
     ) -> root_svg::RootViewportContext<'execution> {
-        let viewport = root_svg::RootViewportContext::new(family, diagram_id);
+        let viewport = root_svg::RootViewportContext::new(family, diagram_id)
+            .with_fit_width(self.family.fit_width());
         match self.family.session().native_theme() {
             Some(theme) => viewport
                 .with_canvas_padding(theme.resolved().canvas().padding_px)

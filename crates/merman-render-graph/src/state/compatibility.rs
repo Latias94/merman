@@ -35,7 +35,6 @@ pub(crate) enum StateTerminalSurface {
     StateClassic,
     StateHandDrawn,
     StateNeo,
-    #[cfg(feature = "layout-shoal")]
     Transition,
     NoteClassic,
     NoteHandDrawn,
@@ -968,9 +967,7 @@ impl StateCompatibilityPlan {
                 | SpecialChoiceNeo,
                 Stroke,
             ) => StateTerminalPaintRef::Css(&self.node_border),
-            #[cfg(feature = "layout-shoal")]
             (Transition, StrokeWidth) => StateTerminalPaintRef::Css(self.transition_width()),
-            #[cfg(feature = "layout-shoal")]
             (Transition, Fill | Stroke) => return None,
             (NoteClassic | NoteHandDrawn | NoteNeo, Fill) => {
                 StateTerminalPaintRef::Css(&self.note_bkg)

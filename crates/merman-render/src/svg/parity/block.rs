@@ -24,11 +24,11 @@ pub(super) fn render_block_diagram_svg_model_with_theme(
 ) -> Result<RootedSvg> {
     let diagram_id = options.diagram_id_or("merman");
     let session = options.family.session();
-    block::render_block_diagram_svg_model_with_theme(
+    block::render_block_diagram_svg_model_with_route_paint(
         layout,
         model,
         node_bindings,
-        edge_routes.as_slice(),
+        edge_routes.paint(),
         typography_theme,
         prepared_labels,
         &BlockSvgContext {

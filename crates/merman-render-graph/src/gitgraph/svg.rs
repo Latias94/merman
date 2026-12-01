@@ -1,26 +1,23 @@
 use std::fmt::Write as _;
 
-use euclid::{
-    default::{Box2D, Point2D, Transform2D, Vector2D},
-    point2, vec2,
-};
+use euclid::{default::Point2D, point2, vec2};
 use merman_model::{OperationPhase, families::git_graph::GitGraphDiagramModel};
 use merman_render_core::{
-    Bounds, Error, Result,
+    Bounds, Result,
     config::{ConfigLookup, config_f64, json_bool, value_at},
-    number_format::canonical_number as fmt,
+    number_format::{canonical_number as fmt, canonicalize_number},
     resources::OperationWorkMeter,
     root_svg,
-    svg_bounds::svg_emitted_bounds_from_svg,
     svg_css::{
         CssSelectorDiagramId, FragmentDiagramId, SvgId, escape_css_identifier, scoped_drop_shadow,
     },
     svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
-    text::{
-        TextMeasurer, TextStyle, svg_text_vertical_extents_px, svg_title_bbox_vertical_extents_px,
-    },
+    text::{TextMeasurer, svg_text_vertical_extents_px, svg_title_bbox_vertical_extents_px},
+    theme_svg::viewport::TitleExtents,
     xml::{escape_attr, escape_attr_display, escape_xml},
 };
+
+mod viewport;
 
 use super::{
     GitGraphCommitLayout, GitGraphCssBinding, GitGraphDiagramLayout, GitGraphNativeStyle,
@@ -36,6 +33,7 @@ use super::{
     },
     typography::{gitgraph_commit_label_is_visible, gitgraph_tags_in_output_order},
 };
+use viewport::{GitGraphViewport, LabelTransform};
 
 /// Host-owned SVG ID, viewport policy, and operation budget for GitGraph.
 pub struct GitGraphSvgContext<'a> {
@@ -102,6 +100,9 @@ impl std::fmt::Display for GitGraphBranchLabelStyle<'_> {
 }
 
 const GITGRAPH_NAMED_COLOR_COUNT: usize = 8;
+const DEFAULT_SVG_STROKE_OUTSET: f64 = 0.5;
+const NATIVE_REVERSE_STROKE_WIDTH: f64 = 2.0;
+const TAG_HOLE_RADIUS: f64 = 1.5;
 
 fn gitgraph_defs<I>(
     diagram_id: I,
@@ -474,7 +475,7 @@ fn write_gitgraph_native_css(
 #{id} .tag-label{{font-size:{tag_size};fill:{callout_text}}}
 #{id} .tag-label-bkg{{fill:{callout};stroke:{border};stroke-width:{border_width}}}
 #{id} .tag-hole,#{id} .commit-merge,#{id} .commit-highlight-inner{{fill:{node}}}
-#{id} .commit-reverse{{stroke:{node};stroke-width:2;fill:none}}
+#{id} .commit-reverse{{stroke:{node};stroke-width:{reverse_width};fill:none}}
 #{id} .gitTitleText{{font-family:{title_font};font-size:{title_size}px;font-weight:{title_weight};fill:{title}}}"#,
         font = theme.body_font,
         size = typography.font_size_css(),
@@ -482,6 +483,7 @@ fn write_gitgraph_native_css(
         primary = theme.primary,
         connector_width = fmt(theme.connector_width),
         border_width = fmt(theme.stroke_width),
+        reverse_width = fmt(NATIVE_REVERSE_STROKE_WIDTH),
         commit_size = typography.commit_label_font_size_css(),
         tag_size = typography.tag_label_font_size_css(),
         muted = theme.muted,
@@ -513,55 +515,15 @@ fn write_gitgraph_native_css(
     out.checkpoint()
 }
 
-fn include_gitgraph_label_ink(
-    bounds: &mut Option<Bounds>,
-    measurer: &dyn TextMeasurer,
-    text: &str,
-    style: &TextStyle,
-    origin: Point2D<f64>,
-    width: f64,
-    transform: Transform2D<f64>,
-) {
-    if text.trim().is_empty() || style.font_size <= 0.0 {
-        return;
+fn tag_polygon_points(points: [Point2D<f64>; 6]) -> String {
+    let mut coords = String::new();
+    for (index, point) in points.into_iter().enumerate() {
+        if index > 0 {
+            coords.push(' ');
+        }
+        let _ = write!(coords, "{} {}", fmt(point.x), fmt(point.y));
     }
-    // Backgrounds use fixed baseline offsets and need not contain large text. Mermaid's
-    // final getBBox() includes that ink. Profiles without baseline facts retain their
-    // compatibility bounds instead of borrowing an unrelated font's ascent.
-    let Some(top) = measurer.measure_svg_raw_text_bbox_y_offset_px(text, style) else {
-        return;
-    };
-    let height = measurer
-        .measure_svg_raw_text_bbox_height_px(text, style)
-        .max(0.0);
-    let ink = Box2D::new(
-        point2(origin.x, origin.y + top),
-        point2(origin.x + width, origin.y + top + height),
-    );
-    let ink = transform.outer_transformed_box(&ink);
-    if let Some(bounds) = bounds {
-        bounds.min_x = bounds.min_x.min(ink.min.x);
-        bounds.min_y = bounds.min_y.min(ink.min.y);
-        bounds.max_x = bounds.max_x.max(ink.max.x);
-        bounds.max_y = bounds.max_y.max(ink.max.y);
-    } else {
-        *bounds = Some(Bounds {
-            min_x: ink.min.x,
-            min_y: ink.min.y,
-            max_x: ink.max.x,
-            max_y: ink.max.y,
-        });
-    }
-}
-
-fn gitgraph_label_rotation(
-    degrees: f64,
-    pivot: Point2D<f64>,
-    translation: Vector2D<f64>,
-) -> Transform2D<f64> {
-    Transform2D::rotation(euclid::Angle::degrees(degrees))
-        .pre_translate(vec2(-pivot.x, -pivot.y))
-        .then_translate(vec2(pivot.x, pivot.y) + translation)
+    coords
 }
 
 /// Emits the complete GitGraph document before the facade's terminal policies.
@@ -604,53 +566,7 @@ fn render_gitgraph_diagram_svg_with_accessibility(
     measurer: &dyn TextMeasurer,
     context: &GitGraphSvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
-    fn include_gitgraph_branch_line_bounds(
-        bounds: &mut Bounds,
-        layout: &GitGraphDiagramLayout,
-        use_redux_geometry: bool,
-    ) {
-        if !layout.show_branches {
-            return;
-        }
-
-        fn include_point(bounds: &mut Bounds, x: f64, y: f64) {
-            bounds.min_x = bounds.min_x.min(x);
-            bounds.min_y = bounds.min_y.min(y);
-            bounds.max_x = bounds.max_x.max(x);
-            bounds.max_y = bounds.max_y.max(y);
-        }
-
-        for branch in &layout.branches {
-            match layout.direction.as_str() {
-                "TB" => {
-                    include_point(bounds, branch.pos, 30.0);
-                    include_point(bounds, branch.pos, layout.max_pos);
-                }
-                "BT" => {
-                    include_point(bounds, branch.pos, layout.max_pos);
-                    include_point(bounds, branch.pos, 30.0);
-                }
-                _ => {
-                    let spine_y = gitgraph_lr_branch_spine_y(branch.pos, use_redux_geometry);
-                    include_point(bounds, 0.0, spine_y);
-                    include_point(bounds, layout.max_pos, spine_y);
-                }
-            }
-        }
-    }
-
     let diagram_id = context.diagram_id;
-
-    let bounds = layout.bounds.clone().unwrap_or(Bounds {
-        min_x: 0.0,
-        min_y: 0.0,
-        max_x: 100.0,
-        max_y: 100.0,
-    });
-    let vb_min_x = bounds.min_x;
-    let vb_min_y = bounds.min_y;
-    let vb_w = (bounds.max_x - bounds.min_x).max(1.0);
-    let vb_h = (bounds.max_y - bounds.min_y).max(1.0);
 
     let aria_title_id = acc_title.map(|_| format!("chart-title-{diagram_id}"));
     let aria_desc_id = acc_descr.map(|_| format!("chart-desc-{diagram_id}"));
@@ -702,6 +618,12 @@ fn render_gitgraph_diagram_svg_with_accessibility(
         .map(str::trim)
         .filter(|title| !title.is_empty());
     let native = typography_theme.native();
+    let mut viewport = GitGraphViewport::new(context.work_meter, native.is_some());
+    let identity = LabelTransform::default();
+    let connector_outset = native.map_or(0.0, |theme| {
+        canonicalize_number(theme.connector_width) / 2.0
+    });
+    let tag_outset = native.map_or(0.0, |theme| canonicalize_number(theme.stroke_width) / 2.0);
     let css = if native.is_some() {
         GitGraphCss::default()
     } else {
@@ -770,36 +692,23 @@ fn render_gitgraph_diagram_svg_with_accessibility(
             };
             let pos = b.pos;
             let branch_class = format!("branch branch{color_index}");
-
-            if direction == "TB" {
-                let _ = write!(
-                    &mut out,
-                    r#"<line x1="{x1}" y1="30" x2="{x2}" y2="{y2}" class="{class}"/>"#,
-                    x1 = fmt(pos),
-                    x2 = fmt(pos),
-                    y2 = fmt(layout.max_pos),
-                    class = branch_class,
-                );
-            } else if direction == "BT" {
-                let _ = write!(
-                    &mut out,
-                    r#"<line x1="{x1}" y1="{y1}" x2="{x2}" y2="30" class="{class}"/>"#,
-                    x1 = fmt(pos),
-                    y1 = fmt(layout.max_pos),
-                    x2 = fmt(pos),
-                    class = branch_class,
-                );
-            } else {
-                let spine_y = gitgraph_lr_branch_spine_y(pos, use_redux_geometry);
-                let _ = write!(
-                    &mut out,
-                    r#"<line x1="0" y1="{y1}" x2="{x2}" y2="{y2}" class="{class}"/>"#,
-                    y1 = fmt(spine_y),
-                    x2 = fmt(layout.max_pos),
-                    y2 = fmt(spine_y),
-                    class = branch_class,
-                );
-            }
+            let spine_y = gitgraph_lr_branch_spine_y(pos, use_redux_geometry);
+            let ends = match direction {
+                "TB" => [point2(pos, 30.0), point2(pos, layout.max_pos)],
+                "BT" => [point2(pos, layout.max_pos), point2(pos, 30.0)],
+                _ => [point2(0.0, spine_y), point2(layout.max_pos, spine_y)],
+            };
+            let [start, end] = ends;
+            let _ = write!(
+                &mut out,
+                r#"<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" class="{branch_class}"/>"#,
+                x1 = fmt(start.x),
+                y1 = fmt(start.y),
+                x2 = fmt(end.x),
+                y2 = fmt(end.y),
+            );
+            out.checkpoint()?;
+            viewport.branch_line(ends, connector_outset)?;
             let rows = gitgraph_branch_label_rows(&b.name);
             let (bbox_w, bbox_h) = if use_redux_geometry {
                 // Numbered branch classes acquire noteFontWeight only after prelayout.
@@ -825,67 +734,42 @@ fn render_gitgraph_diagram_svg_with_accessibility(
             let bkg_class = format!(r#"branchLabelBkg label{color_index}"#);
             let label_class = format!(r#"label branch-label{color_index}"#);
 
-            let (tx, ty) = if direction == "TB" {
+            let (rect_origin, bkg_translation, label_origin) = if direction == "TB" {
                 let x = pos - bbox_w / 2.0 - 10.0;
-                let bkg_transform = if use_redux_geometry {
-                    format!(
-                        r#" transform="translate({}, {})""#,
-                        fmt(-branch_label_padding_x / 2.0 - 3.0),
-                        fmt(-branch_label_padding_y - 10.0)
+                let translation = use_redux_geometry.then(|| {
+                    vec2(
+                        -branch_label_padding_x / 2.0 - 3.0,
+                        -branch_label_padding_y - 10.0,
                     )
-                } else {
-                    String::new()
-                };
-                let _ = write!(
-                    &mut out,
-                    r#"<rect{data_look} class="{cls}" style="{style}" rx="{radius}" ry="{radius}" x="{x}" y="0" width="{w}" height="{h}"{transform}/>"#,
-                    data_look = branch_data_look,
-                    cls = bkg_class,
-                    style = branch_label_style,
-                    radius = fmt(branch_border_radius),
-                    x = fmt(x),
-                    w = fmt(bbox_w + 18.0 + branch_label_padding_x),
-                    h = fmt(bbox_h + 4.0 + branch_label_padding_y),
-                    transform = bkg_transform,
-                );
-                let tx = pos - bbox_w / 2.0 - 5.0;
+                });
                 let ty = if use_redux_geometry {
                     -branch_label_padding_y * 2.0 + 7.0
                 } else {
                     0.0
                 };
-                (tx, ty)
+                (
+                    point2(x, 0.0),
+                    translation,
+                    Point2D::new(pos - bbox_w / 2.0 - 5.0, ty),
+                )
             } else if direction == "BT" {
                 let x = pos - bbox_w / 2.0 - 10.0;
-                let bkg_transform = if use_redux_geometry {
-                    format!(
-                        r#" transform="translate({}, {})""#,
-                        fmt(-branch_label_padding_x / 2.0 - 3.0),
-                        fmt(branch_label_padding_y + 10.0)
+                let translation = use_redux_geometry.then(|| {
+                    vec2(
+                        -branch_label_padding_x / 2.0 - 3.0,
+                        branch_label_padding_y + 10.0,
                     )
-                } else {
-                    String::new()
-                };
-                let _ = write!(
-                    &mut out,
-                    r#"<rect{data_look} class="{cls}" style="{style}" rx="{radius}" ry="{radius}" x="{x}" y="{y}" width="{w}" height="{h}"{transform}/>"#,
-                    data_look = branch_data_look,
-                    cls = bkg_class,
-                    style = branch_label_style,
-                    radius = fmt(branch_border_radius),
-                    x = fmt(x),
-                    y = fmt(layout.max_pos),
-                    w = fmt(bbox_w + 18.0 + branch_label_padding_x),
-                    h = fmt(bbox_h + 4.0 + branch_label_padding_y),
-                    transform = bkg_transform,
-                );
-                let tx = pos - bbox_w / 2.0 - 5.0;
+                });
                 let ty = if use_redux_geometry {
                     layout.max_pos + branch_label_padding_y * 2.0 + 4.0
                 } else {
                     layout.max_pos
                 };
-                (tx, ty)
+                (
+                    point2(x, layout.max_pos),
+                    translation,
+                    Point2D::new(pos - bbox_w / 2.0 - 5.0, ty),
+                )
             } else {
                 let rotate_pad = if layout.rotate_commit_label {
                     30.0
@@ -894,29 +778,41 @@ fn render_gitgraph_diagram_svg_with_accessibility(
                 };
                 let x = -bbox_w - 4.0 - rotate_pad;
                 let y = -bbox_h / 2.0 + 10.0;
-                let spine_y = gitgraph_lr_branch_spine_y(pos, use_redux_geometry);
-                let _ = write!(
-                    &mut out,
-                    r#"<rect{data_look} class="{cls}" style="{style}" rx="{radius}" ry="{radius}" x="{x}" y="{y}" width="{w}" height="{h}" transform="translate(-19, {ty})"/>"#,
-                    data_look = branch_data_look,
-                    cls = bkg_class,
-                    style = branch_label_style,
-                    radius = fmt(branch_border_radius),
-                    x = fmt(x),
-                    y = fmt(y),
-                    w = fmt(bbox_w + 18.0 + branch_label_padding_x),
-                    h = fmt(bbox_h + 4.0 + branch_label_padding_y),
-                    ty = fmt(spine_y - 12.0 - branch_label_padding_y / 2.0),
-                );
                 let tx = -bbox_w - 14.0 - rotate_pad + branch_label_padding_x / 2.0;
-                (tx, spine_y - bbox_h / 2.0 - 2.0)
+                (
+                    point2(x, y),
+                    Some(vec2(-19.0, spine_y - 12.0 - branch_label_padding_y / 2.0)),
+                    Point2D::new(tx, spine_y - bbox_h / 2.0 - 2.0),
+                )
             };
+            let rect_size = vec2(
+                bbox_w + 18.0 + branch_label_padding_x,
+                bbox_h + 4.0 + branch_label_padding_y,
+            );
+            let bkg_transform = bkg_translation
+                .map(|t| format!(r#" transform="translate({}, {})""#, fmt(t.x), fmt(t.y)))
+                .unwrap_or_default();
+            let _ = write!(
+                &mut out,
+                r#"<rect{branch_data_look} class="{bkg_class}" style="{branch_label_style}" rx="{radius}" ry="{radius}" x="{x}" y="{y}" width="{w}" height="{h}"{bkg_transform}/>"#,
+                radius = fmt(branch_border_radius),
+                x = fmt(rect_origin.x),
+                y = fmt(rect_origin.y),
+                w = fmt(rect_size.x),
+                h = fmt(rect_size.y),
+            );
+            viewport.rect(
+                rect_origin,
+                rect_size,
+                LabelTransform::translate(bkg_translation.unwrap_or_default()),
+                0.0,
+            )?;
             let _ = write!(
                 &mut out,
                 r#"<g class="branchLabel"><g class="{cls}" transform="translate({x}, {y})"><text"#,
                 cls = label_class,
-                x = fmt(tx),
-                y = fmt(ty),
+                x = fmt(label_origin.x),
+                y = fmt(label_origin.y),
             );
             out.push('>');
             for row in rows {
@@ -940,13 +836,10 @@ fn render_gitgraph_diagram_svg_with_accessibility(
             || a.class_index.rem_euclid(GITGRAPH_NAMED_COLOR_COUNT as i64) as usize,
             |theme| theme.slot(a.class_index),
         );
-        let _ = write!(
-            &mut out,
-            r#"<path d="{d}" class="arrow arrow{idx}"/>"#,
-            d = escape_attr(&a.d),
-            idx = idx
-        );
+        let d = escape_attr(&a.d);
+        let _ = write!(&mut out, r#"<path d="{d}" class="arrow arrow{idx}"/>"#);
         out.checkpoint()?;
+        viewport.arrow(if native.is_some() { &a.d } else { &d }, connector_outset)?;
     }
     out.push_str("</g>");
 
@@ -960,6 +853,7 @@ fn render_gitgraph_diagram_svg_with_accessibility(
             |theme| theme.slot(branch_i),
         );
         let id = escape_attr(&c.id);
+        let center = point2(c.x, c.y);
 
         if commit_kind == GitGraphCommitKind::Highlight {
             let outer_half_size = if use_redux_geometry {
@@ -968,26 +862,36 @@ fn render_gitgraph_diagram_svg_with_accessibility(
                 COMMIT_RADIUS
             };
             let inner_half_size = if use_redux_geometry { 4.0 } else { 6.0 };
+            let outer = center - vec2(outer_half_size, outer_half_size);
+            let inner = center - vec2(inner_half_size, inner_half_size);
+            let outer_size = outer_half_size * 2.0;
+            let inner_size = inner_half_size * 2.0;
             let _ = write!(
                 &mut out,
                 r#"<rect x="{x}" y="{y}" width="{size}" height="{size}" class="commit {id} commit-highlight{idx} {type_class}-outer"/>"#,
-                x = fmt(c.x - outer_half_size),
-                y = fmt(c.y - outer_half_size),
-                size = fmt(outer_half_size * 2.0),
-                id = id,
-                idx = idx,
-                type_class = type_class
+                x = fmt(outer.x),
+                y = fmt(outer.y),
+                size = fmt(outer_size),
             );
             let _ = write!(
                 &mut out,
                 r#"<rect x="{x}" y="{y}" width="{size}" height="{size}" class="commit {id} commit{idx} {type_class}-inner"/>"#,
-                x = fmt(c.x - inner_half_size),
-                y = fmt(c.y - inner_half_size),
-                size = fmt(inner_half_size * 2.0),
-                id = id,
-                idx = idx,
-                type_class = type_class
+                x = fmt(inner.x),
+                y = fmt(inner.y),
+                size = fmt(inner_size),
             );
+            viewport.rect(
+                outer,
+                vec2(outer_size, outer_size),
+                identity,
+                DEFAULT_SVG_STROKE_OUTSET,
+            )?;
+            viewport.rect(
+                inner,
+                vec2(inner_size, inner_size),
+                identity,
+                DEFAULT_SVG_STROKE_OUTSET,
+            )?;
         } else if commit_kind == GitGraphCommitKind::CherryPick {
             let outer_radius = if use_redux_geometry {
                 7.0
@@ -1008,54 +912,35 @@ fn render_gitgraph_diagram_svg_with_accessibility(
             let _ = write!(
                 &mut out,
                 r#"<circle cx="{x}" cy="{y}" r="{r}" class="commit {id} {type_class}"{fill_attr}/>"#,
-                x = fmt(c.x),
-                y = fmt(c.y),
+                x = fmt(center.x),
+                y = fmt(center.y),
                 r = fmt(outer_radius),
-                id = id,
-                type_class = type_class
             );
-            let _ = write!(
-                &mut out,
-                r#"<circle cx="{x}" cy="{y}" r="{r}" fill="{fill}" class="commit {id} {type_class}"/>"#,
-                x = fmt(c.x - 3.0),
-                y = fmt(c.y + 2.0),
-                r = fmt(inner_radius),
-                fill = cherry_pick_detail_color,
-                id = id,
-                type_class = type_class
-            );
-            let _ = write!(
-                &mut out,
-                r#"<circle cx="{x}" cy="{y}" r="{r}" fill="{fill}" class="commit {id} {type_class}"/>"#,
-                x = fmt(c.x + 3.0),
-                y = fmt(c.y + 2.0),
-                r = fmt(inner_radius),
-                fill = cherry_pick_detail_color,
-                id = id,
-                type_class = type_class
-            );
-            let _ = write!(
-                &mut out,
-                r#"<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{stroke}" class="commit {id} {type_class}"/>"#,
-                x1 = fmt(c.x + 3.0),
-                y1 = fmt(c.y + 1.0),
-                x2 = fmt(c.x),
-                y2 = fmt(c.y - 5.0),
-                stroke = cherry_pick_detail_color,
-                id = id,
-                type_class = type_class
-            );
-            let _ = write!(
-                &mut out,
-                r#"<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{stroke}" class="commit {id} {type_class}"/>"#,
-                x1 = fmt(c.x - 3.0),
-                y1 = fmt(c.y + 1.0),
-                x2 = fmt(c.x),
-                y2 = fmt(c.y - 5.0),
-                stroke = cherry_pick_detail_color,
-                id = id,
-                type_class = type_class
-            );
+            viewport.circle(center, outer_radius, identity, 0.0)?;
+            for dx in [-3.0, 3.0] {
+                let dot = center + vec2(dx, 2.0);
+                let _ = write!(
+                    &mut out,
+                    r#"<circle cx="{x}" cy="{y}" r="{r}" fill="{cherry_pick_detail_color}" class="commit {id} {type_class}"/>"#,
+                    x = fmt(dot.x),
+                    y = fmt(dot.y),
+                    r = fmt(inner_radius),
+                );
+                viewport.circle(dot, inner_radius, identity, 0.0)?;
+            }
+            let tip = center - vec2(0.0, 5.0);
+            for dx in [3.0, -3.0] {
+                let start = center + vec2(dx, 1.0);
+                let _ = write!(
+                    &mut out,
+                    r#"<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{cherry_pick_detail_color}" class="commit {id} {type_class}"/>"#,
+                    x1 = fmt(start.x),
+                    y1 = fmt(start.y),
+                    x2 = fmt(tip.x),
+                    y2 = fmt(tip.y),
+                );
+                viewport.line([start, tip], DEFAULT_SVG_STROKE_OUTSET)?;
+            }
         } else {
             let r = if use_redux_geometry {
                 7.0
@@ -1065,46 +950,50 @@ fn render_gitgraph_diagram_svg_with_accessibility(
             let _ = write!(
                 &mut out,
                 r#"<circle cx="{x}" cy="{y}" r="{r}" class="commit {id} commit{idx}"/>"#,
-                x = fmt(c.x),
-                y = fmt(c.y),
+                x = fmt(center.x),
+                y = fmt(center.y),
                 r = fmt(r),
-                id = id,
-                idx = idx
             );
+            viewport.circle(center, r, identity, DEFAULT_SVG_STROKE_OUTSET)?;
             if commit_kind == GitGraphCommitKind::Merge {
                 let inner_radius = if use_redux_geometry { 5.0 } else { 6.0 };
                 let _ = write!(
                     &mut out,
                     r#"<circle cx="{x}" cy="{y}" r="{r}" class="commit {type_class} {id} commit{idx}"/>"#,
-                    x = fmt(c.x),
-                    y = fmt(c.y),
+                    x = fmt(center.x),
+                    y = fmt(center.y),
                     r = fmt(inner_radius),
-                    type_class = type_class,
-                    id = id,
-                    idx = idx
                 );
+                viewport.circle(center, inner_radius, identity, DEFAULT_SVG_STROKE_OUTSET)?;
             }
             if commit_kind == GitGraphCommitKind::Reverse {
                 let cross_offset = if use_redux_geometry { 4.0 } else { 5.0 };
+                let first = [
+                    center - vec2(cross_offset, cross_offset),
+                    center + vec2(cross_offset, cross_offset),
+                ];
+                let second = [
+                    center + vec2(-cross_offset, cross_offset),
+                    center + vec2(cross_offset, -cross_offset),
+                ];
                 let d = format!(
                     "M {},{}L{},{}M {},{}L{},{}",
-                    fmt(c.x - cross_offset),
-                    fmt(c.y - cross_offset),
-                    fmt(c.x + cross_offset),
-                    fmt(c.y + cross_offset),
-                    fmt(c.x - cross_offset),
-                    fmt(c.y + cross_offset),
-                    fmt(c.x + cross_offset),
-                    fmt(c.y - cross_offset)
+                    fmt(first[0].x),
+                    fmt(first[0].y),
+                    fmt(first[1].x),
+                    fmt(first[1].y),
+                    fmt(second[0].x),
+                    fmt(second[0].y),
+                    fmt(second[1].x),
+                    fmt(second[1].y),
                 );
                 let _ = write!(
                     &mut out,
                     r#"<path d="{d}" class="commit {type_class} {id} commit{idx}"/>"#,
                     d = escape_attr(&d),
-                    type_class = type_class,
-                    id = id,
-                    idx = idx
                 );
+                viewport.line(first, NATIVE_REVERSE_STROKE_WIDTH / 2.0)?;
+                viewport.line(second, NATIVE_REVERSE_STROKE_WIDTH / 2.0)?;
             }
         }
         out.checkpoint()?;
@@ -1114,7 +1003,6 @@ fn render_gitgraph_diagram_svg_with_accessibility(
     out.push_str(r#"<g class="commit-labels">"#);
     let commit_label_style = typography_theme.commit_label_style();
     let tag_label_style = typography_theme.tag_label_style();
-    let mut label_ink_bounds = None;
     for c in &layout.commits {
         if gitgraph_commit_label_is_visible(layout, c) {
             let bbox_w = gitgraph_commit_tag_label_width_px(measurer, &c.id, &commit_label_style);
@@ -1123,7 +1011,7 @@ fn render_gitgraph_diagram_svg_with_accessibility(
             let mut wrapper_transform: Option<String> = None;
             let mut rect_transform: Option<String> = None;
             let mut text_transform: Option<String> = None;
-            let mut ink_transform = Transform2D::identity();
+            let mut label_transform = identity;
 
             let mut rect_x = c.pos_with_offset - bbox_w / 2.0 - PY;
             let mut rect_y = c.y + 13.5;
@@ -1144,8 +1032,8 @@ fn render_gitgraph_diagram_svg_with_accessibility(
                     let t = format!("rotate(-45, {}, {})", fmt(c.x), fmt(c.y));
                     rect_transform = Some(t.clone());
                     text_transform = Some(t);
-                    ink_transform =
-                        gitgraph_label_rotation(-45.0, point2(c.x, c.y), vec2(0.0, 0.0));
+                    label_transform =
+                        LabelTransform::rotate(-45.0, point2(c.x, c.y), vec2(0.0, 0.0));
                 } else {
                     let r_x = -7.5 - ((bbox_w + 10.0) / 25.0) * 9.5;
                     let r_y = 10.0 + (bbox_w / 25.0) * 8.5;
@@ -1156,19 +1044,18 @@ fn render_gitgraph_diagram_svg_with_accessibility(
                         fmt(c.pos),
                         fmt(c.y)
                     ));
-                    ink_transform =
-                        gitgraph_label_rotation(-45.0, point2(c.pos, c.y), vec2(r_x, r_y));
+                    label_transform =
+                        LabelTransform::rotate(-45.0, point2(c.pos, c.y), vec2(r_x, r_y));
                 }
             }
-            include_gitgraph_label_ink(
-                &mut label_ink_bounds,
+            viewport.label_ink(
                 measurer,
                 &c.id,
                 &commit_label_style,
                 point2(text_x, text_y),
                 bbox_w,
-                ink_transform,
-            );
+                label_transform,
+            )?;
 
             out.push_str("<g");
             if let Some(t) = &wrapper_transform {
@@ -1189,6 +1076,12 @@ fn render_gitgraph_diagram_svg_with_accessibility(
                 let _ = write!(&mut out, r#" transform="{}""#, escape_attr(t));
             }
             out.push_str("/>");
+            viewport.rect(
+                point2(rect_x, rect_y),
+                vec2(rect_w, rect_h),
+                label_transform,
+                0.0,
+            )?;
 
             out.push_str(r#"<text class="commit-label""#);
             let _ = write!(&mut out, r#" x="{}" y="{}""#, fmt(text_x), fmt(text_y));
@@ -1236,63 +1129,59 @@ fn render_gitgraph_diagram_svg_with_accessibility(
                         vec2(VERTICAL_TAG_TRANSLATION, VERTICAL_TAG_TRANSLATION),
                         |theme| stack_size.native_vertical_translation(theme, c.y - c.pos, i),
                     );
-                    let mut points = String::new();
-                    for (index, point) in stack_size
-                        .vertical_outline(point2(c.x, y_origin))
-                        .into_iter()
-                        .enumerate()
-                    {
-                        if index > 0 {
-                            points.push(' ');
-                        }
-                        let _ = write!(points, "{} {}", fmt(point.x), fmt(point.y));
-                    }
+                    let points = stack_size.vertical_outline(point2(c.x, y_origin));
+                    let pivot = point2(c.x, c.pos);
                     let poly_t = format!(
                         "translate({},{}) rotate(45, {},{})",
                         fmt(translation.x),
                         fmt(translation.y),
-                        fmt(c.x),
-                        fmt(c.pos)
+                        fmt(pivot.x),
+                        fmt(pivot.y)
                     );
                     let text_translation = translation + vec2(PY, PY);
                     let text_t = format!(
                         "translate({},{}) rotate(45, {},{})",
                         fmt(text_translation.x),
                         fmt(text_translation.y),
-                        fmt(c.x),
-                        fmt(c.pos)
+                        fmt(pivot.x),
+                        fmt(pivot.y)
                     );
+                    let polygon_transform = LabelTransform::rotate(45.0, pivot, translation);
+                    let hole = point2(c.x + PX / 2.0, y_origin);
+                    let text_origin = point2(c.x + 5.0, y_origin + 3.0);
 
                     let _ = write!(
                         &mut out,
                         r#"<polygon class="tag-label-bkg" points="{pts}" transform="{t}"/>"#,
-                        pts = escape_attr(&points),
+                        pts = tag_polygon_points(points),
                         t = escape_attr(&poly_t)
                     );
+                    viewport.tag(points, polygon_transform, tag_outset)?;
                     let _ = write!(
                         &mut out,
-                        r#"<circle cy="{cy}" cx="{cx}" r="1.5" class="tag-hole" transform="{t}"/>"#,
-                        cy = fmt(y_origin),
-                        cx = fmt(c.x + PX / 2.0),
+                        r#"<circle cy="{cy}" cx="{cx}" r="{r}" class="tag-hole" transform="{t}"/>"#,
+                        cy = fmt(hole.y),
+                        cx = fmt(hole.x),
+                        r = fmt(TAG_HOLE_RADIUS),
                         t = escape_attr(&poly_t)
                     );
+                    viewport.circle(hole, TAG_HOLE_RADIUS, polygon_transform, 0.0)?;
                     let _ = write!(
                         &mut out,
                         r#"<text y="{y}" class="tag-label" x="{x}" transform="{t}">{txt}</text>"#,
-                        y = fmt(y_origin + 3.0),
-                        x = fmt(c.x + 5.0),
+                        y = fmt(text_origin.y),
+                        x = fmt(text_origin.x),
                         t = escape_attr(&text_t),
                         txt = escape_xml(tag_value)
                     );
-                    include_gitgraph_label_ink(
-                        &mut label_ink_bounds,
+                    viewport.label_ink(
                         measurer,
                         tag_value,
                         &tag_label_style,
-                        point2(c.x + 5.0, y_origin + 3.0),
+                        text_origin,
                         bbox_w,
-                        gitgraph_label_rotation(45.0, point2(c.x, c.pos), text_translation),
-                    );
+                        LabelTransform::rotate(45.0, pivot, text_translation),
+                    )?;
                 } else {
                     let ly = c.y - lr_vertical_offset - y_off;
                     let text_y = c.y - 16.0 - y_off - (lr_vertical_offset - LR_TAG_OFFSET);
@@ -1302,48 +1191,46 @@ fn render_gitgraph_diagram_svg_with_accessibility(
                         c.pos - max_w / 2.0 - PX / 2.0
                     };
                     let right = stack_size.lr_right_edge(c.pos_with_offset);
-                    let points = format!(
-                        "{} {} {} {} {} {} {} {} {} {} {} {}",
-                        fmt(tip_x),
-                        fmt(ly + PY),
-                        fmt(tip_x),
-                        fmt(ly - PY),
-                        fmt(c.pos_with_offset - max_w / 2.0 - PX),
-                        fmt(ly - h2 - PY),
-                        fmt(right),
-                        fmt(ly - h2 - PY),
-                        fmt(right),
-                        fmt(ly + h2 + PY),
-                        fmt(c.pos_with_offset - max_w / 2.0 - PX),
-                        fmt(ly + h2 + PY)
-                    );
+                    let left = c.pos_with_offset - max_w / 2.0 - PX;
+                    let points = [
+                        point2(tip_x, ly + PY),
+                        point2(tip_x, ly - PY),
+                        point2(left, ly - h2 - PY),
+                        point2(right, ly - h2 - PY),
+                        point2(right, ly + h2 + PY),
+                        point2(left, ly + h2 + PY),
+                    ];
+                    let hole = point2(c.pos - max_w / 2.0 + PX / 2.0, ly);
+                    let text_origin = point2(c.pos_with_offset - bbox_w / 2.0, text_y);
                     let _ = write!(
                         &mut out,
                         r#"<polygon class="tag-label-bkg" points="{pts}"/>"#,
-                        pts = escape_attr(&points)
+                        pts = tag_polygon_points(points),
                     );
+                    viewport.tag(points, identity, tag_outset)?;
                     let _ = write!(
                         &mut out,
-                        r#"<circle cy="{cy}" cx="{cx}" r="1.5" class="tag-hole"/>"#,
-                        cy = fmt(ly),
-                        cx = fmt(c.pos - max_w / 2.0 + PX / 2.0)
+                        r#"<circle cy="{cy}" cx="{cx}" r="{r}" class="tag-hole"/>"#,
+                        cy = fmt(hole.y),
+                        cx = fmt(hole.x),
+                        r = fmt(TAG_HOLE_RADIUS),
                     );
+                    viewport.circle(hole, TAG_HOLE_RADIUS, identity, 0.0)?;
                     let _ = write!(
                         &mut out,
                         r#"<text y="{y}" class="tag-label" x="{x}">{txt}</text>"#,
-                        y = fmt(text_y),
-                        x = fmt(c.pos_with_offset - bbox_w / 2.0),
+                        y = fmt(text_origin.y),
+                        x = fmt(text_origin.x),
                         txt = escape_xml(tag_value)
                     );
-                    include_gitgraph_label_ink(
-                        &mut label_ink_bounds,
+                    viewport.label_ink(
                         measurer,
                         tag_value,
                         &tag_label_style,
-                        point2(c.pos_with_offset - bbox_w / 2.0, text_y),
+                        text_origin,
                         bbox_w,
-                        Transform2D::identity(),
-                    );
+                        identity,
+                    )?;
                 }
                 out.checkpoint()?;
             }
@@ -1351,51 +1238,35 @@ fn render_gitgraph_diagram_svg_with_accessibility(
         out.checkpoint()?;
     }
     out.push_str("</g>");
+    out.checkpoint()?;
 
     let title_top_margin =
         config_f64(effective_config, &["gitGraph", "titleTopMargin"]).unwrap_or(25.0);
-    let mut title_y = -title_top_margin;
-
-    out.push_str("</svg>\n");
-    out.checkpoint()?;
-
-    // GitGraph renders rotated commit labels (e.g. `rotate(-45, ...)`) that are not represented
-    // in the precomputed layout bounds. Mirror Mermaid's `setupGraphViewbox(svg.getBBox() + pad)`
-    // by computing a headless SVG bbox and patching the root viewBox/max-width.
-    let mut b = svg_emitted_bounds_from_svg(out.as_str()).unwrap_or(Bounds {
-        min_x: vb_min_x,
-        min_y: vb_min_y,
-        max_x: vb_min_x + vb_w,
-        max_y: vb_min_y + vb_h,
+    let mut fallback = layout.bounds.clone().unwrap_or(Bounds {
+        min_x: 0.0,
+        min_y: 0.0,
+        max_x: 100.0,
+        max_y: 100.0,
     });
-    if let Some(ink) = label_ink_bounds {
-        b.min_x = b.min_x.min(ink.min_x);
-        b.min_y = b.min_y.min(ink.min_y);
-        b.max_x = b.max_x.max(ink.max_x);
-        b.max_y = b.max_y.max(ink.max_y);
-    }
-    include_gitgraph_branch_line_bounds(&mut b, layout, use_redux_geometry);
-    let title_anchor_x = (b.min_x + b.max_x) / 2.0;
-    if let Some(title) = title {
+    fallback.max_x = fallback.min_x + (fallback.max_x - fallback.min_x).max(1.0);
+    fallback.max_y = fallback.min_y + (fallback.max_y - fallback.min_y).max(1.0);
+    let title_ink = title.map(|title| {
         let title_style = typography_theme.title_style();
-        let (title_left, title_right) = measurer.measure_svg_title_bbox_x(title, &title_style);
+        let (left, right) = measurer.measure_svg_title_bbox_x(title, &title_style);
         let (ascent, descent) = svg_text_vertical_extents_px(
             measurer,
             title,
             &title_style,
             svg_title_bbox_vertical_extents_px(&title_style),
         );
-        if let Some(native) = native {
-            let paint_overhang = native.stroke_width.max(native.connector_width) / 2.0;
-            title_y = b.min_y - paint_overhang - title_top_margin.max(0.0) - descent;
+        TitleExtents {
+            left,
+            right,
+            ascent,
+            descent,
         }
-        let title_min_x = title_anchor_x - title_left;
-        let title_max_x = title_anchor_x + title_right;
-        b.min_x = b.min_x.min(title_min_x);
-        b.max_x = b.max_x.max(title_max_x);
-        b.min_y = b.min_y.min(title_y - ascent);
-        b.max_y = b.max_y.max(title_y + descent);
-    }
+    });
+    let (b, title_anchor) = viewport.finish(fallback, title_ink, title_top_margin)?;
 
     let root_bounds = root_svg::DiagramBounds::from_view_box(
         b.min_x - diagram_padding,
@@ -1409,23 +1280,16 @@ fn render_gitgraph_diagram_svg_with_accessibility(
         root_svg::RootViewportSpec::mermaid(root_bounds, use_max_width)
             .with_max_width(root_svg::RootMaxWidth::SvgNumber(root_bounds.width)),
     )?;
-    if let Some(title) = title {
-        let mut title_element = String::new();
+    if let Some((title, [x, y])) = title.zip(title_anchor) {
         let _ = write!(
-            &mut title_element,
-            r#"<text text-anchor="middle" x="{x}" y="{y}" class="gitTitleText" xmlns="http://www.w3.org/2000/svg""#,
-            x = fmt(title_anchor_x),
-            y = fmt(title_y),
+            &mut out,
+            r#"<text text-anchor="middle" x="{x}" y="{y}" class="gitTitleText" xmlns="http://www.w3.org/2000/svg">{title}</text>"#,
+            x = fmt(x),
+            y = fmt(y),
+            title = escape_xml(title),
         );
-        let _ = write!(&mut title_element, ">{}</text>", escape_xml(title));
-        let close_start = out
-            .as_str()
-            .rfind("</svg>")
-            .ok_or_else(|| Error::InvalidModel {
-                message: "gitGraph SVG is missing its closing root element".to_string(),
-            })?;
-        out.replace_range(close_start..close_start, &title_element)?;
     }
+    out.push_str("</svg>\n");
     root_document.complete(out.finish()?)
 }
 
@@ -1434,7 +1298,8 @@ mod tests {
     use super::*;
     use merman_model::family::DiagramFamilyId;
 
-    use crate::gitgraph::GitGraphBranchLayout;
+    use crate::gitgraph::{GitGraphArrowLayout, GitGraphBranchLayout};
+    use merman_render_core::Error;
     use merman_render_core::resources::{
         RenderResourcePolicy, ResourceLimitCause, ResourceLimitId, ResourceLimitPhase,
     };
@@ -1593,6 +1458,69 @@ mod tests {
                 context,
             )
         })
+    }
+
+    #[test]
+    fn classic_viewport_matches_the_legacy_scan_for_rotated_paint_and_signed_padding() {
+        for direction in ["LR", "TB", "BT"] {
+            let mut layout = lr_merge_layout(30.25);
+            layout.direction = direction.to_string();
+            layout.max_pos = 360.000_000_5;
+            layout.show_commit_label = true;
+            let template = layout.commits[0].clone();
+            layout.commits = (0..5)
+                .map(|kind| {
+                    let pos = 40.125 + 20.5 * f64::from(kind);
+                    GitGraphCommitLayout {
+                        id: format!("commit & {kind}"),
+                        commit_type: kind.into(),
+                        custom_id: Some(true),
+                        tags: vec!["wide release tag".to_string(), "v1".to_string()],
+                        pos,
+                        pos_with_offset: pos + 10.0,
+                        x: if direction == "LR" { pos + 10.0 } else { 0.0 },
+                        y: if direction == "LR" { 30.25 } else { pos + 10.0 },
+                        ..template.clone()
+                    }
+                })
+                .collect();
+            layout.arrows.push(GitGraphArrowLayout {
+                from: layout.commits[0].id.clone(),
+                to: layout.commits[1].id.clone(),
+                class_index: 0,
+                d: "M 0 50 C -100 -40 30 -120 25 50 A 15 15, 0, 0, 1, 40 65".to_string(),
+            });
+            for theme in ["default", "redux"] {
+                for padding in [-2.5, 0.0, 8.0] {
+                    let svg = render_geometry_fixture(
+                        &layout,
+                        &json!({"theme": theme, "gitGraph": {"diagramPadding": padding}}),
+                    );
+                    let mut legacy =
+                        merman_render_core::svg_bounds::svg_emitted_bounds_from_svg(&svg)
+                            .expect("legacy emitted geometry");
+                    // The old renderer also unioned raw branch endpoints after the scan.
+                    if direction == "LR" {
+                        legacy.max_x = legacy.max_x.max(layout.max_pos);
+                    } else {
+                        legacy.max_y = legacy.max_y.max(layout.max_pos);
+                    }
+                    let expected = format!(
+                        "{} {} {} {}",
+                        fmt(legacy.min_x - padding),
+                        fmt(legacy.min_y - padding),
+                        fmt(legacy.max_x - legacy.min_x + 2.0 * padding),
+                        fmt(legacy.max_y - legacy.min_y + 2.0 * padding),
+                    );
+                    let doc = roxmltree::Document::parse(&svg).unwrap();
+                    assert_eq!(
+                        doc.root_element().attribute("viewBox"),
+                        Some(expected.as_str()),
+                        "{direction} {theme} {padding}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

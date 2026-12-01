@@ -1,5 +1,5 @@
 use euclid::default::Size2D;
-use kurbo::Rect;
+use kurbo::{PathSeg, Rect, Shape};
 use merman_model::families::c4::C4DiagramModel;
 use merman_render_core::{Bounds, LayoutPoint};
 
@@ -30,6 +30,58 @@ pub struct C4RoutedRelation {
     /// SVG-only endpoint reference for a caption placed outside the drawing.
     pub label_reference: Option<Box<C4TextBlockLayout>>,
     pub shaft_cutout: Option<Rect>,
+}
+
+/// A shaft run as painted, with its tight bounds for spatial queries.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct C4ShaftSegment {
+    pub path: PathSeg,
+    pub bounds: Rect,
+}
+
+impl C4ShaftSegment {
+    #[inline]
+    pub fn new(path: PathSeg) -> Self {
+        Self {
+            bounds: path.bounding_box(),
+            path,
+        }
+    }
+}
+
+/// Shaft geometry shared by the Shoal label index and SVG paint.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct C4PaintedShaft {
+    pub bounds: Rect,
+    pub segments: Vec<C4ShaftSegment>,
+    pub markers: [Option<Rect>; 2],
+}
+
+/// Borrowed routes and their optional recorded paint, indexed in relation order.
+#[doc(hidden)]
+pub struct C4ShoalSvgRoutes<'a> {
+    pub(super) routes: &'a C4RoutedGeometry,
+    pub(super) shafts: Option<&'a [C4PaintedShaft]>,
+}
+
+impl<'a> C4ShoalSvgRoutes<'a> {
+    pub const fn new(routes: &'a C4RoutedGeometry, shafts: &'a [C4PaintedShaft]) -> Self {
+        Self {
+            routes,
+            shafts: Some(shafts),
+        }
+    }
+}
+
+impl<'a> From<&'a C4RoutedGeometry> for C4ShoalSvgRoutes<'a> {
+    fn from(routes: &'a C4RoutedGeometry) -> Self {
+        Self {
+            routes,
+            shafts: None,
+        }
+    }
 }
 
 impl C4DiagramLayout {

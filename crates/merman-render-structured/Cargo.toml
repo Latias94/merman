@@ -17,14 +17,14 @@ third-party-bundle = true
 
 [features]
 default = []
-layout-shoal = ["merman-render-core?/theme-label-background"]
+layout-shoal = []
 diagram-block = [
     "dep:base64", "dep:indexmap", "dep:kurbo", "dep:merman-markup", "dep:merman-model",
     "dep:merman-render-core", "dep:merman-theme-contract", "dep:roughr",
     "dep:ryu-js", "dep:serde", "dep:serde_json", "merman-markup/color", "merman-markup/html",
     "merman-model/diagram-block", "merman-render-core/html", "merman-render-core/root-svg",
     "merman-render-core/rough-svg", "merman-render-core/svg-edge-parity", "merman-render-core/svg-parse",
-    "merman-render-core/theme-elevation", "merman-render-core/xhtml-labels",
+    "merman-render-core/theme-elevation", "merman-render-core/theme-label-background", "merman-render-core/xhtml-labels",
 ]
 diagram-cynefin = ["dep:cssparser", "dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:ryu-js", "dep:serde", "dep:serde_json", "merman-model/diagram-cynefin", "merman-render-core/root-svg", "merman-render-core/text-layout"]
 diagram-event-modeling = [

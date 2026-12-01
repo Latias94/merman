@@ -28,6 +28,18 @@ pub(crate) fn admit_dynamic_work<W: WorkControl + ?Sized>(
     work_control.charge(units)
 }
 
+pub(crate) struct DynWorkControlRef<'a, W: ?Sized>(pub(crate) &'a mut W);
+
+impl<W: WorkControl + ?Sized> WorkControl for DynWorkControlRef<'_, W> {
+    fn check(&mut self, units: usize) -> std::result::Result<(), WorkFailure> {
+        self.0.check(units)
+    }
+
+    fn charge(&mut self, units: usize) -> std::result::Result<(), WorkFailure> {
+        self.0.charge(units)
+    }
+}
+
 /// Work control used by compatibility entry points that do not impose a caller budget.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoopWorkControl;

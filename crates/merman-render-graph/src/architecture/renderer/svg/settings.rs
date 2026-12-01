@@ -6,8 +6,6 @@ use super::super::{
 use super::{SvgDiagramId, SvgOutput};
 use merman_render_core::Result;
 
-pub(super) const OPEN_ARROW_STROKE_WIDTH: f64 = 1.5;
-
 #[derive(Clone)]
 pub(super) struct ArchitectureRenderSettings {
     pub(super) icon_size_px: f64,
@@ -15,6 +13,9 @@ pub(super) struct ArchitectureRenderSettings {
     pub(super) padding_px: f64,
     pub(super) arch_font_size_px: f64,
     pub(super) edge_stroke_outset: f64,
+    pub(super) group_stroke_outset: f64,
+    pub(super) neo_shadow: bool,
+    pub(super) neo_shadow_outsets: [f64; 4],
     pub(super) use_max_width: bool,
     pub(super) text_style: TextStyle,
     pub(super) compound_text_style: TextStyle,
@@ -47,9 +48,8 @@ impl ArchitectureRenderSettings {
             let _ = write!(
                 out,
                 "#{diagram_id} .architecture-services text,#{diagram_id} .architecture-groups text,#{diagram_id} .architecture-edges text{{fill:{};}}\
-                 #{diagram_id} .node-icon-text>div{{color:{};}}\
-                 #{diagram_id} .arrow-open{{fill:none;stroke:{};stroke-width:{OPEN_ARROW_STROKE_WIDTH}px;stroke-linejoin:round;stroke-linecap:round;}}",
-                native.text_ink, native.icon_ink, binding.arrow_color,
+                 #{diagram_id} .node-icon-text>div{{color:{};}}",
+                native.text_ink, native.icon_ink,
             );
         }
         out.checkpoint()
@@ -66,6 +66,9 @@ impl ArchitectureRenderSettings {
             padding_px: binding.padding_px,
             arch_font_size_px: binding.arch_font_size_px,
             edge_stroke_outset: binding.edge_stroke_outset(),
+            group_stroke_outset: binding.group_stroke_outset(),
+            neo_shadow: binding.common.references_builtin_drop_shadow(),
+            neo_shadow_outsets: binding.common.neo_shadow_outsets(),
             use_max_width: binding.use_max_width,
             text_style: typography.svg_text_style(),
             compound_text_style: native.map_or_else(

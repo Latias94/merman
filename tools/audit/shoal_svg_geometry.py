@@ -683,6 +683,8 @@ def line_fill_sample_runs(a, b, box, samples, fill, work, *, boundary):
     if fill.box is None or not boxes_touch(box, fill.box, EPSILON):
         return
     count = len(samples)
+    if count == 0:
+        return
     if fill.covers_box(box):
         yield 0, count
         return

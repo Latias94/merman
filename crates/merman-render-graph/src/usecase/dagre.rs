@@ -94,6 +94,8 @@ pub(super) fn expand_self_loops(
                 id: format!("{}-cyclic-special-{suffix}", last.source),
                 source_style: style.css,
                 _source_style_retained: style.retained,
+                stroke_width: last.stroke_width,
+                solid_marker_stem: last.solid_marker_stem,
                 #[cfg(feature = "layout-layered")]
                 layered_marker_stroke: last.layered_marker_stroke.clone(),
                 animated: last.animated,

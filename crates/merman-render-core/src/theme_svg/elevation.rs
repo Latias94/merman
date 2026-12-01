@@ -7,7 +7,9 @@ use kurbo::{BezPath, PathEl, Point, Rect, Shape};
 use merman_theme_contract::v2::{Elevation, ShadowLayer};
 
 use super::canvas::write_color;
-use crate::number_format::canonical_number as number;
+use crate::number_format::{
+    OUTLINE_OUTSET, canonical_number as number, stabilize_outline_coordinate,
+};
 #[cfg(feature = "paint-scene")]
 use crate::paint_scene::{SceneBox, SceneColor, ScenePaint, SceneRect};
 
@@ -32,26 +34,20 @@ fn visible(layer: &ShadowLayer) -> bool {
 }
 
 fn blur_region(bounds: Rect, blur: f64) -> Rect {
-    bounds.inflate(4.0 * blur, 4.0 * blur)
+    let spread = 4.0 * blur.max(0.0);
+    bounds.inflate(spread, spread)
 }
-
-// Retain subpixel shadow detail while discarding host-specific noise from arc conversion.
-const OUTLINE_PRECISION: f64 = 100_000_000.0;
-const OUTLINE_OUTSET: f64 = 1.0 / OUTLINE_PRECISION;
 
 struct ShadowPoint(Point);
 
 impl fmt::Display for ShadowPoint {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fn snap(value: f64) -> f64 {
-            // Above this magnitude the decimal grid is finer than the floating-point spacing.
-            if value.abs() >= (1u64 << 52) as f64 / OUTLINE_PRECISION {
-                return value;
-            }
-            let snapped = (value * OUTLINE_PRECISION).round() / OUTLINE_PRECISION;
-            if snapped == 0.0 { 0.0 } else { snapped }
-        }
-        write!(out, "{},{}", snap(self.0.x), snap(self.0.y))
+        write!(
+            out,
+            "{},{}",
+            stabilize_outline_coordinate(self.0.x),
+            stabilize_outline_coordinate(self.0.y),
+        )
     }
 }
 
@@ -325,5 +321,15 @@ mod tests {
                 assert!(out.finish().is_err());
             }
         }
+    }
+
+    #[test]
+    fn negative_blur_never_shrinks_translated_shadow_bounds() {
+        let elevation = Elevation::Shadows {
+            layers: [ShadowLayer::new(10.0, 10.0, -3.0, Color::rgb(0, 0, 0), 0.5)].into(),
+        };
+        let rect = Rect::new(0.0, 0.0, 20.0, 20.0);
+        let computed = bounds(&elevation, rect);
+        assert!(computed.x1 >= 30.0 && computed.y1 >= 30.0, "{computed:?}");
     }
 }

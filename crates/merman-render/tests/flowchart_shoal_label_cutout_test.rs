@@ -64,8 +64,8 @@ fn cutout_marker_carriers_keep_authored_edge_visibility() {
         "transform:translateX(4px)",
     ] {
         let source = format!(
-            "---\nconfig: {{ layout: shoal, htmlLabels: false }}\n---\nflowchart TD\n\
-             A <-->|cap| B\nlinkStyle 0 stroke:red,stroke-width:6px,{effect}\n"
+            "---\nconfig: {{ layout: shoal, htmlLabels: false, flowchart: {{rankSpacing: 24}} }}\n---\nflowchart TD\n\
+             A <-->|cap| B\nlinkStyle 0 stroke:red,stroke-width:20px,{effect}\n"
         );
         let svg = render_with_theme(
             &source,
@@ -84,7 +84,7 @@ fn cutout_marker_carriers_keep_authored_edge_visibility() {
                 node.attribute("data-merman-marker-for").is_some()
                     && node.attribute("data-merman-marker-for") == shaft.attribute("id")
             })
-            .unwrap();
+            .unwrap_or_else(|| panic!("{effect}: {svg}"));
         assert!(carrier.attribute("marker-start").is_some());
         assert!(carrier.attribute("marker-end").is_some());
         assert_eq!(

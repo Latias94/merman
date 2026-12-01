@@ -17,6 +17,7 @@ use super::node::{
     render_class_svg_node_body,
 };
 use super::note::{ClassNoteRenderContext, ClassNoteRenderState, render_class_note_node};
+use super::relation_ink::ClassRelationInk;
 use super::*;
 use super::{ClassSvgInterface, ClassSvgNode, ClassSvgNote};
 use crate::class::ClassRenderConfig;
@@ -25,8 +26,9 @@ use crate::class::model::{
 };
 use merman_render_core::svg_output::timing::RenderTiming;
 #[cfg(feature = "layout-shoal")]
-use merman_render_core::theme_svg::edge_label_background::{
-    adaptive_text_ink, literal_fill, literal_opacity, text_ink_style,
+use merman_render_core::theme_svg::{
+    contrast::divider_ink,
+    edge_label_background::{adaptive_text_ink, literal_fill, literal_opacity, text_ink_style},
 };
 use merman_render_core::{Error, Result};
 use rustc_hash::FxHashMap;
@@ -72,6 +74,17 @@ pub(super) struct ClassNodesRenderContext<'a> {
     pub(super) emit: ClassEmitCheckpoint<'a>,
 }
 
+impl<'a> ClassNodesRenderContext<'a> {
+    fn relation_ink(&self) -> Result<Option<ClassRelationInk<'a>>> {
+        if self.layout.clusters.is_empty()
+            || !(self.uses_canonical_routes || self.settings.native_style.is_some())
+        {
+            return Ok(None);
+        }
+        ClassRelationInk::new(self.relation_theme, self.emit.work_meter)
+    }
+}
+
 pub(super) fn render_class_render_tree<O: SvgOutput>(
     state: ClassNodesRenderState<'_, O>,
     ctx: &ClassNodesRenderContext<'_>,
@@ -101,6 +114,7 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
         .map(|edge| (edge.id.as_str(), edge))
         .collect::<HashMap<_, _>>();
     validate_class_render_tree(ctx, &layout_nodes_by_id, &clusters_by_id, &edges_by_id)?;
+    let mut relation_ink = ctx.relation_ink()?;
 
     enum RenderFrame<'a> {
         Enter {
@@ -181,6 +195,7 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                         namespace_id,
                         origin.0,
                         origin.1,
+                        relation_ink.as_mut(),
                     )?;
                 } else {
                     let clusters = root
@@ -214,6 +229,7 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                             timing: ctx.timing,
                             emit: ctx.emit,
                         },
+                        relation_ink.as_mut(),
                     )?;
                 }
 
@@ -237,6 +253,7 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                     origin.0,
                     origin.1,
                     in_namespace_root,
+                    relation_ink.as_mut(),
                 )?;
                 out.push_str(r#"<g class="nodes">"#);
 
@@ -336,6 +353,7 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
     }
 
     // Mermaid 12 paints clusters before paths so namespace fills cannot cover relations.
+    let mut relation_ink = ctx.relation_ink()?;
     let clusters = &ctx.layout.clusters;
     let paint_clusters = (0..clusters.len()).map(|index| {
         #[cfg(feature = "layout-layered")]
@@ -364,10 +382,18 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
             timing: ctx.timing,
             emit: ctx.emit,
         },
+        relation_ink.as_mut(),
     )?;
 
-    let edge_label_centers =
-        render_class_split_edge_paths(out, content_bounds, detail, edge_ctx, 0.0, 0.0)?;
+    let edge_label_centers = render_class_split_edge_paths(
+        out,
+        content_bounds,
+        detail,
+        edge_ctx,
+        0.0,
+        0.0,
+        relation_ink.as_mut(),
+    )?;
     render_class_split_edge_labels(
         out,
         content_bounds,
@@ -609,6 +635,7 @@ fn render_class_split_edges_for_namespace<O: SvgOutput>(
     root_dx: f64,
     root_dy: f64,
     in_namespace_root: bool,
+    relation_ink: Option<&mut ClassRelationInk<'_>>,
 ) -> Result<()> {
     let local_ctx = ClassSplitEdgeGroupsRenderContext {
         edges,
@@ -627,6 +654,7 @@ fn render_class_split_edges_for_namespace<O: SvgOutput>(
         #[cfg(feature = "layout-shoal")]
         title_cutouts: edge_ctx.title_cutouts,
         diagram_marker_class: edge_ctx.diagram_marker_class,
+        used_markers: edge_ctx.used_markers,
         diagram_id: edge_ctx.diagram_id,
         content_tx: if in_namespace_root {
             // The recursive Class root's x origin already folds in Dagre's fixed graph margin.
@@ -665,6 +693,7 @@ fn render_class_split_edges_for_namespace<O: SvgOutput>(
         &local_ctx,
         if in_namespace_root { root_dx } else { 0.0 },
         if in_namespace_root { root_dy } else { 0.0 },
+        relation_ink,
     )
 }
 
@@ -799,21 +828,39 @@ fn render_class_node_id<O: SvgOutput>(
     let paint_heading =
         native.is_some() && !binding.has_fill_override() && settings.look != "handDrawn";
     #[cfg(feature = "layout-shoal")]
-    let adaptive_ink = (ctx.uses_canonical_routes
+    let authored_surface = (ctx.uses_canonical_routes
         && binding.has_fill_override()
-        && binding.svg_label_style.is_empty()
         && binding.opacity_style.is_empty()
         && binding
             .fill_opacity
             .as_deref()
             .is_none_or(|opacity| literal_opacity(opacity) == Some(1.0)))
-    .then(|| {
-        adaptive_text_ink(
-            literal_fill(node_fill)?,
-            literal_fill(&defaults.class_text)?,
-        )
-    })
-    .flatten();
+    .then_some(node_fill);
+    #[cfg(feature = "layout-shoal")]
+    let adaptive_ink = authored_surface
+        .filter(|_| binding.svg_label_style.is_empty())
+        .and_then(|fill| {
+            adaptive_text_ink(literal_fill(fill)?, literal_fill(&defaults.class_text)?)
+        });
+    #[cfg(feature = "layout-shoal")]
+    let guide_paint = divider_ink(
+        guide_stroke,
+        authored_surface.filter(|_| !binding.has_stroke_override()),
+    );
+    #[cfg(feature = "layout-shoal")]
+    let adapted_divider_style = matches!(guide_paint, std::borrow::Cow::Owned(_)).then(|| {
+        if node_style.is_empty() {
+            format!("stroke:{} !important;", guide_paint.as_ref())
+        } else {
+            format!("{node_style};stroke:{} !important;", guide_paint.as_ref())
+        }
+    });
+    #[cfg(feature = "layout-shoal")]
+    let guide_stroke = guide_paint.as_ref();
+    #[cfg(feature = "layout-shoal")]
+    let divider_stroke_style = adapted_divider_style.as_deref().unwrap_or(node_style);
+    #[cfg(not(feature = "layout-shoal"))]
+    let divider_stroke_style = node_style;
     // Neo's bounding-box gradient cannot paint a horizontal divider with zero height.
     let use_neo_line_class = settings.look == "neo"
         && (ctx.uses_canonical_routes || !defaults.look_defs.uses_gradient());
@@ -900,7 +947,7 @@ fn render_class_node_id<O: SvgOutput>(
                 line_height: settings.line_height,
                 class_padding: settings.class_padding,
                 hide_empty_members_box: settings.hide_empty_members_box(),
-                node_stroke_style_attr: node_style,
+                node_stroke_style_attr: divider_stroke_style,
                 node_label_style_attr: node_label_style,
                 node_stroke: guide_stroke,
                 node_stroke_width,
@@ -942,7 +989,7 @@ fn render_class_node_id<O: SvgOutput>(
                 wrap_probe_font_size: settings.wrap_probe_font_size(),
                 class_padding: settings.class_padding,
                 hide_empty_members_box: settings.hide_empty_members_box(),
-                node_stroke_style_attr: node_style,
+                node_stroke_style_attr: divider_stroke_style,
                 node_label_style_attr: node_label_style,
                 font_family: font_family.as_deref(),
                 node_stroke: guide_stroke,

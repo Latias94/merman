@@ -475,7 +475,7 @@ fn plan_exterior_loop(
         let marker_walls = request.marker_walls().into_iter().flatten().collect();
         let solved = request.solve([&inner, &[]], work)?;
         work.charge_adapter(solved.points.len())?;
-        let Some(route) = solved.paint(style, None, scratch)? else {
+        let Some(route) = solved.paint(style, None, scratch, None)? else {
             continue;
         };
         let reach = caption
@@ -619,6 +619,9 @@ fn marker_clears_outline(
     // Point markers taper to the known contact. Circle and cross markers stand off from it.
     let front_is_clear = if marker.front > 0.0 {
         !contains(shape, reference)
+    } else if marker.canonical().is_some() {
+        // A filled canonical point is already on the contour; ignore float noise there.
+        !contains(shape, reference + outward * 1e-9)
     } else {
         let front = reference - outward * marker.front;
         !contains(shape, front - across) && !contains(shape, front + across)
@@ -884,7 +887,7 @@ mod tests {
     use kurbo::{BezPath, ParamCurveArclen, PathSeg, Shape};
     use merman_model::families::block::BlockEdge;
 
-    use super::super::{MarkerStyle, edge_marker_geometry};
+    use super::super::{BlockEdgeMarkerTheme, edge_marker_geometry};
     use super::*;
     use crate::block::{BlockAllocatedBounds, BlockRectangleKind, BlockShapeBoundary};
     use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
@@ -902,7 +905,7 @@ mod tests {
             bodies: [0, 0],
             enclosing_slot: None,
             exterior_composites: [None; 2],
-            marker_style: MarkerStyle::Classic,
+            marker_theme: BlockEdgeMarkerTheme::CLASSIC,
         }
     }
 

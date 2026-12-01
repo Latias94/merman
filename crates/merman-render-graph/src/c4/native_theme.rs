@@ -4,6 +4,7 @@ use merman_theme_contract::v2::{Color, EdgeLabelBackground};
 use merman_theme_contract::v2::{EdgeStyle, MarkerStyle};
 
 use merman_render_core::mermaid_style::font_family_css;
+use merman_render_core::theme_svg::marker::CanonicalMarkerSpec;
 use merman_theme_contract::v2::FamilyTheme;
 
 #[derive(Debug)]
@@ -24,6 +25,11 @@ pub struct C4NativeStyle {
 }
 
 impl C4NativeStyle {
+    #[doc(hidden)]
+    pub fn relation_marker(&self) -> Option<CanonicalMarkerSpec> {
+        CanonicalMarkerSpec::new(self.marker_style, 10.0, self.connector_width)
+    }
+
     pub(super) fn resolve(theme: &FamilyTheme, title_family: String) -> Self {
         Self {
             radius: theme.form.radius,

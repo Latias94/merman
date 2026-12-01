@@ -229,7 +229,11 @@ pub fn render_class_diagram_svg_with_title_cutouts(
     out.push_str("<g>");
     out.checkpoint()?;
     // Mermaid 12 shares host markers across registered layouts.
-    class_markers(&mut out, diagram_id, aria_roledescription, true)?;
+    let used_markers =
+        (uses_canonical_routes || settings.native_style.is_some()).then(std::cell::Cell::default);
+    if used_markers.is_none() {
+        class_markers(&mut out, diagram_id, aria_roledescription, None)?;
+    }
     emit.checkpoint()?;
 
     let ClassRenderLookups {
@@ -350,6 +354,7 @@ pub fn render_class_diagram_svg_with_title_cutouts(
         canonical_routes,
         #[cfg(feature = "layout-shoal")]
         title_cutouts,
+        used_markers: used_markers.as_ref(),
         diagram_marker_class: aria_roledescription,
         diagram_id,
         content_tx,
@@ -451,6 +456,9 @@ pub fn render_class_diagram_svg_with_title_cutouts(
     }
     if let Some(s) = nodes_start {
         detail.nodes += s.elapsed();
+    }
+    if let Some(used) = &used_markers {
+        class_markers(&mut out, diagram_id, aria_roledescription, Some(used.get()))?;
     }
 
     // Mermaid 12 renderers append shared resources after the graph wrapper. ELK changes

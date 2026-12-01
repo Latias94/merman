@@ -271,11 +271,15 @@ fn native_sequence_paints_control_frames_and_measures_actor_labels_with_the_them
         .find(|node| has_class(*node, "merman-sequence-frame-surface"))
         .unwrap();
     assert_eq!(frame.attribute("fill"), Some("#D9DBDD"));
-    assert!(
-        document
-            .descendants()
-            .any(|node| has_class(node, "merman-sequence-open-arrow"))
-    );
+    let marker = document
+        .descendants()
+        .find(|node| node.attribute("id") == Some("sequence-terminals-arrowhead"))
+        .unwrap();
+    assert_eq!(marker.attribute("overflow"), Some("visible"));
+    let tip = marker.first_element_child().unwrap();
+    assert_eq!(tip.attribute("fill"), Some("none"));
+    assert_eq!(tip.attribute("stroke-linecap"), Some("round"));
+    assert_eq!(tip.attribute("stroke-linejoin"), Some("round"));
     let actor = document
         .descendants()
         .find(|node| node.has_tag_name("rect") && has_class(*node, "actor-top"))
@@ -298,6 +302,96 @@ fn native_sequence_paints_control_frames_and_measures_actor_labels_with_the_them
         .find(|node| node.has_tag_name("text") && node.text() == Some("Native sequence"))
         .unwrap();
     assert_eq!(title.attribute("fill"), Some("#154567"));
+}
+
+#[test]
+fn native_sequence_open_marker_meets_lifelines_and_activation_edges() {
+    let theme = NativeTheme::new(
+        ThemeCompiler::new()
+            .compile_json(
+                br##"{
+                    "schema_version": 2, "extends": "paper",
+                    "roles": {"stroke.connector": "#345678"},
+                    "form": {"radius": 0, "stroke_width": 1, "connector_width": 3, "marker_style": "open"}
+                }"##,
+                None,
+            )
+            .unwrap(),
+    );
+    let (svg, layout) = render_with_layout(
+        r#"sequenceDiagram
+    participant A
+    participant B
+    A<<->>B: Both lifelines
+    A->>+B: Open activation
+    B<<-->>A: Reverse from activation
+    deactivate B
+    A->B: Headless
+    B-->A: Dotted headless
+"#,
+        json!({"sequence": {"diagramMarginX": 0, "diagramMarginY": 0, "mirrorActors": false}}),
+        Some(&theme),
+        RenderEnvironment::deterministic(),
+    );
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let style = document
+        .descendants()
+        .find(|node| node.has_tag_name("style"))
+        .unwrap()
+        .text()
+        .unwrap();
+    assert!(style.contains(".messageLine0{stroke-width:3px;"));
+    assert!(!style.contains(r#"[id="sequence-terminals-arrowhead"] path"#));
+    let marker = document
+        .descendants()
+        .find(|node| node.attribute("id") == Some("sequence-terminals-arrowhead"))
+        .unwrap();
+    assert_eq!(marker.attribute("orient"), Some("auto-start-reverse"));
+    assert_eq!(marker.attribute("viewBox"), Some("0 0 10 10"));
+    assert_eq!(marker.attribute("markerWidth"), Some("12"));
+    assert_eq!(marker.attribute("markerHeight"), Some("12"));
+    let glyph = marker.first_element_child().unwrap();
+    assert_eq!(glyph.attribute("stroke"), Some("#345678"));
+    let stroke = number(glyph, "stroke-width") * number(marker, "markerWidth") / 10.0;
+    assert_eq!(stroke, 3.0);
+
+    let center = |id| layout.nodes.iter().find(|node| node.id == id).unwrap().x;
+    let a = center("actor-top-A");
+    let b = center("actor-top-B");
+    let activation = &layout.activations[0];
+    let active_left = activation.x - 0.5;
+    let radius = stroke / 2.0;
+    let shafts = document
+        .descendants()
+        .filter(|node| node.has_tag_name("line") && node.attribute("data-et") == Some("message"))
+        .collect::<Vec<_>>();
+    assert_eq!(shafts.len(), 5);
+    let marker_url = "url(#sequence-terminals-arrowhead)";
+    for (shaft, direction, start_contact, end_contact) in [
+        (shafts[0], 1.0, Some(a + 0.5), Some(b - 0.5)),
+        (shafts[1], 1.0, None, Some(active_left)),
+        (shafts[2], -1.0, Some(active_left), Some(a + 0.5)),
+        (shafts[3], 1.0, None, None),
+        (shafts[4], -1.0, None, None),
+    ] {
+        assert_eq!(
+            shaft.attribute("marker-start"),
+            start_contact.map(|_| marker_url)
+        );
+        assert_eq!(
+            shaft.attribute("marker-end"),
+            end_contact.map(|_| marker_url)
+        );
+        if let Some(contact) = start_contact {
+            assert_eq!(number(shaft, "x1") - direction * radius, contact);
+        }
+        if let Some(contact) = end_contact {
+            assert_eq!(number(shaft, "x2") + direction * radius, contact);
+        }
+    }
+    assert_eq!(number(shafts[3], "x1"), a + 1.0);
+    assert_eq!(number(shafts[3], "x2"), b - 1.0);
+    assert!(has_class(shafts[4], "messageLine1"));
 }
 
 #[test]

@@ -207,7 +207,7 @@ impl FlowchartEdgeStylePlan {
         Ok(flowchart_marker_variant_metrics(
             edge,
             self.marker_uses_margin_for(key, neo)?,
-            self.point_marker_width_for(key, edge)?,
+            self.point_marker_width_for(key, edge, marker_style)?,
             marker_style,
         ))
     }
@@ -217,6 +217,8 @@ impl FlowchartEdgeStylePlan {
     pub fn reserve_marker_stroke(
         &self,
         key: FlowchartEdgeKey,
+        edge: &FlowEdge,
+        neo: bool,
         markers: (
             merman_render_core::route_types::Marker,
             merman_render_core::route_types::Marker,
@@ -226,15 +228,25 @@ impl FlowchartEdgeStylePlan {
         merman_render_core::route_types::Marker,
     )> {
         let stroke_width = 2.0 * self.stroke_outset_for(key)?.unwrap_or_default();
-        let reserve = |mut marker: merman_render_core::route_types::Marker| {
+        let preferred = if neo {
+            self.marker_metrics_for(key, edge, neo)?
+        } else {
+            Default::default()
+        };
+        let reserve = |mut marker: merman_render_core::route_types::Marker,
+                       preferred: merman_render_core::route_types::Marker| {
             if marker.width > 0.0 {
-                // The viewport already includes the marker stroke. The shaft and marker
-                // share a centerline, so either footprint can set the transverse demand.
-                marker.width = marker.width.max(stroke_width);
+                // Neo's margin marker reserves room to stagger neighboring terminals.
+                // Keep that routing corridor when a themed glyph has less ink.
+                marker.depth = marker.depth.max(preferred.depth);
+                marker.width = marker.width.max(preferred.width).max(stroke_width);
             }
             marker
         };
-        Ok((reserve(markers.0), reserve(markers.1)))
+        Ok((
+            reserve(markers.0, preferred.0),
+            reserve(markers.1, preferred.1),
+        ))
     }
 }
 

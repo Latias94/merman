@@ -267,6 +267,11 @@ pub fn prepare_backplate(
 }
 
 impl EdgeLabelBackplate {
+    pub fn paint_bounds(self) -> kurbo::Rect {
+        let outset = self.stroke.map_or(0.0, |(_, width)| width / 2.0);
+        self.bounds.inflate(outset, outset)
+    }
+
     pub fn write(self, out: &mut impl Write) -> fmt::Result {
         self.write_with_class(out, "merman-edge-label-background")
     }
