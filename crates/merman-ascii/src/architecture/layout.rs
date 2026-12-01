@@ -385,15 +385,15 @@ fn separate_siblings_sorted(
     let mut y_bands: Vec<std::ops::Range<usize>> = Vec::new();
     let mut band_start = 0usize;
     let mut band_max_y = entries[0].y_max;
-    for index in 1..entries.len() {
+    for (index, entry) in entries.iter().enumerate().skip(1) {
         resources.charge_layout_work(1)?;
-        if entries[index].y_min > band_max_y {
+        if entry.y_min > band_max_y {
             reserve(&mut y_bands, 1)?;
             y_bands.push(band_start..index);
             band_start = index;
-            band_max_y = entries[index].y_max;
+            band_max_y = entry.y_max;
         } else {
-            band_max_y = band_max_y.max(entries[index].y_max);
+            band_max_y = band_max_y.max(entry.y_max);
         }
     }
     reserve(&mut y_bands, 1)?;
@@ -422,15 +422,15 @@ fn separate_siblings_sorted(
         let mut x_strips: Vec<std::ops::Range<usize>> = Vec::new();
         let mut strip_start = 0usize;
         let mut strip_max_x = band[0].x_max;
-        for index in 1..band.len() {
+        for (index, entry) in band.iter().enumerate().skip(1) {
             resources.charge_layout_work(1)?;
-            if band[index].x_min > strip_max_x {
+            if entry.x_min > strip_max_x {
                 reserve(&mut x_strips, 1)?;
                 x_strips.push(strip_start..index);
                 strip_start = index;
-                strip_max_x = band[index].x_max;
+                strip_max_x = entry.x_max;
             } else {
-                strip_max_x = strip_max_x.max(band[index].x_max);
+                strip_max_x = strip_max_x.max(entry.x_max);
             }
         }
         reserve(&mut x_strips, 1)?;
