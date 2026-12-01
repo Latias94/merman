@@ -36,7 +36,8 @@ use crate::{
     },
     layout_config::{FlowchartConfigView, FlowchartLayoutSettings},
     node_geometry::{
-        NodeLayoutDimensionsRequest, flowchart_node_label_min_width, flowchart_node_svg_width_mode,
+        NodeLayoutDimensionsRequest, configured_min_node_width,
+        flowchart_node_label_min_width_with_value, flowchart_node_svg_width_mode,
         validate_flowchart_model_shapes, validate_flowchart_node_asset_dimensions,
     },
     projection::{
@@ -705,6 +706,8 @@ fn layout_flowchart_with_model(
     );
     let look = config_diagram_look(effective_config);
     let look_is_neo = look.is_neo();
+    let look_is_hand_drawn = look.is_hand_drawn();
+    let min_node_width = configured_min_node_width(effective_config);
     let node_label_base_style = if node_wrap_mode == WrapMode::HtmlLike {
         &html_label_text_style
     } else {
@@ -894,7 +897,11 @@ fn layout_flowchart_with_model(
         }
         metrics = metrics.with_label_min_width(
             raw_label,
-            flowchart_node_label_min_width(raw_label, n.layout_shape.as_deref(), effective_config),
+            flowchart_node_label_min_width_with_value(
+                raw_label,
+                n.layout_shape.as_deref(),
+                min_node_width,
+            ),
             None,
         );
         leaf_label_metrics_by_id.insert(n.id.clone(), (metrics.width, metrics.height));
@@ -947,7 +954,7 @@ fn layout_flowchart_with_model(
                 title,
                 label_type,
                 node_wrap_mode == WrapMode::HtmlLike,
-                config_diagram_look(effective_config).is_hand_drawn(),
+                look_is_hand_drawn,
             ),
         );
         let structural = FlowchartStructuralLabelTypography::prepare(
@@ -1042,7 +1049,7 @@ fn layout_flowchart_with_model(
                 title,
                 label_type,
                 node_wrap_mode == WrapMode::HtmlLike,
-                config_diagram_look(effective_config).is_hand_drawn(),
+                look_is_hand_drawn,
             ),
         );
         let structural = FlowchartStructuralLabelTypography::prepare(

@@ -118,6 +118,7 @@ pub struct FlowchartClusterSvg<'a> {
     pub classes: &'a [String],
     pub model: &'a FlowchartRenderModelRef<'a>,
     pub diagram_type: &'a str,
+    pub root: &'a merman_render_core::config::ResolvedRootConfig,
     pub compatibility: &'a FlowchartCompatibilityBinding,
     pub native: Option<&'a FlowchartNativeStyle>,
     pub palette: &'a ContainerPalette<'a>,
@@ -150,10 +151,8 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
                 .color_slot(self.semantic_id)
                 .and_then(|slot| self.palette.background_color(slot))
                 .is_some()
-            && title.config.get_str("themeCSS").is_none_or(str::is_empty)
-            && !["themeVariables.titleColor", "themeVariables.textColor"]
-                .into_iter()
-                .any(|path| title.config.explicit_config_owns_path(path));
+            && !self.root.has_theme_css()
+            && !self.root.explicit().title_or_root_text_color();
         let default_ink = (self.canonical_axis
             && (styles.fill.is_some() || palette_fill && !styles.resets_paint)
             && !styles.has_source_label_foreground())
@@ -193,7 +192,11 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
 
     /// Default compatibility canvas when the source theme leaves it unspecified.
     pub fn compat_theme_canvas_fallback(config: &PresentationConfig) -> Color {
-        match config.get_str("theme") {
+        Self::compat_theme_canvas_fallback_for_theme(config.get_str("theme"))
+    }
+
+    pub fn compat_theme_canvas_fallback_for_theme(theme: Option<&str>) -> Color {
+        match theme {
             Some("dark" | "redux-dark" | "redux-dark-color" | "neo-dark") => {
                 Color::rgb(0x1F, 0x20, 0x20)
             }

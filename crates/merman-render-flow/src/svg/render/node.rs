@@ -262,7 +262,7 @@ pub(in crate::svg) fn render_node_with_paint(
         && !prepared.has_structural_fill
         && !compiled_styles.resets_paint
         && compiled_styles.known_fill_opacity == Some(1.0)
-        && ctx.config.get_str("themeCSS").is_none_or(str::is_empty)
+        && !ctx.root.has_theme_css()
     {
         color_slot
             .and_then(|slot| ctx.palette.background_color(slot))
@@ -294,9 +294,7 @@ pub(in crate::svg) fn render_node_with_paint(
                 let fill = collapsed_palette_fill?;
                 if prepared.has_structural_label_foreground
                     || compiled_styles.has_source_label_foreground()
-                    || ["themeVariables.nodeTextColor", "themeVariables.textColor"]
-                        .into_iter()
-                        .any(|path| ctx.config.explicit_config_owns_path(path))
+                    || ctx.root.explicit().node_or_root_text_color()
                 {
                     return None;
                 }

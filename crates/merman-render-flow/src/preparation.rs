@@ -8,6 +8,7 @@ use merman_model::{
 };
 use merman_render_core::{
     Error, Result,
+    config::ResolvedRootConfig,
     math::{ConfiguredMathBackend, PreparedMathEvidenceLease},
     resources::OperationWorkMeter,
 };
@@ -16,7 +17,8 @@ use merman_theme_contract::v2::{Color, FamilyTheme};
 use crate::{
     class_style::FlowchartClassDefinitions,
     layout_config::{
-        FlowchartBaseTypographyPlan, FlowchartRenderConfig, prepare_flowchart_render_config,
+        FlowchartBaseTypographyPlan, FlowchartRenderConfig,
+        prepare_flowchart_render_config_with_root,
     },
     node_inventory::{FlowchartNodeLayoutView, FlowchartPreparedNodes},
     projection::FlowchartRenderModelRef,
@@ -88,6 +90,7 @@ impl FlowchartPreparation<'_> {
             prepare_node_paint,
         } = self;
         let work_meter = Arc::clone(work_meter);
+        let root = ResolvedRootConfig::from_presentation(effective_config);
         let class_defs = FlowchartClassDefinitions::new(&model.class_defs);
         let label_rect = swimlane || grid;
         // Each attempt owns its retained labels and typography. A failed attempt releases
@@ -105,13 +108,18 @@ impl FlowchartPreparation<'_> {
                 let _stage = merman_model::benchmark_stages::enter(
                     merman_model::benchmark_stages::Stage::ThemePrepare,
                 );
-                FlowchartPreparedTheme::resolve(effective_config, native_theme, canvas_background)
+                FlowchartPreparedTheme::resolve_with_root(
+                    effective_config,
+                    &root,
+                    native_theme,
+                    canvas_background,
+                )
             };
             let edge_style_plan = edge_style_plan
                 .with_typography_work_meter(Arc::clone(&work_meter))
                 .with_resolved_stroke_widths(model, &theme.compatibility, work_meter.as_ref())?;
             let base_typography = native_theme.map_or_else(
-                || FlowchartBaseTypographyPlan::resolve(effective_config),
+                || FlowchartBaseTypographyPlan::resolve_with_root(effective_config, &root),
                 |theme| FlowchartBaseTypographyPlan::native(&theme.typography),
             );
             let labels = prepare_svg_labels.then(|| {
@@ -149,9 +157,10 @@ impl FlowchartPreparation<'_> {
         }
         let node_layout = layout_view(&layout);
         let uses_elk = node_layout.uses_elk_adapter_dom();
-        let mut render_config = prepare_flowchart_render_config(
+        let mut render_config = prepare_flowchart_render_config_with_root(
             model,
             effective_config,
+            root,
             &theme.compatibility,
             uses_elk,
             svg_label_sidecar.base_typography(),
