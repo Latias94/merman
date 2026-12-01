@@ -1260,7 +1260,14 @@ if (hasCapability("svg")) {
 
 assert.deepEqual(api.supportedThemes(), [...api.SUPPORTED_THEMES]);
 
-assert.deepEqual(api.supportedDiagrams(), [...api.SUPPORTED_DIAGRAMS]);
+const expectedSupportedDiagrams = packageDescriptor.artifact_profile.cargo.features.includes(
+  "ascii-diagrams"
+)
+  ? api.SUPPORTED_DIAGRAMS.filter((diagram) =>
+      api.SUPPORTED_ASCII_DIAGRAMS.includes(diagram)
+    )
+  : [...api.SUPPORTED_DIAGRAMS];
+assert.deepEqual(api.supportedDiagrams(), expectedSupportedDiagrams);
 assert.equal(
   familyCapabilities.some((capability) => capability.diagram_type === "mindmap"),
   true
