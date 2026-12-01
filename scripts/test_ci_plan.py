@@ -351,7 +351,7 @@ class PlannerTests(unittest.TestCase):
 
     def test_crate_changes_use_explicit_owner_boundaries(self) -> None:
         fixtures = {
-            "crates/merman-ascii/src/lib.rs": {"core", "hygiene"},
+            "crates/merman-ascii/src/lib.rs": {"core", "fuzz", "hygiene"},
             "crates/merman-cli/src/main.rs": {"cli", "core", "hygiene"},
             "crates/merman-doc/src/markdown.rs": {"cli", "core", "hygiene"},
             "crates/merman-fs-tx/src/lib.rs": {"cli", "core", "hygiene"},

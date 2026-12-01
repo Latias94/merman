@@ -1369,19 +1369,27 @@ fn try_write_grapheme_after_compaction_with_resources(
         checkpoints.force()
     })?;
 
-    for position in index..end {
-        clear_owner_at_with_checkpoints(cells, position, checkpoints)?;
+    // Pre-validate the target cell and run all overwrite/write checkpoints before mutating `cells`
+    // or swapping `*arena`, keeping the surface consistent even if cancellation triggers.
+    let primary = TerminalCell::try_with_glyph_width_style(glyph, width, style)?;
+    checkpoint_clear_owners_in_range(cells, index, end, checkpoints)?;
+    for _ in 0..width {
+        checkpoints.checkpoint_cell()?;
     }
-    apply_validated_cell_remap_with_checkpoint(cells, &source_to_target, || checkpoints.force())?;
+
+    for position in index..end {
+        clear_owner_at(cells, position);
+    }
+    apply_validated_cell_remap_with_checkpoint(cells, &source_to_target, || Ok(()))?;
     *arena = compacted_arena;
-    write_terminal_glyph_to_cleared_range_with_checkpoints(
-        cells,
-        index,
-        glyph,
-        width,
-        style,
-        checkpoints,
-    )
+    cells[index] = primary;
+    for owner_back in 1..width {
+        let position = index
+            .checked_add(owner_back)
+            .ok_or_else(document_allocation_failed)?;
+        cells[position] = TerminalCell::try_continuation_with_owner_back(owner_back)?;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -1732,8 +1740,11 @@ pub(crate) fn owner_index(cells: &[TerminalCell], index: usize) -> Option<usize>
 }
 
 pub(crate) fn style_at(cells: &[TerminalCell], index: usize) -> CanvasStyle {
-    owner_index(cells, index)
-        .and_then(|owner| cells.get(owner))
+    // Only preserve style owned directly by `index`. A continuation cell does not own its own
+    // background, and overwriting it destroys its wide owner cell; inheriting the wide owner's
+    // style would bleed that background onto the overwriting glyph.
+    cells
+        .get(index)
         .copied()
         .map(TerminalCell::raw_style)
         .unwrap_or_default()
@@ -1864,14 +1875,19 @@ fn write_terminal_glyph_with_checkpoints(
         .checked_add(width)
         .filter(|end| *end <= cells.len())
         .ok_or_else(document_allocation_failed)?;
-    for position in index..end {
-        clear_owner_at_with_checkpoints(cells, position, checkpoints)?;
+    // Validate the primary cell and run all cancellation checkpoints before mutating `cells` so
+    // cancellation cannot leave half-cleared owners or orphaned `Continuation` cells.
+    let primary = TerminalCell::try_with_glyph_width_style(glyph, width, style)?;
+    checkpoint_clear_owners_in_range(cells, index, end, checkpoints)?;
+    for _ in 0..width {
+        checkpoints.checkpoint_cell()?;
     }
 
-    checkpoints.checkpoint_cell()?;
-    cells[index] = TerminalCell::try_with_glyph_width_style(glyph, width, style)?;
+    for position in index..end {
+        clear_owner_at(cells, position);
+    }
+    cells[index] = primary;
     for owner_back in 1..width {
-        checkpoints.checkpoint_cell()?;
         let position = index
             .checked_add(owner_back)
             .ok_or_else(document_allocation_failed)?;
@@ -1903,32 +1919,6 @@ fn write_terminal_glyph_to_cleared_range(
     Ok(true)
 }
 
-fn write_terminal_glyph_to_cleared_range_with_checkpoints(
-    cells: &mut [TerminalCell],
-    index: usize,
-    glyph: TerminalGlyph,
-    width: usize,
-    style: CanvasStyle,
-    checkpoints: &mut SurfaceCellCheckpoints<impl FnMut() -> Result<()>>,
-) -> Result<bool> {
-    if !can_write(cells, index, width) {
-        return Ok(false);
-    }
-    validate_continuation_width(width)?;
-
-    checkpoints.checkpoint_cell()?;
-    cells[index] = TerminalCell::try_with_glyph_width_style(glyph, width, style)?;
-    for owner_back in 1..width {
-        checkpoints.checkpoint_cell()?;
-        let position = index
-            .checked_add(owner_back)
-            .ok_or_else(document_allocation_failed)?;
-        cells[position] = TerminalCell::try_continuation_with_owner_back(owner_back)?;
-    }
-    Ok(true)
-}
-
-#[cfg(test)]
 fn clear_owner_at(cells: &mut [TerminalCell], index: usize) {
     let Some(owner) = owner_index(cells, index) else {
         return;
@@ -1938,19 +1928,26 @@ fn clear_owner_at(cells: &mut [TerminalCell], index: usize) {
     cells[owner..end].fill(TerminalCell::blank());
 }
 
-fn clear_owner_at_with_checkpoints(
-    cells: &mut [TerminalCell],
-    index: usize,
+fn checkpoint_clear_owners_in_range(
+    cells: &[TerminalCell],
+    start: usize,
+    end: usize,
     checkpoints: &mut SurfaceCellCheckpoints<impl FnMut() -> Result<()>>,
 ) -> Result<()> {
-    let Some(owner) = owner_index(cells, index) else {
-        return Ok(());
-    };
-    let width = primary_width_with_checkpoints(cells, owner, checkpoints)?.max(1);
-    let end = owner.saturating_add(width).min(cells.len());
-    for cell in &mut cells[owner..end] {
-        checkpoints.checkpoint_cell()?;
-        *cell = TerminalCell::blank();
+    let mut last_owner = None;
+    for position in start..end {
+        let Some(owner) = owner_index(cells, position) else {
+            continue;
+        };
+        if last_owner == Some(owner) {
+            continue;
+        }
+        last_owner = Some(owner);
+        let width = primary_width_with_checkpoints(cells, owner, checkpoints)?.max(1);
+        let owner_end = owner.saturating_add(width).min(cells.len());
+        for _ in owner..owner_end {
+            checkpoints.checkpoint_cell()?;
+        }
     }
     Ok(())
 }
@@ -2662,6 +2659,45 @@ mod tests {
         assert_eq!(
             target_cells[0].output_text(&target_arena),
             Some(TerminalCellText::Grapheme("e\u{301}"))
+        );
+    }
+
+    #[test]
+    fn cancelled_wide_write_leaves_no_orphaned_continuation_cells() {
+        let mut cells = vec![TerminalCell::blank(); 4];
+        let mut arena = GlyphArena::default();
+        let policy = AsciiResourcePolicy::unbounded();
+        assert!(
+            try_write_primary_grapheme_style_with_policy(
+                &mut cells,
+                &mut arena,
+                0,
+                "中",
+                2,
+                CanvasStyle::default(),
+                policy,
+            )
+            .expect("initial wide write should succeed")
+        );
+
+        let initial_snapshot = cells.clone();
+        // Trigger cancellation on the 2nd cell checkpoint so it fires during the pre-check phase.
+        let control = merman_model::OperationControl::new();
+        control.cancel_after_checkpoints(1);
+        let mut checkpoints =
+            SurfaceCellCheckpoints::new(|| control.checkpoint().map_err(AsciiError::Cancelled));
+        let result = write_terminal_glyph_with_checkpoints(
+            &mut cells,
+            1,
+            TerminalGlyph::Scalar('文', 2),
+            2,
+            CanvasStyle::default(),
+            &mut checkpoints,
+        );
+        assert!(matches!(result, Err(AsciiError::Cancelled(_))));
+        assert_eq!(
+            cells, initial_snapshot,
+            "cancelled wide write must leave the cell slice untouched with no orphaned continuations"
         );
     }
 }

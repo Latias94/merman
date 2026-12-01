@@ -1,10 +1,4 @@
-#![cfg(any(
-    feature = "diagram-flowchart",
-    feature = "diagram-state",
-    feature = "diagram-swimlane"
-))]
-
-mod support;
+use crate::support;
 
 use merman_ascii::AsciiRenderOptions;
 #[cfg(feature = "diagram-flowchart")]

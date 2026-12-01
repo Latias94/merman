@@ -12,6 +12,30 @@ pub(crate) fn render_primary(
     execution: AsciiExecution<'_>,
     topology: Option<&str>,
 ) -> Result<String> {
+    render_primary_impl(model, source, options, execution, topology, false)
+}
+
+/// Composes a topology already encoded in `options.color_mode` (e.g. ANSI SGR or HTML spans)
+/// ahead of the structured reading records without double-escaping the topology.
+pub(crate) fn render_primary_encoded_topology(
+    model: &AsciiDiagram<'_>,
+    source: AsciiSourceContext<'_>,
+    options: &AsciiRenderOptions,
+    execution: AsciiExecution<'_>,
+    topology: Option<&str>,
+) -> Result<String> {
+    render_primary_impl(model, source, options, execution, topology, true)
+}
+
+fn render_primary_impl(
+    model: &AsciiDiagram<'_>,
+    source: AsciiSourceContext<'_>,
+    options: &AsciiRenderOptions,
+    execution: AsciiExecution<'_>,
+    topology: Option<&str>,
+    topology_pre_encoded: bool,
+) -> Result<String> {
+    let topology = topology.filter(|text| !text.is_empty());
     let resources = execution
         .new_resource_context(OperationPhase::Semantic)
         .with_additional_retained_output(topology.map_or(0, str::len))?;
@@ -37,7 +61,11 @@ pub(crate) fn render_primary(
         .candidate_resources
         .clone()
         .with_additional_retained_output(projection.len())?;
-    if let Some(topology) = topology.filter(|text| !text.is_empty()) {
+    let prepend_encoded_topology =
+        topology_pre_encoded && options.color_mode != AsciiColorMode::Plain;
+    if let Some(topology) = topology
+        && !prepend_encoded_topology
+    {
         // Reflowing spatial lines would destroy their topology. Width policy runs later.
         records.max_width = usize::MAX;
         for line in topology.lines() {
@@ -95,16 +123,43 @@ pub(crate) fn render_primary(
     }
     let candidate = records.finish().into_text();
     drop(projection);
-    if options.color_mode != AsciiColorMode::Html {
-        return Ok(candidate);
+    let encoded_records = if options.color_mode == AsciiColorMode::Html {
+        crate::safe_text::encode_safe_html_document(
+            &candidate,
+            &resources
+                .scoped()
+                .with_operation_phase(OperationPhase::Emit)
+                .with_additional_retained_output(candidate.len())?,
+        )?
+    } else {
+        candidate
+    };
+    if let Some(topology) = topology
+        && prepend_encoded_topology
+    {
+        let trimmed_topology = topology.strip_suffix('\n').unwrap_or(topology);
+        let separator = "\n\n";
+        let total_bytes = trimmed_topology
+            .len()
+            .checked_add(separator.len())
+            .and_then(|bytes| bytes.checked_add(encoded_records.len()))
+            .ok_or_else(|| {
+                resources.overflow(crate::resource::AsciiResourceLimitId::MaxOutputBytes)
+            })?;
+        resources.check(
+            crate::resource::AsciiResourceLimitId::MaxOutputBytes,
+            total_bytes,
+        )?;
+        let mut combined = String::new();
+        combined
+            .try_reserve_exact(total_bytes)
+            .map_err(|_| AsciiError::allocation_failed("emit"))?;
+        combined.push_str(trimmed_topology);
+        combined.push_str(separator);
+        combined.push_str(&encoded_records);
+        return Ok(combined);
     }
-    crate::safe_text::encode_safe_html_document(
-        &candidate,
-        &resources
-            .scoped()
-            .with_operation_phase(OperationPhase::Emit)
-            .with_additional_retained_output(candidate.len())?,
-    )
+    Ok(encoded_records)
 }
 
 #[cfg(all(test, feature = "all-diagrams"))]

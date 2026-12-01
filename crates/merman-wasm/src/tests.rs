@@ -64,7 +64,10 @@ fn ascii_metadata_exposes_the_total_capability_contract() {
     let capabilities: Value = serde_json::from_slice(&bytes).unwrap();
     let capabilities = capabilities.as_array().unwrap();
 
+    #[cfg(feature = "all-diagrams")]
     assert_eq!(capabilities.len(), 34);
+    #[cfg(all(feature = "ascii-diagrams", not(feature = "all-diagrams")))]
+    assert_eq!(capabilities.len(), 23);
     let flowchart = capabilities
         .iter()
         .find(|capability| capability["diagram_type"] == "flowchart")
@@ -108,14 +111,17 @@ fn ascii_metadata_exposes_the_total_capability_contract() {
         assert_eq!(zenuml["fallback_encodings"], serde_json::json!(["plain"]));
     }
 
-    let radar = capabilities
-        .iter()
-        .find(|capability| capability["diagram_type"] == "radar")
-        .unwrap();
-    assert!(radar["semantic_coverage"].is_null());
-    assert_eq!(radar["primary_projection"], "none");
-    assert_eq!(radar["support_level"], "unsupported");
-    assert_eq!(radar["graph_presentations"], serde_json::json!([]));
+    #[cfg(feature = "diagram-radar")]
+    {
+        let radar = capabilities
+            .iter()
+            .find(|capability| capability["diagram_type"] == "radar")
+            .unwrap();
+        assert!(radar["semantic_coverage"].is_null());
+        assert_eq!(radar["primary_projection"], "none");
+        assert_eq!(radar["support_level"], "unsupported");
+        assert_eq!(radar["graph_presentations"], serde_json::json!([]));
+    }
 }
 
 #[test]
@@ -211,10 +217,31 @@ fn wasm_options_rejects_oversized_documents_before_transport_parsing() {
     assert_eq!(details.phase, "options-json-preflight");
 }
 
+#[cfg(any(feature = "compat-json", feature = "ascii", feature = "analysis"))]
+fn test_wasm_operation_id() -> &'static str {
+    #[cfg(feature = "compat-json")]
+    {
+        "semantic-json"
+    }
+    #[cfg(all(not(feature = "compat-json"), feature = "ascii"))]
+    {
+        "ascii"
+    }
+    #[cfg(all(
+        not(feature = "compat-json"),
+        not(feature = "ascii"),
+        feature = "analysis"
+    ))]
+    {
+        "analysis-json"
+    }
+}
+
+#[cfg(any(feature = "compat-json", feature = "ascii", feature = "analysis"))]
 #[test]
 fn wasm_zero_timeout_returns_structured_deadline_cancellation_at_admission() {
     let error = execute_wasm_operation(
-        "semantic-json",
+        test_wasm_operation_id(),
         b"flowchart TD\nA --> B",
         br#"{"timeout_ms":0}"#,
         None,
@@ -877,10 +904,11 @@ fn wasm_svg_result_carries_an_opt_in_shoal_layout_frame() {
     assert!(plain.metadata().shoal_layout_frame().is_none());
 }
 
+#[cfg(any(feature = "compat-json", feature = "ascii", feature = "analysis"))]
 #[test]
 fn wasm_execution_is_bound_to_the_deterministic_web_contract() {
     let error = execute_wasm_operation(
-        "semantic-json",
+        test_wasm_operation_id(),
         b"flowchart TD\nA --> B",
         br#"{"runtime_policy":"native"}"#,
         None,
@@ -1032,6 +1060,8 @@ fn runtime_catalog_uses_the_wasm_transport_api_and_resource_catalog() {
 fn family_capabilities_expose_the_unique_catalog() {
     let capabilities = merman_bindings_core::diagram_family_capabilities();
     let expects_editor_parsers = cfg!(any(feature = "analysis", feature = "editor"));
+    let expects_render_parsers = cfg!(any(feature = "svg", feature = "compat-json"));
+    let expects_combined_parsers = expects_editor_parsers && cfg!(feature = "compat-json");
     assert!(capabilities.iter().any(|capability| {
         capability.diagram_type == "flowchart"
             && capability.family_id.as_str() == "flowchart"
@@ -1040,8 +1070,8 @@ fn family_capabilities_expose_the_unique_catalog() {
             && !capability.has_detector
             && capability.has_semantic_parser
             && capability.has_editor_parser == expects_editor_parsers
-            && capability.has_combined_parser == expects_editor_parsers
-            && capability.has_render_parser
+            && capability.has_combined_parser == expects_combined_parsers
+            && capability.has_render_parser == expects_render_parsers
             && !capability.has_header
             && capability.config_namespace == Some("flowchart")
     }));
@@ -1065,8 +1095,8 @@ fn family_capabilities_expose_the_unique_catalog() {
                 && capability.has_detector
                 && capability.has_semantic_parser
                 && capability.has_editor_parser == expects_editor_parsers
-                && capability.has_combined_parser == expects_editor_parsers
-                && capability.has_render_parser
+                && capability.has_combined_parser == expects_combined_parsers
+                && capability.has_render_parser == expects_render_parsers
                 && capability.has_header
                 && capability.config_namespace == Some(diagram_type)
         }));

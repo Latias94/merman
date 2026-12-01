@@ -237,25 +237,43 @@ impl<'a> AsciiDiagram<'a> {
         &self,
         resources: &crate::resource::ResourceContext,
     ) -> Result<ModelComplexity> {
-        let _ = resources;
+        use crate::resource::AsciiResourceLimitId;
+        #[allow(unused_variables)]
+        let check_progress = |progress: ModelComplexity| -> Result<()> {
+            resources.checkpoint()?;
+            resources.check(AsciiResourceLimitId::MaxOutputBytes, progress.text_bytes)?;
+            resources.check_usage(progress.items, 0)
+        };
+        resources.checkpoint()?;
         Ok(match self {
             #[cfg(feature = "diagram-agentflow")]
-            Self::Agentflow(model) => ModelComplexity::from_serializable(model),
+            Self::Agentflow(model) => {
+                ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+            }
             #[cfg(feature = "diagram-architecture")]
-            Self::Architecture(model) => ModelComplexity::from_serializable(model),
+            Self::Architecture(model) => {
+                ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+            }
             #[cfg(feature = "diagram-block")]
-            Self::Block(model) => ModelComplexity::from_serializable(model),
+            Self::Block(model) => {
+                ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+            }
             #[cfg(feature = "diagram-c4")]
-            Self::C4(model) => ModelComplexity::from_serializable(model),
+            Self::C4(model) => {
+                ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+            }
             #[cfg(feature = "diagram-class")]
             Self::Class(model) => merman_model::families::class::class_topology_complexity(model),
             #[cfg(feature = "diagram-er")]
-            Self::Er(model) => ModelComplexity::from_serializable(model),
+            Self::Er(model) => {
+                ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+            }
             #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
             Self::Flowchart(model) => {
                 let mut complexity =
                     merman_model::resources::FlowchartComplexity::from_model(model)
                         .as_model_complexity();
+                check_progress(complexity)?;
                 // Subgraph metadata is opaque authored JSON and is omitted from the legacy
                 // flowchart counters. The ASCII fallback still serializes it, so admit its
                 // exact borrowed shape before invoking generic serde.
@@ -264,14 +282,31 @@ impl<'a> AsciiDiagram<'a> {
                     .iter()
                     .filter_map(|subgraph| subgraph.metadata.as_ref())
                 {
-                    let metadata = ModelComplexity::from_json(metadata);
+                    let base = complexity;
+                    let metadata =
+                        ModelComplexity::try_from_json_with_checkpoint(metadata, |progress| {
+                            check_progress(ModelComplexity::new(
+                                base.items.saturating_add(progress.items),
+                                base.text_bytes.saturating_add(progress.text_bytes),
+                                base.nesting_depth.max(progress.nesting_depth),
+                            ))
+                        })?;
                     complexity.items = complexity.items.saturating_add(metadata.items);
                     complexity.text_bytes =
                         complexity.text_bytes.saturating_add(metadata.text_bytes);
                     complexity.nesting_depth = complexity.nesting_depth.max(metadata.nesting_depth);
                 }
-                let vertex_styles =
-                    ModelComplexity::from_serializable(&model.subgraph_vertex_styles);
+                let base = complexity;
+                let vertex_styles = ModelComplexity::try_from_serializable_with_checkpoint(
+                    &model.subgraph_vertex_styles,
+                    |progress| {
+                        check_progress(ModelComplexity::new(
+                            base.items.saturating_add(progress.items),
+                            base.text_bytes.saturating_add(progress.text_bytes),
+                            base.nesting_depth.max(progress.nesting_depth),
+                        ))
+                    },
+                )?;
                 complexity.items = complexity.items.saturating_add(vertex_styles.items);
                 complexity.text_bytes = complexity
                     .text_bytes
@@ -285,17 +320,25 @@ impl<'a> AsciiDiagram<'a> {
             #[cfg(feature = "diagram-git-graph")]
             Self::GitGraph(model) => return crate::git_graph::complexity(model, resources),
             #[cfg(feature = "diagram-journey")]
-            Self::Journey(model) => ModelComplexity::from_serializable(model),
+            Self::Journey(model) => {
+                ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+            }
             #[cfg(feature = "diagram-kanban")]
             Self::Kanban(model) => model.complexity(),
             #[cfg(feature = "diagram-mindmap")]
             Self::Mindmap(model) => model.complexity(),
             #[cfg(feature = "diagram-packet")]
-            Self::Packet(model) => ModelComplexity::from_serializable(model),
+            Self::Packet(model) => {
+                ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+            }
             #[cfg(feature = "diagram-pie")]
-            Self::Pie(model) => ModelComplexity::from_serializable(model),
+            Self::Pie(model) => {
+                ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+            }
             #[cfg(feature = "diagram-requirement")]
-            Self::Requirement(model) => ModelComplexity::from_serializable(model),
+            Self::Requirement(model) => {
+                ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+            }
             #[cfg(feature = "diagram-sequence")]
             Self::Sequence(model) => {
                 merman_model::resources::SequenceComplexity::from_model(model).as_model_complexity()
@@ -303,13 +346,21 @@ impl<'a> AsciiDiagram<'a> {
             #[cfg(feature = "diagram-state")]
             Self::State(model) => model.complexity(),
             #[cfg(feature = "diagram-timeline")]
-            Self::Timeline(model) => ModelComplexity::from_serializable(model),
+            Self::Timeline(model) => {
+                ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+            }
             #[cfg(feature = "diagram-tree-view")]
-            Self::TreeView(model) => ModelComplexity::from_serializable(model),
+            Self::TreeView(model) => {
+                ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+            }
             #[cfg(feature = "diagram-usecase")]
-            Self::Usecase(model) => ModelComplexity::from_serializable(model),
+            Self::Usecase(model) => {
+                ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+            }
             #[cfg(feature = "diagram-xychart")]
-            Self::XyChart { model, .. } => ModelComplexity::from_serializable(model),
+            Self::XyChart { model, .. } => {
+                ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+            }
             #[cfg(feature = "diagram-zenuml")]
             Self::Zenuml(model) => return crate::output::zenuml::complexity(model, resources),
             Self::Unsupported(_) => ModelComplexity::default(),

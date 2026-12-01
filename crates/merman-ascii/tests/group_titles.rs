@@ -1,6 +1,4 @@
-#![cfg(any(feature = "diagram-flowchart", feature = "diagram-state"))]
-
-mod support;
+use crate::support;
 
 use merman_ascii::{AsciiLayoutProfile, AsciiRenderOptions, TerminalWidthProfile};
 use support::{assert_rectangular_terminal_grid_with_profile, parse_model, render_model};

@@ -14,6 +14,7 @@ on:
           - all
           - parse_mermaid
           - render_mermaid
+          - render_ascii
           - svg_pipeline
           - ffi_api
           - tree_sitter_mermaid_parse
@@ -35,7 +36,7 @@ on:
         type: boolean
         default: false
       targets:
-        description: Comma-separated fuzz target groups (all, parse, render, svg, ffi, tree-sitter) or target names
+        description: Comma-separated fuzz target groups (all, ascii, parse, render, svg, ffi, tree-sitter) or target names
         type: string
         default: all
 
@@ -83,7 +84,7 @@ jobs:
               ;;
             workflow_dispatch)
               case "$DISPATCH_TARGET" in
-                all|parse_mermaid|render_mermaid|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner)
+                all|parse_mermaid|render_mermaid|render_ascii|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner)
                   selected_targets="$DISPATCH_TARGET"
                   ;;
                 *)
@@ -112,7 +113,10 @@ jobs:
           for group in "${requested_groups[@]}"; do
             case "$group" in
               all)
-                resolved_list="$resolved_list parse_mermaid render_mermaid svg_pipeline ffi_api tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner"
+                resolved_list="$resolved_list parse_mermaid render_mermaid render_ascii svg_pipeline ffi_api tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner"
+                ;;
+              ascii)
+                resolved_list="$resolved_list render_ascii"
                 ;;
               parse)
                 resolved_list="$resolved_list parse_mermaid"
@@ -129,7 +133,7 @@ jobs:
               tree-sitter)
                 resolved_list="$resolved_list tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner"
                 ;;
-              parse_mermaid|render_mermaid|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner)
+              parse_mermaid|render_mermaid|render_ascii|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner)
                 resolved_list="$resolved_list $group"
                 ;;
               *)
@@ -140,7 +144,7 @@ jobs:
           done
 
           targets=''
-          for candidate in parse_mermaid render_mermaid svg_pipeline ffi_api tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner; do
+          for candidate in parse_mermaid render_mermaid render_ascii svg_pipeline ffi_api tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner; do
             case " $resolved_list " in
               *" $candidate "*)
                 targets="$targets $candidate"
@@ -159,6 +163,9 @@ jobs:
                 ;;
               render_mermaid)
                 entry='{"target":"render_mermaid","features":"render","seed":"fuzz/seeds/mermaid","dictionary":"fuzz/dictionaries/mermaid.dict","max_len":32768}'
+                ;;
+              render_ascii)
+                entry='{"target":"render_ascii","features":"ascii","seed":"fuzz/seeds/ascii","dictionary":"fuzz/dictionaries/mermaid.dict","max_len":32768}'
                 ;;
               svg_pipeline)
                 entry='{"target":"svg_pipeline","features":"svg","seed":"fuzz/seeds/svg","dictionary":"fuzz/dictionaries/svg.dict","max_len":262144}'
@@ -310,11 +317,11 @@ jobs:
           set -euo pipefail
           while IFS=$'\t' read -r target features; do
             case "$target" in
-              parse_mermaid|render_mermaid|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner) ;;
+              parse_mermaid|render_mermaid|render_ascii|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner) ;;
               *) echo "unsupported fuzz target: $target" >&2; exit 1 ;;
             esac
             case "$features" in
-              parse|render|svg|ffi|tree-sitter) ;;
+              ascii|parse|render|svg|ffi|tree-sitter) ;;
               *) echo "unsupported fuzz features: $features" >&2; exit 1 ;;
             esac
             cargo +"$FUZZ_NIGHTLY" fuzz build \
@@ -339,11 +346,11 @@ jobs:
           set -euo pipefail
           while IFS=$'\t' read -r FUZZ_TARGET features seed dictionary FUZZ_MAX_LEN; do
             case "$FUZZ_TARGET" in
-              parse_mermaid|render_mermaid|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner) ;;
+              parse_mermaid|render_mermaid|render_ascii|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner) ;;
               *) echo "unsupported fuzz target: $FUZZ_TARGET" >&2; exit 1 ;;
             esac
             case "$features" in
-              parse|render|svg|ffi|tree-sitter) ;;
+              ascii|parse|render|svg|ffi|tree-sitter) ;;
               *) echo "unsupported fuzz features: $features" >&2; exit 1 ;;
             esac
             case "$FUZZ_MAX_LEN" in

@@ -53,12 +53,23 @@ pub(super) fn pack(
         let columns = validate::columns(node, resources)?;
         let mut unit_width = 1usize;
         // Spans affect width arithmetically. Never allocate a column-sized occupancy matrix.
+        // Track cursor position so spans clamped at row end size `unit_width` for their effective
+        // consumed column count rather than overflowing past the fixed grid width.
+        let mut measure_position = 0usize;
         for &child in &node.children {
             resources.charge_layout_work(1)?;
             let item = &items[child];
-            let gaps = resources.checked_grid_mul(item.span - 1, COLUMN_GAP)?;
+            let effective_span = match columns {
+                Columns::Auto => item.span,
+                Columns::Fixed(columns) => {
+                    let column = measure_position % columns;
+                    item.span.min(columns - column)
+                }
+            };
+            let gaps = resources.checked_grid_mul(effective_span - 1, COLUMN_GAP)?;
             let content = item.size.width.saturating_sub(gaps);
-            unit_width = unit_width.max(content.div_ceil(item.span));
+            unit_width = unit_width.max(content.div_ceil(effective_span));
+            measure_position = resources.checked_grid_add(measure_position, effective_span)?;
         }
         let pitch = resources.checked_grid_add(unit_width, COLUMN_GAP)?;
         let mut rows: Vec<Row> = Vec::new();
@@ -87,7 +98,7 @@ pub(super) fn pack(
             item.row = row;
             item.local.x = resources.checked_grid_mul(column, pitch)?;
             item.local.width = resources
-                .checked_grid_mul(item.span, pitch)?
+                .checked_grid_mul(consumed, pitch)?
                 .saturating_sub(COLUMN_GAP);
             content_width =
                 content_width.max(resources.checked_grid_add(item.local.x, item.local.width)?);

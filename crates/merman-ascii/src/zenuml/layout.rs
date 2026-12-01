@@ -446,7 +446,7 @@ fn caption(
                 resources,
             )
         }
-        EventKind::Divider { statement } => {
+        EventKind::Divider { statement, .. } => {
             let ZenumlStatementKind::Divider { label: value } = &statement.kind else {
                 return Err(invalid_scene());
             };
