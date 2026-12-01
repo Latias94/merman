@@ -1,5 +1,5 @@
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-use super::prepare::PreparedRawSvgFonts;
+use super::fonts::PreparedRawSvgFonts;
 #[cfg(feature = "svg")]
 use super::prepare::{PreparedGraphicalOutput, PreparedGraphicalRender, PreparedGraphicalSource};
 use super::prepare::{PreparedSingleOutput, PreparedWorkflow};
@@ -284,39 +284,28 @@ fn execute_graphical_with_pipeline(
                         report.embedded_images(),
                         8,
                     )?;
-                    let encode_weight = prepared.admission.encode_phase_dynamic_weight(
+                    let meta = EncodedExportMeta {
                         svg_bytes,
-                        false,
+                        raw_svg: false,
                         actual_weight,
-                    )?;
-                    permit.resize_controlled(encode_weight, control)?;
-                    report_raster_plan(prepared.quiet, report.raster(), stderr);
-                    report_export_font_resolution(prepared.quiet, report.fonts(), stderr);
-                    report_native_export_quality(
-                        prepared.quiet,
-                        report.directional_filter_transform_residual(),
-                        false,
-                        report.fallback_css_residual(),
-                        stderr,
-                    );
-                    let output = export.encode()?;
-                    crate::theme::report_outcome(
-                        output.theme_outcome(),
-                        prepared.quiet,
-                        chart,
-                        stderr,
-                    );
-                    let bytes = output.into_bytes();
-                    permit.shrink_to(prepared.admission.materialized_output_weight(bytes.len()));
-                    Ok(ExecutedArtifact {
-                        payload: ArtifactPayload::Bytes(bytes),
-                        #[cfg(feature = "layout-shoal")]
-                        preview_frame: None,
-                        _permit: Some(permit),
+                        plan: EncodedExportPlan::Raster(report.raster()),
+                        fonts: report.fonts(),
+                        directional_filter_transform_residual: report
+                            .directional_filter_transform_residual(),
+                        implicit_viewport_clipping_residual: false,
+                        fallback_css_residual: report.fallback_css_residual(),
                         #[cfg(feature = "markdown")]
-                        title: metadata.0,
-                        #[cfg(feature = "markdown")]
-                        desc: metadata.1,
+                        metadata,
+                    };
+                    finish_encoded_export(prepared, permit, control, stderr, meta, || {
+                        let output = export.encode()?;
+                        crate::theme::report_outcome(
+                            output.theme_outcome(),
+                            prepared.quiet,
+                            chart,
+                            stderr,
+                        );
+                        Ok(output.into_bytes())
                     })
                 }
                 #[cfg(feature = "png")]
@@ -340,39 +329,28 @@ fn execute_graphical_with_pipeline(
                         report.embedded_images(),
                         10,
                     )?;
-                    let encode_weight = prepared.admission.encode_phase_dynamic_weight(
+                    let meta = EncodedExportMeta {
                         svg_bytes,
-                        false,
+                        raw_svg: false,
                         actual_weight,
-                    )?;
-                    permit.resize_controlled(encode_weight, control)?;
-                    report_raster_plan(prepared.quiet, report.raster(), stderr);
-                    report_export_font_resolution(prepared.quiet, report.fonts(), stderr);
-                    report_native_export_quality(
-                        prepared.quiet,
-                        report.directional_filter_transform_residual(),
-                        false,
-                        report.fallback_css_residual(),
-                        stderr,
-                    );
-                    let output = export.encode()?;
-                    crate::theme::report_outcome(
-                        output.theme_outcome(),
-                        prepared.quiet,
-                        chart,
-                        stderr,
-                    );
-                    let bytes = output.into_bytes();
-                    permit.shrink_to(prepared.admission.materialized_output_weight(bytes.len()));
-                    Ok(ExecutedArtifact {
-                        payload: ArtifactPayload::Bytes(bytes),
-                        #[cfg(feature = "layout-shoal")]
-                        preview_frame: None,
-                        _permit: Some(permit),
+                        plan: EncodedExportPlan::Raster(report.raster()),
+                        fonts: report.fonts(),
+                        directional_filter_transform_residual: report
+                            .directional_filter_transform_residual(),
+                        implicit_viewport_clipping_residual: false,
+                        fallback_css_residual: report.fallback_css_residual(),
                         #[cfg(feature = "markdown")]
-                        title: metadata.0,
-                        #[cfg(feature = "markdown")]
-                        desc: metadata.1,
+                        metadata,
+                    };
+                    finish_encoded_export(prepared, permit, control, stderr, meta, || {
+                        let output = export.encode()?;
+                        crate::theme::report_outcome(
+                            output.theme_outcome(),
+                            prepared.quiet,
+                            chart,
+                            stderr,
+                        );
+                        Ok(output.into_bytes())
                     })
                 }
                 #[cfg(feature = "jpeg")]
@@ -395,39 +373,29 @@ fn execute_graphical_with_pipeline(
                         report.filters(),
                         report.embedded_images(),
                     )?;
-                    let encode_weight = prepared.admission.encode_phase_dynamic_weight(
+                    let meta = EncodedExportMeta {
                         svg_bytes,
-                        false,
+                        raw_svg: false,
                         actual_weight,
-                    )?;
-                    permit.resize_controlled(encode_weight, control)?;
-                    report_pdf_filter_plan(prepared.quiet, report.filters(), stderr);
-                    report_export_font_resolution(prepared.quiet, report.fonts(), stderr);
-                    report_native_export_quality(
-                        prepared.quiet,
-                        report.directional_filter_transform_residual(),
-                        report.implicit_viewport_clipping_residual(),
-                        report.fallback_css_residual(),
-                        stderr,
-                    );
-                    let output = export.encode()?;
-                    crate::theme::report_outcome(
-                        output.theme_outcome(),
-                        prepared.quiet,
-                        chart,
-                        stderr,
-                    );
-                    let bytes = output.into_bytes();
-                    permit.shrink_to(prepared.admission.materialized_output_weight(bytes.len()));
-                    Ok(ExecutedArtifact {
-                        payload: ArtifactPayload::Bytes(bytes),
-                        #[cfg(feature = "layout-shoal")]
-                        preview_frame: None,
-                        _permit: Some(permit),
+                        plan: EncodedExportPlan::Pdf(report.filters()),
+                        fonts: report.fonts(),
+                        directional_filter_transform_residual: report
+                            .directional_filter_transform_residual(),
+                        implicit_viewport_clipping_residual: report
+                            .implicit_viewport_clipping_residual(),
+                        fallback_css_residual: report.fallback_css_residual(),
                         #[cfg(feature = "markdown")]
-                        title: metadata.0,
-                        #[cfg(feature = "markdown")]
-                        desc: metadata.1,
+                        metadata,
+                    };
+                    finish_encoded_export(prepared, permit, control, stderr, meta, || {
+                        let output = export.encode()?;
+                        crate::theme::report_outcome(
+                            output.theme_outcome(),
+                            prepared.quiet,
+                            chart,
+                            stderr,
+                        );
+                        Ok(output.into_bytes())
                     })
                 }
                 #[cfg(feature = "pdf")]
@@ -460,11 +428,79 @@ fn execute_graphical_with_pipeline(
 }
 
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+enum EncodedExportPlan {
+    #[cfg(any(feature = "png", feature = "jpeg"))]
+    Raster(merman::svg::export::RasterPlan),
+    #[cfg(feature = "pdf")]
+    Pdf(merman::svg::export::PdfFilterImagePlan),
+}
+
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+struct EncodedExportMeta {
+    svg_bytes: usize,
+    raw_svg: bool,
+    actual_weight: u64,
+    plan: EncodedExportPlan,
+    fonts: merman::svg::export::ExportFontPlan,
+    directional_filter_transform_residual: bool,
+    implicit_viewport_clipping_residual: bool,
+    fallback_css_residual: bool,
+    #[cfg(feature = "markdown")]
+    metadata: (Option<String>, Option<String>),
+}
+
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+fn finish_encoded_export(
+    prepared: &PreparedGraphicalRender,
+    mut permit: super::admission::BackendPermit,
+    control: &merman::OperationControl,
+    stderr: &SharedWriter,
+    meta: EncodedExportMeta,
+    encode: impl FnOnce() -> Result<Vec<u8>, CliError>,
+) -> Result<ExecutedArtifact, CliError> {
+    let encode_weight = prepared.admission.encode_phase_dynamic_weight(
+        meta.svg_bytes,
+        meta.raw_svg,
+        meta.actual_weight,
+    )?;
+    permit.resize_controlled(encode_weight, control)?;
+    if meta.raw_svg {
+        report_raw_svg_font_context(prepared, meta.fonts, stderr);
+    }
+    match meta.plan {
+        #[cfg(any(feature = "png", feature = "jpeg"))]
+        EncodedExportPlan::Raster(plan) => report_raster_plan(prepared.quiet, plan, stderr),
+        #[cfg(feature = "pdf")]
+        EncodedExportPlan::Pdf(plan) => report_pdf_filter_plan(prepared.quiet, plan, stderr),
+    }
+    report_export_font_resolution(prepared.quiet, meta.fonts, stderr);
+    report_native_export_quality(
+        prepared.quiet,
+        meta.directional_filter_transform_residual,
+        meta.implicit_viewport_clipping_residual,
+        meta.fallback_css_residual,
+        stderr,
+    );
+    let bytes = encode()?;
+    permit.shrink_to(prepared.admission.materialized_output_weight(bytes.len()));
+    Ok(ExecutedArtifact {
+        payload: ArtifactPayload::Bytes(bytes),
+        #[cfg(feature = "layout-shoal")]
+        preview_frame: None,
+        _permit: Some(permit),
+        #[cfg(feature = "markdown")]
+        title: meta.metadata.0,
+        #[cfg(feature = "markdown")]
+        desc: meta.metadata.1,
+    })
+}
+
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 fn execute_raw_svg(
     prepared: &PreparedGraphicalRender,
     fonts: Option<&PreparedRawSvgFonts>,
     svg: merman::svg::ResvgCompatibleSvg,
-    mut permit: super::admission::BackendPermit,
+    permit: super::admission::BackendPermit,
     control: &merman::OperationControl,
     stderr: &SharedWriter,
 ) -> Result<ExecutedArtifact, CliError> {
@@ -485,34 +521,23 @@ fn execute_raw_svg(
                 report.embedded_images(),
                 8,
             )?;
-            let encode_weight =
-                prepared
-                    .admission
-                    .encode_phase_dynamic_weight(svg_bytes, true, actual_weight)?;
-            permit.resize_controlled(encode_weight, control)?;
-            report_raw_svg_font_context(prepared, report.fonts(), stderr);
-            report_raster_plan(prepared.quiet, report.raster(), stderr);
-            report_export_font_resolution(prepared.quiet, report.fonts(), stderr);
-            report_native_export_quality(
-                prepared.quiet,
-                report.directional_filter_transform_residual(),
-                false,
-                report.fallback_css_residual(),
-                stderr,
-            );
-            let bytes = prepared_raster
-                .encode_png()
-                .map_err(merman::RenderError::from)?;
-            permit.shrink_to(prepared.admission.materialized_output_weight(bytes.len()));
-            Ok(ExecutedArtifact {
-                #[cfg(feature = "layout-shoal")]
-                preview_frame: None,
-                payload: ArtifactPayload::Bytes(bytes),
-                _permit: Some(permit),
+            let meta = EncodedExportMeta {
+                svg_bytes,
+                raw_svg: true,
+                actual_weight,
+                plan: EncodedExportPlan::Raster(report.raster()),
+                fonts: report.fonts(),
+                directional_filter_transform_residual: report
+                    .directional_filter_transform_residual(),
+                implicit_viewport_clipping_residual: false,
+                fallback_css_residual: report.fallback_css_residual(),
                 #[cfg(feature = "markdown")]
-                title: metadata.0,
-                #[cfg(feature = "markdown")]
-                desc: metadata.1,
+                metadata,
+            };
+            finish_encoded_export(prepared, permit, control, stderr, meta, || {
+                prepared_raster
+                    .encode_png()
+                    .map_err(|error| merman::RenderError::from(error).into())
             })
         }
         #[cfg(feature = "jpeg")]
@@ -525,34 +550,23 @@ fn execute_raw_svg(
                 report.embedded_images(),
                 10,
             )?;
-            let encode_weight =
-                prepared
-                    .admission
-                    .encode_phase_dynamic_weight(svg_bytes, true, actual_weight)?;
-            permit.resize_controlled(encode_weight, control)?;
-            report_raw_svg_font_context(prepared, report.fonts(), stderr);
-            report_raster_plan(prepared.quiet, report.raster(), stderr);
-            report_export_font_resolution(prepared.quiet, report.fonts(), stderr);
-            report_native_export_quality(
-                prepared.quiet,
-                report.directional_filter_transform_residual(),
-                false,
-                report.fallback_css_residual(),
-                stderr,
-            );
-            let bytes = prepared_raster
-                .encode_jpeg()
-                .map_err(merman::RenderError::from)?;
-            permit.shrink_to(prepared.admission.materialized_output_weight(bytes.len()));
-            Ok(ExecutedArtifact {
-                #[cfg(feature = "layout-shoal")]
-                preview_frame: None,
-                payload: ArtifactPayload::Bytes(bytes),
-                _permit: Some(permit),
+            let meta = EncodedExportMeta {
+                svg_bytes,
+                raw_svg: true,
+                actual_weight,
+                plan: EncodedExportPlan::Raster(report.raster()),
+                fonts: report.fonts(),
+                directional_filter_transform_residual: report
+                    .directional_filter_transform_residual(),
+                implicit_viewport_clipping_residual: false,
+                fallback_css_residual: report.fallback_css_residual(),
                 #[cfg(feature = "markdown")]
-                title: metadata.0,
-                #[cfg(feature = "markdown")]
-                desc: metadata.1,
+                metadata,
+            };
+            finish_encoded_export(prepared, permit, control, stderr, meta, || {
+                prepared_raster
+                    .encode_jpeg()
+                    .map_err(|error| merman::RenderError::from(error).into())
             })
         }
         #[cfg(feature = "pdf")]
@@ -574,32 +588,23 @@ fn execute_raw_svg(
             let report = prepared_pdf.report();
             let actual_weight =
                 super::admission::actual_pdf_weight(report.filters(), report.embedded_images())?;
-            let encode_weight =
-                prepared
-                    .admission
-                    .encode_phase_dynamic_weight(svg_bytes, true, actual_weight)?;
-            permit.resize_controlled(encode_weight, control)?;
-            report_raw_svg_font_context(prepared, report.fonts(), stderr);
-            report_pdf_filter_plan(prepared.quiet, report.filters(), stderr);
-            report_export_font_resolution(prepared.quiet, report.fonts(), stderr);
-            report_native_export_quality(
-                prepared.quiet,
-                report.directional_filter_transform_residual(),
-                report.implicit_viewport_clipping_residual(),
-                report.fallback_css_residual(),
-                stderr,
-            );
-            let bytes = prepared_pdf.encode().map_err(merman::RenderError::from)?;
-            permit.shrink_to(prepared.admission.materialized_output_weight(bytes.len()));
-            Ok(ExecutedArtifact {
-                #[cfg(feature = "layout-shoal")]
-                preview_frame: None,
-                payload: ArtifactPayload::Bytes(bytes),
-                _permit: Some(permit),
+            let meta = EncodedExportMeta {
+                svg_bytes,
+                raw_svg: true,
+                actual_weight,
+                plan: EncodedExportPlan::Pdf(report.filters()),
+                fonts: report.fonts(),
+                directional_filter_transform_residual: report
+                    .directional_filter_transform_residual(),
+                implicit_viewport_clipping_residual: report.implicit_viewport_clipping_residual(),
+                fallback_css_residual: report.fallback_css_residual(),
                 #[cfg(feature = "markdown")]
-                title: metadata.0,
-                #[cfg(feature = "markdown")]
-                desc: metadata.1,
+                metadata,
+            };
+            finish_encoded_export(prepared, permit, control, stderr, meta, || {
+                prepared_pdf
+                    .encode()
+                    .map_err(|error| merman::RenderError::from(error).into())
             })
         }
     }

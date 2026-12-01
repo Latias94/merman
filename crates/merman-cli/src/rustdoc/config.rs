@@ -441,19 +441,7 @@ pub(super) fn is_portable_fragment_id(id: &str) -> bool {
     {
         return false;
     }
-    let stem = id.split('.').next().expect("an identifier is non-empty");
-    !is_reserved_windows_stem(stem)
-}
-
-fn is_reserved_windows_stem(stem: &str) -> bool {
-    let upper = stem.to_ascii_uppercase();
-    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || upper
-            .strip_prefix("COM")
-            .or_else(|| upper.strip_prefix("LPT"))
-            .is_some_and(|suffix| {
-                matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
-            })
+    !merman_fs_tx::is_windows_reserved_device_name(id)
 }
 
 fn validate_source_path(
@@ -527,8 +515,7 @@ pub(super) fn validate_portable_logical_path(path: &str) -> Result<(), String> {
                 "component {component:?} must not end with a dot or space"
             ));
         }
-        let stem = component.split('.').next().unwrap_or(component);
-        if is_reserved_windows_stem(stem) {
+        if merman_fs_tx::is_windows_reserved_device_name(component) {
             return Err(format!(
                 "component {component:?} names a reserved Windows device"
             ));

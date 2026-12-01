@@ -1,4 +1,8 @@
 use super::admission::BackendAdmission;
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+use super::fonts::PreparedRawSvgFonts;
+#[cfg(feature = "native-fonts")]
+use super::fonts::{load_cli_font_context, native_font_error, native_font_options};
 #[cfg(feature = "icons")]
 use super::icons::load_icon_registry;
 #[cfg(feature = "svg")]
@@ -25,8 +29,6 @@ use crate::output::PublicationGuards;
 use crate::resources::ResolvedResourcePolicy;
 use crate::runtime::SharedWriter;
 use merman::OperationControl;
-#[cfg(feature = "native-fonts")]
-use merman::model::resources::ResourceProfile;
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 use merman::svg::RenderEnvironment;
 #[cfg(feature = "svg")]
@@ -104,23 +106,6 @@ pub(super) struct PreparedRawSvg {
     pub(super) environment: RenderEnvironment,
     pub(super) fonts: Option<PreparedRawSvgFonts>,
 }
-
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-pub(super) struct PreparedRawSvgFonts {
-    options: merman::svg::export::NativeFontOptions,
-    system: Option<crate::cli::FontSystemKind>,
-    sources: Vec<crate::cli::FontSource>,
-}
-
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-type RawSvgFontLoader<'a> = dyn FnMut(
-        bool,
-        &OperationControl,
-    ) -> Result<
-        Option<merman::svg::export::NativeFontContext>,
-        merman::svg::export::NativeFontError,
-    > + Send
-    + 'a;
 
 #[cfg(feature = "svg")]
 #[derive(Clone)]
@@ -742,167 +727,6 @@ pub(crate) fn prepare_rustdoc_renderers(
     })
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-impl PreparedRawSvgFonts {
-    fn new(
-        args: &crate::cli::FontCliArgs,
-        cwd: &Path,
-        profile: ResourceProfile,
-        use_system: bool,
-    ) -> Self {
-        Self {
-            options: native_font_options(args, cwd, profile, use_system),
-            system: args.system,
-            sources: args.sources.clone(),
-        }
-    }
-
-    pub(super) fn prepare_export<T>(
-        &self,
-        prepare: impl FnOnce(&mut RawSvgFontLoader<'_>) -> Result<T, merman::svg::export::ExportError>,
-    ) -> Result<T, CliError> {
-        use merman::svg::export::ExportError;
-
-        let mut loader_failed = false;
-        let result = prepare(&mut |needs_fonts, control| {
-            if self.sources.is_empty() && (!needs_fonts || !self.options.system_fonts) {
-                return Ok(None);
-            }
-            let mut options = self.options.clone();
-            options.system_fonts &= needs_fonts;
-            load_native_font_context(options, self.system, control)
-                .map(Some)
-                .inspect_err(|_| loader_failed = true)
-        });
-        result.map_err(|error| match error {
-            ExportError::FontSourceUnavailable if !self.options.system_fonts => {
-                CliError::InvalidInput(
-                    "--font-system off requires explicit fonts to paint SVG text; provide --font-file or --font-dir".to_owned(),
-                )
-            }
-            ExportError::NativeFont(error) if loader_failed => native_font_error(error, &self.sources),
-            other => merman::RenderError::from(other).into(),
-        })
-    }
-}
-
-#[cfg(feature = "native-fonts")]
-fn native_font_options(
-    args: &crate::cli::FontCliArgs,
-    cwd: &Path,
-    profile: ResourceProfile,
-    use_system: bool,
-) -> merman::svg::export::NativeFontOptions {
-    use crate::cli::FontSource;
-    use merman::svg::export::NativeFontOptions;
-
-    let mut options = NativeFontOptions::default().with_system_fonts(use_system);
-    if let Some(maximum) = args.max_bytes {
-        options.limits.max_bytes = maximum;
-    } else if cfg!(target_os = "macos")
-        && use_system
-        && matches!(
-            profile,
-            ResourceProfile::TrustedNative | ResourceProfile::UnboundedForTrustedInput
-        )
-    {
-        // Apple Color Emoji and a CJK collection can exceed 256 MiB together.
-        options.limits.max_bytes = 384 * 1024 * 1024;
-    }
-    if let Some(maximum) = args.max_measurements {
-        options.limits.max_measurements = maximum;
-    }
-    for source in &args.sources {
-        let resolve = |path: &std::path::PathBuf| {
-            if path.is_absolute() {
-                path.clone()
-            } else {
-                cwd.join(path)
-            }
-        };
-        options = match source {
-            FontSource::File(path) => options.with_font_file(resolve(path)),
-            FontSource::Directory(path) => options.with_font_dir(resolve(path)),
-        };
-    }
-    options
-}
-
-#[cfg(feature = "native-fonts")]
-fn load_cli_font_context(
-    options: merman::svg::export::NativeFontOptions,
-    system: Option<crate::cli::FontSystemKind>,
-    sources: &[crate::cli::FontSource],
-    control: &OperationControl,
-) -> Result<merman::svg::export::NativeFontContext, CliError> {
-    let result = load_native_font_context(options, system, control);
-    crate::operation::checkpoint(control, merman::OperationPhase::Admission)?;
-    result.map_err(|error| native_font_error(error, sources))
-}
-
-#[cfg(feature = "native-fonts")]
-fn load_native_font_context(
-    options: merman::svg::export::NativeFontOptions,
-    system: Option<crate::cli::FontSystemKind>,
-    control: &OperationControl,
-) -> Result<merman::svg::export::NativeFontContext, merman::svg::export::NativeFontError> {
-    #[cfg(feature = "platform-system-font-query")]
-    {
-        use crate::cli::FontSystemKind;
-        use merman::svg::export::NativeFontError;
-        if options.system_fonts && FontSystemKind::platform_selected(system) {
-            if system == Some(FontSystemKind::Platform) {
-                return options.load_platform(control);
-            }
-            return match options.clone().load_platform(control) {
-                Err(NativeFontError::PlatformDiscoveryUnavailable { .. }) => options.load(control),
-                result => result,
-            };
-        }
-    }
-    #[cfg(not(feature = "platform-system-font-query"))]
-    let _ = system;
-    options.load(control)
-}
-
-#[cfg(feature = "native-fonts")]
-fn native_font_error(
-    error: merman::svg::export::NativeFontError,
-    sources: &[crate::cli::FontSource],
-) -> CliError {
-    use crate::cli::FontSource;
-    use crate::error::FontBudgetActivity;
-    use merman::svg::export::NativeFontError;
-    if let Some(("native_font_bytes", actual, maximum)) = error.resource_limit() {
-        let path = match (&error, sources) {
-            (
-                NativeFontError::Limit {
-                    resource: "font-bytes",
-                    ..
-                },
-                [FontSource::File(path) | FontSource::Directory(path)],
-            ) => Some(path.clone()),
-            _ => None,
-        };
-        return CliError::NativeFontByteLimit {
-            activity: FontBudgetActivity::Load(path),
-            actual,
-            maximum,
-        };
-    }
-    match error {
-        NativeFontError::Source { path, message } => CliError::Io(std::io::Error::other(format!(
-            "font source {}: {}",
-            crate::error::safe_path(path),
-            merman::normalize_terminal_diagnostic(&message)
-        ))),
-        cancelled @ NativeFontError::Operation(merman::model::OperationLedgerError::Cancelled(
-            _,
-        )) => merman::RenderError::from(cancelled).into(),
-        other => CliError::Io(std::io::Error::other(other)),
-    }
-}
-
 #[cfg(feature = "rustdoc")]
 fn prepare_rustdoc_renderer(
     theme: &str,
@@ -1028,211 +852,6 @@ fn render_input_limit(raw_svg: bool, resources: &ResolvedResourcePolicy) -> Inpu
     .with_profile(resources.profile())
 }
 
-#[cfg(all(test, feature = "native-fonts"))]
-mod font_policy_tests {
-    use super::{ResourceProfile, native_font_options};
-    use crate::cli::{FontCliArgs, FontMeasurementKind, FontSystemKind, RenderFormat};
-    use crate::invocation::{ResolvedFontContext, resolve_mermaid_font_context};
-
-    #[test]
-    fn system_and_explicit_font_loads_report_the_same_byte_quota() {
-        use crate::cli::FontSource;
-        use crate::error::{CliError, FontBudgetActivity};
-        use merman::svg::export::NativeFontError;
-        use std::path::PathBuf;
-
-        let font = PathBuf::from("example.ttf");
-        for (resource, expected) in [
-            ("font-bytes", Some(font.as_path())),
-            ("system-font-bytes", None),
-        ] {
-            let error = super::native_font_error(
-                NativeFontError::Limit {
-                    resource,
-                    actual: 129,
-                    limit: 128,
-                },
-                &[FontSource::File(font.clone())],
-            );
-            assert!(matches!(
-                error,
-                CliError::NativeFontByteLimit {
-                    activity: FontBudgetActivity::Load(path),
-                    actual: 129,
-                    maximum: 128,
-                } if path.as_deref() == expected
-            ));
-        }
-    }
-
-    #[cfg(feature = "platform-system-font-query")]
-    #[test]
-    fn explicit_provider_takes_precedence_over_the_compiled_default() {
-        let selects_platform = FontSystemKind::platform_selected;
-        assert!(selects_platform(Some(FontSystemKind::Platform)));
-        assert!(!selects_platform(Some(FontSystemKind::Bounded)));
-        assert!(!selects_platform(Some(FontSystemKind::Off)));
-        let platform_default = cfg!(any(
-            feature = "platform-system-font-default",
-            all(windows, feature = "windows-platform-font-default")
-        ));
-        assert_eq!(selects_platform(Some(FontSystemKind::On)), platform_default);
-        assert_eq!(selects_platform(None), platform_default);
-    }
-
-    #[test]
-    fn deterministic_svg_policies_do_not_prepare_a_font_context() {
-        let policies = [
-            FontCliArgs::default(),
-            FontCliArgs {
-                max_bytes: Some(1),
-                ..Default::default()
-            },
-            FontCliArgs {
-                measurement: Some(FontMeasurementKind::Deterministic),
-                ..Default::default()
-            },
-            FontCliArgs {
-                system: Some(FontSystemKind::Off),
-                ..Default::default()
-            },
-        ];
-        for policy in policies {
-            let context = resolve_mermaid_font_context(&policy, RenderFormat::Svg, None).unwrap();
-            assert!(
-                matches!(context, ResolvedFontContext::None),
-                "deterministic layout must not acquire fonts"
-            );
-        }
-    }
-
-    #[test]
-    fn unbounded_profile_keeps_the_trusted_system_font_allowance() {
-        let cwd = std::env::current_dir().unwrap();
-        let trusted = native_font_options(
-            &FontCliArgs::default(),
-            &cwd,
-            ResourceProfile::TrustedNative,
-            true,
-        );
-        let unbounded = native_font_options(
-            &FontCliArgs::default(),
-            &cwd,
-            ResourceProfile::UnboundedForTrustedInput,
-            true,
-        );
-        assert_eq!(trusted.limits.max_bytes, unbounded.limits.max_bytes);
-    }
-
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-    #[test]
-    fn raw_svg_font_loader_preserves_the_first_terminal_exit_status() {
-        use super::{OperationControl, PreparedRawSvgFonts};
-        use crate::cli::FontSource;
-        use merman::OperationPhase;
-        use merman::model::{
-            OperationResourceDomain, OperationResourceLimitExceeded, OperationResourceProvenance,
-        };
-        use merman::svg::export::ExportError;
-        use std::{path::Path, process::ExitCode, time::Duration};
-
-        let fonts = PreparedRawSvgFonts::new(
-            &FontCliArgs {
-                sources: vec![FontSource::File("unused.ttf".into())],
-                system: Some(FontSystemKind::Off),
-                ..Default::default()
-            },
-            Path::new("."),
-            ResourceProfile::TrustedNative,
-            false,
-        );
-        let load_error = |control: &OperationControl| {
-            fonts
-                .prepare_export(|load| load(true, control).map(drop).map_err(ExportError::from))
-                .expect_err("the terminal must stop font loading")
-        };
-
-        let requested = OperationControl::new();
-        requested.cancel();
-        let error = load_error(&requested);
-        assert_eq!(error.exit_code(), ExitCode::from(130));
-        assert_eq!(
-            error.to_string(),
-            "operation cancelled during admission: requested"
-        );
-
-        let expired = OperationControl::new().with_deadline(Duration::ZERO);
-        let error = load_error(&expired);
-        assert_eq!(error.exit_code(), ExitCode::from(1));
-        assert_eq!(
-            error.to_string(),
-            "operation cancelled during admission: deadline_exceeded"
-        );
-
-        let limited = OperationControl::new();
-        let first = limited.terminate_resource_limit(OperationResourceLimitExceeded {
-            id: "native_font_bytes",
-            phase: OperationPhase::Admission,
-            resource_phase: "native-font-load",
-            limit: 1,
-            consumed: 0,
-            requested: 2,
-            provenance: OperationResourceProvenance::new(OperationResourceDomain::Export, None, []),
-        });
-        limited.cancel();
-        let error = load_error(&limited);
-        assert_eq!(error.exit_code(), ExitCode::from(3));
-        assert_eq!(error.to_string(), format!("I/O error: {first}"));
-    }
-}
-
-#[cfg(all(test, feature = "rustdoc"))]
-mod tests {
-    use super::*;
-    use crate::runtime::SharedWriter;
-
-    fn render(renderer: &PreparedGraphicalRender, source: &str, stderr: &SharedWriter) -> String {
-        crate::render::execute_rustdoc_svg_raw(
-            renderer,
-            &renderer.pipeline,
-            source,
-            &merman::OperationControl::new(),
-            stderr,
-        )
-        .expect("Rustdoc SVG render")
-    }
-
-    #[test]
-    fn rustdoc_theme_variants_override_source_theme_directives() {
-        let resources = ResolvedResourcePolicy::for_profile(
-            merman::model::resources::CLI_DEFAULT_RESOURCE_PROFILE,
-        );
-        let renderers = prepare_rustdoc_renderers(&resources, &merman::OperationControl::new())
-            .expect("Rustdoc renderers");
-        let stderr = SharedWriter::new(Vec::<u8>::new());
-        let plain = "flowchart TD\nA-->B\n";
-        let source_theme = "%%{init: {\"theme\": \"forest\"}}%%\nflowchart TD\nA-->B\n";
-
-        let plain_light = render(&renderers.light, plain, &stderr);
-        let plain_dark = render(&renderers.dark, plain, &stderr);
-        let source_light = render(&renderers.light, source_theme, &stderr);
-        let source_dark = render(&renderers.dark, source_theme, &stderr);
-
-        assert_ne!(
-            plain_light, plain_dark,
-            "Rustdoc variants must remain distinct"
-        );
-        assert_eq!(
-            source_light, plain_light,
-            "source config must not replace the fixed Rustdoc light theme"
-        );
-        assert_eq!(
-            source_dark, plain_dark,
-            "source config must not replace the fixed Rustdoc dark theme"
-        );
-    }
-}
-
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 fn embedded_image_limit(
     options: crate::invocation::ResolvedEmbeddedImageOptions,
@@ -1334,4 +953,51 @@ fn pdf_options(
     options.embedded_image_limit = embedded_image_limit(embedded_images);
     options.conversion_limits = conversion_limits(&common.resources);
     options
+}
+
+#[cfg(all(test, feature = "rustdoc"))]
+mod tests {
+    use super::*;
+    use crate::runtime::SharedWriter;
+
+    fn render(renderer: &PreparedGraphicalRender, source: &str, stderr: &SharedWriter) -> String {
+        crate::render::execute_rustdoc_svg_raw(
+            renderer,
+            &renderer.pipeline,
+            source,
+            &merman::OperationControl::new(),
+            stderr,
+        )
+        .expect("Rustdoc SVG render")
+    }
+
+    #[test]
+    fn rustdoc_theme_variants_override_source_theme_directives() {
+        let resources = ResolvedResourcePolicy::for_profile(
+            merman::model::resources::CLI_DEFAULT_RESOURCE_PROFILE,
+        );
+        let renderers = prepare_rustdoc_renderers(&resources, &merman::OperationControl::new())
+            .expect("Rustdoc renderers");
+        let stderr = SharedWriter::new(Vec::<u8>::new());
+        let plain = "flowchart TD\nA-->B\n";
+        let source_theme = "%%{init: {\"theme\": \"forest\"}}%%\nflowchart TD\nA-->B\n";
+
+        let plain_light = render(&renderers.light, plain, &stderr);
+        let plain_dark = render(&renderers.dark, plain, &stderr);
+        let source_light = render(&renderers.light, source_theme, &stderr);
+        let source_dark = render(&renderers.dark, source_theme, &stderr);
+
+        assert_ne!(
+            plain_light, plain_dark,
+            "Rustdoc variants must remain distinct"
+        );
+        assert_eq!(
+            source_light, plain_light,
+            "source config must not replace the fixed Rustdoc light theme"
+        );
+        assert_eq!(
+            source_dark, plain_dark,
+            "source config must not replace the fixed Rustdoc dark theme"
+        );
+    }
 }
