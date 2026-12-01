@@ -426,7 +426,7 @@ pub(crate) struct FixArgs {
         value_parser = parse_fix_id,
         help_heading = "Fix selection"
     )]
-    pub(crate) fixes: Vec<crate::fix::FixId>,
+    pub(crate) fixes: Vec<merman_analysis::FixId>,
 
     /// Suppress non-error fix selection diagnostics.
     #[arg(short = 'q', long, help_heading = "Output")]
@@ -2320,9 +2320,9 @@ fn parse_fix_rule_id(value: &str) -> Result<String, String> {
 }
 
 #[cfg(feature = "fixes")]
-fn parse_fix_id(value: &str) -> Result<crate::fix::FixId, String> {
+fn parse_fix_id(value: &str) -> Result<merman_analysis::FixId, String> {
     value
-        .parse::<crate::fix::FixId>()
+        .parse::<merman_analysis::FixId>()
         .map_err(|error| error.to_string())
 }
 

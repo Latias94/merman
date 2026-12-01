@@ -305,7 +305,6 @@ system-timing = ["merman/system-timing", "merman-analysis?/system-timing"]
 icons = ["svg", "dep:url"]
 markdown = [
     "dep:sha2",
-    "dep:quick-xml",
     "svg",
     "dep:atomic-write-file",
     "dep:rustix",
@@ -334,7 +333,6 @@ hickory-resolver = { workspace = true, optional = true }
 merman = { workspace = true, default-features = false, features = ["compat-json"] }
 merman-analysis = { workspace = true, optional = true, default-features = false }
 merman-doc = { workspace = true, optional = true }
-quick-xml = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 serde.workspace = true
@@ -359,7 +357,6 @@ png.workspace = true
 roxmltree.workspace = true
 tempfile = "3.27.0"
 toml = { workspace = true, features = ["display"] }
-usvg = { workspace = true, features = ["text"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true

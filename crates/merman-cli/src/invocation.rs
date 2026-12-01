@@ -255,7 +255,7 @@ pub(crate) enum ResolvedFixMode {
 #[derive(Debug)]
 pub(crate) struct FixSelectors {
     pub(crate) rules: BTreeSet<String>,
-    pub(crate) fixes: BTreeSet<crate::fix::FixId>,
+    pub(crate) fixes: BTreeSet<merman_analysis::FixId>,
 }
 
 #[cfg(all(feature = "svg", feature = "markdown"))]

@@ -11,8 +11,6 @@ mod commands;
 mod config;
 mod diagnostics;
 mod error;
-#[cfg(feature = "fixes")]
-mod fix;
 mod input;
 mod invocation;
 mod io;

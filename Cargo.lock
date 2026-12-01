@@ -2317,6 +2317,7 @@ dependencies = [
  "merman-model",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
 ]
 
@@ -2390,9 +2391,7 @@ dependencies = [
  "merman-analysis",
  "merman-ascii-test-contracts",
  "merman-doc",
- "merman-usvg",
  "png",
- "quick-xml",
  "rayon",
  "reqwest",
  "roxmltree 0.21.2",
@@ -2546,6 +2545,7 @@ dependencies = [
  "rustybuzz",
  "sha2",
  "svgtypes 0.16.2",
+ "tempfile",
  "thiserror 2.0.21",
  "tiny-skia",
  "ttf-parser",

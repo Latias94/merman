@@ -23,8 +23,6 @@ use crate::cli::{AnalysisCliArgs, LintOutputFormat, LintRuleSeverityOverride, Li
 use crate::config::{runtime_policy_for, site_config_for};
 #[cfg(feature = "fixes")]
 use crate::diagnostics::DiagnosticSink;
-#[cfg(feature = "fixes")]
-use crate::fix::{FixCatalog, FixPlanError, FixSelection};
 #[cfg(feature = "analysis")]
 use crate::input::{InputReadError, ObservedSize};
 #[cfg(feature = "analysis")]
@@ -35,6 +33,8 @@ use crate::io::{read_fix_source, write_file, write_file_verified};
 use merman_analysis::document::analyze_document;
 #[cfg(feature = "analysis")]
 use merman_analysis::{AnalysisPayload, AnalysisRuleConfig, Analyzer, SourceDescriptor};
+#[cfg(feature = "fixes")]
+use merman_analysis::{FixCatalog, FixPlanError, FixSelection};
 #[cfg(feature = "analysis")]
 use std::fmt::Write as _;
 use std::path::Path;

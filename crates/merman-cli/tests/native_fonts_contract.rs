@@ -2,6 +2,7 @@
 
 mod support;
 
+use merman::svg::export::usvg;
 use support::{repo_root, run_with_stdin};
 
 #[cfg(any(
