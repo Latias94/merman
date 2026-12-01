@@ -241,7 +241,7 @@ C4Deployment
   Rel(gw, db, "Reads config", "SQL")
   Rel(pay, kf, "Publishes events", "Kafka")
   UpdateElementStyle(k8s, $bgColor="#1e293b", $fontColor="#f8fafc", $borderColor="#64748b")
-  UpdateRelStyle(gw, pay, $offsetX="-40", $offsetY="-20")
+  UpdateRelStyle(gw, pay, $offsetX="40", $offsetY="0")
   UpdateRelStyle(ord, pay, $textColor="#112233", $lineColor="#334455")
 "##;
     let theme = ThemeCompiler::new()
