@@ -395,10 +395,49 @@ if (configPaths.has('treemap')) {
 
 // Mermaid's text-measurement utilities read root `fontWeight` and upstream `sanitizeDirective`
 // admits it via flat `configKeys`, even though `config.type.d.ts` omits `fontWeight` at root.
-// Likewise `theme-base` reads `themeVariables.darkMode`, which upstream `sanitizeDirective`
-// admits because `darkMode` is in `configKeys` even though `theme-default` omits it.
+// Likewise `theme-base` reads `themeVariables.darkMode`, Radar merges `radar.*` style overrides
+// over `themeVariables.radar.*`, and Packet/TreeView/Treemap read style keys whose names exist
+// in upstream `configKeys` even though `theme-default` / `config.type.d.ts` omit those sub-paths.
 configPaths.add('fontWeight');
 configPaths.add('themeVariables.darkMode');
+for (const path of [...configPaths]) {
+  if (path.startsWith('themeVariables.radar.')) {
+    configPaths.add(`radar.${path.slice('themeVariables.radar.'.length)}`);
+  }
+}
+for (const path of [
+  'agentflow.defaultRenderer',
+  'flowchart.subGraphTitlePosition',
+  'themeVariables.packet',
+  'themeVariables.packet.labelColor',
+  'themeVariables.packet.labelFontSize',
+  'themeVariables.packet.titleColor',
+  'themeVariables.packet.titleFontSize',
+  'themeVariables.treeView',
+  'themeVariables.treeView.labelColor',
+  'themeVariables.treeView.labelFontSize',
+  'themeVariables.treeView.lineColor',
+  'themeVariables.treemap',
+]) {
+  configPaths.add(path);
+}
+for (const key of [
+  'titleColor',
+  'labelColor',
+  'valueColor',
+  'titleFontSize',
+  'labelFontSize',
+  'valueFontSize',
+  'sectionStrokeColor',
+  'sectionStrokeWidth',
+  'sectionFillColor',
+  'leafStrokeColor',
+  'leafStrokeWidth',
+  'leafFillColor',
+]) {
+  configPaths.add(`treemap.${key}`);
+  configPaths.add(`themeVariables.treemap.${key}`);
+}
 
 const undefinedPaths = [];
 const functionPaths = [];
