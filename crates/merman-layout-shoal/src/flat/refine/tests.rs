@@ -216,13 +216,13 @@ fn projection_respects_boundary_pins_group_proxies_and_protected_forks() {
     let mut geometry_scratch = GeometryScratch::default();
     let mut s = case.geom(&initial, &mut geometry_scratch, &mut work);
     s.data.protected[1] = true;
-    mental_map::stabilize(
+    stabilize_mental_map(
         &mut s,
         &case.c,
         Direction::Down,
         &case.options,
         &mut PassScratch::default(),
-        &mut mental_map::ProjectionScratch::default(),
+        &mut ProjectionScratch::default(),
         &mut work,
     )
     .unwrap();

@@ -1,6 +1,9 @@
 //! Finish unlabelled directed fans in the clearance left by node and port placement.
 
-use super::{Component, Csr, Drawing, canonical_size, contour_inset, physical_side};
+use super::route_scene::{
+    Wall, WallOwner, WallShape, contour_contact, edge_nodes, node_envelope, visit_edge_labels,
+};
+use super::{Component, Csr, Drawing, physical_side};
 use crate::geom::{Bounds, Bvh, BvhEntry};
 use crate::ortho::comb::{Comb, MIN_DEGREE, corner_guard};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
@@ -63,27 +66,21 @@ impl Face {
     }
 }
 
-enum Owner {
-    Body(u32),
-    Label,
-    Marker { edge: usize, end: usize },
-}
-
-struct Wall {
-    bounds: Bounds,
-    owner: Owner,
-}
-
-impl Wall {
-    fn add(walls: &mut Vec<Self>, bounds: Bounds, owner: Owner) -> LayoutResult<()> {
-        if !bounds.finite() {
-            return Err(INVALID_BOUNDS);
-        }
-        if bounds.has_area() {
-            push(walls, Self { bounds, owner })?;
-        }
-        Ok(())
+fn add_wall(walls: &mut Vec<Wall>, bounds: Bounds, owner: WallOwner) -> LayoutResult<()> {
+    if !bounds.finite() {
+        return Err(INVALID_BOUNDS);
     }
+    if bounds.has_area() {
+        push(
+            walls,
+            Wall {
+                bounds,
+                owner,
+                shape: WallShape::Area,
+            },
+        )?;
+    }
+    Ok(())
 }
 
 struct Scene {
@@ -110,29 +107,15 @@ impl Scene {
         let mut walls = reserved(drawing.nodes.len())?;
         for (node, &rect) in drawing.nodes.iter().enumerate() {
             work.visit(1)?;
-            let mut bounds = Bounds::of(rect);
-            if let Some(Point { x, y }) =
-                super::diamond_offset(c.nodes[node].contour, graph.direction)
-                && (x != 0.0 || y != 0.0)
-            {
-                bounds = bounds.union(Bounds::of(Rect {
-                    x: rect.x + x,
-                    y: rect.y + y,
-                    ..rect
-                }));
-            }
-            Wall::add(&mut walls, bounds, Owner::Body(node as u32))?;
+            let (bounds, _) = node_envelope(rect, c.nodes[node].contour, graph.direction);
+            add_wall(&mut walls, bounds, WallOwner::Node(node as u32))?;
         }
         work.charge(drawing.edges.len())?;
         let mut ends = reserved(drawing.edges.len())?;
         let contact = |knot: RoutePoint, node: u32, side: Side, marker| {
-            let at = Point {
-                x: knot.x,
-                y: knot.y,
-            };
-            let center = drawing.nodes[node as usize].center();
-            let offset = across(side, at) - across(side, center);
-            let inset = contour_inset(c.nodes[node as usize], graph.direction, side, offset);
+            let at = super::route_scene::point(knot);
+            let (_, inset) =
+                contour_contact(drawing, c, graph.direction, node as usize, side, knot);
             Contact {
                 at,
                 node,
@@ -143,11 +126,7 @@ impl Scene {
         };
         for (index, (id, route)) in drawing.edges.iter().enumerate() {
             work.visit(1)?;
-            let nodes = if let Some(link) = c.links.get(index) {
-                [link.from, link.to]
-            } else {
-                [c.loops[index - c.links.len()].node; 2]
-            };
+            let nodes = edge_nodes(c, index).map(|n| n as u32);
             let spec = &graph.edges[*id as usize];
             let [first, .., last] = route.points.as_slice() else {
                 return Err(LayoutError::InvalidInput("missing bus route contacts"));
@@ -166,26 +145,26 @@ impl Scene {
                 }
                 faces[tip.node as usize][tip.side as usize].include(tip, runway);
                 if let Some(bounds) = tip.marker_box() {
-                    Wall::add(&mut walls, bounds, Owner::Marker { edge: index, end })?;
-                }
-            }
-            ends.push(contacts);
-            for (center, size) in [
-                (route.label_center, spec.label),
-                (route.start_label_center, spec.start_label),
-                (route.end_label_center, spec.end_label),
-            ] {
-                if let (Some(p), Some(s)) = (center, size) {
-                    Wall::add(
+                    add_wall(
                         &mut walls,
-                        Bounds::centered(p, canonical_size(graph.direction, s)),
-                        Owner::Label,
+                        bounds,
+                        WallOwner::Marker {
+                            edge: index as u32,
+                            end: end as u8,
+                        },
                     )?;
                 }
             }
+            ends.push(contacts);
+            let _ = visit_edge_labels(route, spec, graph.direction, |b| {
+                add_wall(&mut walls, b, WallOwner::Static)
+            })?;
         }
-        let walls = Bvh::build_with_work(walls, |wall| wall.bounds, work)?;
-        Ok(Self { walls, ends, faces })
+        Ok(Self {
+            walls: Bvh::build_with_work(walls, |wall| wall.bounds, work)?,
+            ends,
+            faces,
+        })
     }
 
     fn lead(&self, tip: Contact, corner: f64) -> f64 {
@@ -261,10 +240,11 @@ fn shafts(
     let center = rect.center();
     let distance = |tip: Contact| (across(tip.side, tip.at) - across(tip.side, center)).abs();
     let usable = |tip: Contact| {
-        let (len, span) = match tip.side.axis() {
-            Axis::Vertical => (rect.width, node.port_span),
-            Axis::Horizontal => (rect.height, node.perpendicular_port_span.or(node.port_span)),
+        let len = match tip.side.axis() {
+            Axis::Vertical => rect.width,
+            Axis::Horizontal => rect.height,
         };
+        let span = super::ports::measured_face_span(node, tip.side.axis());
         let inset = corner.min(len * 0.5).max(tip.marker.width * 0.5);
         distance(tip) <= (len * 0.5 - inset).min(span.unwrap_or(len) * 0.5)
     };
@@ -353,10 +333,11 @@ impl Obstacles<'_> {
                 return Ok(Continue(true));
             }
             let ignore = match wall.owner {
-                Owner::Body(node) => terminal.is_some_and(|tip| tip.node == node),
-                Owner::Label => false,
-                Owner::Marker { edge, end } => {
-                    let tip = self.scene.ends[edge][end];
+                WallOwner::Node(node) => terminal.is_some_and(|tip| tip.node == node),
+                WallOwner::Static | WallOwner::Edge(_) => false,
+                WallOwner::Marker { edge, end } => {
+                    let edge = edge as usize;
+                    let tip = self.scene.ends[edge][end as usize];
                     tip.marker_box() != Some(wall.bounds)
                         || (Some(edge) != self.stem
                             && (terminal == Some(tip)

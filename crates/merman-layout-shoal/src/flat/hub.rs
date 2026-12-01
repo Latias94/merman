@@ -1,14 +1,16 @@
 //! Relieve crowded automatic port rows while the drawing is still in canonical coordinates.
 
-use super::{Component, Drawing, canonical_size};
-use crate::geom::{Bounds, Bvh, BvhEntry};
+use super::route_scene::{
+    bvh_clear, consume_budget as visit_clearance, path_bounds, point, visit_edge_labels,
+};
+use super::{Component, Drawing};
+use crate::geom::{Bounds, Bvh};
 use crate::work::{LayoutResult, Work, push, reserved};
 use crate::{
     Axis, EdgeGeometry, EdgeSpec, Graph, KnotKind, LayoutError, MIN_CROSSBAR_ARM, MarkerMetrics,
     Options, Point, PortSideHint, Rect, RoutePoint, RoutingStyle, ShapeContourHint, Side,
     WorkError, steep_sweep_run_limit,
 };
-use std::ops::ControlFlow::{Break, Continue};
 
 const MARKER_PITCH: f64 = 1.15;
 // A component may contain many otherwise independent crowded hubs. Bound the total clearance
@@ -165,13 +167,20 @@ impl Run {
             return None;
         }
         let rect = drawing.nodes[hub];
-        let usable_span = |size: f64, measured: Option<f64>| {
-            measured
-                .unwrap_or((size - 2.0 * spacing.corner_clearance).max(0.0))
-                .min((size - face.width).max(0.0))
-        };
-        let main_span = usable_span(rect.width, node.port_span);
-        let side_span = usable_span(rect.height, node.perpendicular_port_span.or(node.port_span));
+        let main_span = super::ports::face_port_span(
+            node,
+            Axis::Vertical,
+            rect.width,
+            spacing.corner_clearance,
+        )
+        .min((rect.width - face.width).max(0.0));
+        let side_span = super::ports::face_port_span(
+            node,
+            Axis::Horizontal,
+            rect.height,
+            spacing.corner_clearance,
+        )
+        .min((rect.height - face.width).max(0.0));
         let runway = face.depth + spacing.edge;
         if main_span <= 0.0 || side_span <= 0.0 || !runway.is_finite() || runway <= 0.0 {
             return None;
@@ -199,49 +208,6 @@ impl Run {
             edges: Vec::new(),
         })
     }
-}
-
-impl Bounds {
-    fn path(points: &[RoutePoint]) -> Self {
-        let first = point(points[0]);
-        let mut bounds = Self::between(first, first);
-        for &p in &points[1..] {
-            bounds.include(point(p));
-        }
-        bounds
-    }
-}
-
-fn point(p: RoutePoint) -> Point {
-    Point { x: p.x, y: p.y }
-}
-
-fn marker(p: Point, side: Side, mark: MarkerMetrics) -> Option<Bounds> {
-    if mark.width == 0.0 || mark.length == 0.0 {
-        return None;
-    }
-    let half = mark.width * 0.5;
-    let (dx, dy) = match side {
-        Side::Left => (-mark.length, 0.0),
-        Side::Right => (mark.length, 0.0),
-        Side::Top => (0.0, -mark.length),
-        Side::Bottom => (0.0, mark.length),
-    };
-    let (wx, wy) = if side.axis() == Axis::Vertical {
-        (half, 0.0)
-    } else {
-        (0.0, half)
-    };
-    Some(Bounds::between(
-        Point {
-            x: p.x - wx,
-            y: p.y - wy,
-        },
-        Point {
-            x: p.x + dx + wx,
-            y: p.y + dy + wy,
-        },
-    ))
 }
 
 #[derive(Debug)]
@@ -434,8 +400,8 @@ impl Edit {
         let mut points = reserved(count)?;
         let cut = run.end.index(edge.points.len(), tail.cut);
         let mut retained = match run.end {
-            End::Source => Bounds::path(&edge.points[cut..]),
-            End::Target => Bounds::path(&edge.points[..=cut]),
+            End::Source => path_bounds(&edge.points[cut..]),
+            End::Target => path_bounds(&edge.points[..=cut]),
         };
         retained.include(fixed);
         match run.end {
@@ -462,14 +428,14 @@ impl Edit {
             }
         }
         work.visit(points.len())?;
-        let envelope = Bounds::path(&points);
+        let envelope = path_bounds(&points);
         Ok(Some(Self {
             points,
             side,
             body: [Bounds::between(at, guard), Bounds::between(guard, fixed)],
             retained,
             envelope,
-            mark: marker(at, side, run.end.marker(spec)),
+            mark: Bounds::marker_footprint(at, side, run.end.marker(spec)),
         }))
     }
 }
@@ -528,9 +494,9 @@ impl RouteIndex {
         check_marker: impl Fn(usize, End) -> bool,
         blocks_stroke: impl Fn(usize, Bounds) -> bool,
     ) -> LayoutResult<bool> {
-        clear_index(
+        bvh_clear(
             &self.routes,
-            remaining,
+            Some(remaining),
             work,
             |bounds| {
                 edit.blocked_by(bounds)
@@ -579,26 +545,20 @@ impl Clearance {
             work.visit(edge.points.len())?;
             let spec = &graph.edges[*id as usize];
             routes.push(RouteBounds {
-                stroke: Bounds::path(&edge.points),
+                stroke: path_bounds(&edge.points),
                 markers: [
-                    marker(point(*first), edge.ports.0, spec.start_marker),
-                    marker(point(*last), edge.ports.1, spec.end_marker),
+                    Bounds::marker_footprint(point(*first), edge.ports.0, spec.start_marker),
+                    Bounds::marker_footprint(point(*last), edge.ports.1, spec.end_marker),
                 ],
                 changed: false,
             });
-            for (center, size) in [
-                (edge.label_center, spec.label),
-                (edge.start_label_center, spec.start_label),
-                (edge.end_label_center, spec.end_label),
-            ] {
-                if let (Some(p), Some(size)) = (center, size) {
-                    let bounds =
-                        Bounds::centered(p, canonical_size(graph.direction, size)).ordered();
-                    if bounds.has_area() {
-                        push(&mut walls, bounds)?;
-                    }
+            let _ = visit_edge_labels(edge, spec, graph.direction, |b| {
+                let bounds = b.ordered();
+                if bounds.has_area() {
+                    push(&mut walls, bounds)?;
                 }
-            }
+                Ok(())
+            })?;
         }
         let remaining = drawing
             .edges
@@ -670,9 +630,9 @@ impl Clearance {
         if self.walls.root_bounds().is_none() {
             return visit_clearance(&mut self.remaining, 1, work);
         }
-        clear_index(
+        bvh_clear(
             &self.walls,
-            &mut self.remaining,
+            Some(&mut self.remaining),
             work,
             |bounds| edit.blocked_by(bounds),
             |&wall| edit.blocked_by(wall),
@@ -773,36 +733,6 @@ impl Clearance {
         }
         Ok(true)
     }
-}
-
-fn clear_index<T>(
-    index: &Bvh<T>,
-    remaining: &mut usize,
-    work: &mut Work<'_>,
-    may_block: impl Fn(Bounds) -> bool,
-    blocks: impl Fn(&T) -> bool,
-) -> LayoutResult<bool> {
-    let result = index.visit(|entry| -> LayoutResult<_> {
-        if !visit_clearance(remaining, 1, work)? {
-            return Ok(Break(()));
-        }
-        Ok(match entry {
-            BvhEntry::Node(bounds) => Continue(may_block(bounds)),
-            BvhEntry::Item(item) if blocks(item) => Break(()),
-            BvhEntry::Item(_) => Continue(true),
-        })
-    })?;
-    Ok(result.is_continue())
-}
-
-fn visit_clearance(remaining: &mut usize, units: usize, work: &mut Work<'_>) -> LayoutResult<bool> {
-    let Some(left) = remaining.checked_sub(units) else {
-        *remaining = 0;
-        return Ok(false);
-    };
-    *remaining = left;
-    work.visit(units)?;
-    Ok(true)
 }
 
 fn seats(

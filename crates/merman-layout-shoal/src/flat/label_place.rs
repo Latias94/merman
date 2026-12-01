@@ -1,15 +1,14 @@
 //! Place short measured labels in the original gap after routing has finished.
 
-mod clearance;
-
-use super::{Component, Drawing, canonical_size, contour_inset};
+use super::route_scene::{Clearance, Scene, contour_contact};
+use super::{Component, Drawing, canonical_size};
+use crate::geom::Bounds;
 use crate::work::{LayoutResult, Work, push, reserved};
 use crate::{
     Axis, Direction, EdgeSpec, Graph, KnotKind, MarkerMetrics, NodeSpec, Options, Point,
     PortSideHint, RoutePoint, RoutingStyle, ShapeContourHint, Side, Size, Spacing,
     sweep_handle_fraction,
 };
-use clearance::{Bounds, Clearance, Scene};
 
 pub(super) const MAX_LABELS_IN_GAP: u8 = 4;
 pub(super) const MAX_LABELS: usize = 512;
@@ -78,108 +77,19 @@ impl GapPolicy<'_> {
 }
 
 fn inset_contact(
-    mut contact: RoutePoint,
+    contact: RoutePoint,
     local: usize,
     side: Side,
     drawing: &Drawing,
     component: &Component,
     direction: Direction,
 ) -> RoutePoint {
-    let node = component.nodes[local];
-    let center = drawing.nodes[local].center();
-    let offset = match side.axis() {
-        Axis::Vertical => contact.x - center.x,
-        Axis::Horizontal => contact.y - center.y,
-    };
-    let inset = contour_inset(node, direction, side, offset);
-    match side {
-        Side::Top => contact.y += inset,
-        Side::Bottom => contact.y -= inset,
-        Side::Left => contact.x += inset,
-        Side::Right => contact.x -= inset,
+    let (at, _) = contour_contact(drawing, component, direction, local, side, contact);
+    RoutePoint {
+        x: at.x,
+        y: at.y,
+        ..contact
     }
-    contact
-}
-
-fn scene(
-    drawing: &Drawing,
-    graph: &Graph,
-    component: &Component,
-    options: &Options,
-    work: &mut Work<'_>,
-) -> LayoutResult<Option<Clearance>> {
-    let mut scene = Scene::default();
-    for (index, &rect) in drawing.nodes.iter().enumerate() {
-        let bounds = Bounds::of(rect);
-        let added = if let Some(offset) =
-            super::diamond_offset(component.nodes[index].contour, graph.direction)
-        {
-            let diamond = Bounds {
-                x: bounds.x.map(|x| x + offset.x),
-                y: bounds.y.map(|y| y + offset.y),
-            };
-            if diamond.finite() && diamond.has_area() {
-                scene.diamond(diamond, work)?
-            } else {
-                scene.area(bounds, work)?
-            }
-        } else {
-            scene.area(bounds, work)?
-        };
-        if !added {
-            return Ok(None);
-        }
-    }
-    for (index, (id, route)) in drawing.edges.iter().enumerate() {
-        work.visit(1)?;
-        let spec = &graph.edges[*id as usize];
-        for (at, size) in [
-            (route.label_center, spec.label),
-            (route.start_label_center, spec.start_label),
-            (route.end_label_center, spec.end_label),
-        ] {
-            if let (Some(at), Some(size)) = (at, size)
-                && !scene.area(
-                    Bounds::label(at, canonical_size(graph.direction, size), 0.0),
-                    work,
-                )?
-            {
-                return Ok(None);
-            }
-        }
-        let [first, .., last] = route.points.as_slice() else {
-            return Ok(None);
-        };
-        let (start_tip, end_tip) = if let Some(&link) = component.links.get(index) {
-            (
-                inset_contact(
-                    *first,
-                    link.from as usize,
-                    route.ports.0,
-                    drawing,
-                    component,
-                    graph.direction,
-                ),
-                inset_contact(
-                    *last,
-                    link.to as usize,
-                    route.ports.1,
-                    drawing,
-                    component,
-                    graph.direction,
-                ),
-            )
-        } else {
-            (*first, *last)
-        };
-        if !scene.marker(start_tip, route.ports.0, spec.start_marker, work)?
-            || !scene.marker(end_tip, route.ports.1, spec.end_marker, work)?
-            || !scene.stroke(index, &route.points, options.routing, work)?
-        {
-            return Ok(None);
-        }
-    }
-    Ok(Some(scene.index(work)?))
 }
 
 #[derive(Clone, Copy)]
@@ -439,8 +349,9 @@ impl Label<'_> {
             {
                 continue;
             }
-            let bounds = Bounds::label(at, self.size, 0.0);
-            if bounds.contains_center(at) {
+            let bounds = Bounds::centered(at, self.size);
+            if bounds.x[0] < at.x && at.x < bounds.x[1] && bounds.y[0] < at.y && at.y < bounds.y[1]
+            {
                 best = Some((score, at, bounds));
             }
         }
@@ -463,7 +374,8 @@ pub(super) fn place(
     options: &Options,
     work: &mut Work<'_>,
 ) -> LayoutResult<Placement> {
-    let Some(mut clearance) = scene(drawing, graph, component, options, work)? else {
+    let Some(mut clearance) = Scene::for_inline_labels(drawing, graph, component, options, work)?
+    else {
         return Ok(Placement::Legacy);
     };
     debug_assert_eq!(labels.len(), gaps.len());
@@ -603,9 +515,10 @@ mod tests {
         };
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
-        let mut clearance = scene(&drawing, &graph, &component, &Options::default(), &mut work)
-            .unwrap()
-            .unwrap();
+        let mut clearance =
+            Scene::for_inline_labels(&drawing, &graph, &component, &Options::default(), &mut work)
+                .unwrap()
+                .unwrap();
         let inside_inset_marker = Bounds::from_half_extents(Point { x: 20.0, y: 27.0 }, 3.0, 3.0);
         assert!(
             !clearance.clear(inside_inset_marker, 1, &mut work).unwrap(),

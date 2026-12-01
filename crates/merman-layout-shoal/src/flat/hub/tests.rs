@@ -419,8 +419,8 @@ fn shifted_contact(graph: &Graph, drawing: &Drawing, edge: usize, end: End, x: f
         side: end.face(),
         body: [Bounds::between(at, guard), Bounds::between(guard, fixed)],
         retained: Bounds::between(fixed, peer),
-        envelope: Bounds::path(&points),
-        mark: marker(at, end.face(), end.marker(&graph.edges[*id as usize])),
+        envelope: path_bounds(&points),
+        mark: Bounds::marker_footprint(at, end.face(), end.marker(&graph.edges[*id as usize])),
         points,
     }
 }
@@ -435,7 +435,7 @@ fn linear_allows(graph: &Graph, drawing: &Drawing, moved: End, proposed: &[(usiz
                 }
                 let bounds = match patch {
                     Some((_, other)) if end == moved => other.mark,
-                    _ => marker(
+                    _ => Bounds::marker_footprint(
                         point(end.point(&route.points, 0)),
                         end.side(route),
                         end.marker(&graph.edges[*id as usize]),
@@ -452,7 +452,7 @@ fn linear_allows(graph: &Graph, drawing: &Drawing, moved: End, proposed: &[(usiz
                         other.retained.overlaps_strictly(mark)
                             || other.body.iter().any(|part| part.overlaps_strictly(mark))
                     }
-                    None => Bounds::path(&route.points).overlaps_strictly(mark),
+                    None => path_bounds(&route.points).overlaps_strictly(mark),
                 }
             {
                 return false;

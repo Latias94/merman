@@ -35,12 +35,9 @@ fn loop_face_usable_span(
     } else {
         face_len * 0.5
     };
-    let measured_span = if side_axis == Axis::Horizontal {
-        node.perpendicular_port_span.or(node.port_span)
-    } else {
-        node.port_span
-    };
-    let span = measured_span.unwrap_or(face_len).min(2.0 * extent);
+    let span = super::ports::measured_face_span(node, side_axis)
+        .unwrap_or(face_len)
+        .min(2.0 * extent);
     let inset = corner_clearance.min(face_len * 0.25);
     let safe = (extent - max_marker_w * 0.5 - inset)
         .max(0.0)

@@ -154,7 +154,7 @@ fn check_simple_coincident_loop(edge: &EdgeGeometry, at: Point, marker_length: f
     points.dedup();
     assert_eq!(points.first(), Some(&at));
     assert_eq!(points.last(), Some(&at));
-    let shaft = Bounds::between(at, points[1]).along(edge.ports.0);
+    let shaft = along_side(Bounds::between(at, points[1]), edge.ports.0);
     assert!(shaft.1 - shaft.0 >= marker_length);
 
     // Strip the reverse traversal of the shared lead. The remaining closed part must be
@@ -413,7 +413,7 @@ fn bounded_end_label_slide_admits_the_touching_seat_at_its_limit() {
     walls
         .add(
             Owner::Node,
-            Bounds::checked_rect(rect(-1.0, -1.0, 11.0, 2.0)).unwrap(),
+            rect_bounds(rect(-1.0, -1.0, 11.0, 2.0)).unwrap(),
             &mut work,
         )
         .unwrap();
@@ -448,7 +448,7 @@ fn bounded_end_label_slide_rejects_a_seat_across_a_long_obstacle() {
         walls
             .add(
                 Owner::Middle(1),
-                Bounds::checked_rect(rect(-40., 20., 100., span - 10.)).unwrap(),
+                rect_bounds(rect(-40., 20., 100., span - 10.)).unwrap(),
                 &mut work,
             )
             .unwrap();
@@ -479,11 +479,7 @@ fn bounded_end_label_slide_rejects_a_seat_across_a_long_obstacle() {
         assert!(center.y > origin.y + limit);
         assert!(
             walls
-                .fits(
-                    Bounds::checked_centered(center, size).unwrap(),
-                    None,
-                    &mut work
-                )
+                .fits(centered_bounds(center, size).unwrap(), None, &mut work)
                 .unwrap()
         );
     }
@@ -513,7 +509,7 @@ fn coincident_loop_label_uses_its_run_and_respects_markers_and_other_labels() {
         (Owner::End, rect(0.0, 0.0, 60.0, 30.0)),
     ] {
         walls
-            .add(owner, Bounds::checked_rect(wall).unwrap(), &mut work)
+            .add(owner, rect_bounds(wall).unwrap(), &mut work)
             .unwrap();
     }
     let label_size = size(20.0, 12.0);
@@ -531,7 +527,7 @@ fn coincident_loop_label_uses_its_run_and_respects_markers_and_other_labels() {
     assert!(
         walls
             .fits(
-                Bounds::checked_centered(seat, label_size).unwrap(),
+                centered_bounds(seat, label_size).unwrap(),
                 Some(0),
                 &mut work
             )
@@ -575,7 +571,7 @@ fn interlocking_corridor_is_admitted_before_grid_allocation_and_clears_every_wal
         let mut w = Work::new(&mut meter);
         let mut obstacles = Obstacles::new();
         for &b in boxes {
-            obstacles.add(Owner::Node, Bounds::checked_rect(b)?, &mut w)?;
+            obstacles.add(Owner::Node, rect_bounds(b)?, &mut w)?;
         }
         let mut path = Vec::new();
         let ports = [
@@ -589,24 +585,12 @@ fn interlocking_corridor_is_admitted_before_grid_allocation_and_clears_every_wal
             },
         ];
         let walls = obstacles.for_route(0, ports, &mut w)?;
-        corridor::connect(&mut path, p(0., 0.), p(10., 0.), &walls, 2., &mut w)?;
+        corridor_connect(&mut path, p(0., 0.), p(10., 0.), &walls, 2., &mut w)?;
         w.finish()?;
         Ok((path, meter.used))
     };
     let (path, units) = draw(&boxes, usize::MAX).unwrap();
-    assert_eq!(
-        path,
-        [
-            p(0., 0.),
-            p(0., -1.),
-            p(1., -1.),
-            p(3., -1.),
-            p(7., -1.),
-            p(9., -1.),
-            p(10., -1.),
-            p(10., 0.),
-        ]
-    );
+    assert_eq!(path, [p(0., 0.), p(0., -1.), p(10., -1.), p(10., 0.)]);
     let pts: Vec<_> = path
         .iter()
         .enumerate()
@@ -831,11 +815,9 @@ fn port_stub_tolerates_ulp_rounding_at_marker_length_boundary() {
         width: 8.0,
     };
     let ulp_wall = RouteWalls(vec![
-        Bounds::checked_rect(rect(1012.0_f64.next_down(), -10.0, 10.0, 20.0)).unwrap(),
+        rect_bounds(rect(1012.0_f64.next_down(), -10.0, 10.0, 20.0)).unwrap(),
     ]);
     assert!(port.stub(marker, 0.0, &ulp_wall, &mut work).is_ok());
-    let short_wall = RouteWalls(vec![
-        Bounds::checked_rect(rect(1011.9, -10.0, 10.0, 20.0)).unwrap(),
-    ]);
+    let short_wall = RouteWalls(vec![rect_bounds(rect(1011.9, -10.0, 10.0, 20.0)).unwrap()]);
     assert!(port.stub(marker, 0.0, &short_wall, &mut work).is_err());
 }

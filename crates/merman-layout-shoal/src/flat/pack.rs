@@ -1,16 +1,23 @@
 //! Translate complete components together, including middle/terminal labels and fixed-side detours.
 
 use super::*;
+use crate::geom::Bounds;
 use crate::work::reserved;
 use crate::{
     EdgeGeometry, Endpoint, LayoutOutput, LayoutStats, PackingPolicy, Point, Rect, Side,
     WidthPolicy,
 };
-
-mod skyline;
+use std::collections::VecDeque;
 
 const PRECISION: LayoutError = LayoutError::InvalidInput("layout exceeds coordinate precision");
+const WIDTH_SCALES: [f64; 4] = [0.75, 1.0, 1.25, 1.5];
+const SPAN_VISITS_PER_TILE: usize = 32;
+const MAX_SPAN_VISITS: usize = 131_072;
 type Placement = (Vec<Point>, Size);
+
+fn orient(vertical: bool, x: f64, y: f64) -> (f64, f64) {
+    if vertical { (y, x) } else { (x, y) }
+}
 
 /// Keep a collapsed footprint in the packer's occupied interval even with no padding.
 fn reserve_zero_extent(start: f64, padded_end: f64, extent: f64) -> f64 {
@@ -36,12 +43,13 @@ impl Drawing {
                 y: (y - origin.y) + at.y,
             }
         };
+        let swap_axes = matches!(direction, Direction::Right | Direction::Left);
         for rect in &mut self.nodes {
             let far = point(rect.x + rect.width, rect.y + rect.height);
             let near = point(rect.x, rect.y);
             rect.x = near.x.min(far.x);
             rect.y = near.y.min(far.y);
-            if matches!(direction, Direction::Right | Direction::Left) {
+            if swap_axes {
                 std::mem::swap(&mut rect.width, &mut rect.height);
             }
         }
@@ -52,9 +60,8 @@ impl Drawing {
             );
             for p in &mut e.points {
                 let q = point(p.x, p.y);
-                p.x = q.x;
-                p.y = q.y;
-                if matches!(direction, Direction::Right | Direction::Left) {
+                (p.x, p.y) = (q.x, q.y);
+                if swap_axes {
                     p.axis = match p.axis {
                         crate::Axis::Vertical => crate::Axis::Horizontal,
                         crate::Axis::Horizontal => crate::Axis::Vertical,
@@ -80,26 +87,20 @@ impl Drawing {
         include_markers: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<Rect> {
-        let (mut min_x, mut min_y, mut max_x, mut max_y) = (
-            f64::INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-        );
-        let mut include = |x: f64, y: f64| -> LayoutResult<()> {
-            if !x.is_finite() || !y.is_finite() {
+        let mut box_ = Bounds {
+            x: [f64::INFINITY, f64::NEG_INFINITY],
+            y: [f64::INFINITY, f64::NEG_INFINITY],
+        };
+        let mut include = |b: Bounds| -> LayoutResult<()> {
+            if !b.finite() {
                 return Err(PRECISION);
             }
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
+            box_ = box_.union(b);
             Ok(())
         };
-        for r in &self.nodes {
+        for &r in &self.nodes {
             work.visit(1)?;
-            include(r.x, r.y)?;
-            include(r.x + r.width, r.y + r.height)?;
+            include(Bounds::of(r))?;
         }
         for (id, geom) in &self.edges {
             let e = &graph.edges[*id as usize];
@@ -111,8 +112,7 @@ impl Drawing {
                 match (center, size) {
                     (Some(p), Some(s)) => {
                         work.visit(1)?;
-                        include(p.x - s.width * 0.5, p.y - s.height * 0.5)?;
-                        include(p.x + s.width * 0.5, p.y + s.height * 0.5)?;
+                        include(Bounds::centered(p, s))?;
                     }
                     (None, None) => {}
                     _ => {
@@ -124,7 +124,10 @@ impl Drawing {
             }
             for p in &geom.points {
                 work.visit(1)?;
-                include(p.x, p.y)?;
+                include(Bounds {
+                    x: [p.x; 2],
+                    y: [p.y; 2],
+                })?;
             }
             if include_markers {
                 for (contact, side, marker) in [
@@ -136,26 +139,26 @@ impl Drawing {
                     }
                     work.visit(1)?;
                     let contact = contact.ok_or(PRECISION)?;
-                    let (x, y) = (contact.x, contact.y);
-                    let half = marker.width * 0.5;
-                    let [near, far] = match side {
-                        Side::Top => [(x - half, y - marker.length), (x + half, y)],
-                        Side::Bottom => [(x - half, y), (x + half, y + marker.length)],
-                        Side::Left => [(x - marker.length, y - half), (x, y + half)],
-                        Side::Right => [(x, y - half), (x + marker.length, y + half)],
-                    };
-                    include(near.0, near.1)?;
-                    include(far.0, far.1)?;
+                    if let Some(m) = Bounds::marker_footprint(
+                        Point {
+                            x: contact.x,
+                            y: contact.y,
+                        },
+                        side,
+                        marker,
+                    ) {
+                        include(m)?;
+                    }
                 }
             }
         }
-        let (width, height) = (max_x - min_x, max_y - min_y);
+        let (width, height) = (box_.x[1] - box_.x[0], box_.y[1] - box_.y[0]);
         if !width.is_finite() || !height.is_finite() {
             return Err(PRECISION);
         }
         Ok(Rect {
-            x: min_x,
-            y: min_y,
+            x: box_.x[0],
+            y: box_.y[0],
             width,
             height,
         })
@@ -168,6 +171,7 @@ pub(super) struct Tile {
     drawing: Drawing,
     bounds: Rect,
 }
+
 impl Tile {
     pub(super) fn new(
         ids: Vec<u32>,
@@ -218,18 +222,13 @@ fn shelves(
     let mut positions = reserved(tiles.len())?;
     let (mut row, mut col, mut height, mut width) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
     for tile in tiles {
-        let b = tile.bounds;
-        let (w, h) = if vertical {
-            (b.height, b.width)
-        } else {
-            (b.width, b.height)
-        };
+        let (w, h) = orient(vertical, tile.bounds.width, tile.bounds.height);
         if col > 0.0 && col + w > limit {
             row = reserve_zero_extent(row, row + (height + gap), height);
             col = 0.0;
             height = 0.0;
         }
-        let (x, y) = if vertical { (row, col) } else { (col, row) };
+        let (x, y) = orient(vertical, col, row);
         if (w > 0.0 && col + w <= col) || (h > 0.0 && row + h <= row) {
             return Err(PRECISION);
         }
@@ -238,11 +237,7 @@ fn shelves(
         height = height.max(h);
         col = reserve_zero_extent(col, col + (w + gap), w);
     }
-    let (w, h) = if vertical {
-        (row + height, width)
-    } else {
-        (width, row + height)
-    };
+    let (w, h) = orient(vertical, width, row + height);
     if !w.is_finite() || !h.is_finite() {
         return Err(PRECISION);
     }
@@ -261,8 +256,7 @@ fn aspect_measure(
     vertical: bool,
     work: &mut Work<'_>,
 ) -> LayoutResult<(f64, f64)> {
-    let mut area = 0.0;
-    let mut widest = 0.0_f64;
+    let (mut area, mut widest) = (0.0, 0.0_f64);
     for tile in tiles {
         work.visit(1)?;
         let b = tile.bounds;
@@ -270,15 +264,6 @@ fn aspect_measure(
         widest = widest.max(if vertical { b.height } else { b.width });
     }
     Ok((area, widest))
-}
-
-fn aspect_cross_limit(area: f64, target_ratio: f64, vertical: bool) -> f64 {
-    let [scale, ratio] = [area.sqrt(), target_ratio.sqrt()];
-    if vertical {
-        scale / ratio
-    } else {
-        scale * ratio
-    }
 }
 
 fn aspect_shelves(
@@ -306,6 +291,152 @@ fn aspect_shelves(
     })
 }
 
+/// A span begins at the preceding end, with a final zero-depth span extending to infinity.
+#[derive(Clone, Copy)]
+struct Span {
+    end: f64,
+    depth: f64,
+}
+
+fn skyline_place(
+    tiles: &[Tile],
+    gap: f64,
+    limit: f64,
+    vertical: bool,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Placement>> {
+    let mut remaining = (tiles.len() * SPAN_VISITS_PER_TILE).min(MAX_SPAN_VISITS);
+    let mut positions = reserved(tiles.len())?;
+    let mut spans = reserved(tiles.len() + 1)?;
+    let mut peaks: VecDeque<usize> = VecDeque::from(reserved(tiles.len() + 1)?);
+    spans.push(Span {
+        end: f64::INFINITY,
+        depth: 0.0,
+    });
+    let (mut across, mut along) = (0.0_f64, 0.0_f64);
+    for tile in tiles {
+        if spans.len() > remaining {
+            return Ok(None);
+        }
+        remaining -= spans.len();
+        work.visit(spans.len())?;
+        let (w, h) = orient(vertical, tile.bounds.width, tile.bounds.height);
+        peaks.clear();
+        let (mut x, mut next, mut best) = (0.0, 0, None::<(usize, f64, f64)>);
+        for (first, span) in spans.iter().enumerate() {
+            let right = x + w;
+            let end = reserve_zero_extent(x, right + gap, w);
+            if right > limit || !end.is_finite() {
+                break;
+            }
+            if peaks.front().is_some_and(|&i| i < first) {
+                peaks.pop_front();
+            }
+            while next <= first || spans[next - 1].end < end {
+                while peaks
+                    .back()
+                    .is_some_and(|&i| spans[i].depth <= spans[next].depth)
+                {
+                    peaks.pop_back();
+                }
+                peaks.push_back(next);
+                next += 1;
+            }
+            let y = spans[peaks[0]].depth;
+            if best.is_none_or(|(_, _, best_y)| y < best_y) {
+                best = Some((first, x, y));
+            }
+            if y == 0.0 {
+                break;
+            }
+            x = span.end;
+        }
+        let Some((mut first, x, y)) = best else {
+            return Ok(None);
+        };
+        let (right, bottom) = (x + w, y + h);
+        let mut end = reserve_zero_extent(x, right + gap, w);
+        let depth = reserve_zero_extent(y, bottom + gap, h);
+        if !end.is_finite()
+            || !depth.is_finite()
+            || end <= x
+            || depth <= y
+            || (w > 0.0 && right <= x)
+            || (h > 0.0 && bottom <= y)
+            || (gap > 0.0 && (end <= right || depth <= bottom))
+        {
+            return Ok(None);
+        }
+        let (physical_x, physical_y) = orient(vertical, x, y);
+        positions.push(Point {
+            x: physical_x,
+            y: physical_y,
+        });
+        across = across.max(right);
+        along = along.max(bottom);
+        let mut past = spans.partition_point(|span| span.end <= end);
+        if first > 0 && spans[first - 1].depth == depth {
+            first -= 1;
+        }
+        if spans[past].depth == depth {
+            end = spans[past].end;
+            past += 1;
+        }
+        drop(spans.splice(first..past, [Span { end, depth }]));
+    }
+    let (width, height) = orient(vertical, across, along);
+    Ok(Some((positions, Size { width, height })))
+}
+
+fn balanced_skyline(
+    tiles: &[Tile],
+    gap: f64,
+    target_ratio: f64,
+    vertical: bool,
+    work: &mut Work<'_>,
+) -> LayoutResult<Placement> {
+    if tiles.len() < 2 {
+        return shelves(tiles, gap, f64::INFINITY, vertical, work);
+    }
+    let (area, widest) = aspect_measure(tiles, gap, vertical, work)?;
+    let root_ratio = target_ratio.sqrt();
+    let estimate = if vertical {
+        area.sqrt() / root_ratio
+    } else {
+        area.sqrt() * root_ratio
+    };
+    let mut best = aspect_shelves(tiles, gap, estimate.max(widest), vertical, root_ratio, work)?;
+    if tiles.len() > MAX_SPAN_VISITS || !estimate.is_finite() {
+        return Ok(best);
+    }
+    let score = |s: Size| {
+        if s.width <= 0.0 || s.height <= 0.0 {
+            return (f64::INFINITY, f64::INFINITY);
+        }
+        (
+            (s.width / root_ratio).max(s.height * root_ratio),
+            s.width * s.height,
+        )
+    };
+    let mut best_score = score(best.1);
+    let mut previous_limit = -1.0;
+    for scale in WIDTH_SCALES {
+        let limit = (estimate * scale).max(widest);
+        if limit <= previous_limit || !limit.is_finite() {
+            continue;
+        }
+        previous_limit = limit;
+        if let Some(trial) = skyline_place(tiles, gap, limit, vertical, work)? {
+            let trial_score = score(trial.1);
+            if trial_score < best_score {
+                best = trial;
+                best_score = trial_score;
+            }
+        }
+    }
+    Ok(best)
+}
+
 pub(super) fn assemble(
     tiles: Vec<Tile>,
     graph: &Graph,
@@ -317,18 +448,27 @@ pub(super) fn assemble(
     let horizontal = matches!(graph.direction, Direction::Left | Direction::Right);
     let (positions, bounds) = match options.packing {
         PackingPolicy::Strip => shelves(&tiles, gap, f64::INFINITY, horizontal, work)?,
-        PackingPolicy::FitWidth { max_width } => skyline::fit_width(&tiles, gap, max_width, work)?,
+        PackingPolicy::FitWidth { max_width } => {
+            let rows = shelves(&tiles, gap, max_width, false, work)?;
+            if tiles.len() >= 3
+                && let Some(packed) = skyline_place(&tiles, gap, max_width, false, work)?
+                && packed.1.height < rows.1.height
+                && packed.1.width <= rows.1.width.max(max_width)
+            {
+                packed
+            } else {
+                rows
+            }
+        }
         PackingPolicy::AspectTargeted { target_ratio } => {
             let (area, widest) = aspect_measure(&tiles, gap, horizontal, work)?;
             let root = target_ratio.sqrt();
             let limit = (area.sqrt() * root).max(widest);
-            // AspectTargeted is specified across the flow. Score the corresponding
-            // physical width-to-height ratio when the shelf runs vertically.
             let physical = if horizontal { root.recip() } else { root };
             aspect_shelves(&tiles, gap, limit, horizontal, physical, work)?
         }
         PackingPolicy::BalancedAspect { target_ratio } => {
-            skyline::balanced(&tiles, gap, target_ratio, horizontal, work)?
+            balanced_skyline(&tiles, gap, target_ratio, horizontal, work)?
         }
     };
     let mut nodes = filled(graph.nodes.len(), Rect::default())?;
@@ -384,8 +524,7 @@ pub(super) fn assemble(
     })
 }
 
-/// Perform the final face sum in the same coordinate frame as the returned rectangle. Rotating
-/// the knot and the box independently can otherwise differ by one rounding unit.
+/// Perform the final face sum in the same coordinate frame as the returned rectangle.
 fn snap_to_faces(edge: &mut EdgeGeometry, source: Rect, target: Rect) -> LayoutResult<()> {
     let [first, .., last] = edge.points.as_mut_slice() else {
         return Err(LayoutError::InvalidInput("missing route endpoints"));
@@ -498,5 +637,38 @@ mod tests {
         );
         assert_eq!(out.bounds.width, out.nodes[2].x);
         assert_eq!(out.bounds.height, size.height);
+    }
+
+    #[test]
+    fn skyline_keeps_zero_width_zero_depth_and_points_on_distinct_spans() {
+        for vertical in [false, true] {
+            for (w, h) in [(0.0, 20.0), (20.0, 0.0), (0.0, 0.0)] {
+                let (width, height) = orient(vertical, w, h);
+                let tiles: [Tile; 3] = std::array::from_fn(|_| Tile {
+                    ids: Vec::new(),
+                    ranks: Vec::new(),
+                    drawing: Default::default(),
+                    bounds: Rect {
+                        width,
+                        height,
+                        ..Default::default()
+                    },
+                });
+                let mut control = NoopWorkControl;
+                let mut work = Work::new(&mut control);
+                let (positions, bounds) = skyline_place(&tiles, 0.0, w, vertical, &mut work)
+                    .unwrap()
+                    .unwrap();
+                assert!(positions.windows(2).all(|pair| pair[0] != pair[1]));
+                let last = positions[2];
+                assert_eq!(
+                    bounds,
+                    Size {
+                        width: last.x + width,
+                        height: last.y + height
+                    }
+                );
+            }
+        }
     }
 }

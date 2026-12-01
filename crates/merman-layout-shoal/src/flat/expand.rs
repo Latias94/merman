@@ -1,12 +1,94 @@
 //! Build the proper layered graph over occupied ranks. Numeric gaps stay in `logical_rank`.
 
-mod proxy;
-
 use super::acyclic::Orientation;
-use super::{BoundaryRank, Component, Expanded, Kind, Link, canonical_size, label_place, rank};
+use super::{
+    BoundaryRank, Component, Expanded, Kind, Link, canonical_size, label_place, rank,
+    to_canonical_port,
+};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
-use crate::{Graph, LayoutError, Options, PortSideHint, Size, WorkError};
+use crate::{
+    Direction, EdgeSpec, Graph, LayoutError, NodeSpec, Options, PortSideHint, Side, Size, WorkError,
+};
 use std::borrow::Cow;
+
+struct ProxyPorts<'a> {
+    nodes: &'a [NodeSpec],
+    reversed: &'a [bool],
+    clearance: f64,
+}
+
+impl ProxyPorts<'_> {
+    fn separated(
+        self,
+        arcs: &[Link],
+        ranks: &[u64],
+        graph: &Graph,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<(u32, u32)>> {
+        let mut lanes = Vec::new();
+        for (i, arc) in arcs.iter().enumerate() {
+            work.visit(1)?;
+            let (from, to) = (arc.from as usize, arc.to as usize);
+            if (!self.nodes[from].group_proxy && !self.nodes[to].group_proxy)
+                || ranks[to].checked_sub(ranks[from]) != Some(1)
+            {
+                continue;
+            }
+            let spec = graph
+                .edges
+                .get(arc.edge as usize)
+                .ok_or(LayoutError::InvalidInput("invalid global edge occurrence"))?;
+            let ports = proxy_contacts(spec, self.reversed[i], graph.direction);
+            push(&mut lanes, ((arc.from, arc.to), ports))?;
+        }
+        work.charge_sort(lanes.len())?;
+        lanes.sort_unstable_by(|(pa, a), (pb, b)| {
+            let src = |p: &Option<[(f64, f64); 2]>| p.map_or(f64::NEG_INFINITY, |p| p[0].0);
+            pa.cmp(pb).then_with(|| src(a).total_cmp(&src(b)))
+        });
+        let mut separated = Vec::new();
+        for bundle in lanes.chunk_by(|a, b| a.0 == b.0) {
+            work.visit(bundle.len())?;
+            if bundle.len() >= 2
+                && bundle.windows(2).all(|pair| {
+                    let (Some(left), Some(right)) = (pair[0].1, pair[1].1) else {
+                        return false;
+                    };
+                    left.into_iter()
+                        .zip(right)
+                        .all(|((a_off, a_half), (b_off, b_half))| {
+                            b_off > a_off && b_off - a_off >= a_half + self.clearance + b_half
+                        })
+                })
+            {
+                push(&mut separated, bundle[0].0)?;
+            }
+        }
+        Ok(separated)
+    }
+}
+
+fn proxy_contacts(
+    edge: &EdgeSpec,
+    reversed: bool,
+    direction: Direction,
+) -> Option<[(f64, f64); 2]> {
+    if edge.label.is_some() || edge.start_label.is_some() || edge.end_label.is_some() {
+        return None;
+    }
+    let mut ends = [
+        (edge.source_port, edge.start_marker.width * 0.5),
+        (edge.target_port, edge.end_marker.width * 0.5),
+    ];
+    if reversed {
+        ends.swap(0, 1);
+    }
+    let fixed = |(port, half), face| match to_canonical_port(direction, port) {
+        PortSideHint::FixedOffset { side, offset } if side == face => Some((offset, half)),
+        _ => None,
+    };
+    Some([fixed(ends[0], Side::Bottom)?, fixed(ends[1], Side::Top)?])
+}
 
 fn add(a: usize, b: usize) -> LayoutResult<usize> {
     a.checked_add(b).ok_or(WorkError::ArithmeticOverflow.into())
@@ -130,7 +212,7 @@ fn sublayers(
     raw: &[u64],
     arcs: &[Link],
     graph: &Graph,
-    proxies: Option<proxy::ProxyPorts<'_>>,
+    proxies: Option<ProxyPorts<'_>>,
     (inline, deferred): (Option<label_place::GapPolicy<'_>>, &[bool]),
     g: &mut Expanded,
     work: &mut Work<'_>,
@@ -555,7 +637,7 @@ pub(super) fn build(
             *target = constraints[*target as usize].to;
         }
     }
-    let proxies = component.group_proxies.then_some(proxy::ProxyPorts {
+    let proxies = component.group_proxies.then_some(ProxyPorts {
         nodes,
         reversed: &orientation.reversed,
         clearance: options.spacing.edge,
@@ -699,6 +781,10 @@ pub(super) fn build(
     g.pred.rebuild(vertices, g.to.iter().copied(), work)?;
     g.succ.rebuild(vertices, g.from.iter().copied(), work)
 }
+
+#[cfg(test)]
+#[path = "expand/proxy/tests.rs"]
+mod proxy_tests;
 
 #[cfg(test)]
 mod tests {

@@ -15,9 +15,11 @@ mod order;
 pub(crate) use order::FlatOrder;
 pub(crate) use order::cache::LevelOrder;
 mod pack;
+mod ports;
 mod position;
 mod rank;
 mod refine;
+mod route_scene;
 mod routing;
 mod validate;
 
@@ -174,7 +176,7 @@ pub(crate) struct Expanded {
     weight: Vec<f32>,
     source_offset: Vec<f64>,
     target_offset: Vec<f64>,
-    spine_ports: position::SpinePorts,
+    spine_ports: ports::SpinePorts,
     chains: Vec<Vec<u32>>,
     label_vertex: Vec<Option<u32>>,
     inline_labels: Vec<label_place::InlineLabel>,
@@ -661,30 +663,9 @@ pub(crate) fn routed_crossings(output: &LayoutOutput, work: &mut Work<'_>) -> La
     if output.edges.len() < 2 {
         return Ok(0);
     }
-    work.charge(output.edges.len())?;
-    let mut compress_shared = false;
-    let mut edges = crate::work::reserved(output.edges.len())?;
-    for (id, edge) in output.edges.iter().enumerate() {
-        work.visit(1)?;
-        compress_shared |= edge.shared_bus;
-        work.charge(edge.points.len())?;
-        let mut points = crate::work::reserved(edge.points.len())?;
-        points.extend_from_slice(&edge.points);
-        edges.push((
-            u32::try_from(id).map_err(|_| WorkError::ArithmeticOverflow)?,
-            EdgeGeometry {
-                points,
-                ports: edge.ports,
-                label_center: None,
-                start_label_center: None,
-                end_label_center: None,
-                corridor_clearance: 0.0,
-                shared_bus: edge.shared_bus,
-                reversed_for_ranking: false,
-            },
-        ));
-    }
-    crossings::pairs(&edges, compress_shared, work)
+    work.visit(output.edges.len())?;
+    let compress_shared = output.edges.iter().any(|edge| edge.shared_bus);
+    crossings::pairs_output(&output.edges, compress_shared, work)
 }
 
 pub(crate) fn longitudinal_width_floor(
@@ -830,10 +811,25 @@ enum ComponentSlot<'a> {
     FlatCapture(&'a mut Vec<order::ComponentOrder>, bool),
 }
 
-fn has_edge_labels(c: &Component, graph: &Graph) -> bool {
-    c.links
+fn inline_labels_active(c: &Component, graph: &Graph, options: &Options) -> bool {
+    options.inline_labels
+        && graph.groups.is_empty()
+        && !c.boundaries
+        && !c.pinned
+        && !c.group_proxies
+        && c.links
+            .iter()
+            .any(|link| graph.edges[link.edge as usize].label.is_some())
+}
+
+fn can_reuse_caption_order(g: &Expanded, c: &Component, work: &mut Work<'_>) -> LayoutResult<bool> {
+    if g.inline_labels.is_empty() || !c.constraints.is_empty() {
+        return Ok(false);
+    }
+    work.visit(c.nodes.len())?;
+    Ok(c.nodes
         .iter()
-        .any(|link| graph.edges[link.edge as usize].label.is_some())
+        .all(|node| node.effective_cross_key().is_none()))
 }
 
 fn inline_admission_matches(
@@ -1029,12 +1025,7 @@ fn solve_component(
             work.editor_choice |= cached.rank_editor_choice;
             let dummy_ok = cached.dummy_cap == local.caps.max_dummies
                 || (!cached.has_direct && cached.dummies <= local.caps.max_dummies);
-            let inline_active = local.inline_labels
-                && graph.groups.is_empty()
-                && !c.boundaries
-                && !c.pinned
-                && !c.group_proxies
-                && has_edge_labels(c, graph);
+            let inline_active = inline_labels_active(c, graph, &local);
             let inline_ok = match (cached.inline_spacing, inline_active) {
                 (None, false) => true,
                 (Some(old_spacing), true) => inline_admission_matches(
@@ -1095,14 +1086,7 @@ fn solve_component(
                 (flat_cached_crossings, flat_cached_order_choice)
             } else {
                 let orientation = &ranking.as_ref().unwrap().0.orientation;
-                let may_reuse_order = if !g.inline_labels.is_empty() && c.constraints.is_empty() {
-                    work.visit(c.nodes.len())?;
-                    c.nodes
-                        .iter()
-                        .all(|node| node.effective_cross_key().is_none())
-                } else {
-                    false
-                };
+                let may_reuse_order = can_reuse_caption_order(g, c, work)?;
                 work.capture_editor_choice(|work| {
                     order_component(
                         g,
@@ -1122,17 +1106,8 @@ fn solve_component(
             } else {
                 &leaf_prepared.as_ref().unwrap().orientation
             };
-            let may_reuse_order = if restored_labels.is_empty()
-                && !g.inline_labels.is_empty()
-                && c.constraints.is_empty()
-            {
-                work.visit(c.nodes.len())?;
-                c.nodes
-                    .iter()
-                    .all(|node| node.effective_cross_key().is_none())
-            } else {
-                false
-            };
+            let may_reuse_order =
+                restored_labels.is_empty() && can_reuse_caption_order(g, c, work)?;
             if let Some(retained) = &leaf_prepared {
                 (retained.crossings, retained.order_editor_choice)
             } else {
@@ -1161,13 +1136,7 @@ fn solve_component(
         if attempt == 0
             && let ComponentSlot::FlatCapture(_, single_component) = component_slot
         {
-            let inline_spacing = (local.inline_labels
-                && graph.groups.is_empty()
-                && !c.boundaries
-                && !c.pinned
-                && !c.group_proxies
-                && has_edge_labels(c, graph))
-            .then_some(local.spacing);
+            let inline_spacing = inline_labels_active(c, graph, &local).then_some(local.spacing);
             let dummies = g.rank.len() - c.nodes.len();
             let has_direct = g.direct.contains(&true);
             let layers = order::ComponentOrder::capture_layers(g, work)?;
@@ -1275,15 +1244,7 @@ fn solve_component(
                     if let label_place::Placement::Restore(gaps) = retry
                         && restored_labels.is_empty()
                     {
-                        let may_reuse_order =
-                            if !g.inline_labels.is_empty() && c.constraints.is_empty() {
-                                work.visit(c.nodes.len())?;
-                                c.nodes
-                                    .iter()
-                                    .all(|node| node.effective_cross_key().is_none())
-                            } else {
-                                false
-                            };
+                        let may_reuse_order = can_reuse_caption_order(g, c, work)?;
                         if let Some(seed) = before_exterior {
                             prior_order = Some(seed);
                         } else if may_reuse_order && g.exterior_lanes.is_empty() {
@@ -1304,7 +1265,7 @@ fn solve_component(
             routing::compact_ranks(&mut drawing, c, g, graph, options, work)?;
         }
         if !folded_component && g.routing_scratch.needs_label_clearance {
-            routing::certify_final_clearance(&mut drawing, graph, work)?;
+            route_scene::certify_final_clearance(&mut drawing, graph, work)?;
         }
         let stats = LayoutStats {
             scc_cyclic_count: orientation.cyclic_sccs,

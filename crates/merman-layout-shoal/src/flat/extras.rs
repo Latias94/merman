@@ -1,52 +1,27 @@
-//! Specialized flat routes and labels, after placement in canonical Down coordinates.
-//!
-//! Ordinary links take a linear eligibility pass. For each exceptional route, elbow and
-//! exterior-corridor checks scan the B obstacle boxes. Only blocked corridors build the
-//! coordinate grid; its checked product is charged before allocation. A halo that seals a
-//! passage can retry once with exact walls. A deferred label in an unreachable pocket can
-//! retry once outside the drawing. Both retries consume the same work budget.
-//!
-//! Label placement checks boxes and previously routed segment envelopes. With K such
-//! obstacles, one outward slide sorts at most K intervals in O(K log K) time and O(K)
-//! temporary storage. No search advances one drawing unit at a time.
+//! Specialized flat routes, loops, corridors, boundary routes, and labels in canonical Down coordinates.
 
-mod boundary;
-mod corridor;
-pub(crate) use corridor::NO_CORRIDOR;
-mod loops;
-mod obstacles;
 #[cfg(test)]
 mod tests;
 
+use super::ports::{marker_pair_clearance, measured_face_span};
+use super::route_scene::{
+    along_side, blocks_ortho, checked_centered, checked_rect, edge_nodes, point, simplify_knots,
+};
 use super::{Component, Drawing, Expanded, canonical_size, to_canonical_port};
 use crate::geom::Bounds;
+use crate::ortho::{DEFAULT_MAX_ORTHO_GRID_NODES, OrthoRequest, OrthoRouter};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, MarkerMetrics, NodeSpec, Options,
-    Point, PortSideHint, Rect, RoutePoint, Side, Size, WorkError,
+    Point, PortSideHint, Rect, RoutePoint, Side, Size, Spacing, WorkError,
 };
-pub(crate) use boundary::BoundaryRoutes;
-use obstacles::{Obstacles, Owner, RouteWalls};
 
-pub(crate) fn route_corridor(
-    start: Point,
-    end: Point,
-    via: &[Point],
-    obstacles: &[Rect],
-    gap: f64,
-    work: &mut Work<'_>,
-) -> LayoutResult<Vec<Point>> {
-    work.charge(obstacles.len())?;
-    let mut bounds = reserved(obstacles.len())?;
-    for &rect in obstacles {
-        work.visit(1)?;
-        bounds.push(Bounds::checked_rect(rect)?);
-    }
-    corridor::path(start, end, via, &RouteWalls(bounds), gap, work)
-}
+pub(crate) const NO_CORRIDOR: LayoutError =
+    LayoutError::InvalidInput("no open orthogonal corridor between ports");
 
 const PRECISION: LayoutError =
     LayoutError::InvalidInput("extra route exceeds coordinate precision");
+
 fn finite(v: f64) -> LayoutResult<f64> {
     if v.is_finite() {
         Ok(v)
@@ -54,6 +29,19 @@ fn finite(v: f64) -> LayoutResult<f64> {
         Err(WorkError::ArithmeticOverflow.into())
     }
 }
+
+fn rect_bounds(rect: Rect) -> LayoutResult<Bounds> {
+    checked_rect(rect, PRECISION)
+}
+
+fn centered_bounds(p: Point, size: Size) -> LayoutResult<Bounds> {
+    checked_centered(p, size, PRECISION)
+}
+
+fn intersects_label(wall: Bounds, label: Bounds) -> bool {
+    label.has_area() && wall.overlaps_strictly(label)
+}
+
 fn advance(p: Point, side: Side, d: f64) -> LayoutResult<Point> {
     let q = match side {
         Side::Left => Point {
@@ -78,11 +66,559 @@ fn advance(p: Point, side: Side, d: f64) -> LayoutResult<Point> {
     }
     Ok(q)
 }
-fn point(p: RoutePoint) -> Point {
-    Point { x: p.x, y: p.y }
-}
+
 fn route_point(p: Point, axis: Axis) -> RoutePoint {
     RoutePoint::new(p.x, p.y, axis)
+}
+
+fn projection(p: Point, side: Side) -> f64 {
+    along_side(Bounds::between(p, p), side).1
+}
+
+fn on_normal_line(p: Point, side: Side, line: f64) -> Point {
+    match side {
+        Side::Right => Point { x: line, ..p },
+        Side::Left => Point { x: -line, ..p },
+        Side::Bottom => Point { y: line, ..p },
+        Side::Top => Point { y: -line, ..p },
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Owner {
+    Node,
+    Middle(u32),
+    Marker(u32),
+    LaneMarker(u32, Side),
+    Stroke(u32),
+    End,
+}
+
+struct Obstacles {
+    boxes: Vec<(Owner, Bounds)>,
+    strokes: Vec<(u32, Bounds)>,
+}
+
+impl Obstacles {
+    fn new() -> Self {
+        Self {
+            boxes: Vec::new(),
+            strokes: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, owner: Owner, bounds: Bounds, work: &mut Work<'_>) -> LayoutResult<()> {
+        work.charge(1)?;
+        push(&mut self.boxes, (owner, bounds))
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (Owner, Bounds)> + '_ {
+        self.boxes
+            .iter()
+            .copied()
+            .chain(self.strokes.iter().map(|&(id, b)| (Owner::Stroke(id), b)))
+    }
+
+    fn exterior(
+        &self,
+        mid: Point,
+        size: Size,
+        gap: f64,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Point> {
+        let (mut left, mut right) = (mid.x, mid.x);
+        for (_, r) in self.iter() {
+            work.visit(1)?;
+            left = left.min(r.x[0]);
+            right = right.max(r.x[1]);
+        }
+        let room = finite(size.width / 2.0 + gap)?;
+        let x = if mid.x - left <= right - mid.x {
+            finite((left - room).next_down())?
+        } else {
+            finite((right + room).next_up())?
+        };
+        Ok(Point { x, ..mid })
+    }
+
+    fn for_route(
+        &self,
+        edge: u32,
+        ports: [Port; 2],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<RouteWalls> {
+        work.charge(self.boxes.len())?;
+        let mut rects = reserved(self.boxes.len())?;
+        for &(owner, b) in &self.boxes {
+            work.visit(1)?;
+            let skip = match owner {
+                Owner::Middle(id) => id == edge,
+                Owner::Marker(id) | Owner::LaneMarker(id, _) => {
+                    id == edge
+                        || ports.iter().any(|p| {
+                            let [lo, hi] = if p.side.axis() == Axis::Horizontal {
+                                b.y
+                            } else {
+                                b.x
+                            };
+                            let cross = if p.side.axis() == Axis::Horizontal {
+                                p.at.y
+                            } else {
+                                p.at.x
+                            };
+                            cross >= lo
+                                && cross <= hi
+                                && projection(p.at, p.side) == along_side(b, p.side).0
+                        })
+                }
+                _ => false,
+            };
+            if !skip {
+                rects.push(b);
+            }
+        }
+        Ok(RouteWalls(rects))
+    }
+
+    fn clear_lane_marker(
+        &self,
+        edge: u32,
+        side: Side,
+        ink: Bounds,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        for &(owner, wall) in &self.boxes {
+            work.visit(1)?;
+            let same_face = matches!(owner, Owner::LaneMarker(id, face)
+                if id == edge || (face == side && along_side(wall, side).0 == along_side(ink, side).0));
+            if !same_face && intersects_label(wall, ink) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn add_stroke(
+        &mut self,
+        id: u32,
+        edge: &EdgeGeometry,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let count = edge.points.len().saturating_sub(1);
+        work.charge(count)?;
+        self.strokes
+            .try_reserve(count)
+            .map_err(|_| LayoutError::AllocationLimit)?;
+        for pair in edge.points.windows(2) {
+            work.visit(1)?;
+            self.strokes
+                .push((id, Bounds::between(point(pair[0]), point(pair[1]))));
+        }
+        Ok(())
+    }
+
+    fn fits(&self, b: Bounds, own_stroke: Option<u32>, work: &mut Work<'_>) -> LayoutResult<bool> {
+        for (owner, wall) in self.iter() {
+            work.visit(1)?;
+            if !matches!(owner, Owner::Stroke(id) if Some(id) == own_stroke)
+                && intersects_label(wall, b)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Slide a measured box along a ray by projecting intersecting walls onto forbidden intervals.
+    fn slide(
+        &self,
+        origin: Point,
+        size: Size,
+        side: Side,
+        max_slide: Option<f64>,
+        blocks: impl Fn(Owner) -> bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<(Point, f64)>> {
+        let initial = centered_bounds(origin, size)?;
+        let start = projection(origin, side);
+        let half = match side.axis() {
+            Axis::Vertical => size.height / 2.0,
+            Axis::Horizontal => size.width / 2.0,
+        };
+        let limit = max_slide.map(|max| finite(start + max)).transpose()?;
+        let total = self
+            .boxes
+            .len()
+            .checked_add(self.strokes.len())
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        work.charge(total)?;
+        let mut intervals = reserved(if limit.is_some() { 0 } else { total })?;
+        for (owner, b) in self.iter() {
+            work.visit(1)?;
+            if !blocks(owner) || half <= 0.0 {
+                continue;
+            }
+            let across = match side.axis() {
+                Axis::Vertical => initial.x[0] < b.x[1] && b.x[0] < initial.x[1],
+                Axis::Horizontal => initial.y[0] < b.y[1] && b.y[0] < initial.y[1],
+            };
+            if across {
+                let (lo, hi) = along_side(b, side);
+                let hi = finite(hi + half)?;
+                if hi <= start {
+                    continue;
+                }
+                let lo = finite(lo - half)?;
+                if limit.is_none_or(|lim| lo < lim) {
+                    push(&mut intervals, (lo, hi))?;
+                }
+            }
+        }
+        work.charge_sort(intervals.len())?;
+        intervals.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut at = start;
+        for (lo, hi) in intervals {
+            work.visit(1)?;
+            if at <= lo {
+                break;
+            }
+            if at < hi {
+                if limit.is_some_and(|lim| hi > lim) {
+                    return Ok(None);
+                }
+                at = finite(hi.next_up().min(limit.unwrap_or(f64::INFINITY)))?;
+            }
+        }
+        let center = on_normal_line(origin, side, at);
+        if limit == Some(at) && at != start {
+            let label = centered_bounds(center, size)?;
+            for (owner, wall) in self.iter() {
+                work.visit(1)?;
+                if blocks(owner) && intersects_label(wall, label) {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some((center, finite(at - start)?)))
+    }
+}
+
+struct RouteWalls(Vec<Bounds>);
+
+impl RouteWalls {
+    fn clear_leg(&self, a: Point, b: Point, work: &mut Work<'_>) -> LayoutResult<bool> {
+        if a.x != b.x && a.y != b.y {
+            return Ok(false);
+        }
+        for &wall in &self.0 {
+            work.visit(1)?;
+            if blocks_ortho(wall, a, b) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn clear_path(&self, points: &[Point], work: &mut Work<'_>) -> LayoutResult<bool> {
+        for p in points.windows(2) {
+            if !self.clear_leg(p[0], p[1], work)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+pub(crate) fn route_corridor(
+    start: Point,
+    end: Point,
+    via: &[Point],
+    obstacles: &[Rect],
+    gap: f64,
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<Point>> {
+    work.charge(obstacles.len())?;
+    let mut bounds = reserved(obstacles.len())?;
+    for &rect in obstacles {
+        work.visit(1)?;
+        bounds.push(rect_bounds(rect)?);
+    }
+    corridor_path(start, end, via, &RouteWalls(bounds), gap, work)
+}
+
+fn corridor_path(
+    start: Point,
+    end: Point,
+    via: &[Point],
+    walls: &RouteWalls,
+    gap: f64,
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<Point>> {
+    let mut path = Vec::new();
+    let mut build = |walls: &RouteWalls, work: &mut Work<'_>| -> LayoutResult<()> {
+        path.clear();
+        let mut previous = start;
+        for &next in via.iter().chain(std::iter::once(&end)) {
+            corridor_connect(&mut path, previous, next, walls, gap, work)?;
+            previous = next;
+        }
+        Ok(())
+    };
+    if gap > 0.0 {
+        work.charge(walls.0.len())?;
+        let mut halos = reserved(walls.0.len())?;
+        for &r in &walls.0 {
+            let mut margin = gap;
+            for &p in [start, end].iter().chain(via) {
+                work.visit(1)?;
+                margin = margin.min(
+                    (r.x[0] - p.x)
+                        .max(p.x - r.x[1])
+                        .max(r.y[0] - p.y)
+                        .max(p.y - r.y[1])
+                        .max(0.0),
+                );
+            }
+            halos.push(Bounds {
+                x: [finite(r.x[0] - margin)?, finite(r.x[1] + margin)?],
+                y: [finite(r.y[0] - margin)?, finite(r.y[1] + margin)?],
+            });
+        }
+        match build(&RouteWalls(halos), work) {
+            Ok(()) => return Ok(path),
+            Err(NO_CORRIDOR) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    build(walls, work)?;
+    Ok(path)
+}
+
+fn emit(out: &mut Vec<Point>, points: &[Point]) -> LayoutResult<()> {
+    for &p in points {
+        if out.last() != Some(&p) {
+            push(out, p)?;
+        }
+    }
+    Ok(())
+}
+
+fn corridor_connect(
+    out: &mut Vec<Point>,
+    a: Point,
+    b: Point,
+    walls: &RouteWalls,
+    gap: f64,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    if a == b {
+        return emit(out, &[a]);
+    }
+    for turn in [Point { x: a.x, y: b.y }, Point { x: b.x, y: a.y }] {
+        let path = [a, turn, b];
+        if walls.clear_path(&path, work)? {
+            return emit(out, &path);
+        }
+    }
+    let mut outer = Bounds::between(a, b);
+    for &r in &walls.0 {
+        work.visit(1)?;
+        outer = outer.union(r);
+    }
+    let mut best = None;
+    for (p, q) in [
+        (
+            Point {
+                x: finite(outer.x[0] - gap)?,
+                ..a
+            },
+            Point {
+                x: finite(outer.x[0] - gap)?,
+                ..b
+            },
+        ),
+        (
+            Point {
+                x: finite(outer.x[1] + gap)?,
+                ..a
+            },
+            Point {
+                x: finite(outer.x[1] + gap)?,
+                ..b
+            },
+        ),
+        (
+            Point {
+                y: finite(outer.y[0] - gap)?,
+                ..a
+            },
+            Point {
+                y: finite(outer.y[0] - gap)?,
+                ..b
+            },
+        ),
+        (
+            Point {
+                y: finite(outer.y[1] + gap)?,
+                ..a
+            },
+            Point {
+                y: finite(outer.y[1] + gap)?,
+                ..b
+            },
+        ),
+    ] {
+        let candidate = [a, p, q, b];
+        let cost = finite(
+            candidate
+                .windows(2)
+                .map(|s| (s[0].x - s[1].x).abs() + (s[0].y - s[1].y).abs())
+                .sum(),
+        )?;
+        if best.as_ref().is_none_or(|(old, _)| cost < *old) && walls.clear_path(&candidate, work)? {
+            best = Some((cost, candidate));
+        }
+    }
+    if let Some((_, path)) = best {
+        return emit(out, &path);
+    }
+    if let Some(local) = local_ortho(a, b, walls, gap, work)? {
+        return emit(out, &local);
+    }
+    let routed = route_ortho(a, b, &walls.0, None, work)?.ok_or(NO_CORRIDOR)?;
+    emit(out, &routed)
+}
+
+fn bounds_to_rect(b: Bounds) -> LayoutResult<Option<Rect>> {
+    if !b.has_area() {
+        return Ok(None);
+    }
+    let mut width = finite(b.x[1] - b.x[0])?;
+    let mut height = finite(b.y[1] - b.y[0])?;
+    if b.x[0] + width > b.x[1] {
+        width = width.next_down();
+    }
+    if b.y[0] + height > b.y[1] {
+        height = height.next_down();
+    }
+    Ok((width > 0.0 && height > 0.0).then_some(Rect {
+        x: b.x[0],
+        y: b.y[0],
+        width,
+        height,
+    }))
+}
+
+fn norm_bits(v: f64) -> u64 {
+    if v == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
+fn route_ortho(
+    a: Point,
+    b: Point,
+    walls: &[Bounds],
+    frame: Option<Rect>,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Vec<Point>>> {
+    work.charge(walls.len())?;
+    let mut rects = reserved(walls.len())?;
+    for &wall in walls {
+        work.visit(1)?;
+        if let Some(rect) = bounds_to_rect(wall)? {
+            rects.push(rect);
+        }
+    }
+    let key = |r: &Rect| {
+        (
+            norm_bits(r.x),
+            norm_bits(r.y),
+            norm_bits(r.width),
+            norm_bits(r.height),
+        )
+    };
+    work.charge_sort(rects.len())?;
+    rects.sort_unstable_by_key(key);
+    rects.dedup_by(|x, y| key(x) == key(y));
+    let mut router = OrthoRouter::new(&rects, 0.0, DEFAULT_MAX_ORTHO_GRID_NODES, work)?;
+    let Some(knots) = router.route(
+        OrthoRequest {
+            start: route_point(a, Axis::Vertical),
+            end: route_point(b, Axis::Vertical),
+            start_side: None,
+            end_side: None,
+            bounds: frame,
+        },
+        work,
+    )?
+    else {
+        return Ok(None);
+    };
+    work.charge(knots.len())?;
+    let mut out = reserved(knots.len())?;
+    out.extend(knots.into_iter().map(point));
+    Ok(Some(out))
+}
+
+fn local_ortho(
+    a: Point,
+    b: Point,
+    walls: &RouteWalls,
+    gap: f64,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Vec<Point>>> {
+    if gap <= 0.0 {
+        return Ok(None);
+    }
+    let extent = Bounds::between(a, b);
+    let window = Bounds {
+        x: [extent.x[0] - gap, extent.x[1] + gap],
+        y: [extent.y[0] - gap, extent.y[1] + gap],
+    };
+    let Some(frame) = window
+        .finite()
+        .then(|| bounds_to_rect(window))
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    let mut local = Vec::new();
+    for &wall in &walls.0 {
+        work.visit(1)?;
+        if wall.overlaps(window) {
+            if local.len() == walls.0.len() / 2 {
+                return Ok(None);
+            }
+            push(&mut local, wall)?;
+        }
+    }
+    let Some(candidate) = route_ortho(a, b, &local, Some(frame), work)? else {
+        return Ok(None);
+    };
+    let margin = [
+        extent.x[0] - window.x[0],
+        window.x[1] - extent.x[1],
+        extent.y[0] - window.y[0],
+        window.y[1] - extent.y[1],
+    ]
+    .into_iter()
+    .map(f64::next_down)
+    .fold(gap, f64::min);
+    let direct = ((extent.x[1] - extent.x[0]).next_down()
+        + (extent.y[1] - extent.y[0]).next_down())
+    .next_down();
+    let exit_length = (direct + 2.0 * margin).next_down();
+    let mut length = 0.0;
+    for [from, to] in candidate.array_windows() {
+        work.visit(1)?;
+        let leg = (to.x - from.x).abs().max((to.y - from.y).abs());
+        length = (length + leg.next_up()).next_up();
+    }
+    Ok((length < exit_length).then_some(candidate))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -90,28 +626,27 @@ struct Port {
     at: Point,
     side: Side,
 }
+
 impl Port {
     fn marker(self, m: MarkerMetrics) -> LayoutResult<Bounds> {
-        let tip = advance(self.at, self.side, m.length)?;
-        let half = m.width / 2.0;
-        let bounds = match self.side.axis() {
-            Axis::Horizontal => Bounds {
-                x: [self.at.x.min(tip.x), self.at.x.max(tip.x)],
-                y: [finite(self.at.y - half)?, finite(self.at.y + half)?],
-            },
-            Axis::Vertical => Bounds {
-                x: [finite(self.at.x - half)?, finite(self.at.x + half)?],
-                y: [self.at.y.min(tip.y), self.at.y.max(tip.y)],
-            },
+        let b = Bounds::marker(self.at, self.side, m);
+        if !b.finite() {
+            return Err(WorkError::ArithmeticOverflow.into());
+        }
+        let collapsed = match self.side.axis() {
+            Axis::Horizontal => {
+                (m.length > 0.0 && b.x[0] >= b.x[1]) || (m.width > 0.0 && b.y[0] >= b.y[1])
+            }
+            Axis::Vertical => {
+                (m.length > 0.0 && b.y[0] >= b.y[1]) || (m.width > 0.0 && b.x[0] >= b.x[1])
+            }
         };
-        if m.width > 0.0
-            && m.length > 0.0
-            && (bounds.x[0] >= bounds.x[1] || bounds.y[0] >= bounds.y[1])
-        {
+        if collapsed {
             return Err(PRECISION);
         }
-        Ok(bounds)
+        Ok(b)
     }
+
     fn stub(
         self,
         marker: MarkerMetrics,
@@ -123,7 +658,7 @@ impl Port {
         let mut tip = advance(self.at, self.side, desired)?;
         for &b in &walls.0 {
             work.visit(1)?;
-            if b.blocks(self.at, tip) {
+            if blocks_ortho(b, self.at, tip) {
                 match self.side {
                     Side::Right => tip.x = b.x[0].max(self.at.x),
                     Side::Left => tip.x = b.x[1].min(self.at.x),
@@ -142,6 +677,7 @@ impl Port {
         Ok(tip)
     }
 }
+
 fn old_ports(edge: &EdgeGeometry) -> LayoutResult<[Port; 2]> {
     let first = edge
         .points
@@ -162,29 +698,15 @@ fn old_ports(edge: &EdgeGeometry) -> LayoutResult<[Port; 2]> {
         },
     ])
 }
-fn named(hint: PortSideHint) -> Option<Side> {
-    match hint {
-        PortSideHint::Auto => None,
-        PortSideHint::Side(s) | PortSideHint::FixedOffset { side: s, .. } => Some(s),
-    }
-}
 
 fn face_anchor_offset(node: &NodeSpec, side: Side, dir: Direction) -> Option<f64> {
-    // anchor_y is measured from the physical top, even when rank coordinates are reflected.
-    let anchor = node.anchor_y?;
-    for s in [Side::Left, Side::Right] {
-        if let PortSideHint::FixedOffset { side: face, offset } = to_canonical_port(
-            dir,
-            PortSideHint::FixedOffset {
-                side: s,
-                offset: anchor - node.size.height / 2.0,
-            },
-        ) && face == side
-        {
-            return Some(offset);
+    let offset = node.anchor_y? - node.size.height / 2.0;
+    [Side::Left, Side::Right].into_iter().find_map(|s| {
+        match to_canonical_port(dir, PortSideHint::FixedOffset { side: s, offset }) {
+            PortSideHint::FixedOffset { side: face, offset } if face == side => Some(offset),
+            _ => None,
         }
-    }
-    None
+    })
 }
 
 fn resolve(
@@ -194,12 +716,10 @@ fn resolve(
     rect: Rect,
     dir: Direction,
 ) -> LayoutResult<Port> {
-    let hint = to_canonical_port(dir, hint);
-    let side = named(hint).unwrap_or(old.side);
-    let mut offset = if let PortSideHint::FixedOffset { offset, .. } = hint {
-        Some(offset)
-    } else {
-        None
+    let (side, mut offset) = match to_canonical_port(dir, hint) {
+        PortSideHint::Auto => (old.side, None),
+        PortSideHint::Side(s) => (s, None),
+        PortSideHint::FixedOffset { side, offset } => (side, Some(offset)),
     };
     if offset.is_none() {
         offset = face_anchor_offset(node, side, dir);
@@ -211,26 +731,247 @@ fn resolve(
 }
 
 fn on_face(rect: Rect, side: Side, off: f64) -> LayoutResult<Port> {
-    let center = rect.center();
+    let c = rect.center();
     let at = match side {
         Side::Left => Point {
             x: rect.x,
-            y: finite(center.y + off)?,
+            y: finite(c.y + off)?,
         },
         Side::Right => Point {
             x: finite(rect.x + rect.width)?,
-            y: finite(center.y + off)?,
+            y: finite(c.y + off)?,
         },
         Side::Top => Point {
-            x: finite(center.x + off)?,
+            x: finite(c.x + off)?,
             y: rect.y,
         },
         Side::Bottom => Point {
-            x: finite(center.x + off)?,
+            x: finite(c.x + off)?,
             y: finite(rect.y + rect.height)?,
         },
     };
     Ok(Port { at, side })
+}
+
+fn ring(fork: Point, outer: Point, across: Side, radius: f64) -> LayoutResult<[Point; 6]> {
+    Ok([
+        fork,
+        advance(fork, across, -radius)?,
+        advance(outer, across, -radius)?,
+        advance(outer, across, radius)?,
+        advance(fork, across, radius)?,
+        fork,
+    ])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_slotted_loop(
+    edge: &mut EdgeGeometry,
+    ports: [Port; 2],
+    spec: &EdgeSpec,
+    depth: f64,
+    slot: (usize, usize),
+    spacing: &Spacing,
+    walls: &RouteWalls,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    let [a, b] = ports;
+    if a == b {
+        let marker = MarkerMetrics {
+            length: spec.start_marker.length.max(spec.end_marker.length),
+            width: 0.0,
+        };
+        let path = coincident_loop_path(a, marker, depth, slot, spacing, walls, work)?;
+        return write_route(edge, ports, &path, work);
+    }
+    let mut via = [advance(a.at, a.side, depth)?, advance(b.at, b.side, depth)?];
+    for p in &mut via {
+        let (mut blocked, mut far) = (false, projection(*p, a.side));
+        for &wall in &walls.0 {
+            work.visit(1)?;
+            blocked |= wall.x[0] < p.x && p.x < wall.x[1] && wall.y[0] < p.y && p.y < wall.y[1];
+            far = far.max(along_side(wall, a.side).1);
+        }
+        if blocked {
+            *p = on_normal_line(*p, a.side, finite(far + spacing.edge)?);
+        }
+    }
+    redraw(edge, ports, spec, &via, spacing.edge, walls, work)
+}
+
+fn coincident_loop_path(
+    port: Port,
+    marker: MarkerMetrics,
+    depth: f64,
+    (nth, side_total): (usize, usize),
+    spacing: &Spacing,
+    walls: &RouteWalls,
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<Point>> {
+    let side = port.side;
+    let across = match side.axis() {
+        Axis::Horizontal => Side::Bottom,
+        Axis::Vertical => Side::Right,
+    };
+    let stacked = side_total > 1;
+    let step = spacing
+        .port_pitch
+        .max(spacing.edge)
+        .max(spacing.loop_gap)
+        .max(8.0);
+    let base_radius = spacing
+        .loop_gap
+        .max(spacing.edge)
+        .max(spacing.port_pitch / 2.0)
+        .max(if stacked { 8.0 } else { depth / 4.0 });
+    let radius = if stacked {
+        finite(base_radius + nth as f64 * step)?
+    } else {
+        base_radius
+    };
+    let gap = if marker.length == 0.0 && spacing.edge == 0.0 {
+        radius
+    } else {
+        spacing.edge
+    };
+    let lead = port.stub(marker, gap, walls, work)?;
+    let (fork, outer) = if stacked {
+        let fork_inset = finite((side_total - 1 - nth) as f64 * step)?;
+        let fork = if fork_inset > 0.0 {
+            advance(lead, side, fork_inset)?
+        } else {
+            lead
+        };
+        let min_outer = advance(
+            lead,
+            side,
+            finite((side_total - 1) as f64 * step + base_radius + nth as f64 * step)?,
+        )?;
+        let nominal = advance(port.at, side, depth)?;
+        let outer = if projection(nominal, side) > projection(min_outer, side) {
+            nominal
+        } else {
+            min_outer
+        };
+        (fork, outer)
+    } else {
+        let nominal = advance(port.at, side, depth)?;
+        let outer = if projection(nominal, side) > projection(lead, side) {
+            nominal
+        } else {
+            advance(lead, side, radius)?
+        };
+        (lead, outer)
+    };
+    let local = ring(fork, outer, across, radius)?;
+    if (fork == lead || walls.clear_leg(lead, fork, work)?) && walls.clear_path(&local, work)? {
+        work.charge(local.len())?;
+        let mut path = reserved(local.len())?;
+        path.extend(local);
+        return Ok(path);
+    }
+    let count = walls
+        .0
+        .len()
+        .checked_add(1)
+        .ok_or(WorkError::ArithmeticOverflow)?;
+    work.charge(count)?;
+    let mut blockers = reserved(count)?;
+    let mut far = projection(lead, side);
+    for &wall in &walls.0 {
+        work.visit(1)?;
+        far = far.max(along_side(wall, side).1);
+        blockers.push(wall);
+    }
+    let mut shaft = Bounds::between(port.at, lead);
+    if side.axis() == Axis::Horizontal {
+        shaft.y = [finite(port.at.y.next_down())?, finite(port.at.y.next_up())?];
+    } else {
+        shaft.x = [finite(port.at.x.next_down())?, finite(port.at.x.next_up())?];
+    }
+    match side {
+        Side::Right => shaft.x[0] = finite(shaft.x[0].next_down())?,
+        Side::Left => shaft.x[1] = finite(shaft.x[1].next_up())?,
+        Side::Top => shaft.y[1] = finite(shaft.y[1].next_up())?,
+        Side::Bottom => shaft.y[0] = finite(shaft.y[0].next_down())?,
+    }
+    blockers.push(shaft);
+    let fork_extra = if stacked {
+        finite((side_total - 1 - nth) as f64 * step)?
+    } else {
+        0.0
+    };
+    let exit = finite((far + spacing.edge + fork_extra).max(far.next_up()))?;
+    let mut path = corridor_path(
+        lead,
+        on_normal_line(lead, side, exit),
+        &[],
+        &RouteWalls(blockers),
+        spacing.edge,
+        work,
+    )?;
+    let mut used = 0;
+    for p in &mut path {
+        work.visit(1)?;
+        used += 1;
+        if projection(*p, side) >= exit {
+            *p = on_normal_line(*p, side, exit);
+            break;
+        }
+    }
+    path.truncate(used);
+    let fork = path.last().copied().ok_or(NO_CORRIDOR)?;
+    let outer_dist = if stacked {
+        finite(base_radius + (2 * nth) as f64 * step)?
+    } else {
+        radius
+    };
+    let closed = ring(fork, advance(fork, side, outer_dist)?, across, radius)?;
+    let extra = used
+        .checked_add(closed.len() - 2)
+        .ok_or(WorkError::ArithmeticOverflow)?;
+    work.charge(extra)?;
+    path.try_reserve_exact(extra)
+        .map_err(|_| LayoutError::AllocationLimit)?;
+    path.extend_from_slice(&closed[1..]);
+    for i in (0..used - 1).rev() {
+        path.push(path[i]);
+    }
+    Ok(path)
+}
+
+fn place_coincident_loop_label(
+    id: u32,
+    edge: &EdgeGeometry,
+    [a, b]: [Port; 2],
+    size: Size,
+    gap: f64,
+    walls: &Obstacles,
+    work: &mut Work<'_>,
+) -> LayoutResult<Point> {
+    let side = a.side;
+    let at = Point {
+        x: a.at.x.midpoint(b.at.x),
+        y: a.at.y.midpoint(b.at.y),
+    };
+    let mut front = projection(at, side);
+    for &knot in &edge.points {
+        work.visit(1)?;
+        front = front.max(projection(point(knot), side));
+    }
+    let half = if side.axis() == Axis::Horizontal {
+        size.width / 2.0
+    } else {
+        size.height / 2.0
+    };
+    loop_label(
+        id,
+        on_normal_line(at, side, finite(front + gap + half)?),
+        size,
+        side,
+        walls,
+        work,
+    )
 }
 
 fn loop_geometry(
@@ -255,48 +996,43 @@ fn loop_geometry(
         dir,
     )?
     .at;
-    let ordinate = match tangent {
-        Axis::Vertical => center.y,
-        Axis::Horizontal => center.x,
+    let ordinate = if tangent == Axis::Vertical {
+        center.y
+    } else {
+        center.x
     };
     let extent = (ordinate - lo).min(hi - ordinate).max(0.0);
-    let measured_span = if side.axis() == Axis::Horizontal {
-        node.perpendicular_port_span.or(node.port_span)
-    } else {
-        node.port_span
-    };
-    let span = measured_span.unwrap_or(hi - lo).min(2.0 * extent);
-    // The contour span limits where contacts can land. Marker clearance comes from the
-    // distance of the anchor to the actual face corners, including off-center anchors.
+    let span = measured_face_span(node, side.axis())
+        .unwrap_or(hi - lo)
+        .min(2.0 * extent);
     let inset = options.spacing.corner_clearance.min((hi - lo) * 0.25);
     let safe = (extent - marker_half_width - inset).max(0.0);
     let offset = if side_total <= 1 {
         (span * 0.25).min(safe)
     } else {
-        // Spread multiple same-side self-loops symmetrically across the full usable
-        // [-half, +half] interval so short faces keep non-overlapping contact slots.
-        let half = (span * 0.5).min(safe);
-        let fraction = (2 * nth + 1) as f64 / (2 * side_total - 1) as f64;
-        half * fraction
+        (span * 0.5).min(safe) * (2 * nth + 1) as f64 / (2 * side_total - 1) as f64
     };
-    let shift = |distance| -> LayoutResult<Point> {
-        let at = match tangent {
-            Axis::Vertical => Point {
-                y: finite(center.y + distance)?,
+    let shift = |d| -> LayoutResult<Point> {
+        Ok(if tangent == Axis::Vertical {
+            Point {
+                y: finite(center.y + d)?,
                 ..center
-            },
-            Axis::Horizontal => Point {
-                x: finite(center.x + distance)?,
+            }
+        } else {
+            Point {
+                x: finite(center.x + d)?,
                 ..center
-            },
-        };
-        Ok(at)
+            }
+        })
     };
     let [a, b] = [shift(-offset)?, shift(offset)?];
     let label = spec.label.map(|s| canonical_size(dir, s));
-    let label_span = label.map_or(0.0, |label| match side.axis() {
-        Axis::Horizontal => label.width,
-        Axis::Vertical => label.height,
+    let label_span = label.map_or(0.0, |s| {
+        if side.axis() == Axis::Horizontal {
+            s.width
+        } else {
+            s.height
+        }
     });
     let depth = (l.reach - label_span - options.spacing.loop_gap).max(0.0);
     let label_center = label
@@ -323,11 +1059,11 @@ fn loop_geometry(
 }
 
 fn loop_depth(edge: &EdgeGeometry) -> f64 {
-    let a = edge.points[0];
-    let b = edge.points[1];
-    match edge.ports.0.axis() {
-        Axis::Horizontal => (b.x - a.x).abs(),
-        Axis::Vertical => (b.y - a.y).abs(),
+    let (a, b) = (edge.points[0], edge.points[1]);
+    if edge.ports.0.axis() == Axis::Horizontal {
+        (b.x - a.x).abs()
+    } else {
+        (b.y - a.y).abs()
     }
 }
 
@@ -367,14 +1103,15 @@ fn loop_label(
     walls: &Obstacles,
     work: &mut Work<'_>,
 ) -> LayoutResult<Point> {
-    if walls.fits(Bounds::checked_centered(at, size)?, Some(id), work)? {
+    if walls.fits(centered_bounds(at, size)?, Some(id), work)? {
         return Ok(at);
     }
-    let directions = match side.axis() {
-        Axis::Horizontal => [Side::Top, Side::Bottom],
-        Axis::Vertical => [Side::Left, Side::Right],
+    let dirs = if side.axis() == Axis::Horizontal {
+        [Side::Top, Side::Bottom]
+    } else {
+        [Side::Left, Side::Right]
     };
-    shortest_slide(at, size, directions, id, walls, work)
+    shortest_slide(at, size, dirs, id, walls, work)
 }
 
 fn choose_direct_label(
@@ -390,21 +1127,18 @@ fn choose_direct_label(
         x: a.x.midpoint(b.x),
         y: a.y.midpoint(b.y),
     };
-    if walls.fits(Bounds::checked_centered(mid, size)?, Some(id), work)? {
+    if walls.fits(centered_bounds(mid, size)?, Some(id), work)? {
         return Ok(mid);
     }
-    shortest_slide(mid, size, [Side::Left, Side::Right], id, walls, work).and_then(|p| {
-        // Leave an aisle along the chosen side of a blocking node when space permits.
-        let side = if p.x < mid.x { Side::Left } else { Side::Right };
-        let padded = advance(p, side, gap)?;
-        Ok(
-            if walls.fits(Bounds::checked_centered(padded, size)?, Some(id), work)? {
-                padded
-            } else {
-                p
-            },
-        )
-    })
+    let p = shortest_slide(mid, size, [Side::Left, Side::Right], id, walls, work)?;
+    let padded = advance(p, if p.x < mid.x { Side::Left } else { Side::Right }, gap)?;
+    Ok(
+        if walls.fits(centered_bounds(padded, size)?, Some(id), work)? {
+            padded
+        } else {
+            p
+        },
+    )
 }
 
 fn redraw(
@@ -416,10 +1150,9 @@ fn redraw(
     walls: &RouteWalls,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    let [a, b] = ports;
-    let start = a.stub(spec.start_marker, gap, walls, work)?;
-    let end = b.stub(spec.end_marker, gap, walls, work)?;
-    let path = corridor::path(start, end, via, walls, gap, work)?;
+    let start = ports[0].stub(spec.start_marker, gap, walls, work)?;
+    let end = ports[1].stub(spec.end_marker, gap, walls, work)?;
+    let path = corridor_path(start, end, via, walls, gap, work)?;
     write_route(edge, ports, &path, work)
 }
 
@@ -429,9 +1162,9 @@ fn write_route(
     path: &[Point],
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    // Remove strictly collinear intermediate grid points. Keep the terminals and both stubs
-    // explicit so marker trimming cannot move the first or last bend onto a box face.
-    let count = path
+    let mut simple = Vec::new();
+    simplify_knots(path.iter().copied(), &mut simple, work)?;
+    let count = simple
         .len()
         .checked_add(2)
         .ok_or(WorkError::ArithmeticOverflow)?;
@@ -439,16 +1172,8 @@ fn write_route(
     let mut points = reserved(count)?;
     points.push(route_point(a.at, a.side.axis()));
     let mut prev = a.at;
-    for (i, &p) in path.iter().enumerate() {
+    for (i, p) in simple.into_iter().enumerate() {
         work.visit(1)?;
-        if i > 0 && i + 1 < path.len() {
-            let n = path[i + 1];
-            if (prev.x == p.x && p.x == n.x && p.y >= prev.y.min(n.y) && p.y <= prev.y.max(n.y))
-                || (prev.y == p.y && p.y == n.y && p.x >= prev.x.min(n.x) && p.x <= prev.x.max(n.x))
-            {
-                continue;
-            }
-        }
         let axis = if i == 0 {
             a.side.axis()
         } else if prev.y == p.y {
@@ -463,6 +1188,68 @@ fn write_route(
     edge.points = points;
     edge.corridor_clearance = 0.0;
     edge.ports = (a.side, b.side);
+    Ok(())
+}
+
+/// Shared route + exterior-label fallback + coincident-loop label placement used by `finish` and `BoundaryRoutes::draw`.
+#[allow(clippy::too_many_arguments)]
+fn route_with_label_fallback(
+    id: u32,
+    edge: &mut EdgeGeometry,
+    pair: [Port; 2],
+    spec: &EdgeSpec,
+    same_side_loop: bool,
+    depth: f64,
+    loop_slot: (usize, usize),
+    loop_spacing: &Spacing,
+    gap: f64,
+    fallback_label: Option<Size>,
+    coincident_label: Option<Size>,
+    blockers: &RouteWalls,
+    walls: &Obstacles,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    let label = edge.label_center;
+    let result = if same_side_loop {
+        draw_slotted_loop(
+            edge,
+            pair,
+            spec,
+            depth,
+            loop_slot,
+            loop_spacing,
+            blockers,
+            work,
+        )
+    } else {
+        redraw(edge, pair, spec, label.as_slice(), gap, blockers, work)
+    };
+    if let (Err(NO_CORRIDOR), Some(size), Some(mid)) = (result, fallback_label, label) {
+        let outside = walls.exterior(mid, size, gap, work)?;
+        redraw(
+            edge,
+            pair,
+            spec,
+            std::slice::from_ref(&outside),
+            gap,
+            blockers,
+            work,
+        )?;
+        edge.label_center = Some(outside);
+    } else {
+        result?;
+    }
+    if same_side_loop && let Some(size) = coincident_label {
+        edge.label_center = Some(place_coincident_loop_label(
+            id,
+            edge,
+            pair,
+            size,
+            loop_spacing.loop_gap,
+            walls,
+            work,
+        )?);
+    }
     Ok(())
 }
 
@@ -516,7 +1303,7 @@ fn end_label(
         advance(start, sides[1], cross)?,
     ];
     for at in origins {
-        if walls.fits(Bounds::checked_centered(at, size)?, None, work)? {
+        if walls.fits(centered_bounds(at, size)?, None, work)? {
             return Ok(at);
         }
     }
@@ -535,8 +1322,6 @@ fn end_label(
     };
     let radius = (0.35 * span).min(64.0);
     let max_slide = ((radius * radius - cross * cross).max(0.0).sqrt() - along).max(0.0);
-    // A label may sit on its own shaft if the local corridor is crowded. Keep every marker,
-    // node, foreign shaft, and other caption active across all passes.
     for (limit, own_shaft) in [
         (Some(max_slide), true),
         (Some(max_slide), false),
@@ -547,9 +1332,14 @@ fn end_label(
         }
         let mut best = None;
         for origin in origins {
-            let blocks = |owner| own_shaft || owner != Owner::Stroke(id);
-            if let Some((p, d)) = walls.slide(origin, size, port.side, limit, blocks, work)?
-                && best.is_none_or(|(_, old)| d < old)
+            if let Some((p, d)) = walls.slide(
+                origin,
+                size,
+                port.side,
+                limit,
+                |owner| own_shaft || owner != Owner::Stroke(id),
+                work,
+            )? && best.is_none_or(|(_, old)| d < old)
             {
                 best = Some((p, d));
                 if d == 0.0 {
@@ -564,13 +1354,30 @@ fn end_label(
     Err(PRECISION)
 }
 
-fn endpoints(index: usize, c: &Component) -> [usize; 2] {
-    if let Some(e) = c.links.get(index) {
-        [e.from as usize, e.to as usize]
-    } else {
-        [c.loops[index - c.links.len()].node as usize; 2]
+fn place_edge_end_labels(
+    id: u32,
+    edge: &mut EdgeGeometry,
+    spec: &EdgeSpec,
+    direction: Option<Direction>,
+    options: &Options,
+    walls: &mut Obstacles,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    for (end, label) in [(false, spec.start_label), (true, spec.end_label)] {
+        if let Some(size) = label {
+            let size = direction.map_or(size, |dir| canonical_size(dir, size));
+            let center = end_label((id, edge), end, size, spec, options, walls, work)?;
+            if end {
+                edge.end_label_center = Some(center);
+            } else {
+                edge.start_label_center = Some(center);
+            }
+            walls.add(Owner::End, centered_bounds(center, size)?, work)?;
+        }
     }
+    Ok(())
 }
+
 fn ports_for(
     edge: &EdgeGeometry,
     spec: &EdgeSpec,
@@ -580,9 +1387,8 @@ fn ports_for(
     dir: Direction,
 ) -> LayoutResult<[Port; 2]> {
     let old = old_ports(edge)?;
-    let [a, b] = endpoints(index, c);
+    let [a, b] = edge_nodes(c, index);
     let port = |old: Port, hint, node| {
-        // A side-only loop contact already seated on its requested face keeps its slot.
         let canonical = to_canonical_port(dir, hint);
         if index >= c.links.len()
             && (canonical == PortSideHint::Auto || canonical == PortSideHint::Side(old.side))
@@ -625,7 +1431,7 @@ fn spread_side_ports(
         let (id, edge) = &drawing.edges[i];
         let spec = &graph.edges[*id as usize];
         let old = old_ports(edge)?;
-        let ends = endpoints(i, c);
+        let ends = edge_nodes(c, i);
         let pair = ports[i].0;
         let direct = g.direct.get(i).copied().unwrap_or(false);
         for (end, hint, marker_width) in [
@@ -639,12 +1445,12 @@ fn spread_side_ports(
             if face_anchor_offset(&c.nodes[node], side, graph.direction).is_some() {
                 continue;
             }
-            let other_at = pair[1 - end].at;
-            let other_cross = match side.axis() {
-                Axis::Horizontal => other_at.y,
-                Axis::Vertical => other_at.x,
+            let other = pair[1 - end].at;
+            let other_cross = if side.axis() == Axis::Horizontal {
+                other.y
+            } else {
+                other.x
             };
-            let moved = side != old[end].side || direct;
             push(
                 &mut items,
                 SidePortItem {
@@ -655,7 +1461,7 @@ fn spread_side_ports(
                     edge_idx: i,
                     end,
                     marker_width,
-                    moved,
+                    moved: side != old[end].side || direct,
                 },
             )?;
         }
@@ -676,47 +1482,35 @@ fn spread_side_ports(
         .spacing
         .port_pitch
         .max(options.spacing.min_port_pitch);
-    let pair_step = |a: f64, b: f64| -> f64 {
-        let marker_clear = if a > 0.0 || b > 0.0 {
-            0.5 * a + 0.5 * b + 4.0
-        } else {
-            0.0
-        };
-        base_pitch.max(marker_clear)
-    };
+    let pair_step = |a: f64, b: f64| base_pitch.max(marker_pair_clearance(a, b));
     for group in items.chunk_by(|a, b| a.node == b.node && a.side == b.side) {
         if group.len() < 2 || !group.iter().any(|item| item.moved) {
             continue;
         }
-        let node = group[0].node;
-        let side = group[0].side;
+        let (node, side) = (group[0].node, group[0].side);
         let rect = drawing.nodes[node];
-        let spec_node = &c.nodes[node];
-        let face_len = match side.axis() {
-            Axis::Horizontal => rect.height,
-            Axis::Vertical => rect.width,
-        };
-        let measured_span = if side.axis() == Axis::Horizontal {
-            spec_node.perpendicular_port_span.or(spec_node.port_span)
+        let face_len = if side.axis() == Axis::Horizontal {
+            rect.height
         } else {
-            spec_node.port_span
+            rect.width
         };
-        let contour_half = measured_span.unwrap_or(face_len).min(face_len) * 0.5;
+        let contour_half = measured_face_span(&c.nodes[node], side.axis())
+            .unwrap_or(face_len)
+            .min(face_len)
+            * 0.5;
         let inset = options.spacing.corner_clearance.min(face_len * 0.25);
         let max_marker_half = group
             .iter()
-            .map(|item| item.marker_width * 0.5)
+            .map(|i| i.marker_width * 0.5)
             .fold(0.0_f64, f64::max);
-        let safe = (face_len * 0.5 - max_marker_half - inset).max(0.0);
-        let half = contour_half.min(safe);
-        let usable = 2.0 * half;
+        let usable = 2.0 * contour_half.min((face_len * 0.5 - max_marker_half - inset).max(0.0));
         if !(usable > 0.0 && usable.is_finite()) {
             continue;
         }
-        let mut desired = 0.0_f64;
-        for pair in group.windows(2) {
-            desired += pair_step(pair[0].marker_width, pair[1].marker_width);
-        }
+        let desired: f64 = group
+            .windows(2)
+            .map(|p| pair_step(p[0].marker_width, p[1].marker_width))
+            .sum();
         let uniform = usable / (group.len() - 1) as f64;
         let use_uniform = !(desired > 0.0 && desired.is_finite());
         let scale = if use_uniform || desired <= usable {
@@ -724,20 +1518,17 @@ fn spread_side_ports(
         } else {
             usable / desired
         };
-        let total = if use_uniform { usable } else { desired * scale };
-        let mut cursor = -total * 0.5;
+        let mut cursor = -(if use_uniform { usable } else { desired * scale }) * 0.5;
         for (idx, item) in group.iter().enumerate() {
             work.visit(1)?;
             if idx > 0 {
-                let step = if use_uniform {
+                cursor += if use_uniform {
                     uniform
                 } else {
                     pair_step(group[idx - 1].marker_width, item.marker_width) * scale
                 };
-                cursor += step;
             }
-            let port = on_face(rect, side, cursor)?;
-            ports[item.edge_idx].0[item.end] = port;
+            ports[item.edge_idx].0[item.end] = on_face(rect, side, cursor)?;
             let old = old_ports(&drawing.edges[item.edge_idx].1)?;
             ports[item.edge_idx].1 |= old != ports[item.edge_idx].0;
         }
@@ -754,9 +1545,7 @@ pub(super) fn finish(
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     work.check()?;
-    let mut extra = !c.loops.is_empty();
-    let mut has_end_labels = false;
-    let mut side_port_count = 0usize;
+    let (mut extra, mut has_end_labels, mut side_port_count) = (!c.loops.is_empty(), false, 0usize);
     for (i, l) in c.links.iter().enumerate() {
         work.visit(1)?;
         let spec = &graph.edges[l.edge as usize];
@@ -773,8 +1562,8 @@ pub(super) fn finish(
         return Ok(());
     }
     let mut walls = Obstacles::new();
-    for &rect in &drawing.nodes {
-        walls.add(Owner::Node, Bounds::checked_rect(rect)?, work)?;
+    for &r in &drawing.nodes {
+        walls.add(Owner::Node, rect_bounds(r)?, work)?;
     }
     for (i, (id, edge)) in drawing.edges.iter().enumerate() {
         work.visit(1)?;
@@ -784,7 +1573,7 @@ pub(super) fn finish(
         {
             walls.add(
                 Owner::Middle(*id),
-                Bounds::checked_centered(p, canonical_size(graph.direction, size))?,
+                centered_bounds(p, canonical_size(graph.direction, size))?,
                 work,
             )?;
         }
@@ -813,27 +1602,23 @@ pub(super) fn finish(
         let mut counts = filled(c.nodes.len(), [0usize; 4])?;
         for l in &c.loops {
             work.visit(1)?;
-            let n = l.node as usize;
-            let side_idx = l.side as usize;
-            let count = &mut counts[n][side_idx];
+            let (n, s) = (l.node as usize, l.side as usize);
             let spec = &graph.edges[l.edge as usize];
-            let (total, width) = totals[n][side_idx];
+            let (total, width) = totals[n][s];
             let edge = loop_geometry(
                 drawing.nodes[n],
                 &c.nodes[n],
                 l,
-                (*count, total, width * 0.5),
+                (counts[n][s], total, width * 0.5),
                 spec,
                 graph.direction,
                 options,
             )?;
-            *count += 1;
+            counts[n][s] += 1;
             drawing.edges.push((l.edge, edge));
             has_end_labels |= spec.start_label.is_some() || spec.end_label.is_some();
         }
     }
-    // Resolve all contacts, spread shared explicit PortSideHint::Side faces, and only then
-    // collect marker walls so every marker sits at its final contact point.
     work.charge(drawing.edges.len())?;
     let mut ports = reserved(drawing.edges.len())?;
     let mut placing_labels = has_end_labels;
@@ -852,7 +1637,6 @@ pub(super) fn finish(
     if side_port_count >= 2 {
         spread_side_ports(drawing, g, c, graph, options, &mut ports, work)?;
     }
-    // `drawing.edges.len()` visits were already charged in the contact-resolution loop above.
     for ((id, _), &(pair, _)) in drawing.edges.iter().zip(&ports) {
         let spec = &graph.edges[*id as usize];
         for (port, m) in pair.into_iter().zip([spec.start_marker, spec.end_marker]) {
@@ -864,13 +1648,6 @@ pub(super) fn finish(
     let mut loop_slots = filled(c.loops.len(), (0usize, 1usize))?;
     if c.loops.len() >= 2 {
         let mut coincident = Vec::<(usize, u32, usize, u64, u64)>::new();
-        let norm_bits = |v: f64| {
-            if v == 0.0 {
-                0.0_f64.to_bits()
-            } else {
-                v.to_bits()
-            }
-        };
         for (k, &(pair, _)) in ports[c.links.len()..].iter().enumerate() {
             work.visit(1)?;
             if pair[0] == pair[1] {
@@ -891,15 +1668,12 @@ pub(super) fn finish(
             work.charge_sort(coincident.len())?;
             coincident.sort_unstable_by_key(|&(k, node, side, x, y)| (node, side, x, y, k));
             for group in coincident.chunk_by(|a, b| (a.1, a.2, a.3, a.4) == (b.1, b.2, b.3, b.4)) {
-                let total = group.len();
                 for (nth, &(k, ..)) in group.iter().enumerate() {
-                    loop_slots[k] = (nth, total);
+                    loop_slots[k] = (nth, group.len());
                 }
             }
         }
     }
-    // A deferred box must also clear ordinary dummy-chain strokes, which are already final.
-    // Segment envelopes conservatively include the monotone curve between two route knots.
     if placing_labels {
         for ((id, edge), (_, redraw)) in drawing.edges.iter().zip(&ports) {
             work.visit(1)?;
@@ -914,11 +1688,9 @@ pub(super) fn finish(
     {
         work.visit(1)?;
         let spec = &graph.edges[*id as usize];
-        if pair[0] == pair[1] {
-            // The closed path can extend beyond the nominal reach, so place its label after routing.
-            continue;
-        }
-        if let (Some(at), Some(size)) = (edge.label_center, spec.label) {
+        if pair[0] != pair[1]
+            && let (Some(at), Some(size)) = (edge.label_center, spec.label)
+        {
             let size = canonical_size(graph.direction, size);
             let mut side = edge.ports.0;
             let at = if changed && pair[0].side == pair[1].side {
@@ -927,7 +1699,6 @@ pub(super) fn finish(
                     x: pair[0].at.x.midpoint(pair[1].at.x),
                     y: pair[0].at.y.midpoint(pair[1].at.y),
                 };
-                let depth = loop_depth(edge);
                 let half = if side.axis() == Axis::Horizontal {
                     size.width / 2.0
                 } else {
@@ -936,14 +1707,14 @@ pub(super) fn finish(
                 advance(
                     center,
                     side,
-                    finite(depth + options.spacing.loop_gap + half)?,
+                    finite(loop_depth(edge) + options.spacing.loop_gap + half)?,
                 )?
             } else {
                 at
             };
             let p = loop_label(*id, at, size, side, &walls, work)?;
             edge.label_center = Some(p);
-            walls.add(Owner::Middle(*id), Bounds::checked_centered(p, size)?, work)?;
+            walls.add(Owner::Middle(*id), centered_bounds(p, size)?, work)?;
         }
     }
     let gap = options.spacing.edge;
@@ -955,13 +1726,16 @@ pub(super) fn finish(
             continue;
         }
         let spec = &graph.edges[*id as usize];
-        if direct && let Some(size) = spec.label {
-            let size = canonical_size(graph.direction, size);
-            let p = choose_direct_label(*id, pair[0].at, pair[1].at, size, gap, &walls, work)?;
-            edge.label_center = Some(p);
+        let deferred = spec
+            .label
+            .filter(|_| direct)
+            .map(|s| canonical_size(graph.direction, s));
+        if let Some(size) = deferred {
+            edge.label_center = Some(choose_direct_label(
+                *id, pair[0].at, pair[1].at, size, gap, &walls, work,
+            )?);
         }
         let blockers = walls.for_route(*id, pair, work)?;
-        let label = edge.label_center;
         if is_loop && !changed && pair[0].at != pair[1].at {
             let mut clear = true;
             for leg in edge.points.windows(2) {
@@ -974,62 +1748,37 @@ pub(super) fn finish(
                 continue;
             }
         }
-        let result = if is_loop && pair[0].side == pair[1].side {
-            let depth = loop_depth(edge);
-            let slot = loop_slots[i - c.links.len()];
-            loops::draw_slotted(
-                edge,
-                pair,
-                spec,
-                depth,
-                slot,
-                &options.spacing,
-                &blockers,
-                work,
-            )
-        } else {
-            redraw(edge, pair, spec, label.as_slice(), gap, &blockers, work)
-        };
-        let deferred = spec
-            .label
-            .filter(|_| direct)
-            .map(|size| canonical_size(graph.direction, size));
-        if let (Err(NO_CORRIDOR), Some(size), Some(mid)) = (result, deferred, label) {
-            // A free label box may sit inside a sealed pocket. An exterior anchor is
-            // reachable from the unbounded corridor and reserves the full measured width.
-            let outside = walls.exterior(mid, size, gap, work)?;
-            redraw(
-                edge,
-                pair,
-                spec,
-                std::slice::from_ref(&outside),
-                gap,
-                &blockers,
-                work,
-            )?;
-            edge.label_center = Some(outside);
-        } else {
-            result?;
-        }
-        if is_loop
-            && pair[0] == pair[1]
-            && let Some(size) = spec.label
-        {
-            let size = canonical_size(graph.direction, size);
-            let p = loops::place_label(
-                *id,
-                edge,
-                pair,
-                size,
-                options.spacing.loop_gap,
-                &walls,
-                work,
-            )?;
-            edge.label_center = Some(p);
-            walls.add(Owner::Middle(*id), Bounds::checked_centered(p, size)?, work)?;
-        }
-        if let (Some(size), Some(p)) = (deferred, edge.label_center) {
-            walls.add(Owner::Middle(*id), Bounds::checked_centered(p, size)?, work)?;
+        let same_side_loop = is_loop && pair[0].side == pair[1].side;
+        let coincident_label = (same_side_loop && pair[0] == pair[1])
+            .then_some(spec.label)
+            .flatten()
+            .map(|s| canonical_size(graph.direction, s));
+        route_with_label_fallback(
+            *id,
+            edge,
+            pair,
+            spec,
+            same_side_loop,
+            if same_side_loop {
+                loop_depth(edge)
+            } else {
+                0.0
+            },
+            if same_side_loop {
+                loop_slots[i - c.links.len()]
+            } else {
+                (0, 1)
+            },
+            &options.spacing,
+            gap,
+            deferred,
+            coincident_label,
+            &blockers,
+            &walls,
+            work,
+        )?;
+        if let (Some(size), Some(p)) = (coincident_label.or(deferred), edge.label_center) {
+            walls.add(Owner::Middle(*id), centered_bounds(p, size)?, work)?;
         }
         if placing_labels {
             walls.add_stroke(*id, edge, work)?;
@@ -1038,20 +1787,199 @@ pub(super) fn finish(
     if has_end_labels {
         for (id, edge) in &mut drawing.edges {
             work.visit(1)?;
-            let spec = &graph.edges[*id as usize];
-            for (end, label) in [(false, spec.start_label), (true, spec.end_label)] {
-                if let Some(size) = label {
-                    let size = canonical_size(graph.direction, size);
-                    let p = end_label((*id, edge), end, size, spec, options, &walls, work)?;
-                    if end {
-                        edge.end_label_center = Some(p)
-                    } else {
-                        edge.start_label_center = Some(p)
-                    }
-                    walls.add(Owner::End, Bounds::checked_centered(p, size)?, work)?;
-                }
-            }
+            place_edge_end_labels(
+                *id,
+                edge,
+                &graph.edges[*id as usize],
+                Some(graph.direction),
+                options,
+                &mut walls,
+                work,
+            )?;
         }
     }
     Ok(())
+}
+
+/// Route explicit shell endpoints in the final coordinate frame.
+pub(crate) struct BoundaryRoutes(Obstacles);
+
+impl BoundaryRoutes {
+    pub(crate) fn new() -> Self {
+        Self(Obstacles::new())
+    }
+
+    pub(crate) fn obstacle(&mut self, rect: Rect, work: &mut Work<'_>) -> LayoutResult<()> {
+        self.0.add(Owner::Node, rect_bounds(rect)?, work)
+    }
+
+    pub(crate) fn record(
+        &mut self,
+        id: u32,
+        edge: &EdgeGeometry,
+        spec: &EdgeSpec,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        for (center, size) in [
+            (edge.label_center, spec.label),
+            (edge.start_label_center, spec.start_label),
+            (edge.end_label_center, spec.end_label),
+        ] {
+            if let (Some(center), Some(size)) = (center, size) {
+                self.0
+                    .add(Owner::End, centered_bounds(center, size)?, work)?;
+            }
+        }
+        for (port, marker) in old_ports(edge)?
+            .into_iter()
+            .zip([spec.start_marker, spec.end_marker])
+        {
+            if marker.length > 0.0 && marker.width > 0.0 {
+                self.0
+                    .add(Owner::LaneMarker(id, port.side), port.marker(marker)?, work)?;
+            }
+        }
+        self.0.add_stroke(id, edge, work)
+    }
+
+    pub(crate) fn reserve_lead(
+        &mut self,
+        id: u32,
+        (at, side): (Point, Side),
+        marker: MarkerMetrics,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        self.0.add(
+            Owner::LaneMarker(id, side),
+            Port { at, side }.marker(lead_metrics(marker))?,
+            work,
+        )
+    }
+
+    pub(crate) fn blocked_contacts(
+        &self,
+        id: u32,
+        (at, side): (Point, Side),
+        marker: MarkerMetrics,
+        blocked: &mut Vec<(f64, f64)>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        blocked.clear();
+        let lead = lead_metrics(marker);
+        let (start, end) = along_side(Port { at, side }.marker(lead)?, side);
+        let half = lead.width / 2.0;
+        for wall in self.0.for_route(id, [Port { at, side }; 2], work)?.0 {
+            work.visit(1)?;
+            let (wall_start, wall_end) = along_side(wall, side);
+            if wall_start >= end || wall_end <= start {
+                continue;
+            }
+            let [low, high] = if side.axis() == Axis::Vertical {
+                wall.x
+            } else {
+                wall.y
+            };
+            push(
+                blocked,
+                (
+                    finite(low - half)?.next_down(),
+                    finite(high + half)?.next_up(),
+                ),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn marker_clear(
+        &self,
+        id: u32,
+        (at, side): (Point, Side),
+        marker: MarkerMetrics,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        self.0
+            .clear_lane_marker(id, side, Port { at, side }.marker(marker)?, work)
+    }
+
+    pub(crate) fn draw(
+        &mut self,
+        id: u32,
+        spec: &EdgeSpec,
+        contacts: [(Point, Side); 2],
+        options: &Options,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<EdgeGeometry> {
+        let pair = contacts.map(|(at, side)| Port { at, side });
+        let gap = options.spacing.edge.max(1.0);
+        let blockers = self.0.for_route(id, pair, work)?;
+        for (port, marker) in pair.into_iter().zip([spec.start_marker, spec.end_marker]) {
+            if marker.length > 0.0
+                && marker.width > 0.0
+                && !self.marker_clear(id, (port.at, port.side), marker, work)?
+            {
+                return Err(LayoutError::InvalidInput(
+                    "swimlane marker overlaps an obstacle",
+                ));
+            }
+        }
+        let same_side_loop = spec.source == spec.target && pair[0].side == pair[1].side;
+        let label_center = spec
+            .label
+            .filter(|_| !same_side_loop)
+            .map(|size| choose_direct_label(id, pair[0].at, pair[1].at, size, gap, &self.0, work))
+            .transpose()?;
+        let mut edge = EdgeGeometry {
+            points: Vec::new(),
+            ports: (pair[0].side, pair[1].side),
+            label_center,
+            start_label_center: None,
+            end_label_center: None,
+            shared_bus: false,
+            corridor_clearance: 0.0,
+            reversed_for_ranking: false,
+        };
+        let depth = finite(
+            options.spacing.port_pitch.max(gap)
+                + spec.start_marker.length.max(spec.end_marker.length)
+                + gap,
+        )?;
+        let loop_spacing = Spacing {
+            edge: gap,
+            ..options.spacing
+        };
+        route_with_label_fallback(
+            id,
+            &mut edge,
+            pair,
+            spec,
+            same_side_loop,
+            depth,
+            (0, 1),
+            &loop_spacing,
+            gap,
+            spec.label.filter(|_| spec.source != spec.target),
+            same_side_loop.then_some(spec.label).flatten(),
+            &blockers,
+            &self.0,
+            work,
+        )?;
+        if let (Some(center), Some(size)) = (edge.label_center, spec.label) {
+            self.0
+                .add(Owner::End, centered_bounds(center, size)?, work)?;
+        }
+        self.0.add_stroke(id, &edge, work)?;
+        place_edge_end_labels(id, &mut edge, spec, None, options, &mut self.0, work)?;
+        Ok(edge)
+    }
+}
+
+fn lead_metrics(marker: MarkerMetrics) -> MarkerMetrics {
+    MarkerMetrics {
+        length: marker.length.max(1.0),
+        width: if marker.length == 0.0 {
+            0.0
+        } else {
+            marker.width
+        },
+    }
 }

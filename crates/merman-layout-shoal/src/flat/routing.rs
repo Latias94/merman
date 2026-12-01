@@ -2,14 +2,11 @@
 
 mod compact;
 pub(super) mod decision;
-mod exterior;
-mod label_clearance;
-mod parallel;
 
+use super::ports::{SidePort, attach_side_ports, balance_parallel_ports};
+#[cfg(test)]
+use super::route_scene::certify_final_clearance;
 pub(super) use compact::compact_ranks;
-use exterior::SidePort;
-pub(super) use exterior::side_docking_allowed;
-pub(super) use label_clearance::certify_final_clearance;
 
 use super::{
     Component, Drawing, Expanded, Kind, acyclic::Orientation, canonical_size, contour_inset,
@@ -834,97 +831,6 @@ fn grade_shelf_neighbors(
     Ok(crossed > alongside)
 }
 
-/// Buckets are ordered by the number of unplaced predecessors, then by fan priority.
-/// A piece can visit only waiting+1 slots, so all buckets together occupy O(K+I).
-/// Packed summaries select the first occupied slot without rescanning the gap on cycles.
-struct Waiting {
-    base: Vec<usize>,
-    slot: Vec<usize>,
-    owner: Vec<usize>,
-    bits: Vec<Vec<u64>>,
-}
-
-impl Waiting {
-    fn new(counts: &[usize], priority: &[usize], work: &mut Work<'_>) -> LayoutResult<Self> {
-        let mut cursor = filled(counts.iter().max().copied().unwrap_or(0) + 1, 0usize)?;
-        let mut base = reserved(counts.len())?;
-        let mut slots = 0usize;
-        for &count in counts {
-            base.push(slots);
-            slots = slots
-                .checked_add(count + 1)
-                .ok_or(WorkError::ArithmeticOverflow)?;
-            work.visit(count + 1)?;
-            for size in &mut cursor[..=count] {
-                *size += 1;
-            }
-        }
-        work.charge(slots.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
-        let mut end = 0;
-        for size in &mut cursor {
-            let start = end;
-            end += *size;
-            *size = start;
-        }
-        let mut slot = filled(slots, 0)?;
-        let mut owner = filled(slots, 0)?;
-        for &id in priority {
-            work.visit(counts[id] + 1)?;
-            for (degree, next) in cursor[..=counts[id]].iter_mut().enumerate() {
-                slot[base[id] + degree] = *next;
-                owner[*next] = id;
-                *next += 1;
-            }
-        }
-        let mut len = slots;
-        let mut bits = Vec::new();
-        loop {
-            len = len.div_ceil(u64::BITS as usize);
-            work.charge(len)?;
-            push(&mut bits, filled(len, 0u64)?)?;
-            if len <= 1 {
-                break;
-            }
-        }
-        let mut result = Self {
-            base,
-            slot,
-            owner,
-            bits,
-        };
-        for (id, &count) in counts.iter().enumerate() {
-            result.mark(id, count, true);
-        }
-        Ok(result)
-    }
-
-    fn mark(&mut self, id: usize, degree: usize, present: bool) {
-        let mut bit = self.slot[self.base[id] + degree];
-        for level in &mut self.bits {
-            let mask = 1u64 << (bit % 64);
-            bit /= 64;
-            let word = &mut level[bit];
-            let empty = *word == 0;
-            if present {
-                *word |= mask;
-            } else {
-                *word &= !mask;
-            }
-            if empty == (*word == 0) {
-                break;
-            }
-        }
-    }
-
-    fn first(&self) -> usize {
-        let mut at = 0;
-        for level in self.bits.iter().rev() {
-            at = at * 64 + level[at].trailing_zeros() as usize;
-        }
-        self.owner[at]
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Meeting {
     other: usize,
@@ -949,9 +855,7 @@ fn weighed_tracks(pieces: &mut [Piece], ids: &[usize], work: &mut Work<'_>) -> L
         if a.mates(b) {
             return Ok(());
         }
-        let ab = a.crossings_above(b);
-        let ba = b.crossings_above(a);
-        let clash = a.clashes(b);
+        let (ab, ba, clash) = (a.crossings_above(b), b.crossings_above(a), a.clashes(b));
         if clash || ab != ba {
             work.visit(2)?;
             push(
@@ -984,14 +888,28 @@ fn weighed_tracks(pieces: &mut [Piece], ids: &[usize], work: &mut Work<'_>) -> L
             .total_cmp(&pieces[ids[a]].span.width())
             .then(a.cmp(&b))
     })?;
-    let mut ready = Waiting::new(&waiting, &priority, work)?;
+    let mut rank_of = filled(count, 0usize)?;
+    for (pos, &id) in priority.iter().enumerate() {
+        rank_of[id] = pos;
+    }
+    let mut ready = BinaryHeap::new();
+    ready
+        .try_reserve(count)
+        .map_err(|_| LayoutError::AllocationLimit)?;
+    for id in 0..count {
+        ready.push(Reverse((waiting[id], rank_of[id], id)));
+    }
     let mut floor = filled(count, 0usize)?;
     let mut taken = filled(count, usize::MAX)?;
     let mut rows = 0;
     for turn in 0..count {
-        work.visit(1)?;
-        let current = ready.first();
-        ready.mark(current, waiting[current], false);
+        let current = loop {
+            let Reverse((deg, _, id)) = ready.pop().expect("every piece is scheduled once");
+            work.visit(1)?;
+            if pieces[ids[id]].track.is_none() && deg == waiting[id] {
+                break id;
+            }
+        };
         for contact in &neighbors[current] {
             work.visit(1)?;
             if contact.clash
@@ -1011,9 +929,11 @@ fn weighed_tracks(pieces: &mut [Piece], ids: &[usize], work: &mut Work<'_>) -> L
             work.visit(1)?;
             if above && pieces[ids[other]].track.is_none() {
                 floor[other] = floor[other].max(track + 1);
-                ready.mark(other, waiting[other], false);
                 waiting[other] -= 1;
-                ready.mark(other, waiting[other], true);
+                ready
+                    .try_reserve(1)
+                    .map_err(|_| LayoutError::AllocationLimit)?;
+                ready.push(Reverse((waiting[other], rank_of[other], other)));
             }
         }
     }
@@ -1862,7 +1782,7 @@ pub(super) fn route_with_label_gaps(
     columns: Option<super::lanes::Columns<'_>>,
     work: &mut Work<'_>,
 ) -> LayoutResult<(Drawing, Vec<[f64; 2]>)> {
-    let side_ports = exterior::attach_side_ports(g, c, orientation, graph, options, x, work)?;
+    let side_ports = attach_side_ports(g, c, orientation, graph, options, x, work)?;
     let can_move_ports = g.spine_ports.has_pending() || g.has_local_parallel_links;
     let mut offsets = Vec::new();
     if can_move_ports {
@@ -1891,7 +1811,7 @@ pub(super) fn route_with_label_gaps(
         },
         work,
     )?;
-    let direct_offsets = parallel::balance(g, c, graph, options, x, &side_ports, work)?;
+    let direct_offsets = balance_parallel_ports(g, c, graph, options, x, &side_ports, work)?;
     if can_move_ports {
         super::refine::follow_final_ports(
             g,
