@@ -104,7 +104,12 @@ pub fn lower_id_suffix_selectors<'a>(
     let execution = PostprocessWork(work_meter);
     execution.preflight_svg_byte_count(svg.len())?;
     let mut checkpoint = || execution.checkpoint();
-    if find_with_checkpoints(&svg, "$=", &mut checkpoint)?.is_none() {
+    let may_have_suffix_selector = find_with_checkpoints(&svg, "$=", &mut checkpoint)?.is_some()
+        || (find_with_checkpoints(&svg, "style", &mut checkpoint)?.is_some()
+            && (find_with_checkpoints(&svg, "&#", &mut checkpoint)?.is_some()
+                || find_with_checkpoints(&svg, "<!--", &mut checkpoint)?.is_some()
+                || find_with_checkpoints(&svg, "<![CDATA[", &mut checkpoint)?.is_some()));
+    if !may_have_suffix_selector {
         return Ok(svg);
     }
     let mut ids = Vec::new();
@@ -137,6 +142,9 @@ pub fn lower_id_suffix_selectors<'a>(
         execution.checkpoint()?;
         let css = decode_xml_style_text_with_checkpoints(&svg[start..end], &mut checkpoint)?
             .ok_or_else(|| error("invalid XML text inside <style> element"))?;
+        if find_with_checkpoints(&css, "$=", &mut checkpoint)?.is_none() {
+            continue;
+        }
         let lowered = lower_stylesheet(&css, &ids, execution)?;
         if lowered == css.as_ref() {
             continue;

@@ -130,7 +130,8 @@ pub(super) fn join_with_native_font_size_winner(
 }
 
 /// Single-pass `<style>` element rewriter combining resvg CSS sanitization and ID suffix
-/// selector lowering in one XML scan, one CSS parse per stylesheet, and one output buffer.
+/// selector lowering in one XML scan (plus a lazy ID scan only when `$=` emerges after decoding
+/// XML entities, comments, or CDATA), one CSS parse per stylesheet, and one output buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StyleElementRewriter {
     sanitize_resvg_css: bool,
@@ -167,16 +168,16 @@ impl StyleElementRewriter {
         let execution = PostprocessWork(work_meter);
         execution.preflight_svg_byte_count(svg.len())?;
         execution.checkpoint()?;
-        let mut checkpoint = || execution.checkpoint();
-        let need_id_suffix = self.lower_id_suffix_selectors
-            && find_with_checkpoints(&svg, "$=", &mut checkpoint)?.is_some();
-
         if !self.sanitize_resvg_css {
-            if !need_id_suffix {
+            if !self.lower_id_suffix_selectors {
                 return Ok(svg);
             }
             return lower_id_suffix_selectors(svg, work_meter);
         }
+
+        let mut checkpoint = || execution.checkpoint();
+        let need_id_suffix = self.lower_id_suffix_selectors
+            && find_with_checkpoints(&svg, "$=", &mut checkpoint)?.is_some();
 
         let mut scanner = SvgTagScanner::new(&svg);
         let mut ids = Vec::new();
@@ -2305,14 +2306,22 @@ mod tests {
             r#"<svg><style>[id$<!-- -->='-end']{fill:red}</style><path id="a-end"/></svg>"#,
             r#"<svg><style><![CDATA[[id$]]>='-end']{fill:red}</style><path id="a-end"/></svg>"#,
         ] {
-            let rewritten = StyleElementRewriter::resvg_safe()
-                .rewrite(Cow::Borrowed(encoded), &work_meter)
-                .unwrap();
-            assert!(!rewritten.contains("$="), "{encoded} -> {rewritten}");
-            assert!(
-                rewritten.contains(r#"[id="a-end"]{fill:red}"#),
-                "{encoded} -> {rewritten}"
-            );
+            for rewriter in [
+                StyleElementRewriter::resvg_safe(),
+                StyleElementRewriter::lower_id_suffixes_only(),
+            ] {
+                let rewritten = rewriter
+                    .rewrite(Cow::Borrowed(encoded), &work_meter)
+                    .unwrap();
+                assert!(
+                    !rewritten.contains("$="),
+                    "{rewriter:?} {encoded} -> {rewritten}"
+                );
+                assert!(
+                    rewritten.contains(r#"[id="a-end"]{fill:red}"#),
+                    "{rewriter:?} {encoded} -> {rewritten}"
+                );
+            }
         }
     }
 
