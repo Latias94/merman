@@ -18,38 +18,72 @@ func verifyThemeV2(client: Merman, engine: MermanEngine) throws {
         throw ThemeSmokeError.failed("unexpected theme v2 catalog")
     }
 
-    let consumers: [(String, (MermanOperationRequestV4) throws -> MermanOperationResult)] = [
-        ("one-shot", client.execute(request:)),
-        ("reusable", engine.execute(request:)),
+    try verifyThemeAuthoringContract()
+
+    let consumers: [(
+        String,
+        (MermanOperationRequestV4) throws -> MermanOperationResult,
+        (String) throws -> MermanThemeDocument,
+        (MermanThemeDocument, MermanThemeResolveOptions) throws -> MermanThemeResolution
+    )] = [
+        (
+            "one-shot",
+            client.execute(request:),
+            { try client.exportThemePreset($0) },
+            { try client.resolveTheme($0, options: $1) }
+        ),
+        (
+            "reusable",
+            engine.execute(request:),
+            { try engine.exportThemePreset($0) },
+            { try engine.resolveTheme($0, options: $1) }
+        ),
     ]
-    for (name, execute) in consumers {
+    for (name, execute, exportThemePreset, resolveTheme) in consumers {
         func run(_ operationId: String, _ source: String, options: [String: Any]? = nil) throws -> MermanOperationResult {
             try execute(MermanOperationRequestV4(
                 operationId: operationId, source: source, uri: nil,
                 optionsJson: options.map(themeJSON), control: nil
             ))
         }
-        func resolve(_ document: Any, appearance: String? = nil) throws -> [String: Any] {
-            var request = ["document": document]
-            if let appearance { request["appearance"] = appearance }
-            return try themeObject(run("resolve-theme", themeJSON(request)).data)
-        }
 
-        let exported = try run("export-theme-preset", "studio")
-        let document = try themeObject(exported.data)
-        guard exported.operationId == "export-theme-preset", exported.mediaType == "application/json",
+        let exportedDoc = try exportThemePreset("studio")
+        let rawExport = try run("export-theme-preset", "studio")
+        let document = try exportedDoc.jsonObject()
+        guard rawExport.operationId == "export-theme-preset", rawExport.mediaType == "application/json",
+              exportedDoc.jsonText == String(decoding: rawExport.data, as: UTF8.self),
               document["schema_version"] as? Int == 2, document["id"] as? String == "studio",
               let appearances = document["appearances"] as? [String: Any],
               Set(appearances.keys) == Set(["light", "dark"]) else {
             throw ThemeSmokeError.failed("\(name) did not export the editable preset")
         }
-        let restored = String(decoding: exported.data, as: UTF8.self)
-        for input in [document, restored] as [Any] {
-            let resolved = try resolve(input, appearance: "dark")
-            guard resolved["ok"] as? Bool == true,
-                  (resolved["resolved"] as? [String: Any])?["appearance"] as? String == "dark",
-                  resolved["notices"] is [Any] else {
+        for input in [exportedDoc, try MermanThemeDocument(jsonObject: document)] {
+            let resolution = try resolveTheme(
+                input,
+                MermanThemeResolveOptions(appearance: .dark, expand: true)
+            )
+            guard case let .success(success) = resolution,
+                  try success.resolvedObject()["appearance"] as? String == "dark",
+                  success.expandedDocument != nil else {
                 throw ThemeSmokeError.failed("\(name) could not resolve Studio Dark")
+            }
+        }
+
+        let lowContrast = try MermanThemeDocument(jsonObject: [
+            "schema_version": 2,
+            "extends": "studio",
+            "roles": ["text.primary": "#FFFFFF"],
+        ])
+        for (autoFix, noticeKind) in [(false, "low_contrast"), (true, "contrast_adjusted")] {
+            let resolution = try resolveTheme(
+                lowContrast,
+                MermanThemeResolveOptions(autoFixContrast: autoFix)
+            )
+            guard case let .success(success) = resolution,
+                  try success.notices().contains(where: {
+                      $0["kind"] as? String == noticeKind && $0["foreground"] as? String == "text.primary"
+                  }) else {
+                throw ThemeSmokeError.failed("\(name) did not forward autoFixContrast=\(autoFix)")
             }
         }
 
@@ -57,10 +91,15 @@ func verifyThemeV2(client: Merman, engine: MermanEngine) throws {
             ("{\n  \"schema_version\": 2,\n  \"extends\": ]\n}", 14, "extends", "expected value"),
             ("{\n  \"schema_version\": 2,\n  \"schema_version\": 2\n}", 18, ".", "duplicate key"),
         ] {
-            let result = try resolve(text)
-            guard result["ok"] as? Bool == false, result["line"] as? Int == 3,
-                  result["column"] as? Int == column, result["path"] as? String == path,
-                  (result["message"] as? String)?.contains(message) == true else {
+            let result = try resolveTheme(
+                MermanThemeDocument(jsonText: text),
+                MermanThemeResolveOptions()
+            )
+            guard case let .diagnostic(diagnostic) = result,
+                  diagnostic.line == 3,
+                  diagnostic.column == column,
+                  diagnostic.path == path,
+                  diagnostic.message.contains(message) else {
                 throw ThemeSmokeError.failed("\(name) lost document-relative diagnostics: \(result)")
             }
         }
@@ -97,6 +136,49 @@ func themeObject(_ data: Data) throws -> [String: Any] {
         throw ThemeSmokeError.failed("expected a JSON object")
     }
     return object
+}
+
+private func verifyThemeAuthoringContract() throws {
+    let original = "{\r\n  \"schema_version\": 2, \"name\": \"雪\"\r\n}\r\n"
+    let document = MermanThemeDocument(jsonText: original)
+    var edit = try document.jsonObject()
+    edit["name"] = "Edited"
+    let edited = try MermanThemeDocument(jsonObject: edit)
+    edit["name"] = "Later"
+    guard document.jsonText == original,
+          try document.jsonObject()["name"] as? String == "雪",
+          try edited.jsonObject()["name"] as? String == "Edited" else {
+        throw ThemeSmokeError.failed("MermanThemeDocument lost original or edited text")
+    }
+
+    let successData = Data(
+        """
+        {"ok":true,"resolved":{"appearance":"dark"},"notices":[{"kind":"future_notice"}],"contrast_grade":"aa","future_field":42}
+        """.utf8
+    )
+    guard case let .success(success) = try MermanThemeResolution.decode(from: successData),
+          try success.resolvedObject()["appearance"] as? String == "dark",
+          try success.notices().first?["kind"] as? String == "future_notice",
+          success.contrastGrade == "aa",
+          try success.jsonObject()["future_field"] as? Int == 42 else {
+        throw ThemeSmokeError.failed("MermanThemeResolution.decode lost success fields")
+    }
+
+    for invalid in [
+        #"{"ok":"true","resolved":{},"notices":[]}"#,
+        #"{"ok":1,"resolved":{},"notices":[]}"#,
+        #"{"ok":true,"resolved":[],"notices":[]}"#,
+        #"{"ok":true,"resolved":{},"notices":["invalid"]}"#,
+        #"{"ok":false,"message":"invalid","line":"3"}"#,
+        #"{"ok":false,"message":"invalid","line":true}"#,
+    ] {
+        do {
+            _ = try MermanThemeResolution.decode(from: Data(invalid.utf8))
+            throw ThemeSmokeError.failed("accepted malformed theme resolution: \(invalid)")
+        } catch is MermanThemeAuthoringError {
+            continue
+        }
+    }
 }
 
 private enum ThemeSmokeError: Error {

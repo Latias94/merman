@@ -7,6 +7,10 @@ import io.merman.MermanException
 import io.merman.MermanIconPack
 import io.merman.MermanIconPackSet
 import io.merman.MermanOperationResult
+import io.merman.MermanThemeAppearance
+import io.merman.MermanThemeDocument
+import io.merman.MermanThemeResolution
+import io.merman.MermanThemeResolveOptions
 import org.json.JSONObject
 
 fun runMermanSmoke() {
@@ -97,8 +101,18 @@ fun runMermanSmoke() {
         studio.getString("default_appearance") == "light") {
         "Studio lost its declared appearances"
     }
-    checkThemeV2("one-shot") { operation, source, options -> Merman.execute(operation, source, options) }
-    checkThemeV2("reusable") { operation, source, options -> engine.execute(operation, source, options) }
+    checkThemeV2(
+        "one-shot",
+        execute = { operation, source, options -> Merman.execute(operation, source, options) },
+        exportThemePreset = Merman::exportThemePreset,
+        resolveTheme = { document, options -> Merman.resolveTheme(document, options) },
+    )
+    checkThemeV2(
+        "reusable",
+        execute = { operation, source, options -> engine.execute(operation, source, options) },
+        exportThemePreset = engine::exportThemePreset,
+        resolveTheme = { document, options -> engine.resolveTheme(document, options) },
+    )
     listOf(
         "png" to { engine.renderPng("flowchart TD\nA --> B") },
         "jpeg" to { engine.renderJpeg("flowchart TD\nA --> B") },
@@ -122,39 +136,47 @@ fun runMermanSmoke() {
 private fun checkThemeV2(
     consumer: String,
     execute: (String, String, String?) -> MermanOperationResult,
+    exportThemePreset: (String) -> MermanThemeDocument,
+    resolveTheme: (MermanThemeDocument, MermanThemeResolveOptions) -> MermanThemeResolution,
 ) {
-    val exported = execute("export-theme-preset", "studio", null)
-    val documentText = exported.utf8Text
-    val document = JSONObject(documentText)
+    val exportedDoc = exportThemePreset("studio")
+    val rawExport = execute("export-theme-preset", "studio", null)
+    val documentText = exportedDoc.jsonText
+    val document = exportedDoc.jsonObject
     val appearances = document.getJSONObject("appearances")
-    check(exported.mediaType == "application/json" && document.getInt("schema_version") == 2 &&
+    check(rawExport.mediaType == "application/json" && documentText == rawExport.utf8Text &&
+        document.getInt("schema_version") == 2 &&
         document.getString("id") == "studio" && appearances.has("light") && appearances.has("dark")) {
         "$consumer did not export an editable paired preset"
     }
 
     val resolutions = mutableListOf<String>()
     val drawings = mutableListOf<String>()
-    listOf("light", "dark", "light").forEachIndexed { index, appearance ->
-        val request = JSONObject()
-            .put("document", if (index == 2) documentText else document)
-            .put("appearance", appearance)
-        val result = execute("resolve-theme", request.toString(), null).utf8Text
-        val resolution = JSONObject(result)
-        check(resolution.getBoolean("ok") &&
-            resolution.getJSONObject("resolved").getString("appearance") == appearance &&
-            resolution.optJSONArray("notices") != null) {
+    listOf(
+        MermanThemeAppearance.LIGHT,
+        MermanThemeAppearance.DARK,
+        MermanThemeAppearance.LIGHT,
+    ).forEachIndexed { index, appearance ->
+        val input = if (index == 2) exportedDoc else MermanThemeDocument.fromJson(document)
+        val resolution = resolveTheme(
+            input,
+            MermanThemeResolveOptions(appearance = appearance, expand = index == 0),
+        )
+        check(resolution is MermanThemeResolution.Success &&
+            resolution.resolved.getString("appearance") == appearance.wireValue &&
+            (index != 0 || resolution.expandedDocument != null)) {
             "$consumer resolved the wrong appearance: $resolution"
         }
-        resolutions.add(result)
+        resolutions.add(resolution.resolved.toString())
 
         val options = JSONObject()
-            .put("theme", JSONObject().put("document", document).put("appearance", appearance))
+            .put("theme", JSONObject().put("document", document).put("appearance", appearance.wireValue))
             .put("site_config", JSONObject().put("htmlLabels", false).put("layout", "dagre"))
             .put("svg", JSONObject().put("diagram_id", "android-paired-theme"))
         val drawing = execute("svg", "flowchart LR\nA[Review] --> B[Publish]", options.toString())
         val outcome = drawing.metadata.jsonObject.getJSONObject("theme_outcome")
         check(outcome.getString("mode") == "merman_native" &&
-            outcome.getString("appearance") == appearance &&
+            outcome.getString("appearance") == appearance.wireValue &&
             outcome.optJSONArray("notices") != null) {
             "$consumer SVG lost its theme outcome: $outcome"
         }
@@ -165,12 +187,30 @@ private fun checkThemeV2(
         "$consumer lost paired-theme isolation"
     }
 
+    val lowContrast = MermanThemeDocument.fromJson(
+        JSONObject()
+            .put("schema_version", 2)
+            .put("extends", "studio")
+            .put("roles", JSONObject().put("text.primary", "#FFFFFF")),
+    )
+    listOf(false to "low_contrast", true to "contrast_adjusted").forEach { (autoFix, expectedKind) ->
+        val checked = resolveTheme(lowContrast, MermanThemeResolveOptions(autoFixContrast = autoFix))
+        check(checked is MermanThemeResolution.Success &&
+            checked.notices.any {
+                it.optString("kind") == expectedKind && it.optString("foreground") == "text.primary"
+            }) {
+            "$consumer did not forward autoFixContrast=$autoFix"
+        }
+    }
+
     fun checkDocumentError(raw: String, column: Int, path: String, message: String) {
-        val request = JSONObject().put("document", raw)
-        val diagnostic = JSONObject(execute("resolve-theme", request.toString(), null).utf8Text)
-        check(!diagnostic.getBoolean("ok") && diagnostic.getInt("line") == 3 &&
-            diagnostic.getInt("column") == column && diagnostic.getString("path") == path &&
-            diagnostic.getString("message").contains(message)) {
+        val diagnostic = resolveTheme(
+            MermanThemeDocument.fromJsonText(raw),
+            MermanThemeResolveOptions(),
+        )
+        check(diagnostic is MermanThemeResolution.Diagnostic && diagnostic.line == 3 &&
+            diagnostic.column == column && diagnostic.path == path &&
+            diagnostic.message.contains(message)) {
             "$consumer lost the theme document diagnostic: $diagnostic"
         }
     }
