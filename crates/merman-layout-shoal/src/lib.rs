@@ -32,8 +32,9 @@ mod work;
 pub use model::*;
 pub use options::*;
 pub use ortho::{
-    OrthogonalSpan, route_fixed_spans, route_grid_spans_with_blockers, route_orthogonal_spans,
-    route_separated_spans, route_separated_spans_with_blockers,
+    OrthogonalSpan, route_fixed_spans, route_grid_spans_with_blockers,
+    route_grid_spans_with_soft_clearance, route_orthogonal_spans, route_separated_spans,
+    route_separated_spans_with_blockers,
 };
 pub use scratch::LayoutScratch;
 pub use work::{LayoutError, NoopWorkControl, WorkControl, WorkError};

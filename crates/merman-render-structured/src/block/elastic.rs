@@ -1,23 +1,50 @@
 //! Place the Shoal Block grid and reserve routing room before resolving final contours.
 
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::f64::consts::TAU;
+use std::hash::{BuildHasherDefault, DefaultHasher};
+use std::sync::Arc;
 
 use super::{
     BlockCssThemeBinding, BlockEdgeMarkerGeometry, BlockEdgeMarkerTheme, BlockRectangleKind,
     BlockShapeBoundary, BlockShapeGeometry, MeasuredBlockEdge, SizedBlock,
     calculate_block_position, filled_columns,
 };
+use indexmap::IndexMap;
 use merman_model::families::block::{BlockEdge, BlockEdgeThickness};
 use merman_render_core::{
-    Result,
+    Error, Result,
+    layout_work::OperationLayoutWorkControl,
     resources::OperationWorkMeter,
     route_types::{MIN_MARKER_LEAD, Marker, Side},
 };
 
+#[path = "elastic_demand.rs"]
+mod demand;
 #[path = "elastic_placement.rs"]
 mod placement;
+
+use demand::{Caption, GapUse, HorizontalRun};
+
+type GridMap<K, V> = IndexMap<K, V, BuildHasherDefault<DefaultHasher>>;
+type GapUses = GridMap<Gap, Vec<GapUse>>;
+
+fn allocation_failed<E>(_: E) -> Error {
+    Error::LayoutAllocationFailed { backend: "block" }
+}
+
+fn try_push<T>(items: &mut Vec<T>, item: T) -> Result<()> {
+    items.try_reserve(1).map_err(allocation_failed)?;
+    items.push(item);
+    Ok(())
+}
+
+fn try_vec<T>(capacity: usize) -> Result<Vec<T>> {
+    let mut items = Vec::new();
+    items
+        .try_reserve_exact(capacity)
+        .map_err(allocation_failed)?;
+    Ok(items)
+}
 
 /// Drawing-unit spacing for the two faces used by a bank of exterior self-loops.
 #[doc(hidden)]
@@ -114,6 +141,7 @@ pub(super) struct Spacing {
     padding: f64,
     pitch: f64,
     margin: f64,
+    stroke: f64,
     native_radii: Option<(f64, f64)>,
     marker_theme: BlockEdgeMarkerTheme,
 }
@@ -131,6 +159,7 @@ impl Spacing {
             padding,
             pitch: edge_spacing.max(stroke + 6.0),
             margin: stroke.max(super::SHOAL_CAPTION_OUTSET),
+            stroke,
             native_radii,
             marker_theme,
         }
@@ -170,6 +199,8 @@ struct Scope {
     row_room: Vec<f64>,
     column_end: f64,
     column_width: f64,
+    column_origin: f64,
+    column_step: f64,
     top_inset: f64,
 }
 
@@ -182,9 +213,10 @@ fn spanned_width(span: f64, unit: f64, padding: f64) -> f64 {
 }
 
 impl Scope {
-    fn measure_row_room(&mut self, padding: f64) {
+    fn measure_row_room(&mut self, padding: f64) -> Result<()> {
         // Accumulate each band from padding and blank rows so equal authored
         // gaps stay equal when a shape changes the positioned row coordinates.
+        self.row_room = try_vec(self.rows.len())?;
         self.row_room.resize(self.rows.len(), 0.0);
         let mut start = 0;
         let mut room = 0.0;
@@ -201,6 +233,7 @@ impl Scope {
             }
         }
         self.row_room[start..].fill(room);
+        Ok(())
     }
 
     fn nearby_row_cut(&self, row: usize) -> Option<usize> {
@@ -227,12 +260,17 @@ enum ScopeMeeting {
 impl Grid {
     fn new(root: usize, records: &[SizedBlock], work: &OperationWorkMeter) -> Result<Self> {
         work.charge(records.len())?;
+        let mut cells = try_vec(records.len())?;
+        cells.resize(records.len(), Cell::default());
+        let mut scopes = try_vec(records.len())?;
+        scopes.resize_with(records.len(), Scope::default);
         let mut grid = Self {
-            order: Vec::new(),
-            cells: vec![Cell::default(); records.len()],
-            scopes: (0..records.len()).map(|_| Scope::default()).collect(),
+            order: try_vec(records.len())?,
+            cells,
+            scopes,
         };
-        let mut stack = vec![root];
+        let mut stack = try_vec(records.len())?;
+        stack.push(root);
         while let Some(parent) = stack.pop() {
             let block = &records[parent];
             work.charge(block.children.len())?;
@@ -252,7 +290,7 @@ impl Grid {
                     });
                 }
                 if previous_row != Some(row) {
-                    scope.rows.push(Row::default());
+                    try_push(&mut scope.rows, Row::default())?;
                     previous_row = Some(row);
                 }
                 let row_index = scope.rows.len() - 1;
@@ -268,7 +306,7 @@ impl Grid {
                 };
                 scope.column_end = scope.column_end.max(columns[1]);
                 if child_block.block_type != "space" {
-                    row.bodies.push(child);
+                    try_push(&mut row.bodies, child)?;
                 }
             }
             stack.extend(block.children.iter().rev().copied());
@@ -330,8 +368,6 @@ impl Grid {
         work: &OperationWorkMeter,
     ) -> Result<Option<Channel>> {
         let [a, b] = siblings;
-        let order = |index: usize| (self.cells[index].row, self.cells[index].body_index);
-        let [a, b] = if order(a) <= order(b) { [a, b] } else { [b, a] };
         let [first, last] = [self.cells[a], self.cells[b]];
         let parent = first.parent;
         let scope = &self.scopes[parent];
@@ -364,6 +400,7 @@ impl Grid {
                     room: axis_room(&records[a], &records[b], Axis::Column),
                     kind: ChannelKind::Direct,
                     caption_run: None,
+                    diagonal_turn: false,
                 }));
             }
             let band = if let Some(cut) = scope.nearby_row_cut(first.row) {
@@ -373,6 +410,7 @@ impl Grid {
                     room: scope.row_room[cut],
                     kind: ChannelKind::Bypass,
                     caption_run: None,
+                    diagonal_turn: false,
                 })
             } else {
                 [
@@ -418,6 +456,7 @@ impl Grid {
                     ChannelKind::Direct
                 },
                 caption_run: Some(horizontal_run),
+                diagonal_turn: true,
             }));
         }
         let mut corridor_columns = columns;
@@ -444,6 +483,7 @@ impl Grid {
             room: axis_room(&records[a], &records[b], Axis::Row),
             kind: ChannelKind::Direct,
             caption_run: None,
+            diagonal_turn: false,
         }))
     }
 
@@ -460,38 +500,120 @@ impl Grid {
             if cut <= 0.0 || cut >= scope.column_end {
                 continue;
             }
-            let rows = &scope.rows[first..=last];
-            let mut left_edge = f64::NEG_INFINITY;
-            let mut right_edge = f64::INFINITY;
-            for row in rows {
-                work.charge(search_work(row.bodies.len()))?;
-                let split = row
-                    .bodies
-                    .partition_point(|&body| self.cells[body].columns[0] < cut);
-                if let Some(&body) = split.checked_sub(1).and_then(|i| row.bodies.get(i)) {
-                    if self.cells[body].columns[1] > cut {
-                        left_edge = f64::INFINITY;
-                        break;
-                    }
-                    left_edge = left_edge.max(outward_edge(&records[body], Side::Right));
-                }
-                if let Some(&body) = row.bodies.get(split) {
-                    right_edge = right_edge.min(-outward_edge(&records[body], Side::Left));
-                }
-            }
-            // Intersect the open bands of all rows. Spaces contribute their authored width.
-            let room = right_edge - left_edge;
-            if room.is_finite() {
+            if let Some(room) = self.column_room(&scope.rows[first..=last], cut, records, work)? {
                 return Ok(Some(Channel {
                     gap: Gap::column(parent, cut),
                     across: [first as u64, last as u64 + 1],
                     room,
                     kind: ChannelKind::Bypass,
                     caption_run: None,
+                    diagonal_turn: false,
                 }));
             }
         }
         self.side_channel(parent, Side::Right, records, work)
+    }
+
+    fn column_room(
+        &self,
+        rows: &[Row],
+        cut: f64,
+        records: &[SizedBlock],
+        work: &OperationWorkMeter,
+    ) -> Result<Option<f64>> {
+        let mut left_edge = f64::NEG_INFINITY;
+        let mut right_edge = f64::INFINITY;
+        for row in rows {
+            work.charge(search_work(row.bodies.len()))?;
+            let split = row
+                .bodies
+                .partition_point(|&body| self.cells[body].columns[0] < cut);
+            if let Some(&body) = split.checked_sub(1).and_then(|i| row.bodies.get(i)) {
+                if self.cells[body].columns[1] > cut {
+                    return Ok(None);
+                }
+                left_edge = left_edge.max(outward_edge(&records[body], Side::Right));
+            }
+            if let Some(&body) = row.bodies.get(split) {
+                right_edge = right_edge.min(-outward_edge(&records[body], Side::Left));
+            }
+        }
+        // Intersect the open bands of all rows. Spaces contribute their authored width.
+        let room = right_edge - left_edge;
+        Ok(room.is_finite().then_some(room))
+    }
+
+    fn diagonal_gutter(
+        &self,
+        [first, last]: [Cell; 2],
+        uses: &GapUses,
+        records: &[SizedBlock],
+        minimum: f64,
+        work: &OperationWorkMeter,
+    ) -> Result<Option<(Gap, f64)>> {
+        let parent = first.parent;
+        let scope = &self.scopes[parent];
+        let [left, right] = if first.columns[0] < last.columns[0] {
+            [first, last]
+        } else {
+            [last, first]
+        };
+        let [lo, hi] = [left.columns[1], right.columns[0]];
+        if !(0.0 < lo && lo <= hi && hi < scope.column_end) {
+            return Ok(None);
+        }
+        let rows = &scope.rows[first.row + 1..last.row];
+        let across = [first.row as u64 + 1, last.row as u64];
+        let mut cuts = try_vec(2)?;
+        cuts.extend([lo.to_bits(), hi.to_bits()]);
+        for row in rows {
+            work.charge(2 * search_work(row.bodies.len()))?;
+            let first = row
+                .bodies
+                .partition_point(|&body| self.cells[body].columns[1] < lo);
+            let end = row
+                .bodies
+                .partition_point(|&body| self.cells[body].columns[0] <= hi);
+            work.charge(end - first)?;
+            for &body in &row.bodies[first..end] {
+                for cut in self.cells[body].columns {
+                    if (lo..=hi).contains(&cut) {
+                        try_push(&mut cuts, cut.to_bits())?;
+                    }
+                }
+            }
+        }
+        // Candidate cuts are real slot boundaries, even for very large authored spans.
+        work.charge(cuts.len().saturating_mul(search_work(cuts.len())))?;
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut best = None;
+        for cut in cuts {
+            work.charge(1)?;
+            let cut = f64::from_bits(cut);
+            let Some(room) = self.column_room(rows, cut, records, work)? else {
+                continue;
+            };
+            let gap = Gap::column(parent, cut);
+            let tracks = uses.get(&gap).map_or(&[][..], Vec::as_slice);
+            work.charge(tracks.len())?;
+            let load = tracks
+                .iter()
+                .filter(|usage| usage.across[0] < across[1] && across[0] < usage.across[1])
+                .count();
+            let score = (
+                load,
+                room < minimum,
+                (cut - lo).min(hi - cut).to_bits(),
+                tracks.len(),
+                demand::drawing_key(-room),
+                gap.cut,
+            );
+            if best.is_none_or(|(old, _, _)| score < old) {
+                best = Some((score, gap, room));
+            }
+        }
+        Ok(best.map(|(_, gap, room)| (gap, room)))
     }
 
     fn local_gap(&self, node: usize, side: Side, records: &[SizedBlock]) -> Option<(Gap, f64)> {
@@ -552,6 +674,7 @@ impl Grid {
                     room: room + (outward_edge(&records[current], side) - start),
                     kind: ChannelKind::Bypass,
                     caption_run: None,
+                    diagonal_turn: false,
                 }));
             }
             current = cell.parent;
@@ -564,29 +687,37 @@ impl Grid {
         ends: [usize; 2],
         records: &[SizedBlock],
         work: &OperationWorkMeter,
-    ) -> Result<Vec<Channel>> {
-        let siblings = match self.meeting(ends, work)? {
+    ) -> Result<EdgeChannels> {
+        let siblings @ [a, b] = match self.meeting(ends, work)? {
             ScopeMeeting::Siblings(siblings) => siblings,
             ScopeMeeting::Containment { frame, child } => {
                 // The inner route needs a visible run between the ancestor wall and
                 // its content. Grow the leading gap of that scope, below its title.
                 let room = outward_edge(&records[frame], Side::Left)
                     - outward_edge(&records[child], Side::Left);
-                return Ok(vec![Channel {
+                let mut bands = try_vec(1)?;
+                bands.push(Channel {
                     gap: Gap::column(frame, 0.0),
                     across: self.cells[child].span(Axis::Row),
                     room,
                     kind: ChannelKind::Containment(ends[usize::from(frame == ends[0])]),
                     caption_run: None,
-                }]);
+                    diagonal_turn: false,
+                });
+                return Ok(EdgeChannels {
+                    bands,
+                    diagonal: None,
+                });
             }
         };
-        let mut bands: Vec<_> = self
-            .channel(ends, siblings, records, work)?
-            .into_iter()
-            .collect();
-        let [a, b] = siblings.map(|index| self.cells[index]);
+        let order = |index: usize| (self.cells[index].row, self.cells[index].body_index);
+        let ordered = if order(a) <= order(b) { [a, b] } else { [b, a] };
+        let primary = self.channel(ends, ordered, records, work)?;
+        let mut bands = try_vec(usize::from(primary.is_some()))?;
+        bands.extend(primary);
+        let [a, b] = [a, b].map(|index| self.cells[index]);
         let overlap = a.columns[0] < b.columns[1] && b.columns[0] < a.columns[1];
+        let diagonal = (!overlap && a.row.abs_diff(b.row) >= 2).then_some(ordered);
         for slot in 0..2 {
             let mut node = ends[slot];
             let peer = &records[ends[1 - slot]];
@@ -635,13 +766,107 @@ impl Grid {
                         existing.room = existing.room.min(band.room);
                         existing.kind = ChannelKind::Bypass;
                     } else {
-                        bands.push(band);
+                        try_push(&mut bands, band)?;
                     }
                 }
                 node = self.cells[node].parent;
             }
         }
-        Ok(bands)
+        Ok(EdgeChannels { bands, diagonal })
+    }
+
+    fn horizontal_run(
+        &self,
+        channel: Channel,
+        pair: [usize; 2],
+        records: &[SizedBlock],
+    ) -> HorizontalRun {
+        let [a, b] = pair.map(|index| &records[index]);
+        let fixed = channel.kind == ChannelKind::Direct && channel.caption_run.is_none();
+        let scope = &self.scopes[channel.gap.scope];
+        let columns = channel.across.map(f64::from_bits);
+        let column_x = |column: f64| scope.column_origin + column * scope.column_step;
+        let [left, right] = columns.map(column_x);
+        let within_band = |x: f64| x.max(left).min(right);
+        if fixed {
+            let center = within_band(a.x.midpoint(b.x));
+            HorizontalRun::new([center; 2], false)
+        } else {
+            let [first, last] = if a.x <= b.x { [a, b] } else { [b, a] };
+            let start = within_band(first.x);
+            let end = within_band(last.x);
+            if start < end {
+                HorizontalRun::new([start, end], true)
+            } else {
+                // A bypass at an ancestor may have both endpoints in its one cell.
+                HorizontalRun::new([left, right], true)
+            }
+        }
+    }
+
+    fn reserve_diagonal(
+        &self,
+        siblings: [usize; 2],
+        mut demand: EdgeDemand,
+        records: &[SizedBlock],
+        reservations: &mut GapReservations,
+        work: &OperationWorkMeter,
+    ) -> Result<Option<[Gap; 3]>> {
+        let [first, last] = siblings.map(|index| self.cells[index]);
+        let Some((gutter, room)) = self.diagonal_gutter(
+            [first, last],
+            &reservations.uses,
+            records,
+            demand.gutter_minimum,
+            work,
+        )?
+        else {
+            return Ok(None);
+        };
+        let caption = demand.caption.take();
+        reservations.push(
+            gutter,
+            demand.usage(
+                gutter,
+                [first.row as u64 + 1, last.row as u64],
+                None,
+                (room, true),
+                (0.0, demand.gutter_minimum),
+            ),
+            work,
+        )?;
+        let scope = &self.scopes[first.parent];
+        let cut_x = scope.column_origin + f64::from_bits(gutter.cut) * scope.column_step;
+        let [a, b] = siblings.map(|index| records[index].x);
+        let runs = [(cut_x - a).abs(), (b - cut_x).abs()];
+        let caption_slot = usize::from(runs[1] >= runs[0]);
+        if let Some([width, _]) = caption {
+            reserve(
+                &mut reservations.growth,
+                gutter,
+                width + 2.0 * demand.clearance - runs[caption_slot],
+                work,
+            )?;
+        }
+        let rows = [first.row + 1, last.row].map(|cut| Gap::row(first.parent, cut));
+        for (slot, (x, gap)) in [a, b].into_iter().zip(rows).enumerate() {
+            let mut leg = demand;
+            if slot == caption_slot {
+                leg.caption = caption;
+            }
+            reservations.push(
+                gap,
+                leg.usage(
+                    gap,
+                    [0; 2],
+                    Some(HorizontalRun::new([x, cut_x], true)),
+                    (scope.row_room[gap.cut as usize], true),
+                    (0.0, leg.turn_runway),
+                ),
+                work,
+            )?;
+        }
+        Ok(Some([gutter, rows[0], rows[1]]))
     }
 
     fn reserve_loop(
@@ -649,12 +874,12 @@ impl Grid {
         node: usize,
         pocket: LoopPocket,
         records: &[SizedBlock],
-        gaps: &mut BTreeMap<Gap, f64>,
+        gaps: &mut GridMap<Gap, f64>,
         work: &OperationWorkMeter,
     ) -> Result<()> {
         let right = self.side_channel(node, Side::Right, records, work)?;
         if let Some(band) = right {
-            reserve(gaps, band.gap, pocket.width - band.room);
+            reserve(gaps, band.gap, pocket.width - band.room, work)?;
         }
         if let Some(band) = self.side_channel(node, Side::Top, records, work)? {
             let height = if right.is_some() {
@@ -662,13 +887,13 @@ impl Grid {
             } else {
                 pocket.row_only
             };
-            reserve(gaps, band.gap, height - band.room);
+            reserve(gaps, band.gap, height - band.room, work)?;
         }
         Ok(())
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
 enum Axis {
     Column,
     Row,
@@ -699,7 +924,7 @@ fn axis_room(first: &SizedBlock, last: &SizedBlock, axis: Axis) -> f64 {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
 struct Gap {
     scope: usize,
     axis: Axis,
@@ -731,6 +956,12 @@ struct Channel {
     room: f64,
     kind: ChannelKind,
     caption_run: Option<(Gap, f64)>,
+    diagonal_turn: bool,
+}
+
+struct EdgeChannels {
+    bands: Vec<Channel>,
+    diagonal: Option<[usize; 2]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -740,13 +971,53 @@ enum ChannelKind {
     Containment(usize),
 }
 
-struct GapUse {
-    across: [u64; 2],
-    room: f64,
-    needs_room: bool,
-    caption: f64,
-    runway: f64,
+#[derive(Clone, Copy)]
+struct EdgeDemand {
+    caption: Option<[f64; 2]>,
     pitch: f64,
+    clearance: f64,
+    runway: f64,
+    turn_runway: f64,
+    gutter_minimum: f64,
+}
+
+impl EdgeDemand {
+    fn usage(
+        self,
+        gap: Gap,
+        across: [u64; 2],
+        horizontal: Option<HorizontalRun>,
+        (room, needs_room): (f64, bool),
+        (runway, minimum): (f64, f64),
+    ) -> GapUse {
+        GapUse {
+            across,
+            horizontal,
+            room,
+            needs_room,
+            caption: self.caption.map(|size| Caption {
+                length: size[gap.axis.cross() as usize],
+                cross_size: size[gap.axis as usize],
+            }),
+            runway,
+            minimum,
+            pitch: self.pitch,
+        }
+    }
+}
+
+#[derive(Default)]
+struct GapReservations {
+    growth: GridMap<Gap, f64>,
+    uses: GapUses,
+}
+
+impl GapReservations {
+    fn push(&mut self, gap: Gap, usage: GapUse, work: &OperationWorkMeter) -> Result<()> {
+        work.charge(1)?;
+        self.uses.try_reserve(1).map_err(allocation_failed)?;
+        try_push(self.uses.entry(gap).or_default(), usage)
+    }
 }
 
 struct LoopPocket {
@@ -763,67 +1034,42 @@ struct LoopDemand {
     exterior: [f64; 2],
 }
 
-fn reserve(gaps: &mut BTreeMap<Gap, f64>, gap: Gap, extra: f64) {
+fn reserve(
+    gaps: &mut GridMap<Gap, f64>,
+    gap: Gap,
+    extra: f64,
+    work: &OperationWorkMeter,
+) -> Result<()> {
     if extra.is_finite() && extra > 0.0 {
+        work.charge(1)?;
+        gaps.try_reserve(1).map_err(allocation_failed)?;
         let current = gaps.entry(gap).or_default();
         *current = current.max(extra);
     }
+    Ok(())
 }
 
 fn search_work(len: usize) -> usize {
     1 + len.max(1).ilog2() as usize
 }
 
-fn required_extra(uses: &mut [GapUse], work: &OperationWorkMeter) -> Result<f64> {
-    work.charge(uses.len().saturating_mul(search_work(uses.len())))?;
-    uses.sort_unstable_by_key(|usage| usage.across);
-    let mut active = BinaryHeap::<Reverse<(u64, usize)>>::new();
-    let mut needed: f64 = 0.0;
-    let mut tracks = 0;
-    let mut room = f64::INFINITY;
-    let mut caption: f64 = 0.0;
-    let mut active_caption = 0.0;
-    let mut runway: f64 = 0.0;
-    let mut pitch: f64 = 0.0;
-    let mut needs_room = false;
-    // Independent runs along the same gap share its width. Only overlapping runs need parallel tracks.
-    for (index, usage) in uses.iter().enumerate() {
-        work.checkpoint(merman_model::OperationPhase::Layout)?;
-        let [start, end] = usage.across;
-        while let Some(&Reverse((end, previous))) = active.peek()
-            && end <= start
-        {
-            active.pop();
-            active_caption -= uses[previous].caption;
-        }
-        if active.is_empty() {
-            if needs_room || tracks > 1 {
-                needed = needed.max(caption + runway + tracks as f64 * pitch - room);
-            }
-            tracks = 0;
-            room = f64::INFINITY;
-            caption = 0.0;
-            active_caption = 0.0;
-            runway = 0.0;
-            pitch = 0.0;
-            needs_room = false;
-        }
-        active.push(Reverse((end, index)));
-        tracks = tracks.max(active.len());
-        room = room.min(usage.room);
-        active_caption += usage.caption;
-        caption = caption.max(active_caption);
-        runway = runway.max(usage.runway);
-        pitch = pitch.max(usage.pitch);
-        needs_room |= usage.needs_room;
-    }
-    if needs_room || tracks > 1 {
-        needed = needed.max(caption + runway + tracks as f64 * pitch - room);
-    }
-    Ok(needed)
+pub(super) fn place(
+    root: usize,
+    records: &mut [SizedBlock],
+    edges: &[BlockEdge],
+    measured: &[MeasuredBlockEdge],
+    spacing: Spacing,
+    geometry: impl Fn(&SizedBlock) -> Result<BlockShapeGeometry>,
+    work: &Arc<OperationWorkMeter>,
+) -> Result<()> {
+    OperationLayoutWorkControl::scope(Arc::clone(work), |control| {
+        control.with_direct_meter(|work| {
+            place_grid(root, records, edges, measured, spacing, geometry, work)
+        })
+    })
 }
 
-pub(super) fn place(
+fn place_grid(
     root: usize,
     records: &mut [SizedBlock],
     edges: &[BlockEdge],
@@ -837,10 +1083,10 @@ pub(super) fn place(
     if measured.is_empty() {
         return Ok(());
     }
-    let mut gaps = BTreeMap::new();
-    let mut channels = HashMap::new();
-    let mut uses = BTreeMap::<Gap, Vec<GapUse>>::new();
-    let mut loops = BTreeMap::<usize, LoopDemand>::new();
+    let native_clearance = spacing.native_radii.map(|_| 2.0 * spacing.margin);
+    let mut reservations = GapReservations::default();
+    let mut channels = GridMap::<[usize; 2], EdgeChannels>::default();
+    let mut loops = GridMap::<usize, LoopDemand>::default();
     let mut grows_ports = false;
     for edge in measured {
         work.charge(1)?;
@@ -853,6 +1099,7 @@ pub(super) fn place(
         let [start, end] = markers;
         let marker_width = start.width.max(end.width);
         if a == b {
+            loops.try_reserve(1).map_err(allocation_failed)?;
             let demand = loops.entry(a).or_default();
             let block = &records[a];
             let radius = (BlockLoopFootprint::RADIUS
@@ -873,7 +1120,7 @@ pub(super) fn place(
                     row_only: radius + caption[1],
                 },
                 records,
-                &mut gaps,
+                &mut reservations.growth,
                 work,
             )?;
             demand.ports.add(markers);
@@ -899,16 +1146,46 @@ pub(super) fn place(
             .into_iter()
             .any(|node| records[node].block_type == "composite");
         let marker_gap = BlockEdgeMarkerGeometry::straight_gap(markers);
-        let bands = match channels.entry(pair) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
+        channels.try_reserve(1).map_err(allocation_failed)?;
+        let EdgeChannels { bands, diagonal } = match channels.entry(pair) {
+            indexmap::map::Entry::Occupied(entry) => entry.into_mut(),
+            indexmap::map::Entry::Vacant(entry) => {
                 entry.insert(grid.channels(pair, records, work)?)
             }
         };
+        let clearance = 2.0 * spacing.margin;
+        let [start, end] =
+            terminals.map(|marker| marker.map_or(MIN_MARKER_LEAD, BlockEdgeMarkerGeometry::runway));
+        let stroke = match authored.thickness {
+            BlockEdgeThickness::Normal => spacing.stroke,
+            BlockEdgeThickness::Thick => 2.0 * spacing.stroke,
+        };
+        let pitch = spacing.pitch.max(marker_width + spacing.margin);
+        let mut demand = EdgeDemand {
+            caption: edge.caption,
+            pitch,
+            clearance,
+            runway: start + end + clearance,
+            turn_runway: start.max(end) + clearance,
+            gutter_minimum: (pitch + clearance + stroke).ceil(),
+        };
+        let diagonal = if native_clearance.is_some()
+            && let Some(siblings) = diagonal
+        {
+            grid.reserve_diagonal(*siblings, demand, records, &mut reservations, work)?
+        } else {
+            None
+        };
+        if diagonal.is_some() {
+            demand.caption = None;
+        }
         work.charge(bands.len())?;
-        for channel in bands.iter().filter(|channel| channel.room.is_finite()) {
+        for &channel in bands.iter().filter(|channel| channel.room.is_finite()) {
+            if diagonal.is_some_and(|gaps| gaps.contains(&channel.gap)) {
+                continue;
+            }
             if let (ChannelKind::Containment(inner), Some([_, height])) =
-                (channel.kind, edge.caption)
+                (channel.kind, demand.caption)
             {
                 let cross = Axis::Row as usize;
                 let growth = (height + 4.0 * spacing.margin - records[inner].height).max(0.0);
@@ -918,18 +1195,19 @@ pub(super) fn place(
             }
             // The bypass band supplies crosswise clearance. Grow the run itself only when its
             // existing span is too short for the measured caption.
-            if let (Some((gap, length)), Some(caption)) = (channel.caption_run, edge.caption) {
+            if let (Some((gap, length)), Some(caption)) = (channel.caption_run, demand.caption) {
                 reserve(
-                    &mut gaps,
+                    &mut reservations.growth,
                     gap,
                     caption[gap.axis as usize] + 2.0 * spacing.margin - length,
-                );
+                    work,
+                )?;
             }
             let collapsed = channel.room <= 0.0
                 || (spacing.padding == 0.0 && channel.room < 2.0 * spacing.margin);
             if channel.kind != ChannelKind::Bypass
                 && channel.caption_run.is_none()
-                && edge.caption.is_none()
+                && demand.caption.is_none()
             {
                 // A collapsed straight seam needs room for the markers and a visible shaft.
                 // For an existing composite seam, preserve its width if the marker ink fits.
@@ -950,30 +1228,62 @@ pub(super) fn place(
                 } else {
                     0.0
                 };
-                reserve(&mut gaps, channel.gap, minimum_gap - channel.room);
+                reserve(
+                    &mut reservations.growth,
+                    channel.gap,
+                    minimum_gap - channel.room,
+                    work,
+                )?;
             }
-            uses.entry(channel.gap).or_default().push(GapUse {
-                across: channel.across,
-                room: channel.room,
-                needs_room: channel.kind == ChannelKind::Bypass
-                    || edge.caption.is_some()
-                    || (collapsed && channel.caption_run.is_some()),
-                caption: edge
-                    .caption
-                    .map_or(0.0, |size| size[channel.gap.axis as usize]),
-                runway: terminals
-                    .map(|marker| marker.map_or(MIN_MARKER_LEAD, BlockEdgeMarkerGeometry::runway))
-                    .into_iter()
-                    .sum::<f64>()
-                    + 2.0 * spacing.margin,
-                pitch: spacing.pitch.max(marker_width + spacing.margin),
-            });
+            let horizontal = (native_clearance.is_some() && channel.gap.axis == Axis::Row)
+                .then(|| grid.horizontal_run(channel, pair, records));
+            let needs_room = channel.kind == ChannelKind::Bypass
+                || demand.caption.is_some()
+                || (collapsed && channel.caption_run.is_some());
+            let runway = if native_clearance.is_some() && channel.diagonal_turn {
+                // Markers on different columns can turn in the same band. Their
+                // combined runway is a floor for blocked diagonals.
+                let minimum = if channel.kind == ChannelKind::Bypass {
+                    demand.runway
+                } else {
+                    demand.turn_runway
+                };
+                (0.0, minimum)
+            } else if native_clearance.is_none()
+                || channel.caption_run.is_none()
+                || (channel.kind == ChannelKind::Bypass && channel.gap.axis == Axis::Row)
+            {
+                (demand.runway, 0.0)
+            } else {
+                (0.0, demand.turn_runway)
+            };
+            reservations.push(
+                channel.gap,
+                demand.usage(
+                    channel.gap,
+                    channel.across,
+                    horizontal,
+                    (channel.room, needs_room),
+                    runway,
+                ),
+                work,
+            )?;
         }
     }
+    let GapReservations {
+        growth: mut gaps,
+        uses,
+    } = reservations;
     for (gap, mut uses) in uses {
-        reserve(&mut gaps, gap, required_extra(&mut uses, work)?);
+        reserve(
+            &mut gaps,
+            gap,
+            demand::required_extra(gap.axis, &mut uses, native_clearance, work)?,
+            work,
+        )?;
     }
-    for (node, demand) in loops {
+    work.charge(loops.len().saturating_mul(search_work(loops.len())))?;
+    for (node, demand) in loops.sorted_unstable_by(|a, _, b, _| a.cmp(b)) {
         work.charge(1)?;
         let block = &records[node];
         let shape = geometry(block)?;

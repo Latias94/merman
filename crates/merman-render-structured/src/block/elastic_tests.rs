@@ -6,12 +6,21 @@ use merman_render_core::{
     resources::{OperationWorkMeter, RenderResourcePolicy, ResourceLimitId},
     text::{DeterministicTextMeasurer, TextMeasurer, TextMetrics, TextStyle},
 };
+use merman_theme_contract::v2::{Appearance, BuiltinPreset, FamilyTheme, ThemeCompiler};
 
 use super::{
     BlockDiagramLayout, BlockShapeBoundary, prepare_block_layout, prepare_shoal_block_layout,
 };
 
 fn layouts(source: &str, measurer: &dyn TextMeasurer) -> (BlockDiagramLayout, BlockDiagramLayout) {
+    layouts_with_theme(source, measurer, None)
+}
+
+fn layouts_with_theme(
+    source: &str,
+    measurer: &dyn TextMeasurer,
+    theme: Option<&FamilyTheme>,
+) -> (BlockDiagramLayout, BlockDiagramLayout) {
     let parsed = merman_core::MermaidEngine::new()
         .parse_diagram_for_render_model_sync(source, merman_core::ParseOptions::strict())
         .unwrap()
@@ -25,12 +34,26 @@ fn layouts(source: &str, measurer: &dyn TextMeasurer) -> (BlockDiagramLayout, Bl
         .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 32_000)
         .unwrap();
     let legacy_work = Arc::new(OperationWorkMeter::new(policy));
-    let (legacy, _, _) = prepare_block_layout(model, config, None, measurer, &legacy_work).unwrap();
+    let native = theme.map(|theme| (theme, None));
+    let (legacy, _, _) =
+        prepare_block_layout(model, config, native, measurer, &legacy_work).unwrap();
     let shoal_work = Arc::new(OperationWorkMeter::new(policy));
     let (elastic, _, _) =
-        prepare_shoal_block_layout(model, config, None, measurer, &shoal_work, 14.0).unwrap();
+        prepare_shoal_block_layout(model, config, native, measurer, &shoal_work, 14.0).unwrap();
     assert!(shoal_work.used() > legacy_work.used());
     (legacy, elastic)
+}
+
+fn studio_layout(source: &str) -> BlockDiagramLayout {
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    layouts_with_theme(
+        source,
+        &DeterministicTextMeasurer::default(),
+        Some(studio.family("block")),
+    )
+    .1
 }
 
 fn node<'a>(layout: &'a BlockDiagramLayout, id: &str) -> &'a LayoutNode {
@@ -145,6 +168,32 @@ fn simultaneous_captions_add_their_room_without_growing_disjoint_runs() {
     );
     assert_near(row_gap(&disjoint, "A", "D"), row_gap(&two, "A", "D"));
     assert_near(col_gap(&two, "A", "B"), 8.0);
+}
+
+#[test]
+fn studio_captions_share_height_when_their_horizontal_runs_overlap() {
+    let grid = "block\ncolumns 4\nA[\"An intentionally wide node\"] B C D\nE F G H\n";
+    let first = "A -- \"Alpha<br/>one\" --> H\n";
+    let one = studio_layout(&format!("{grid}{first}"));
+    let two = studio_layout(&format!("{grid}{first}D -- \"Beta<br/>two\" --> E\n"));
+    let height = one.edges[0].label.as_ref().unwrap().height;
+    let gap = row_gap(&one, "A", "E");
+    assert!(gap > height && gap < height + 28.0, "{gap}, {height}");
+    // Both diagonals travel across the same columns. The second shaft takes a
+    // track, while its caption can use another X interval in the same band.
+    assert_near(row_gap(&two, "A", "E") - gap, 14.0);
+}
+
+#[test]
+fn studio_captions_with_the_same_fixed_x_need_separate_room() {
+    let grid = "block\ncolumns 3\nA B C\nD E F\nA -- \"Alpha\" --> D\n";
+    let one = studio_layout(&format!("{grid}D --> A\n"));
+    let two = studio_layout(&format!("{grid}D -- \"Beta<br/>two\" --> A\n"));
+    let height = two.edges[1].label.as_ref().unwrap().height;
+    assert_near(
+        row_gap(&two, "A", "D") - row_gap(&one, "A", "D"),
+        height + 4.0 - 14.0,
+    );
 }
 
 #[test]
@@ -267,6 +316,40 @@ fn a_vertical_bypass_reuses_a_wide_authored_space() {
     let room = col_gap(&legacy, "M", "N");
     assert!(room > elastic.edges[0].label.as_ref().unwrap().width + 28.0);
     assert_near(col_gap(&elastic, "M", "N"), room);
+}
+
+#[test]
+fn studio_skip_row_diagonals_share_available_interior_gutters() {
+    let grid = "block\ncolumns 5\nA B C D E\nF G H I J\nK L M N O\n";
+    let adjacent = studio_layout(&format!("{grid}B -- \"next\" --> I\n"));
+    assert_near(col_gap(&adjacent, "B", "C"), 8.0);
+    assert_near(col_gap(&adjacent, "C", "D"), 8.0);
+
+    let diagonals = studio_layout(&format!("{grid}B -- \"skip\" --> N\nN --> B\n"));
+    assert_near(col_gap(&diagonals, "B", "C"), 20.0);
+    assert_near(col_gap(&diagonals, "C", "D"), 20.0);
+    assert_near(col_gap(&diagonals, "A", "B"), 8.0);
+    assert_near(col_gap(&diagonals, "D", "E"), 8.0);
+    assert!(row_gap(&diagonals, "B", "G") >= 14.0);
+    assert!(row_gap(&diagonals, "G", "L") >= 14.0);
+
+    let single_cut = studio_layout(&format!("{grid}B --> M\nM --> B\n"));
+    assert_near(col_gap(&single_cut, "B", "C"), 28.0);
+}
+
+#[test]
+fn studio_skip_row_diagonals_avoid_spanning_blocks_and_use_sparse_cuts() {
+    let blocked = studio_layout("block\ncolumns 5\nA B C D E\nF Wide:2 I J\nK L M N O\nB --> N\n");
+    assert_near(col_gap(&blocked, "B", "C"), 8.0);
+    assert_near(col_gap(&blocked, "C", "D"), 20.0);
+
+    let sparse = "block\ncolumns 131072\nA Upper:131071\nL:65536 R:65536\nLower:131071 B\n";
+    let baseline = studio_layout(sparse);
+    let diagonal = studio_layout(&format!("{sparse}A --> B\n"));
+    assert_near(col_gap(&baseline, "L", "R"), 8.0);
+    assert_near(col_gap(&diagonal, "L", "R"), 20.0);
+    assert!(row_gap(&diagonal, "A", "L") >= 14.0);
+    assert!(row_gap(&diagonal, "R", "B") >= 14.0);
 }
 
 #[test]

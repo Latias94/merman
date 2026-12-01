@@ -1,5 +1,6 @@
 use super::{
-    Axis, BTreeMap, Gap, Grid, OperationWorkMeter, Result, SizedBlock, search_work, spanned_width,
+    Axis, Gap, Grid, GridMap, OperationWorkMeter, Result, SizedBlock, search_work, spanned_width,
+    try_push, try_vec,
 };
 use crate::block::geometry::composite_title_inset;
 
@@ -11,7 +12,8 @@ pub(super) fn place(
     work: &OperationWorkMeter,
 ) -> Result<()> {
     work.charge(records.len())?;
-    let mut natural_heights: Vec<_> = records.iter().map(|block| block.height).collect();
+    let mut natural_heights = try_vec(records.len())?;
+    natural_heights.extend(records.iter().map(|block| block.height));
     let title_inset = composite_title_inset(padding);
     // The same cell spans determine intrinsic grid width, allocation, and routing gaps.
     for &parent in grid.order.iter().rev() {
@@ -92,12 +94,14 @@ pub(super) fn place(
         } else {
             scope.column_width
         };
+        scope.column_origin = left + padding / 2.0;
+        scope.column_step = unit + padding;
         let mut offset = 0.0;
         for row in &mut scope.rows {
             row.top = top + offset;
             offset += row.height + padding;
         }
-        scope.measure_row_room(padding);
+        scope.measure_row_room(padding)?;
         let mut active_row = usize::MAX;
         let mut cursor = left;
         for child_index in 0..records[parent].children.len() {
@@ -125,15 +129,16 @@ pub(super) fn place(
 struct Offsets(Vec<(u64, f64)>);
 
 impl Offsets {
-    fn add(&mut self, at: u64, extra: f64) {
+    fn add(&mut self, at: u64, extra: f64) -> Result<()> {
         let total = self.total() + extra;
         if let Some(last) = self.0.last_mut()
             && last.0 == at
         {
             last.1 = total;
         } else {
-            self.0.push((at, total));
+            try_push(&mut self.0, (at, total))?;
         }
+        Ok(())
     }
 
     fn before(&self, at: u64) -> f64 {
@@ -181,7 +186,7 @@ impl Growth {
             // can already cover the child, including a larger gap spanned in another row.
             let extra = needed - (trailing - leading);
             if extra > 0.0 {
-                self.tracks.add(span[1], extra);
+                self.tracks.add(span[1], extra)?;
             }
         }
         Ok(())
@@ -192,15 +197,17 @@ pub(super) fn reflow(
     root: usize,
     records: &mut [SizedBlock],
     grid: &Grid,
-    gaps: BTreeMap<Gap, f64>,
+    gaps: GridMap<Gap, f64>,
     work: &OperationWorkMeter,
 ) -> Result<()> {
     work.charge(records.len())?;
-    let mut growth: Vec<[Growth; 2]> = (0..records.len()).map(|_| Default::default()).collect();
-    for (gap, extra) in gaps {
+    let mut growth: Vec<[Growth; 2]> = try_vec(records.len())?;
+    growth.resize_with(records.len(), Default::default);
+    work.charge(gaps.len().saturating_mul(search_work(gaps.len())))?;
+    for (gap, extra) in gaps.sorted_unstable_by(|a, _, b, _| a.cmp(b)) {
         growth[gap.scope][gap.axis as usize]
             .gaps
-            .add(gap.cut, extra);
+            .add(gap.cut, extra)?;
     }
 
     // Propagate the minimum required size from nested scopes without stretching sibling tracks.
@@ -211,17 +218,15 @@ pub(super) fn reflow(
         }
         work.charge(children.len().saturating_mul(2))?;
         for axis in [Axis::Column, Axis::Row] {
-            let requests = children
-                .iter()
-                .filter_map(|&child| {
-                    let cell = grid.cells[child];
-                    let needed = growth[child][axis as usize]
-                        .total()
-                        .max(cell.port_growth[axis as usize]);
-                    let span = cell.span(axis);
-                    (needed > 0.0 && span[0] < span[1]).then_some((span, needed))
-                })
-                .collect();
+            let mut requests = try_vec(children.len())?;
+            requests.extend(children.iter().filter_map(|&child| {
+                let cell = grid.cells[child];
+                let needed = growth[child][axis as usize]
+                    .total()
+                    .max(cell.port_growth[axis as usize]);
+                let span = cell.span(axis);
+                (needed > 0.0 && span[0] < span[1]).then_some((span, needed))
+            }));
             growth[parent][axis as usize].fit(requests, work)?;
         }
     }
@@ -229,7 +234,8 @@ pub(super) fn reflow(
     let [width, height] = growth[root].each_ref().map(Growth::total);
     records[root].width += width;
     records[root].height += height;
-    let mut origin_shift = vec![[0.0; 2]; records.len()];
+    let mut origin_shift = try_vec(records.len())?;
+    origin_shift.resize(records.len(), [0.0; 2]);
     // Keep the root grid vertically centered and retain the original left origin.
     origin_shift[root][1] = -height / 2.0;
     for &parent in &grid.order {

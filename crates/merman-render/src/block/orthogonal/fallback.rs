@@ -1,14 +1,14 @@
 use super::{
-    BlockDiagramLayout, BlockDiagramRenderModel, BlockShapeGeometry, EdgePlacement, EdgeStyle,
-    LayoutLabel, LayoutPoint, OperationLayoutWorkControl, Point, Rect, Result, RoutePoint, Side,
-    SolvedRequest, Vec2, Wall, block_render_marked_edge_points, contact_work, intersects,
-    knot_point, marker_bounds, rect_bounds, to_point,
+    BlockDiagramLayout, BlockDiagramRenderModel, EdgePlacement, EdgeStyle, LayoutLabel,
+    LayoutPoint, OperationLayoutWorkControl, Point, Rect, Result, RoutePoint, Side, SolvedRequest,
+    Vec2, Wall, block_render_marked_edge_points_for_shapes, contact_work, intersects, knot_point,
+    marker_bounds, rect_bounds, to_point,
 };
 use kurbo::{ParamCurve, PathSeg, Shape};
 use merman_layout_shoal::geom::{Bounds, Bvh, BvhEntry};
 use merman_render_core::route_paint::ObstacleOwner;
 use merman_render_core::svg_edge_parity::curve::curve_basis_bez_path;
-use std::{collections::HashMap, ops::ControlFlow};
+use std::ops::ControlFlow;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct GridEdge {
@@ -54,7 +54,6 @@ pub(super) struct LazyGridEdges<'a> {
     style: Option<EdgeStyle>,
     placements: Vec<Option<EdgePlacement>>,
     initial_captions: Vec<bool>,
-    geometries: Option<HashMap<&'a str, &'a BlockShapeGeometry>>,
     cache: Vec<Option<GridEdge>>,
 }
 
@@ -90,7 +89,6 @@ impl<'a> LazyGridEdges<'a> {
             style,
             placements: by_occurrence,
             initial_captions,
-            geometries: None,
             cache,
         })
     }
@@ -141,27 +139,14 @@ impl<'a> LazyGridEdges<'a> {
         }
         let edge_layout = &self.layout.edges[index];
         work.charge_adapter(edge_layout.points.len())?;
-        for body in bodies {
-            work.charge_adapter(contact_work(&self.layout.shape_geometries[body as usize]))?;
+        let shapes = bodies.map(|body| &self.layout.shape_geometries[body as usize]);
+        for shape in shapes {
+            work.charge_adapter(contact_work(shape))?;
         }
-        let geometries = match &self.geometries {
-            Some(geometries) => geometries,
-            None => {
-                work.charge_adapter(self.layout.shape_geometries.len())?;
-                let mut map = work.try_hash_map(self.layout.shape_geometries.len())?;
-                map.extend(
-                    self.layout
-                        .shape_geometries
-                        .iter()
-                        .map(|shape| (shape.id.as_str(), shape)),
-                );
-                self.geometries.insert(map)
-            }
-        };
-        let fallback_points = block_render_marked_edge_points(
+        let fallback_points = block_render_marked_edge_points_for_shapes(
             edge,
             edge_layout,
-            geometries,
+            Some(shapes),
             self.style,
             placement.marker_theme,
         );

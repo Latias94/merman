@@ -140,7 +140,7 @@ fn collect_shafts(
 
 pub(super) fn parallel_overlaps(
     solved: &[Option<SolvedRequest>],
-    margin: f64,
+    (margin, long_track_clearance): (f64, f64),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Vec<ParallelOverlap>> {
     work.charge_adapter(solved.len())?;
@@ -149,7 +149,8 @@ pub(super) fn parallel_overlaps(
         .flatten()
         .map(|route| route.request.placement.stroke_width.max(0.0))
         .fold(0.0, f64::max);
-    let max_pair_clearance = pair_min_clearance(max_stroke, max_stroke, margin);
+    let max_pair_clearance =
+        pair_min_clearance(max_stroke, max_stroke, margin).max(long_track_clearance);
     let entries = collect_shafts(solved, max_pair_clearance, work)?;
     if entries.len() < 2 {
         return Ok(Vec::new());
@@ -169,7 +170,7 @@ pub(super) fn parallel_overlaps(
             .placement
             .stroke_width
             .max(0.0);
-        let query_pad = pair_min_clearance(stroke_a, max_stroke, margin);
+        let query_pad = pair_min_clearance(stroke_a, max_stroke, margin).max(long_track_clearance);
         let region = Rect::from_points(pa0, pa1).inflate(query_pad, query_pad);
         let _ = index.visit(|entry| -> Result<_> {
             work.charge_adapter(1)?;
@@ -201,8 +202,12 @@ pub(super) fn parallel_overlaps(
                             let ink_touch = stroke_a / 2.0 + stroke_b / 2.0;
                             let dist = (leg_a.fixed - leg_b.fixed).abs();
                             let overlap = leg_a.overlap(leg_b);
-                            if dist + 1e-6 < pair_clearance
-                                && (overlap >= margin || (dist + 1e-6 < ink_touch && overlap > 0.0))
+                            let visible_conflict =
+                                dist + 1e-6 < long_track_clearance && overlap >= LONG_TRACK_LENGTH;
+                            if visible_conflict
+                                || (dist + 1e-6 < pair_clearance
+                                    && (overlap >= margin
+                                        || (dist + 1e-6 < ink_touch && overlap > 0.0)))
                             {
                                 work.try_reserve_vec(&mut overlaps, 1)?;
                                 overlaps.push(ParallelOverlap {
@@ -220,6 +225,9 @@ pub(super) fn parallel_overlaps(
     }
     Ok(overlaps)
 }
+
+const LONG_TRACK_LENGTH: f64 = 12.0;
+const LONG_TRACK_CLEARANCE: f64 = 6.0;
 
 fn clear(
     shafts: &Bvh<Shaft>,
@@ -248,17 +256,24 @@ pub(super) fn separate(
     solved: &mut [Option<SolvedRequest>],
     walls: &[Wall],
     (frames, bounds): (&[Rect], &[Rect]),
-    (style, margin): (RouteStyle, f64),
+    (style, margin, long_track_clearance): (RouteStyle, f64, f64),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Option<Bvh<Wall>>> {
-    separate_with_undo(solved, walls, (frames, bounds), (style, margin), None, work)
+    separate_with_undo(
+        solved,
+        walls,
+        (frames, bounds),
+        (style, margin, long_track_clearance),
+        None,
+        work,
+    )
 }
 
 pub(super) fn separate_with_undo(
     solved: &mut [Option<SolvedRequest>],
     walls: &[Wall],
     (frames, bounds): (&[Rect], &[Rect]),
-    (style, margin): (RouteStyle, f64),
+    (style, margin, long_track_clearance): (RouteStyle, f64, f64),
     mut undo: Option<&mut ShiftUndo>,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Option<Bvh<Wall>>> {
@@ -301,6 +316,11 @@ pub(super) fn separate_with_undo(
         let edge_half = edge_stroke / 2.0;
         let edge_max_clearance = pair_min_clearance(edge_stroke, max_stroke, margin);
         let wall_pad = margin.max(edge_half + 0.5);
+        let foreign_node_pad = if long_track_clearance > 0.0 {
+            wall_pad.max(super::routing::MIN_NODE_CLEARANCE)
+        } else {
+            wall_pad
+        };
         let count = route.points.len();
         // A bend can move along a terminal's lead if the full runway survives.
         for knot in 1..count - 2 {
@@ -366,7 +386,7 @@ pub(super) fn separate_with_undo(
                 let query_pad = if long_interior {
                     gap
                 } else {
-                    edge_max_clearance
+                    edge_max_clearance.max(long_track_clearance)
                 };
                 let _ = clear(
                     &index,
@@ -385,7 +405,11 @@ pub(super) fn separate_with_undo(
                             .request
                             .placement;
                         let other_stroke = other_placement.stroke_width.max(0.0);
-                        let pair_clearance = pair_min_clearance(edge_stroke, other_stroke, margin);
+                        let mut pair_clearance =
+                            pair_min_clearance(edge_stroke, other_stroke, margin);
+                        if bar.overlap(other_leg) >= LONG_TRACK_LENGTH {
+                            pair_clearance = pair_clearance.max(long_track_clearance);
+                        }
                         let ink_touch = edge_half + other_stroke / 2.0;
                         let dist = (bar.fixed - other_leg.fixed).abs();
                         if bar.axis == other_leg.axis
@@ -515,7 +539,12 @@ pub(super) fn separate_with_undo(
                         swept,
                         node_gap.max(wall_pad),
                         |wall| {
-                            let tight_halo = wall.rect.inflate(wall_pad, wall_pad);
+                            let pad = if other_body(wall) {
+                                foreign_node_pad
+                            } else {
+                                wall_pad
+                            };
+                            let tight_halo = wall.rect.inflate(pad, pad);
                             intersects(swept, wall.rect.inflate(margin, margin))
                                 || intersects(shifted, tight_halo)
                                 || (!intersects(bar_bounds, tight_halo)
@@ -555,7 +584,7 @@ pub(super) fn separate_with_undo(
                         let pair_clearance = pair_min_clearance(edge_stroke, other_stroke, margin);
                         let pair_gap = gap.max(pair_clearance);
                         let clearance_guard = if tight_shift {
-                            pair_clearance
+                            pair_clearance.max(long_track_clearance)
                         } else {
                             pair_gap
                         };
@@ -576,14 +605,16 @@ pub(super) fn separate_with_undo(
                                     && (trial.fixed - leg.fixed).abs() < pair_clearance
                                     && trial.overlap(leg) > 0.0;
                                 if tight_shift {
+                                    let clearance = if trial.overlap(leg) >= LONG_TRACK_LENGTH {
+                                        clearance_guard
+                                    } else {
+                                        pair_clearance
+                                    };
                                     return (trial.axis != leg.axis
                                         && trial.meets(leg)
                                         && !original.meets(leg))
-                                        || trial.reduces_parallel_clearance(
-                                            original,
-                                            leg,
-                                            pair_clearance,
-                                        )
+                                        || trial
+                                            .reduces_parallel_clearance(original, leg, clearance)
                                         || (coincident_overlap
                                             && (i == 1
                                                 || trial.overlap(leg) > original.overlap(leg)));
@@ -640,4 +671,201 @@ fn at(p: Point, axis: Axis, fixed: f64) -> Point {
 
 fn same_endpoint(a: EdgePlacement, b: EdgePlacement) -> bool {
     a.bodies.into_iter().any(|body| b.bodies.contains(&body))
+}
+
+/// If parallel segments still violate ink clearance inside an over-subscribed corridor after
+/// shaft separation, re-seat the most conflicted route onto an uncongested terminal face.
+pub(super) fn repair_conflicts(
+    selector: &super::RequestSelector<'_>,
+    (solved, placement_count): (&mut [Option<SolvedRequest>], usize),
+    label_walls: &mut Vec<Wall>,
+    wall_index: &mut Option<Bvh<Wall>>,
+    (edge_sep, route_style): (f64, RouteStyle),
+    work: &mut OperationLayoutWorkControl,
+) -> Result<()> {
+    use super::{
+        FaceConstraints, NodeClearance, PortSearch, Reservations, Side, across_coordinate,
+        solve_requests,
+    };
+    let (margin, frames, bounds) = (selector.margin, selector.frames, selector.bounds);
+    let long_track_clearance = track_clearance(selector.native);
+    let mut overlaps = parallel_overlaps(solved, (margin, long_track_clearance), work)?;
+    if !overlaps.is_empty() {
+        let side_bit = |side: Side| 1u8 << (side as u8);
+        let overlap_rank = |entries: &[ParallelOverlap]| -> (usize, u64) {
+            let total: f64 = entries.iter().map(|entry| entry.overlap.max(0.0)).sum();
+            (entries.len(), (total * 1024.0).round() as u64)
+        };
+        let mut forbidden = work.try_filled(solved.len(), [0u8; 2])?;
+        let mut exhausted = work.try_filled(solved.len(), false)?;
+        let max_repairs = work.checked_mul(placement_count, 3)?;
+        let mut repairs = 0usize;
+        while !overlaps.is_empty() && repairs < max_repairs {
+            work.charge_adapter(overlaps.len())?;
+            let mut counts = work.try_filled(solved.len(), 0usize)?;
+            let mut slot_flags = work.try_filled(solved.len(), [false; 2])?;
+            for entry in &overlaps {
+                for (&edge, &slots) in entry.edges.iter().zip(&entry.terminal_slots) {
+                    if solved[edge]
+                        .as_ref()
+                        .is_some_and(|route| !route.reserved_shaft && !exhausted[edge])
+                    {
+                        counts[edge] += 1;
+                        slot_flags[edge][0] |= slots[0];
+                        slot_flags[edge][1] |= slots[1];
+                    }
+                }
+            }
+            let Some((occurrence, _)) = counts
+                .iter()
+                .enumerate()
+                .filter(|&(_, &count)| count > 0)
+                .max_by(|(ia, ca), (ib, cb)| ca.cmp(cb).then_with(|| ib.cmp(ia)))
+            else {
+                break;
+            };
+            let original = solved[occurrence]
+                .take()
+                .expect("conflicted edge must be solved");
+            let placement = original.request.placement;
+            let orig_sides = original.request.ends.each_ref().map(|end| end.side);
+            let orig_preferred = original.request.ends.each_ref().map(|end| {
+                Some((
+                    end.side,
+                    across_coordinate(knot_point(end.contact), end.side),
+                ))
+            });
+            let base_forbidden = forbidden[occurrence];
+            let [touch_start, touch_end] = slot_flags[occurrence];
+            let mut masks = [[0u8; 2]; 3];
+            let mut mask_len = 0usize;
+            let mut push_mask = |mask: [u8; 2]| {
+                if mask != base_forbidden && !masks[..mask_len].contains(&mask) {
+                    masks[mask_len] = mask;
+                    mask_len += 1;
+                }
+            };
+            let end_mask = [
+                base_forbidden[0],
+                base_forbidden[1] | side_bit(orig_sides[1]),
+            ];
+            let start_mask = [
+                base_forbidden[0] | side_bit(orig_sides[0]),
+                base_forbidden[1],
+            ];
+            let both_mask = [
+                base_forbidden[0] | side_bit(orig_sides[0]),
+                base_forbidden[1] | side_bit(orig_sides[1]),
+            ];
+            if touch_end && !touch_start {
+                push_mask(end_mask);
+                push_mask(both_mask);
+                push_mask(start_mask);
+            } else if touch_start && !touch_end {
+                push_mask(start_mask);
+                push_mask(both_mask);
+                push_mask(end_mask);
+            } else {
+                push_mask(end_mask);
+                push_mask(start_mask);
+                push_mask(both_mask);
+            }
+            work.charge_adapter(work.checked_add(label_walls.len(), solved.len())?)?;
+            let mut repair_walls =
+                work.try_vec_with_capacity(work.checked_add(label_walls.len(), 2)?)?;
+            repair_walls.extend(label_walls.iter().copied().filter(|wall| {
+                !matches!(wall.owner, ObstacleOwner::Marker(owner, _) if owner == occurrence)
+            }));
+            let mut repair_reserved = Reservations::default();
+            for route in solved.iter().flatten() {
+                repair_reserved.reserve(&route.request, margin, work)?;
+            }
+            let repair_index = WallSearch::build(&repair_walls, work)?;
+            let before_rank = overlap_rank(&overlaps);
+            let mut accepted = false;
+            let mut best_mask = base_forbidden;
+            for &mask in &masks[..mask_len] {
+                let preferred = [
+                    (mask[0] == base_forbidden[0])
+                        .then_some(orig_preferred[0])
+                        .flatten(),
+                    (mask[1] == base_forbidden[1])
+                        .then_some(orig_preferred[1])
+                        .flatten(),
+                ];
+                let Some(request) = selector.choose(
+                    placement,
+                    None,
+                    WallSearch::with_index(&repair_walls, &repair_index),
+                    PortSearch::Repair(&repair_reserved),
+                    FaceConstraints {
+                        forbidden: mask,
+                        preferred,
+                    },
+                    work,
+                )?
+                else {
+                    continue;
+                };
+                let mut single = work.try_vec_with_capacity(1)?;
+                single.push(request);
+                solve_requests(
+                    single,
+                    &repair_walls,
+                    (edge_sep, route_style),
+                    NodeClearance::Tight,
+                    (frames, bounds),
+                    solved,
+                    work,
+                )?;
+                let Some(candidate_route) = solved[occurrence].as_ref() else {
+                    continue;
+                };
+                let candidate_markers = candidate_route.request.marker_walls();
+                let base_wall_len = repair_walls.len();
+                work.try_reserve_vec(&mut repair_walls, 2)?;
+                repair_walls.extend(candidate_markers.into_iter().flatten());
+                let mut undo = ShiftUndo::new();
+                let _ = separate_with_undo(
+                    solved,
+                    &repair_walls,
+                    (frames, bounds),
+                    (route_style, margin, long_track_clearance),
+                    Some(&mut undo),
+                    work,
+                )?;
+                let candidate_overlaps =
+                    parallel_overlaps(solved, (margin, long_track_clearance), work)?;
+                if overlap_rank(&candidate_overlaps) < before_rank {
+                    *label_walls = repair_walls;
+                    *wall_index = None;
+                    overlaps = candidate_overlaps;
+                    best_mask = mask;
+                    accepted = true;
+                    break;
+                }
+                for (shifted_edge, knot, old_points) in undo.into_iter().rev() {
+                    if let Some(route) = solved[shifted_edge].as_mut() {
+                        route.points[knot] = old_points[0];
+                        route.points[knot + 1] = old_points[1];
+                    }
+                }
+                solved[occurrence] = None;
+                repair_walls.truncate(base_wall_len);
+            }
+            if accepted {
+                forbidden[occurrence] = best_mask;
+                exhausted.fill(false);
+                repairs += 1;
+            } else {
+                solved[occurrence] = Some(original);
+                exhausted[occurrence] = true;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn track_clearance(native: bool) -> f64 {
+    if native { LONG_TRACK_CLEARANCE } else { 0.0 }
 }

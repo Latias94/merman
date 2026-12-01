@@ -1,12 +1,11 @@
 use super::{
     Axis, BlockDiagramLayout, BlockDiagramRenderModel, BlockEdge, BlockShapeBoundary,
-    BlockShapeGeometry, EdgePlacement, LabelPass, LayoutLabel, OperationLayoutWorkControl, Point,
-    Rect, Request, Reservations, Result, RoutePoint, Side, SolvedRequest, Spacing, Terminal, Wall,
-    WallSearch, clear_pair, contact_work, containment, intersects, is_composite, knot_point,
+    BlockShapeGeometry, EdgePlacement, HashMap, LabelPass, LayoutLabel, OperationLayoutWorkControl,
+    Point, Rect, Request, Reservations, Result, RoutePoint, Side, SolvedRequest, Spacing, Terminal,
+    Wall, WallSearch, clear_pair, contact_work, containment, intersects, is_composite, knot_point,
     label_box, minimum_pitch, opposite, route_paint,
 };
 use merman_render_core::route_paint::ObstacleOwner;
-use std::collections::HashMap;
 
 #[derive(Default)]
 struct LaneGroup {

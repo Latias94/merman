@@ -1,7 +1,7 @@
 //! Block self-loops with tight corner arcs and exterior lanes for small outlines.
 
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::hash_map::Entry,
     f64::consts::{PI, TAU},
     fmt::Write as _,
 };
@@ -16,8 +16,8 @@ use merman_render_core::{
 use super::{
     BlockDiagramLayout, BlockDiagramRenderModel, BlockEdgeMarkerGeometry, BlockLoopFootprint,
     BlockLoopPorts, BlockOrthogonalRoute, BlockShapeBoundary, BlockShapeGeometry, EdgePlacement,
-    LayoutLabel, LayoutPoint, OperationLayoutWorkControl, Request, Result, RouteStyle, Terminal,
-    Wall, across_coordinate, contact_work, face_span, intersects, knot_point, label_box,
+    HashMap, LayoutLabel, LayoutPoint, OperationLayoutWorkControl, Request, Result, RouteStyle,
+    Terminal, Wall, across_coordinate, contact_work, face_span, intersects, knot_point, label_box,
     layout_point, marker_bounds, normal, route_paint, to_point,
 };
 

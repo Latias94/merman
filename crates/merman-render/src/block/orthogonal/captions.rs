@@ -344,3 +344,241 @@ fn closest_free(initial: f64, occupied: &[[f64; 2]]) -> f64 {
     }
     initial
 }
+
+/// Seat captions on accepted shafts and retry blocked captions with a reserved bridge.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Caption placement shares the solved routes and their obstacle scene."
+)]
+pub(super) fn place_remaining(
+    selector: &super::RequestSelector<'_>,
+    (placements, placed_loops): (&[EdgePlacement], &[bool]),
+    grid: &mut super::fallback::LazyGridEdges<'_>,
+    (solved, captions): (
+        &mut [Option<super::SolvedRequest>],
+        &mut [Option<LayoutLabel>],
+    ),
+    mut label_walls: Vec<Wall>,
+    mut wall_index: Option<merman_layout_shoal::geom::Bvh<Wall>>,
+    (edge_sep, route_style): (f64, super::RouteStyle),
+    work: &mut OperationLayoutWorkControl,
+) -> Result<()> {
+    use super::{FaceConstraints, NodeClearance, PortSearch, Reservations, solve_requests};
+    let (layout, margin, frames, bounds) = (
+        selector.layout,
+        selector.margin,
+        selector.frames,
+        selector.bounds,
+    );
+    let mut shafts = Vec::new();
+    for route in solved.iter().flatten() {
+        work.charge_adapter(route.points.len())?;
+        work.try_reserve_vec(&mut shafts, route.points.len())?;
+        shafts.extend(route.shafts());
+    }
+    let mut shaft_index = None;
+    work.charge_adapter(placements.len())?;
+    for &placement in placements {
+        let occurrence = placement.occurrence;
+        if placed_loops[occurrence] || captions[occurrence].is_some() {
+            continue;
+        }
+        let frame = placement.enclosure().map(|body| frames[body as usize]);
+        let edge = &layout.edges[placement.index];
+        if placement.is_loop() {
+            // Crowded self-loop fallback: preserve grid path, but displace any colliding caption.
+            if let Some(displaced) = seat_fallback(
+                edge,
+                placement,
+                bounds,
+                &label_walls,
+                &shafts,
+                true,
+                (margin, frame),
+                work,
+            )? {
+                work.try_reserve_vec(&mut label_walls, 1)?;
+                label_walls.push(Wall::label(&displaced, occurrence));
+                captions[occurrence] = Some(displaced);
+            }
+            continue;
+        }
+        let blocked_grid = if solved[occurrence].is_none() {
+            grid.is_blocked(occurrence, work)?
+        } else {
+            false
+        };
+        if let Some(route) = &solved[occurrence] {
+            let Some(label) = &edge.label else { continue };
+            let wall_index = match &wall_index {
+                Some(index) => index,
+                None => wall_index.insert(WallSearch::build(&label_walls, work)?),
+            };
+            let shaft_index = match &shaft_index {
+                Some(index) => index,
+                None => shaft_index.insert(WallSearch::build(&shafts, work)?),
+            };
+            if let Some(caption) = seat_on_route(
+                &route.points,
+                label,
+                occurrence,
+                WallSearch::with_index(&label_walls, wall_index).with_exterior(placement, bounds),
+                WallSearch::with_index(&shafts, shaft_index),
+                (margin, frame),
+                work,
+            )? {
+                work.try_reserve_vec(&mut label_walls, 1)?;
+                label_walls.push(Wall::label(&caption, occurrence));
+                captions[occurrence] = Some(caption);
+                continue;
+            }
+        } else if !blocked_grid {
+            // Unblocked fallback: keep the grid caption unless it collides with nodes,
+            // markers, or another edge's caption.
+            let base = label_walls.len();
+            work.try_reserve_vec(&mut label_walls, 2)?;
+            label_walls.extend(placement.exterior_walls(bounds).into_iter().flatten());
+            let displaced = seat_fallback(
+                edge,
+                placement,
+                bounds,
+                &label_walls,
+                &shafts,
+                false,
+                (margin, frame),
+                work,
+            )?;
+            label_walls.truncate(base);
+            if let Some(displaced) = displaced {
+                work.charge_adapter(label_walls.len())?;
+                label_walls.retain(|wall| wall.owner != ObstacleOwner::EdgeLabel(occurrence));
+                work.try_reserve_vec(&mut label_walls, 1)?;
+                label_walls.push(Wall::label(&displaced, occurrence));
+                wall_index = None;
+                captions[occurrence] = Some(displaced);
+            }
+            continue;
+        }
+        // A route with no nearby caption seat (or a blocked grid fallback) needs a clear
+        // bridge of its own. Exclude the current route's draft footprints during that retry.
+        work.charge_adapter(work.checked_add(label_walls.len(), solved.len())?)?;
+        let mut repair_walls =
+            work.try_vec_with_capacity(work.checked_add(label_walls.len(), 3)?)?;
+        repair_walls.extend(label_walls.iter().copied().filter(
+            |wall| !matches!(wall.owner, ObstacleOwner::Marker(owner, _) if owner == occurrence),
+        ));
+        let mut reserved = Reservations::default();
+        for route in solved.iter().flatten() {
+            if route.request.placement.occurrence != occurrence {
+                reserved.reserve(&route.request, margin, work)?;
+            }
+        }
+        let base = repair_walls.len();
+        repair_walls.extend(placement.exterior_walls(bounds).into_iter().flatten());
+        let caption = seat(edge, placement, bounds, &repair_walls, margin, work)?.filter(|label| {
+            frame.is_none_or(|frame| {
+                containment::encloses(frame, label_box(label).inflate(margin, margin))
+            })
+        });
+        repair_walls.truncate(base);
+        let label = caption.as_ref().or(edge.label.as_ref());
+        let repair_index = WallSearch::build(&repair_walls, work)?;
+        if let Some(request) = selector.choose(
+            placement,
+            label,
+            WallSearch::with_index(&repair_walls, &repair_index),
+            PortSearch::Repair(&reserved),
+            FaceConstraints::default(),
+            work,
+        )? {
+            repair_walls.extend(label.map(|label| Wall::label(label, occurrence)));
+            let draft = solved[occurrence].take();
+            let mut single = work.try_vec_with_capacity(1)?;
+            single.push(request);
+            let clearance = if grid.is_blocked(occurrence, work)? {
+                NodeClearance::bypass(selector.native)
+            } else {
+                NodeClearance::Tight
+            };
+            solve_requests(
+                single,
+                &repair_walls,
+                (edge_sep, route_style),
+                clearance,
+                (frames, bounds),
+                solved,
+                work,
+            )?;
+            if let Some(route) = &solved[occurrence] {
+                captions[occurrence] = caption.or_else(|| edge.label.clone());
+                label_walls = repair_walls;
+                work.try_reserve_vec(&mut label_walls, 2)?;
+                label_walls.extend(route.request.marker_walls().into_iter().flatten());
+                work.charge_adapter(work.checked_add(shafts.len(), route.points.len())?)?;
+                shafts.retain(|shaft| shaft.owner != ObstacleOwner::EdgeLabel(occurrence));
+                work.try_reserve_vec(&mut shafts, route.points.len())?;
+                shafts.extend(route.shafts());
+                // A successful repair replaces marker walls and shafts within the indexed prefixes.
+                wall_index = None;
+                shaft_index = None;
+                continue;
+            }
+            solved[occurrence] = draft;
+        }
+        if solved[occurrence].is_some() {
+            let base = label_walls.len();
+            work.try_reserve_vec(&mut label_walls, 2)?;
+            label_walls.extend(placement.exterior_walls(bounds).into_iter().flatten());
+            let displaced = seat_fallback(
+                edge,
+                placement,
+                bounds,
+                &label_walls,
+                &shafts,
+                false,
+                (margin, frame),
+                work,
+            )?;
+            label_walls.truncate(base);
+            if let Some(label) = displaced.as_ref().or(edge.label.as_ref()) {
+                work.try_reserve_vec(&mut label_walls, 1)?;
+                label_walls.push(Wall::label(label, occurrence));
+            }
+            if let Some(displaced) = displaced {
+                captions[occurrence] = Some(displaced);
+            }
+        } else {
+            // Genuine fallback path: preserve the semantic edge on its grid path, while
+            // keeping its rendered markers and displaced caption registered in the shared scene.
+            let fallback_markers = if grid.has_placement(occurrence) {
+                grid.get(occurrence, work)?.rendered_markers()
+            } else {
+                [None; 2]
+            };
+            work.try_reserve_vec(&mut label_walls, 2)?;
+            label_walls.extend(fallback_markers.into_iter().flatten());
+            let base = label_walls.len();
+            work.try_reserve_vec(&mut label_walls, 2)?;
+            label_walls.extend(placement.exterior_walls(bounds).into_iter().flatten());
+            let displaced = seat_fallback(
+                edge,
+                placement,
+                bounds,
+                &label_walls,
+                &shafts,
+                blocked_grid,
+                (margin, frame),
+                work,
+            )?;
+            label_walls.truncate(base);
+            if let Some(label) = displaced.as_ref().or(edge.label.as_ref()) {
+                work.try_reserve_vec(&mut label_walls, 1)?;
+                label_walls.push(Wall::label(label, occurrence));
+            }
+            if let Some(displaced) = displaced {
+                captions[occurrence] = Some(displaced);
+            }
+        }
+    }
+    Ok(())
+}

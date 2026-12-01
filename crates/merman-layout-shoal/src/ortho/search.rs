@@ -6,7 +6,7 @@ use trails::TrailLookup;
 pub(super) use trails::Trails;
 
 use super::visibility::Grid;
-use super::{OrthoRequest, OrthoSegment, at, axis_id, other_axis, project};
+use super::{OrthoRequest, OrthoSegment, OrthogonalSpan, at, axis_id, other_axis, project};
 use crate::model::{Axis, Point, RoutePoint, Side};
 use crate::work::{LayoutError, LayoutResult, Work, WorkError, push, reserved};
 
@@ -23,6 +23,30 @@ fn turn(from: Option<Axis>, to: Option<Axis>) -> f64 {
     } else {
         0.0
     }
+}
+
+pub(super) fn path_cost(
+    path: &[RoutePoint],
+    span: OrthogonalSpan,
+    trails: &Trails,
+    work: &mut Work<'_>,
+) -> LayoutResult<f64> {
+    // Paths with a diagonal are direct polyline shortcuts.
+    if let [a, b] = path
+        && a.x != b.x
+        && a.y != b.y
+    {
+        return Ok(distance(at(*a), at(*b)));
+    }
+    let mut cost = 0.0;
+    let mut incoming = Some(span.start.1.axis());
+    OrthoSegment::visit_merged(path, work, |leg, work| {
+        cost +=
+            leg.max - leg.min + turn(incoming, Some(leg.axis)) + trails.cost(leg, None, work)?;
+        incoming = Some(leg.axis);
+        Ok(())
+    })?;
+    Ok(cost + turn(incoming, Some(span.end.1.axis())))
 }
 
 fn lower_bound(from: Point, to: Point, incoming: Option<Axis>, outgoing: Option<Axis>) -> f64 {

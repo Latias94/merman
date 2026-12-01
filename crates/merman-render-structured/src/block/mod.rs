@@ -27,6 +27,7 @@ pub use css_binding::BlockCssThemeBinding;
 pub use edge_geometry::{
     BlockEdgeMarkerGeometry, BlockEdgeMarkerTheme, BlockEdgePoints, BlockOrthogonalRoute,
     BlockSvgRoutes, block_render_edge_points, block_render_marked_edge_points,
+    block_render_marked_edge_points_for_shapes,
 };
 #[cfg(feature = "layout-shoal")]
 pub use elastic::{BlockLoopFootprint, BlockLoopPorts};
