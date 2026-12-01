@@ -1288,7 +1288,7 @@ mod tests {
             assert_eq!(canvas.get(5, y), Some('|'));
             assert_eq!(
                 canvas.get_color(7, y),
-                Some(crate::canvas::CanvasColor::Role(AsciiColorRole::EdgeLabel)),
+                Some(crate::canvas::CanvasColor::role(AsciiColorRole::EdgeLabel)),
                 "different label widths must share the same left edge"
             );
         }

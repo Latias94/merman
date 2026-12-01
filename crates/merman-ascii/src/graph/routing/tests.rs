@@ -248,7 +248,7 @@ fn route_label_transform_mirrors_horizontal_label_placement() {
     let label = EdgeLabel {
         text: &text,
         placement: RoutedLabelPlacement::new(2, 4, 5),
-        color: CanvasColor::Role(AsciiColorRole::EdgeLabel),
+        color: CanvasColor::role(AsciiColorRole::EdgeLabel),
         mirrored_horizontally: false,
     };
 
@@ -265,7 +265,7 @@ fn route_label_transform_preserves_vertical_mirrored_multiline_label_order() {
     let label = EdgeLabel {
         text: &text,
         placement: RoutedLabelPlacement::new(2, 4, 5),
-        color: CanvasColor::Role(AsciiColorRole::EdgeLabel),
+        color: CanvasColor::role(AsciiColorRole::EdgeLabel),
         mirrored_horizontally: false,
     };
 

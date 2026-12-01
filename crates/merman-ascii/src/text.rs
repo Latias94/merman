@@ -34,6 +34,8 @@ pub(crate) struct StyledLine {
     resources: ResourceContext,
 }
 
+const _: () = assert!(std::mem::size_of::<StyledLine>() <= 64);
+
 impl PartialEq for StyledLine {
     fn eq(&self, other: &Self) -> bool {
         self.cells == other.cells
@@ -407,7 +409,7 @@ impl StyledLine {
     }
 
     pub(crate) fn try_push_role_char(&mut self, ch: char, role: AsciiColorRole) -> Result<()> {
-        self.try_push_char_style(ch, CanvasStyle::foreground(CanvasColor::Role(role)))
+        self.try_push_char_style(ch, CanvasStyle::foreground(CanvasColor::role(role)))
     }
 
     #[cfg(test)]
@@ -417,7 +419,7 @@ impl StyledLine {
     }
 
     pub(crate) fn try_push_role_text(&mut self, text: &str, role: AsciiColorRole) -> Result<()> {
-        let style = CanvasStyle::foreground(CanvasColor::Role(role));
+        let style = CanvasStyle::foreground(CanvasColor::role(role));
         let work_resources = self.resources.clone();
         let mut resources = self.resources.scoped();
         let result = visit_safe_line_graphemes(
@@ -447,7 +449,7 @@ impl StyledLine {
         work_resources: &ResourceContext,
         mut checkpoint: impl FnMut() -> Result<()>,
     ) -> Result<()> {
-        let style = CanvasStyle::foreground(CanvasColor::Role(role));
+        let style = CanvasStyle::foreground(CanvasColor::role(role));
         let mut resources = self.resources.scoped();
         let result = visit_safe_line_graphemes(
             &mut resources,
@@ -510,7 +512,7 @@ impl StyledLine {
         role: AsciiColorRole,
     ) -> Result<()> {
         for _ in 0..count {
-            self.try_push_char_style(ch, CanvasStyle::foreground(CanvasColor::Role(role)))?;
+            self.try_push_char_style(ch, CanvasStyle::foreground(CanvasColor::role(role)))?;
         }
         Ok(())
     }
@@ -541,7 +543,7 @@ impl StyledLine {
             grapheme,
             1,
             CanvasStyle {
-                foreground: Some(CanvasColor::Role(role)),
+                foreground: Some(CanvasColor::role(role)),
                 background,
             },
             &resources,
@@ -631,7 +633,7 @@ impl StyledLine {
                     grapheme,
                     width,
                     CanvasStyle {
-                        foreground: Some(CanvasColor::Role(role)),
+                        foreground: Some(CanvasColor::role(role)),
                         background,
                     },
                     work_resources,
@@ -1351,10 +1353,7 @@ mod tests {
                     .with_color_theme(theme),
             )
             .expect("test output should fit the unbounded canvas policy");
-        assert_eq!(
-            output,
-            "a\u{1b}[38;2;1;2;3m\u{1b}[48;2;4;5;6m中\u{1b}[0md\n"
-        );
+        assert_eq!(output, "a\u{1b}[38;2;1;2;3;48;2;4;5;6m中\u{1b}[0md\n");
     }
 
     #[test]

@@ -116,7 +116,7 @@ fn sequence_rect_control_blocks_render_unicode_frames() {
     )
     .expect("translucent rect should composite a background color in truecolor mode");
     assert!(
-        colored.contains("\u{1b}[48;2;"),
+        colored.contains("48;2;"),
         "translucent rgba rect fill should emit a composited truecolor background:\n{colored:?}"
     );
 }

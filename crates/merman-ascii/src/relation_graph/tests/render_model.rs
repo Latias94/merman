@@ -245,7 +245,7 @@ fn relation_line_chars_merge_crossing_relation_lines_to_junction() {
     assert_eq!(canvas.get(0, 0), Some('+'));
     assert_eq!(
         canvas.get_color(0, 0),
-        Some(crate::canvas::CanvasColor::Role(AsciiColorRole::Junction))
+        Some(crate::canvas::CanvasColor::role(AsciiColorRole::Junction))
     );
 }
 
@@ -346,7 +346,7 @@ fn write_centered_relation_label_draws_each_line() {
     for (row, column) in [(0, center_x), (1, center_x), (2, 0)] {
         assert_eq!(
             lines[row].surface_cells()[column].raw_style().foreground,
-            Some(crate::canvas::CanvasColor::Role(AsciiColorRole::EdgeLabel))
+            Some(crate::canvas::CanvasColor::role(AsciiColorRole::EdgeLabel))
         );
     }
 }

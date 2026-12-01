@@ -1181,7 +1181,7 @@ pub(super) struct PlannedRoutePaint {
 impl PlannedRoutePaint {
     pub(super) fn role(role: AsciiColorRole) -> Self {
         Self {
-            color: CanvasColor::Role(role),
+            color: CanvasColor::role(role),
         }
     }
 
