@@ -119,9 +119,10 @@ fn jpeg_checks_full_and_partial_chunks_before_releasing_output() {
         .begin_session()
         .expect("deterministic render session");
     let fixed_boundary_checks = if cfg!(target_arch = "wasm32") { 9 } else { 11 };
-    for (width, chunk_checks) in [(1024, 1), (1025, 2)] {
+    // 64 KiB = 16,384 RGBA pixels per checkpoint chunk: 256x64 is exactly 1 chunk, 257x64 is 2.
+    for (width, height, chunk_checks) in [(256, 64, 1), (257, 64, 2)] {
         let source = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} 1"><rect width="{width}" height="1"/></svg>"#
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}"><rect width="{width}" height="{height}"/></svg>"#
         );
         let svg = merman_render::svg::finalize_resvg_svg(&source, &session).expect("sealed SVG");
         let encode = |successful_checks| {
@@ -130,7 +131,7 @@ fn jpeg_checks_full_and_partial_chunks_before_releasing_output() {
                 prepare_raster_controlled(&svg, &RasterOptions::default(), control.clone())
                     .expect("prepare a fontless JPEG");
             let plan = prepared.plan();
-            assert_eq!((plan.width_px, plan.height_px), (width, 1));
+            assert_eq!((plan.width_px, plan.height_px), (width, height));
             control.cancel_after_checkpoints(successful_checks);
             prepared.encode_jpeg_with_report()
         };
