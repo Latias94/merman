@@ -7,7 +7,7 @@ use crate::resource::{
     AsciiResourceLimitId, AsciiResourceLimitPhase, CheckedOutput, LogicalExtent, ResourceContext,
 };
 use crate::safe_text::{
-    DeferredTextLine, DeferredTextRegistry, terminal_char_display_width, visit_html_escaped_text,
+    SafeTextLine, terminal_char_display_width, try_write_fmt, visit_html_escaped_text,
     visit_safe_line_graphemes,
 };
 pub(crate) use crate::terminal::CanvasColor;
@@ -15,7 +15,6 @@ use crate::terminal::{
     Ansi16Style, CanvasStyle, GlyphArena, ResolvedCanvasStyle, SurfaceCellCheckpoints,
     TerminalCell, TerminalCellText, owner_index, primary_width_with_checkpoints, style_at,
     try_write_primary_cell_from_surface_with_resources_and_checkpoint,
-    try_write_primary_deferred_style_with_resources_and_checkpoints,
     try_write_primary_grapheme_style_with_resources_and_checkpoint,
 };
 
@@ -34,15 +33,6 @@ pub(crate) struct Canvas {
 trait TerminalOutputSink {
     fn push_str(&mut self, value: &str) -> crate::Result<()>;
 
-    fn count_only(&self) -> bool {
-        false
-    }
-
-    fn push_encoded_bytes(&mut self, bytes: usize) -> crate::Result<()> {
-        let _ = bytes;
-        Err(invalid_encoded_output_plan())
-    }
-
     fn push_char(&mut self, value: char) -> crate::Result<()> {
         let mut encoded = [0u8; 4];
         self.push_str(value.encode_utf8(&mut encoded))
@@ -52,34 +42,7 @@ trait TerminalOutputSink {
     where
         Self: Sized,
     {
-        struct Adapter<'a, S> {
-            sink: &'a mut S,
-            error: Option<crate::AsciiError>,
-        }
-
-        impl<S: TerminalOutputSink> std::fmt::Write for Adapter<'_, S> {
-            fn write_str(&mut self, value: &str) -> std::fmt::Result {
-                match self.sink.push_str(value) {
-                    Ok(()) => Ok(()),
-                    Err(error) => {
-                        self.error = Some(error);
-                        Err(std::fmt::Error)
-                    }
-                }
-            }
-        }
-
-        let mut adapter = Adapter {
-            sink: self,
-            error: None,
-        };
-        if std::fmt::write(&mut adapter, arguments).is_err() {
-            return Err(adapter.error.unwrap_or(crate::AsciiError::InvalidOption {
-                field: "output",
-                message: "formatting failed",
-            }));
-        }
-        Ok(())
+        try_write_fmt(arguments, |value| self.push_str(value))
     }
 }
 
@@ -119,18 +82,6 @@ impl<'a> CountingTerminalOutput<'a> {
 impl TerminalOutputSink for CountingTerminalOutput<'_> {
     fn push_str(&mut self, value: &str) -> crate::Result<()> {
         self.bytes = self.bytes.checked_add(value.len()).ok_or_else(|| {
-            self.resources
-                .overflow(AsciiResourceLimitId::MaxOutputBytes)
-        })?;
-        Ok(())
-    }
-
-    fn count_only(&self) -> bool {
-        true
-    }
-
-    fn push_encoded_bytes(&mut self, bytes: usize) -> crate::Result<()> {
-        self.bytes = self.bytes.checked_add(bytes).ok_or_else(|| {
             self.resources
                 .overflow(AsciiResourceLimitId::MaxOutputBytes)
         })?;
@@ -420,11 +371,11 @@ impl Canvas {
         self.write_text_style(x, y, text, CanvasStyle::foreground(CanvasColor::Role(role)))
     }
 
-    pub(crate) fn write_deferred_text_role(
+    pub(crate) fn write_safe_line_role(
         &mut self,
         x: usize,
         y: usize,
-        text: &DeferredTextLine,
+        text: &SafeTextLine,
         role: AsciiColorRole,
     ) -> crate::Result<()> {
         if y >= self.height {
@@ -437,38 +388,7 @@ impl Canvas {
         if end_x > self.width {
             return Ok(());
         }
-        let row_start = y.checked_mul(self.width).ok_or_else(|| {
-            self.resources
-                .overflow(crate::resource::AsciiResourceLimitId::MaxGridCells)
-        })?;
-        let style = CanvasStyle::foreground(CanvasColor::Role(role));
-        let mut offset = 0usize;
-        let resources = self.resources.clone();
-        let mut checkpoints = SurfaceCellCheckpoints::cadenced(|| resources.checkpoint());
-        for glyph in text.glyphs() {
-            let target_x = x.checked_add(offset).ok_or_else(|| {
-                self.resources
-                    .overflow(crate::resource::AsciiResourceLimitId::MaxGridCells)
-            })?;
-            let target_index = row_start.checked_add(target_x).ok_or_else(|| {
-                self.resources
-                    .overflow(crate::resource::AsciiResourceLimitId::MaxGridCells)
-            })?;
-            try_write_primary_deferred_style_with_resources_and_checkpoints(
-                &mut self.cells,
-                target_index,
-                glyph.id(),
-                glyph.width(),
-                style,
-                &mut checkpoints,
-            )?;
-            offset = offset.checked_add(glyph.width()).ok_or_else(|| {
-                self.resources
-                    .overflow(crate::resource::AsciiResourceLimitId::MaxGridCells)
-            })?;
-        }
-        debug_assert_eq!(offset, text.width());
-        Ok(())
+        self.write_text_role(x, y, text.as_str(), role)
     }
 
     pub(crate) fn write_text_color(
@@ -870,8 +790,6 @@ impl Canvas {
                     mode: color_mode,
                     theme: color_theme,
                 },
-                None,
-                &self.resources,
                 execution,
             )?;
             output.push_char('\n')?;
@@ -998,7 +916,7 @@ pub(crate) fn finish_styled_lines_with_resources_with_execution(
     execution: AsciiExecution<'_>,
 ) -> crate::Result<String> {
     debug_assert_eq!(resources.policy(), *execution.resources());
-    finish_styled_line_iter(lines.iter(), options, trim, resources, None, execution)
+    finish_styled_line_iter(lines.iter(), options, trim, resources, execution)
 }
 
 #[cfg(test)]
@@ -1017,65 +935,28 @@ where
         options,
         trim,
         resources,
-        None,
         AsciiExecution::for_test(&policy),
     )
 }
 
-#[cfg(test)]
-pub(crate) fn finish_styled_line_iter_with_deferred_resources<'a, 'text, I>(
+pub(crate) fn finish_styled_line_iter_with_resources_with_execution<'a, I>(
     lines: I,
     options: &AsciiRenderOptions,
     trim: bool,
     resources: &mut ResourceContext,
-    deferred: &DeferredTextRegistry<'text>,
-) -> crate::Result<String>
-where
-    I: Clone + Iterator<Item = &'a crate::text::StyledLine>,
-{
-    let policy = resources.policy();
-    finish_styled_line_iter(
-        lines,
-        options,
-        trim,
-        resources,
-        Some(deferred),
-        AsciiExecution::for_test(&policy),
-    )
-}
-
-pub(crate) fn finish_styled_line_iter_with_deferred_resources_with_execution<'a, 'text, I>(
-    lines: I,
-    options: &AsciiRenderOptions,
-    trim: bool,
-    resources: &mut ResourceContext,
-    deferred: &DeferredTextRegistry<'text>,
     execution: AsciiExecution<'_>,
 ) -> crate::Result<String>
 where
     I: Clone + Iterator<Item = &'a crate::text::StyledLine>,
 {
-    finish_styled_line_iter_with_deferred_resources_with_execution_and_observer(
-        lines,
-        options,
-        trim,
-        resources,
-        deferred,
-        execution,
-        || {},
-    )
+    finish_styled_line_iter_with_observer(lines, options, trim, resources, execution, || {})
 }
 
-pub(crate) fn finish_styled_line_iter_with_deferred_resources_with_execution_and_observer<
-    'a,
-    'text,
-    I,
->(
+pub(crate) fn finish_styled_line_iter_with_resources_with_execution_and_observer<'a, I>(
     lines: I,
     options: &AsciiRenderOptions,
     trim: bool,
     resources: &mut ResourceContext,
-    deferred: &DeferredTextRegistry<'text>,
     execution: AsciiExecution<'_>,
     before_materialize: impl FnOnce(),
 ) -> crate::Result<String>
@@ -1088,7 +969,6 @@ where
         options,
         trim,
         resources,
-        Some(deferred),
         execution,
         before_materialize,
     )
@@ -1099,21 +979,12 @@ fn finish_styled_line_iter<'a, I>(
     options: &AsciiRenderOptions,
     trim: bool,
     resources: &mut ResourceContext,
-    deferred: Option<&DeferredTextRegistry<'_>>,
     execution: AsciiExecution<'_>,
 ) -> crate::Result<String>
 where
     I: Clone + Iterator<Item = &'a crate::text::StyledLine>,
 {
-    finish_styled_line_iter_with_observer(
-        lines,
-        options,
-        trim,
-        resources,
-        deferred,
-        execution,
-        || {},
-    )
+    finish_styled_line_iter_with_observer(lines, options, trim, resources, execution, || {})
 }
 
 fn finish_styled_line_iter_with_observer<'a, I>(
@@ -1121,7 +992,6 @@ fn finish_styled_line_iter_with_observer<'a, I>(
     options: &AsciiRenderOptions,
     trim: bool,
     resources: &mut ResourceContext,
-    deferred: Option<&DeferredTextRegistry<'_>>,
     execution: AsciiExecution<'_>,
     before_materialize: impl FnOnce(),
 ) -> crate::Result<String>
@@ -1131,20 +1001,12 @@ where
     let resources = execution.resource_context(resources, merman_model::OperationPhase::Emit);
     resources.transaction(|resources| {
         let Some(encoded_bytes) =
-            admit_styled_line_iter(lines.clone(), options, trim, resources, deferred, execution)?
+            admit_styled_line_iter(lines.clone(), options, trim, resources, execution)?
         else {
             return Ok(String::new());
         };
         before_materialize();
-        materialize_styled_line_iter(
-            lines,
-            options,
-            trim,
-            resources,
-            deferred,
-            execution,
-            encoded_bytes,
-        )
+        materialize_styled_line_iter(lines, options, trim, resources, execution, encoded_bytes)
     })
 }
 
@@ -1153,7 +1015,6 @@ fn admit_styled_line_iter<'a, I>(
     options: &AsciiRenderOptions,
     trim: bool,
     resources: &ResourceContext,
-    deferred: Option<&DeferredTextRegistry<'_>>,
     execution: AsciiExecution<'_>,
 ) -> crate::Result<Option<usize>>
 where
@@ -1196,19 +1057,8 @@ where
         encoder_pass_work =
             document_resources.checked_work_add(encoder_pass_work, row_end.max(1))?;
         trim_pass_work = document_resources.checked_work_add(trim_pass_work, inspected)?;
-        if let Some(deferred) = deferred {
-            for cell in &line.surface_cells()[..row_end] {
-                execution.checkpoint(merman_model::OperationPhase::Emit)?;
-                if let Some(id) = cell.deferred_text_id() {
-                    encoder_pass_work = document_resources
-                        .checked_work_add(encoder_pass_work, deferred.replay_work_units(id)?)?;
-                }
-            }
-        }
     }
     let encoder_work = document_resources.checked_work_mul(encoder_pass_work, 2)?;
-    // Admission charged the first trim scan incrementally. Reserve the identical count and
-    // materialization scans together with the two encoder passes before either pass starts.
     let remaining_trim_work = document_resources.checked_work_mul(trim_pass_work, 2)?;
     let remaining_work = document_resources.checked_work_add(encoder_work, remaining_trim_work)?;
     execution.checkpoint(merman_model::OperationPhase::Emit)?;
@@ -1217,15 +1067,7 @@ where
     document_resources.charge_usage(remaining_work, document_cells)?;
 
     let mut counted = CountingTerminalOutput::new(resources);
-    encode_styled_line_iter_to_sink(
-        lines.clone(),
-        options,
-        trim,
-        deferred,
-        resources,
-        execution,
-        &mut counted,
-    )?;
+    encode_styled_line_iter_to_sink(lines.clone(), options, trim, execution, &mut counted)?;
     let encoded_bytes = counted.bytes();
     execution.checkpoint(merman_model::OperationPhase::Emit)?;
     resources.check(AsciiResourceLimitId::MaxOutputBytes, encoded_bytes)?;
@@ -1237,7 +1079,6 @@ fn materialize_styled_line_iter<'a, I>(
     options: &AsciiRenderOptions,
     trim: bool,
     resources: &ResourceContext,
-    deferred: Option<&DeferredTextRegistry<'_>>,
     execution: AsciiExecution<'_>,
     encoded_bytes: usize,
 ) -> crate::Result<String>
@@ -1246,15 +1087,7 @@ where
 {
     execution.checkpoint(merman_model::OperationPhase::Emit)?;
     let mut output = CheckedOutput::try_prebudgeted(resources, encoded_bytes)?;
-    encode_styled_line_iter_to_sink(
-        lines,
-        options,
-        trim,
-        deferred,
-        resources,
-        execution,
-        &mut output,
-    )?;
+    encode_styled_line_iter_to_sink(lines, options, trim, execution, &mut output)?;
     let output = output.finish();
     if output.len() != encoded_bytes {
         return Err(invalid_encoded_output_plan());
@@ -1266,138 +1099,34 @@ fn encode_styled_line_iter_to_sink<'a, I>(
     lines: I,
     options: &AsciiRenderOptions,
     trim: bool,
-    deferred: Option<&DeferredTextRegistry<'_>>,
-    resources: &ResourceContext,
     execution: AsciiExecution<'_>,
     output: &mut impl TerminalOutputSink,
 ) -> crate::Result<()>
 where
     I: Iterator<Item = &'a crate::text::StyledLine>,
 {
-    match options.color_mode {
-        AsciiColorMode::Plain => {
-            for line in lines {
-                execution.checkpoint(merman_model::OperationPhase::Emit)?;
-                let row_end = if trim {
-                    controlled_trimmed_row(line.surface_cells(), false, execution)?.end
-                } else {
-                    line.len()
-                };
-                encode_styled_line_plain(output, line, row_end, deferred, resources, execution)?;
-                output.push_char('\n')?;
-            }
-        }
-        AsciiColorMode::Ansi16 | AsciiColorMode::Ansi256 | AsciiColorMode::TrueColor => {
-            let mode = options.color_mode;
-            for line in lines {
-                execution.checkpoint(merman_model::OperationPhase::Emit)?;
-                let row_end = if trim {
-                    controlled_trimmed_row(line.surface_cells(), true, execution)?.end
-                } else {
-                    line.len()
-                };
-                encode_styled_line_ansi(
-                    output,
-                    line,
-                    row_end,
-                    SurfaceEncodingStyle {
-                        mode,
-                        theme: options.color_theme,
-                    },
-                    deferred,
-                    resources,
-                    execution,
-                )?;
-                output.push_char('\n')?;
-            }
-        }
-        AsciiColorMode::Html => {
-            for line in lines {
-                execution.checkpoint(merman_model::OperationPhase::Emit)?;
-                let row_end = if trim {
-                    controlled_trimmed_row(line.surface_cells(), true, execution)?.end
-                } else {
-                    line.len()
-                };
-                encode_styled_line_html(
-                    output,
-                    line,
-                    row_end,
-                    options.color_theme,
-                    deferred,
-                    resources,
-                    execution,
-                )?;
-                output.push_char('\n')?;
-            }
-        }
+    let preserve_color = options.color_mode != AsciiColorMode::Plain;
+    let style = SurfaceEncodingStyle {
+        mode: options.color_mode,
+        theme: options.color_theme,
+    };
+    for line in lines {
+        execution.checkpoint(merman_model::OperationPhase::Emit)?;
+        let row_end = if trim {
+            controlled_trimmed_row(line.surface_cells(), preserve_color, execution)?.end
+        } else {
+            line.len()
+        };
+        encode_surface_row(
+            output,
+            &line.surface_cells()[..row_end],
+            line.surface_arena(),
+            style,
+            execution,
+        )?;
+        output.push_char('\n')?;
     }
     Ok(())
-}
-
-fn encode_styled_line_plain(
-    output: &mut impl TerminalOutputSink,
-    line: &crate::text::StyledLine,
-    row_end: usize,
-    deferred: Option<&DeferredTextRegistry<'_>>,
-    resources: &ResourceContext,
-    execution: AsciiExecution<'_>,
-) -> crate::Result<()> {
-    encode_surface_row(
-        output,
-        &line.surface_cells()[..row_end],
-        line.surface_arena(),
-        SurfaceEncodingStyle {
-            mode: AsciiColorMode::Plain,
-            theme: AsciiColorTheme::default(),
-        },
-        deferred,
-        resources,
-        execution,
-    )
-}
-
-fn encode_styled_line_ansi(
-    output: &mut impl TerminalOutputSink,
-    line: &crate::text::StyledLine,
-    row_end: usize,
-    style: SurfaceEncodingStyle,
-    deferred: Option<&DeferredTextRegistry<'_>>,
-    resources: &ResourceContext,
-    execution: AsciiExecution<'_>,
-) -> crate::Result<()> {
-    encode_surface_row(
-        output,
-        &line.surface_cells()[..row_end],
-        line.surface_arena(),
-        style,
-        deferred,
-        resources,
-        execution,
-    )
-}
-
-fn encode_styled_line_html(
-    output: &mut impl TerminalOutputSink,
-    line: &crate::text::StyledLine,
-    row_end: usize,
-    theme: AsciiColorTheme,
-    deferred: Option<&DeferredTextRegistry<'_>>,
-    resources: &ResourceContext,
-    execution: AsciiExecution<'_>,
-) -> crate::Result<()> {
-    encode_surface_row(
-        output,
-        &line.surface_cells()[..row_end],
-        line.surface_arena(),
-        SurfaceEncodingStyle {
-            mode: AsciiColorMode::Html,
-            theme,
-        },
-        deferred,
-        resources,
-        execution,
-    )
 }
 
 #[derive(Clone, Copy)]
@@ -1411,18 +1140,11 @@ fn encode_surface_row(
     cells: &[TerminalCell],
     arena: &GlyphArena,
     style: SurfaceEncodingStyle,
-    deferred: Option<&DeferredTextRegistry<'_>>,
-    resources: &ResourceContext,
     execution: AsciiExecution<'_>,
 ) -> crate::Result<()> {
     let SurfaceEncodingStyle { mode, theme } = style;
     if mode == AsciiColorMode::Plain {
         return visit_primary_cells(cells, execution, |cell| {
-            if let Some(id) = cell.deferred_text_id() {
-                let deferred = deferred.ok_or_else(missing_deferred_text_resolver)?;
-                push_deferred_terminal_text(output, deferred, id, mode, resources)?;
-                return Ok(());
-            }
             if let Some(text) = cell.try_output_text(arena)? {
                 push_terminal_text(output, text)?;
             }
@@ -1431,13 +1153,12 @@ fn encode_surface_row(
     }
 
     if mode == AsciiColorMode::Ansi16 {
-        return encode_surface_row_ansi16(output, cells, arena, deferred, resources, execution);
+        return encode_surface_row_ansi16(output, cells, arena, execution);
     }
 
     let mut active_style = ResolvedCanvasStyle::default();
     visit_primary_cells(cells, execution, |cell| {
-        let has_text = cell.deferred_text_id().is_some() || cell.try_output_text(arena)?.is_some();
-        if has_text {
+        if let Some(text) = cell.try_output_text(arena)? {
             let desired_style = cell.raw_style().resolve(theme);
             if desired_style != active_style {
                 if !active_style.is_plain() {
@@ -1462,18 +1183,10 @@ fn encode_surface_row(
                 }
                 active_style = desired_style;
             }
-            if let Some(id) = cell.deferred_text_id() {
-                let deferred = deferred.ok_or_else(missing_deferred_text_resolver)?;
-                push_deferred_terminal_text(output, deferred, id, mode, resources)?;
+            if mode == AsciiColorMode::Html {
+                push_html_escaped_terminal_text(output, text)?;
             } else {
-                let text = cell
-                    .try_output_text(arena)?
-                    .ok_or_else(missing_deferred_text_resolver)?;
-                if mode == AsciiColorMode::Html {
-                    push_html_escaped_terminal_text(output, text)?;
-                } else {
-                    push_terminal_text(output, text)?;
-                }
+                push_terminal_text(output, text)?;
             }
         }
         Ok(())
@@ -1494,14 +1207,11 @@ fn encode_surface_row_ansi16(
     output: &mut impl TerminalOutputSink,
     cells: &[TerminalCell],
     arena: &GlyphArena,
-    deferred: Option<&DeferredTextRegistry<'_>>,
-    resources: &ResourceContext,
     execution: AsciiExecution<'_>,
 ) -> crate::Result<()> {
     let mut active_style = Ansi16Style::default();
     visit_primary_cells(cells, execution, |cell| {
-        let has_text = cell.deferred_text_id().is_some() || cell.try_output_text(arena)?.is_some();
-        if has_text {
+        if let Some(text) = cell.try_output_text(arena)? {
             let desired_style = cell.raw_style().resolve_ansi16();
             if desired_style != active_style {
                 if !active_style.is_plain() {
@@ -1512,21 +1222,7 @@ fn encode_surface_row_ansi16(
                 }
                 active_style = desired_style;
             }
-            if let Some(id) = cell.deferred_text_id() {
-                let deferred = deferred.ok_or_else(missing_deferred_text_resolver)?;
-                push_deferred_terminal_text(
-                    output,
-                    deferred,
-                    id,
-                    AsciiColorMode::Ansi16,
-                    resources,
-                )?;
-            } else {
-                let text = cell
-                    .try_output_text(arena)?
-                    .ok_or_else(missing_deferred_text_resolver)?;
-                push_terminal_text(output, text)?;
-            }
+            push_terminal_text(output, text)?;
         }
         Ok(())
     })?;
@@ -1534,32 +1230,6 @@ fn encode_surface_row_ansi16(
         output.push_str("\u{1b}[0m")?;
     }
     Ok(())
-}
-
-fn push_deferred_terminal_text(
-    output: &mut impl TerminalOutputSink,
-    deferred: &DeferredTextRegistry<'_>,
-    id: crate::terminal::DeferredTextId,
-    mode: AsciiColorMode,
-    resources: &ResourceContext,
-) -> crate::Result<()> {
-    if output.count_only() {
-        return output
-            .push_encoded_bytes(deferred.encoded_bytes(id, mode == AsciiColorMode::Html)?);
-    }
-    deferred.try_visit_with_resources(
-        id,
-        mode == AsciiColorMode::Html,
-        resources,
-        &mut |fragment| output.push_str(fragment),
-    )
-}
-
-fn missing_deferred_text_resolver() -> crate::AsciiError {
-    crate::AsciiError::UnsupportedFeature {
-        diagram_type: "terminal_text",
-        feature: "deferred text resolver",
-    }
 }
 
 fn visit_primary_cells(
@@ -2137,7 +1807,7 @@ mod tests {
     }
 
     #[test]
-    fn deferred_styled_line_encoder_enforces_exact_output_boundary() {
+    fn styled_line_encoder_enforces_exact_output_boundary_for_safe_lines() {
         let theme = AsciiColorTheme::default_light()
             .with_role(AsciiColorRole::Text, AsciiRgb::new(1, 2, 3));
         let cases = [
@@ -2160,54 +1830,49 @@ mod tests {
                 .with_color_theme(theme);
             let build = |policy| {
                 let resources = ResourceContext::new(policy);
-                let mut deferred = DeferredTextRegistry::new();
-                let text = deferred
-                    .try_register(
-                        crate::safe_text::ComposedTextPlan::try_new(&resources, 1, |push| {
-                            push("<")?;
-                            push("&中")
-                        })
-                        .expect("deferred text should plan"),
-                        TerminalWidthProfile::Unicode,
-                        &resources,
-                    )
-                    .expect("deferred text should register");
+                let text = SafeTextLine::try_from_raw_fragments(
+                    TerminalWidthProfile::Unicode,
+                    &resources,
+                    |push| {
+                        push("<")?;
+                        push("&中")
+                    },
+                )
+                .expect("safe text line should build");
                 let mut line = crate::text::StyledLine::with_resources(
                     TerminalWidthProfile::Unicode,
                     &resources,
                 );
-                line.try_push_deferred_text(&text, AsciiColorRole::Text)
-                    .expect("deferred text should fit the line");
-                (line, deferred, resources)
+                line.try_push_safe_line(&text, AsciiColorRole::Text)
+                    .expect("safe text line should fit the styled line");
+                (line, resources)
             };
 
             let exact = policy_with_limit(AsciiResourceLimitId::MaxOutputBytes, expected.len());
-            let (exact_line, exact_deferred, mut exact_resources) = build(exact);
+            let (exact_line, mut exact_resources) = build(exact);
             assert_eq!(
-                finish_styled_line_iter_with_deferred_resources(
+                finish_styled_line_iter_with_resources(
                     std::iter::once(&exact_line),
                     &base,
                     true,
                     &mut exact_resources,
-                    &exact_deferred,
                 )
-                .expect("exact output byte limit should fit deferred text"),
+                .expect("exact output byte limit should fit safe text"),
                 expected,
                 "mode={mode:?}"
             );
 
             let below = policy_with_limit(AsciiResourceLimitId::MaxOutputBytes, expected.len() - 1);
-            let (below_line, below_deferred, mut below_resources) = build(below);
+            let (below_line, mut below_resources) = build(below);
             let work_before = below_resources.layout_work_used();
             let document_before = below_resources.document_cells_used();
-            let error = finish_styled_line_iter_with_deferred_resources(
+            let error = finish_styled_line_iter_with_resources(
                 std::iter::once(&below_line),
                 &base,
                 true,
                 &mut below_resources,
-                &below_deferred,
             )
-            .expect_err("output byte limit below the encoded size must reject deferred text");
+            .expect_err("output byte limit below the encoded size must reject safe text");
             assert_eq!(below_resources.layout_work_used(), work_before);
             assert_eq!(below_resources.document_cells_used(), document_before);
             assert!(matches!(
@@ -2223,35 +1888,27 @@ mod tests {
     }
 
     #[test]
-    fn deferred_styled_line_encoder_preserves_text_wider_than_u8() {
+    fn styled_line_encoder_preserves_text_wider_than_u8() {
         let text = "x".repeat(300);
         let expected = format!("{text}\n");
         let options = AsciiRenderOptions::unicode();
         let policy = policy_with_limit(AsciiResourceLimitId::MaxOutputBytes, expected.len());
         let mut resources = ResourceContext::new(policy);
-        let mut deferred = DeferredTextRegistry::new();
-        let planned = deferred
-            .try_register(
-                crate::safe_text::ComposedTextPlan::try_new(&resources, 1, |push| push(&text))
-                    .expect("wide deferred text should plan"),
-                TerminalWidthProfile::Unicode,
-                &resources,
-            )
-            .expect("wide deferred text should register");
+        let planned = SafeTextLine::try_from_raw(&text, TerminalWidthProfile::Unicode, &resources)
+            .expect("wide safe text should build");
         let mut line =
             crate::text::StyledLine::with_resources(TerminalWidthProfile::Unicode, &resources);
-        line.try_push_deferred_text(&planned, AsciiColorRole::Text)
-            .expect("wide deferred text should fit the line");
+        line.try_push_safe_line(&planned, AsciiColorRole::Text)
+            .expect("wide safe text should fit the line");
 
         assert_eq!(
-            finish_styled_line_iter_with_deferred_resources(
+            finish_styled_line_iter_with_resources(
                 std::iter::once(&line),
                 &options,
                 true,
                 &mut resources,
-                &deferred,
             )
-            .expect("wide deferred text should encode"),
+            .expect("wide safe text should encode"),
             expected
         );
     }
@@ -2394,7 +2051,7 @@ mod tests {
         });
         let execution = AsciiExecution::new(&control, &policy);
 
-        let error = finish_styled_line_iter(lines, &options, true, &mut resources, None, execution)
+        let error = finish_styled_line_iter(lines, &options, true, &mut resources, execution)
             .expect_err("line counting must observe cancellation before later output admission");
 
         assert!(matches!(
@@ -2437,7 +2094,6 @@ mod tests {
             &options,
             true,
             &mut resources,
-            None,
             execution,
         )
         .expect_err("a long final trim scan must remain cooperatively cancellable");
@@ -2584,7 +2240,7 @@ mod tests {
         });
         let execution = AsciiExecution::new(&control, &policy);
 
-        let error = finish_styled_line_iter(lines, &options, true, &mut resources, None, execution)
+        let error = finish_styled_line_iter(lines, &options, true, &mut resources, execution)
             .expect_err("count encoding must prefer cancellation to the output ceiling");
 
         assert!(matches!(
@@ -2622,7 +2278,6 @@ mod tests {
             &options,
             true,
             &mut resources,
-            None,
             execution,
             || control.cancel(),
         )
@@ -2659,7 +2314,6 @@ mod tests {
             &options,
             true,
             &mut resources,
-            None,
             execution,
         )
         .expect_err("requested cancellation must win over the work ceiling");

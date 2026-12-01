@@ -13,7 +13,6 @@ use crate::color::AsciiColorRole;
 use crate::operation::AsciiExecution;
 use crate::options::{AsciiRenderOptions, TerminalWidthProfile};
 use crate::resource::{LogicalExtent, ResourceContext};
-use crate::safe_text::DeferredTextRegistry;
 use merman_model::OperationPhase;
 
 mod collision;
@@ -269,18 +268,17 @@ impl HorizontalEdgePlan {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn render_horizontal_relation_components_with_execution<'text, R, A>(
+pub(crate) fn render_horizontal_relation_components_with_execution<R, A>(
     boxes: &[RelationGraphBox],
     relations: &[R],
     direction: DirectionTransform,
     options: &AsciiRenderOptions,
     resources: &mut ResourceContext,
     adapter: &A,
-    deferred: &mut DeferredTextRegistry<'text>,
     execution: AsciiExecution<'_>,
 ) -> Result<Vec<RelationGraphLine>>
 where
-    A: RelationComponentAdapter<'text, R>,
+    A: RelationComponentAdapter<R>,
 {
     let direction = direction.require_horizontal()?;
     let mut layout_checkpoints = RelationCheckpointCursor::new(execution, OperationPhase::Layout);
@@ -293,7 +291,6 @@ where
         options,
         &mut layout_resources,
         adapter,
-        deferred,
         &mut layout_checkpoints,
     )?;
     let mut emit_checkpoints = layout_checkpoints.next_phase(OperationPhase::Emit);
@@ -305,18 +302,17 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn plan_horizontal_relation_components<'plan, 'text, R, A>(
+fn plan_horizontal_relation_components<'plan, R, A>(
     boxes: &'plan [RelationGraphBox],
     relations: &'plan [R],
     direction: DirectionTransform,
     options: &AsciiRenderOptions,
     resources: &mut ResourceContext,
     adapter: &'plan A,
-    deferred: &mut DeferredTextRegistry<'text>,
     checkpoints: &mut RelationCheckpointCursor<'_>,
 ) -> Result<RelationRenderPlan<'plan>>
 where
-    A: RelationComponentAdapter<'text, R> + 'plan,
+    A: RelationComponentAdapter<R> + 'plan,
 {
     if boxes.is_empty() {
         return RelationRenderPlan::try_new(Vec::new(), resources);
@@ -370,7 +366,6 @@ where
             component.edge_indices(),
             &context,
             resources,
-            deferred,
             checkpoints,
         )?);
     }
@@ -443,16 +438,15 @@ pub(crate) fn horizontal_box_strip_ref_extent(
     resources.grid_extent(width, height)
 }
 
-fn plan_horizontal_component<'plan, 'text, R, A>(
+fn plan_horizontal_component<'plan, R, A>(
     boxes: &[&'plan RelationGraphBox],
     edge_indices: &[usize],
     context: &HorizontalComponentPlanContext<'plan, '_, R, A>,
     resources: &mut ResourceContext,
-    deferred: &mut DeferredTextRegistry<'text>,
     checkpoints: &mut RelationCheckpointCursor<'_>,
 ) -> Result<RelationRegionPlan<'plan>>
 where
-    A: RelationComponentAdapter<'text, R>,
+    A: RelationComponentAdapter<R>,
 {
     let adapter = context.adapter;
     let relations = context.relations;
@@ -488,7 +482,6 @@ where
                 options,
                 resources,
                 adapter,
-                deferred,
                 checkpoints,
             )?,
         ));
@@ -567,7 +560,6 @@ where
                     options,
                     resources,
                     adapter,
-                    deferred,
                     checkpoints,
                 )?,
             )),
@@ -706,7 +698,6 @@ where
                 options,
                 resources,
                 adapter,
-                deferred,
                 checkpoints,
             )?,
         ));
@@ -723,7 +714,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn plan_horizontal_relation_summary<'plan, 'text, R, A>(
+fn plan_horizontal_relation_summary<'plan, R, A>(
     boxes: &[&'plan RelationGraphBox],
     order: &[usize],
     edge_indices: &[usize],
@@ -731,11 +722,10 @@ fn plan_horizontal_relation_summary<'plan, 'text, R, A>(
     options: &AsciiRenderOptions,
     resources: &mut ResourceContext,
     adapter: &A,
-    deferred: &mut DeferredTextRegistry<'text>,
     checkpoints: &mut RelationCheckpointCursor<'_>,
 ) -> Result<RelationSummaryPaintPlan<'plan>>
 where
-    A: RelationComponentAdapter<'text, R>,
+    A: RelationComponentAdapter<R>,
 {
     let mut ordered_boxes = Vec::new();
     ordered_boxes
@@ -758,7 +748,7 @@ where
         let relation = relations
             .get(*edge_index)
             .ok_or_else(|| adapter.layered_error(LayeredRelationError::MissingEndpoint))?;
-        rows.push(adapter.build_summary_row(relation, reason, resources, deferred)?);
+        rows.push(adapter.build_summary_row(relation, reason, resources)?);
     }
     let gap = adapter.layered_horizontal_gap();
     RelationSummaryPaintPlan::horizontal(
@@ -772,7 +762,7 @@ where
     )
 }
 
-fn stable_horizontal_order<'text, R, A>(
+fn stable_horizontal_order<R, A>(
     boxes: &[&RelationGraphBox],
     edge_indices: &[usize],
     edges: &[LayeredRelationEdge],
@@ -782,7 +772,7 @@ fn stable_horizontal_order<'text, R, A>(
     checkpoints: &mut RelationCheckpointCursor<'_>,
 ) -> Result<Vec<usize>>
 where
-    A: RelationComponentAdapter<'text, R>,
+    A: RelationComponentAdapter<R>,
 {
     checkpoints.before_charge()?;
     resources.charge_layout_work_product(boxes.len().max(1), edge_indices.len().max(1))?;
@@ -1160,7 +1150,7 @@ fn draw_label_at(
     for (offset, line) in label.lines().iter().enumerate() {
         paint.tick()?;
         let row = paint.resources.checked_grid_add(y, offset)?;
-        canvas.write_deferred_text_role(x, row, line, AsciiColorRole::EdgeLabel)?;
+        canvas.write_safe_line_role(x, row, line, AsciiColorRole::EdgeLabel)?;
     }
     Ok(())
 }

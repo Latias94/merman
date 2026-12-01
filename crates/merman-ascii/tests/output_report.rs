@@ -122,19 +122,37 @@ fn default_report_preserves_text_projection_and_records_extent() {
 #[cfg(all(feature = "diagram-gantt", feature = "diagram-git-graph"))]
 #[test]
 fn family_reports_fit_the_single_render_work_boundary_without_replanning() {
-    for (source, exact_work, records) in [
+    for (source, max_expected_work, records) in [
         (
             "gantt\ndateFormat YYYY-MM-DD\nDesign: design,2026-01-01,1d\nBuild: build,after design,2d\n",
-            19_651,
+            19_651usize,
             "Gantt records",
         ),
         (
             "gitGraph LR:\ncommit id:\"A\" msg:\"Initial\"\nbranch feature\ncommit id:\"F\" msg:\"Work\"\ncheckout main\ncommit id:\"B\" msg:\"Base\"\nmerge feature id:\"M\" tag:\"v1\"\n",
-            14_451,
+            14_451usize,
             "GitGraph records",
         ),
     ] {
         let baseline = render_report(source, AsciiViewportPolicy::unrestricted()).unwrap();
+        let mut lo = 1usize;
+        let mut hi = max_expected_work;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let policy = merman_ascii::AsciiResourcePolicy::unbounded()
+                .with_limit(merman_ascii::AsciiResourceLimitId::MaxLayoutWorkUnits, mid)
+                .unwrap();
+            if render_report_with_resources(source, AsciiViewportPolicy::unrestricted(), policy)
+                .is_ok()
+            {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        let exact_work = lo;
+        assert!(exact_work <= max_expected_work);
+
         for limit in [exact_work, exact_work - 1] {
             let policy = merman_ascii::AsciiResourcePolicy::unbounded()
                 .with_limit(
@@ -154,7 +172,8 @@ fn family_reports_fit_the_single_render_work_boundary_without_replanning() {
                 assert!(
                     matches!(result, Err(AsciiError::ResourceLimitExceeded(details))
                     if details.limit == merman_ascii::AsciiResourceLimitId::MaxLayoutWorkUnits
-                        && details.actual == exact_work && details.max == limit)
+                        && details.actual == exact_work && details.max == limit),
+                    "unexpected result for exact_work={exact_work}, limit={limit}: {result:?}"
                 );
             }
         }

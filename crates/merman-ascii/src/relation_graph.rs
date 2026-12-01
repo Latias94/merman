@@ -3,7 +3,6 @@ use crate::options::{AsciiRenderOptions, TerminalWidthProfile};
 #[cfg(test)]
 use crate::resource::{AsciiResourceLimitId, AsciiResourcePolicy};
 use crate::resource::{AsciiResourceLimitPhase, ResourceContext};
-use crate::safe_text::DeferredTextRegistry;
 use crate::text::StyledLine;
 use crate::{AsciiError, Result};
 use merman_model::OperationPhase;
@@ -119,7 +118,7 @@ pub(crate) use self::document::{
         reason = "Class and ER import different parts of the shared relation layout"
     )
 )]
-pub(crate) use self::encode::render_lines_with_deferred_options_with_execution;
+pub(crate) use self::encode::render_lines_with_options_with_execution;
 #[cfg(test)]
 #[cfg_attr(
     not(all(feature = "diagram-class", feature = "diagram-er")),
@@ -128,9 +127,7 @@ pub(crate) use self::encode::render_lines_with_deferred_options_with_execution;
         reason = "Class and ER import different parts of the shared relation layout"
     )
 )]
-pub(crate) use self::encode::{
-    render_lines_with_deferred_options, render_lines_with_deferred_probe, render_lines_with_options,
-};
+pub(crate) use self::encode::{render_lines_with_options, render_lines_with_probe};
 #[cfg_attr(
     not(all(feature = "diagram-class", feature = "diagram-er")),
     allow(
@@ -204,8 +201,8 @@ pub(crate) use self::self_loop::{
 )]
 pub(crate) use self::stack::{
     RelationParallelPlan, RelationStackPlan, centered_row_blocks_extent,
-    render_stacked_boxes_with_deferred_options_with_execution, stacked_box_extent,
-    stacked_box_lines, stacked_box_lines_ordered,
+    render_stacked_boxes_with_options_with_execution, stacked_box_extent, stacked_box_lines,
+    stacked_box_lines_ordered,
 };
 #[cfg(test)]
 #[cfg_attr(
@@ -225,7 +222,7 @@ pub(crate) use self::stack::{render_stacked_boxes, render_stacked_boxes_with_sec
 )]
 pub(crate) use self::summary::*;
 
-pub(crate) trait RelationComponentAdapter<'text, R> {
+pub(crate) trait RelationComponentAdapter<R> {
     fn direction_transform(&self) -> DirectionTransform;
 
     fn build_edges(&self, relation: &R) -> LayeredRelationEdge;
@@ -280,7 +277,6 @@ pub(crate) trait RelationComponentAdapter<'text, R> {
         relations: Vec<&'plan R>,
         options: &AsciiRenderOptions,
         resources: &mut ResourceContext,
-        deferred: &mut DeferredTextRegistry<'text>,
     ) -> Result<RelationRegionPlan<'plan>>;
 
     fn build_summary_row(
@@ -288,20 +284,19 @@ pub(crate) trait RelationComponentAdapter<'text, R> {
         relation: &R,
         reason: LayeredRelationSummaryReason,
         resources: &ResourceContext,
-        deferred: &mut DeferredTextRegistry<'text>,
     ) -> Result<RelationGraphSummaryRow>;
 
     fn layered_error(&self, error: LayeredRelationError) -> AsciiError;
 }
 
-fn build_layered_edges<'text, R, A>(
+fn build_layered_edges<R, A>(
     relations: &[R],
     adapter: &A,
     resources: &mut ResourceContext,
     checkpoints: &mut RelationCheckpointCursor<'_>,
 ) -> Result<Vec<LayeredRelationEdge>>
 where
-    A: RelationComponentAdapter<'text, R>,
+    A: RelationComponentAdapter<R>,
 {
     checkpoints.before_charge()?;
     resources.charge_layout_work(relations.len().max(1))?;
@@ -316,52 +311,47 @@ where
     Ok(edges)
 }
 
-pub(crate) fn render_relation_components_with_deferred_with_execution<'text, R, A>(
+pub(crate) fn render_relation_components_with_execution<R, A>(
     boxes: &[RelationGraphBox],
     relations: &[R],
     options: &AsciiRenderOptions,
     resources: &mut ResourceContext,
     adapter: &A,
-    deferred: &mut DeferredTextRegistry<'text>,
     execution: AsciiExecution<'_>,
 ) -> Result<String>
 where
-    A: RelationComponentAdapter<'text, R>,
+    A: RelationComponentAdapter<R>,
 {
     let lines = materialize_relation_component_lines_with_execution(
-        boxes, relations, options, resources, adapter, deferred, execution,
+        boxes, relations, options, resources, adapter, execution,
     )?;
-    render_lines_with_deferred_options_with_execution(
-        &lines, options, resources, deferred, execution,
-    )
+    render_lines_with_options_with_execution(&lines, options, resources, execution)
 }
 
 #[cfg(test)]
-pub(crate) fn render_relation_component_lines<'plan, 'text, R, A>(
+pub(crate) fn render_relation_component_lines<'plan, R, A>(
     boxes: &'plan [RelationGraphBox],
     relations: &'plan [R],
     options: &AsciiRenderOptions,
     resources: &mut ResourceContext,
     adapter: &'plan A,
-    deferred: &mut DeferredTextRegistry<'text>,
 ) -> Result<Vec<RelationGraphLine>>
 where
-    A: RelationComponentAdapter<'text, R> + 'plan,
+    A: RelationComponentAdapter<R> + 'plan,
 {
-    materialize_relation_component_lines(boxes, relations, options, resources, adapter, deferred)
+    materialize_relation_component_lines(boxes, relations, options, resources, adapter)
 }
 
-fn plan_relation_components<'plan, 'text, R, A>(
+fn plan_relation_components<'plan, R, A>(
     boxes: &'plan [RelationGraphBox],
     relations: &'plan [R],
     options: &AsciiRenderOptions,
     resources: &mut ResourceContext,
     adapter: &'plan A,
-    deferred: &mut DeferredTextRegistry<'text>,
     checkpoints: &mut RelationCheckpointCursor<'_>,
 ) -> Result<RelationRenderPlan<'plan>>
 where
-    A: RelationComponentAdapter<'text, R> + 'plan,
+    A: RelationComponentAdapter<R> + 'plan,
 {
     let edges = build_layered_edges(relations, adapter, resources, checkpoints)?;
     for _ in boxes {
@@ -389,7 +379,6 @@ where
             options,
             resources,
             adapter,
-            deferred,
             checkpoints,
         )?;
         if has_relations {
@@ -423,16 +412,15 @@ where
 }
 
 #[cfg(test)]
-fn materialize_relation_component_lines<'plan, 'text, R, A>(
+fn materialize_relation_component_lines<'plan, R, A>(
     boxes: &'plan [RelationGraphBox],
     relations: &'plan [R],
     options: &AsciiRenderOptions,
     resources: &mut ResourceContext,
     adapter: &'plan A,
-    deferred: &mut DeferredTextRegistry<'text>,
 ) -> Result<Vec<RelationGraphLine>>
 where
-    A: RelationComponentAdapter<'text, R> + 'plan,
+    A: RelationComponentAdapter<R> + 'plan,
 {
     let policy = resources.policy();
     materialize_relation_component_lines_with_execution(
@@ -441,22 +429,20 @@ where
         options,
         resources,
         adapter,
-        deferred,
         AsciiExecution::for_test(&policy),
     )
 }
 
-fn materialize_relation_component_lines_with_execution<'plan, 'text, R, A>(
+fn materialize_relation_component_lines_with_execution<'plan, R, A>(
     boxes: &'plan [RelationGraphBox],
     relations: &'plan [R],
     options: &AsciiRenderOptions,
     resources: &mut ResourceContext,
     adapter: &'plan A,
-    deferred: &mut DeferredTextRegistry<'text>,
     execution: AsciiExecution<'_>,
 ) -> Result<Vec<RelationGraphLine>>
 where
-    A: RelationComponentAdapter<'text, R> + 'plan,
+    A: RelationComponentAdapter<R> + 'plan,
 {
     let mut layout_checkpoints = RelationCheckpointCursor::new(execution, OperationPhase::Layout);
     let mut layout_resources = execution.resource_context(resources, OperationPhase::Layout);
@@ -467,7 +453,6 @@ where
         options,
         &mut layout_resources,
         adapter,
-        deferred,
         &mut layout_checkpoints,
     )?;
     let mut emit_checkpoints = layout_checkpoints.next_phase(OperationPhase::Emit);
@@ -478,34 +463,32 @@ where
     Ok(lines)
 }
 
-pub(crate) fn render_relation_component_lines_with_execution<'plan, 'text, R, A>(
+pub(crate) fn render_relation_component_lines_with_execution<'plan, R, A>(
     boxes: &'plan [RelationGraphBox],
     relations: &'plan [R],
     options: &AsciiRenderOptions,
     resources: &mut ResourceContext,
     adapter: &'plan A,
-    deferred: &mut DeferredTextRegistry<'text>,
     execution: AsciiExecution<'_>,
 ) -> Result<Vec<RelationGraphLine>>
 where
-    A: RelationComponentAdapter<'text, R> + 'plan,
+    A: RelationComponentAdapter<R> + 'plan,
 {
     materialize_relation_component_lines_with_execution(
-        boxes, relations, options, resources, adapter, deferred, execution,
+        boxes, relations, options, resources, adapter, execution,
     )
 }
 
-fn plan_relation_component_region<'plan, 'text, R, A>(
+fn plan_relation_component_region<'plan, R, A>(
     component: RelationGraphComponent<'plan>,
     relations: &'plan [R],
     options: &AsciiRenderOptions,
     resources: &mut ResourceContext,
     adapter: &'plan A,
-    deferred: &mut DeferredTextRegistry<'text>,
     checkpoints: &mut RelationCheckpointCursor<'_>,
 ) -> Result<RelationRegionPlan<'plan>>
 where
-    A: RelationComponentAdapter<'text, R> + 'plan,
+    A: RelationComponentAdapter<R> + 'plan,
 {
     let (component_boxes, edge_indices) = component.into_parts();
     let mut selected = Vec::new();
@@ -545,7 +528,6 @@ where
             options,
             resources,
             adapter,
-            deferred,
         );
     }
 
@@ -577,13 +559,7 @@ where
 
     if selected.len() > 1 && same_directed_endpoints(&selected, adapter, checkpoints)? {
         checkpoints.checkpoint()?;
-        let region = adapter.plan_parallel_region(
-            component_boxes,
-            selected,
-            options,
-            resources,
-            deferred,
-        )?;
+        let region = adapter.plan_parallel_region(component_boxes, selected, options, resources)?;
         checkpoints.checkpoint()?;
         return Ok(region);
     }
@@ -613,18 +589,17 @@ where
             options,
             resources,
             adapter,
-            deferred,
         ),
     }
 }
 
-fn same_directed_endpoints<'text, R, A>(
+fn same_directed_endpoints<R, A>(
     relations: &[&R],
     adapter: &A,
     checkpoints: &mut RelationCheckpointCursor<'_>,
 ) -> Result<bool>
 where
-    A: RelationComponentAdapter<'text, R>,
+    A: RelationComponentAdapter<R>,
 {
     let Some(first) = relations.first() else {
         return Ok(false);
@@ -640,7 +615,7 @@ where
     Ok(true)
 }
 
-fn plan_relation_self_loop_region<'plan, 'text, R, A>(
+fn plan_relation_self_loop_region<'plan, R, A>(
     relation_box: &'plan RelationGraphBox,
     relations: Vec<&'plan R>,
     adapter: &'plan A,
@@ -648,7 +623,7 @@ fn plan_relation_self_loop_region<'plan, 'text, R, A>(
     checkpoints: &mut RelationCheckpointCursor<'_>,
 ) -> Result<RelationRegionPlan<'plan>>
 where
-    A: RelationComponentAdapter<'text, R> + 'plan,
+    A: RelationComponentAdapter<R> + 'plan,
 {
     let mut metrics = Vec::new();
     metrics
@@ -677,17 +652,16 @@ where
     })
 }
 
-fn plan_relation_summary_region<'plan, 'text, R, A>(
+fn plan_relation_summary_region<'plan, R, A>(
     boxes: Vec<&'plan RelationGraphBox>,
     relations: Vec<&'plan R>,
     reason: LayeredRelationSummaryReason,
     options: &AsciiRenderOptions,
     resources: &ResourceContext,
     adapter: &A,
-    deferred: &mut DeferredTextRegistry<'text>,
 ) -> Result<RelationRegionPlan<'plan>>
 where
-    A: RelationComponentAdapter<'text, R>,
+    A: RelationComponentAdapter<R>,
 {
     let mut checkpoints = RelationResourceCheckpointCursor::new();
     let mut rows = Vec::new();
@@ -695,7 +669,7 @@ where
         .map_err(|_| layout_allocation_failed())?;
     for relation in relations {
         checkpoints.tick(resources)?;
-        rows.push(adapter.build_summary_row(relation, reason, resources, deferred)?);
+        rows.push(adapter.build_summary_row(relation, reason, resources)?);
     }
     Ok(RelationRegionPlan::Summary(
         RelationSummaryPaintPlan::stacked(

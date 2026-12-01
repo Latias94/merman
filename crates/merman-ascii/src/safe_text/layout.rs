@@ -30,13 +30,11 @@ impl NormalizedTextPlan<'_> {
         self.materialization_work_units
     }
 
-    /// Materializes the exact normalized range after its caller has admitted the aggregate work.
     #[cfg(test)]
     pub(crate) fn materialize_after_admission(self) -> Result<String> {
         self.materialize_after_admission_with_checkpoint(|_| Ok(()))
     }
 
-    /// Materializes the admitted range while allowing long replays to observe cancellation.
     pub(crate) fn materialize_after_admission_with_checkpoint(
         self,
         mut checkpoint: impl FnMut(usize) -> Result<()>,
@@ -73,7 +71,6 @@ impl NormalizedTextPlan<'_> {
     }
 }
 
-/// Plans terminal normalization for a complete borrowed string without retaining its expansion.
 pub(crate) fn try_plan_normalized_text<'a>(
     value: &'a str,
     width_profile: TerminalWidthProfile,
@@ -114,7 +111,6 @@ pub(crate) fn try_plan_normalized_text<'a>(
     })
 }
 
-/// Plans terminal normalization and `str::trim` semantics without retaining the normalized text.
 pub(crate) fn try_plan_normalized_trimmed_text<'a>(
     value: &'a str,
     width_profile: TerminalWidthProfile,
@@ -131,6 +127,7 @@ pub(crate) fn try_plan_normalized_trimmed_literal_rows<'a>(
     plan_trimmed_text(value, width_profile, true, resources)
 }
 
+/// Computes trimmed bounds AND retained document-cell count in a single pass.
 fn plan_trimmed_text<'a>(
     value: &'a str,
     width_profile: TerminalWidthProfile,
@@ -140,6 +137,8 @@ fn plan_trimmed_text<'a>(
     let mut offset = 0usize;
     let mut start = None;
     let mut end = 0usize;
+    let mut committed_cells = 0usize;
+    let mut pending_ws_cells = 0usize;
 
     resources.charge_layout_work(1)?;
     visit_normalized_segments(value, |segment| {
@@ -149,11 +148,21 @@ fn plan_trimmed_text<'a>(
         let text = segment.text(&mut buffer);
         resources.charge_layout_work(text.len().max(1))?;
         let segment_end = resources.checked_work_add(offset, text.len())?;
-        if !segment.is_trim_whitespace()
-            || preserve_line_breaks && matches!(segment.kind, NormalizedSegmentKind::LineBreak)
-        {
-            start.get_or_insert(offset);
+        let seg_width = segment.display_width(width_profile);
+        let is_kept = !segment.is_trim_whitespace()
+            || (preserve_line_breaks && matches!(segment.kind, NormalizedSegmentKind::LineBreak));
+        if is_kept {
+            if start.is_none() {
+                start = Some(offset);
+            } else {
+                committed_cells =
+                    checked_document_add(resources, committed_cells, pending_ws_cells)?;
+                pending_ws_cells = 0;
+            }
+            committed_cells = checked_document_add(resources, committed_cells, seg_width)?;
             end = segment_end;
+        } else if start.is_some() {
+            pending_ws_cells = checked_document_add(resources, pending_ws_cells, seg_width)?;
         }
         offset = segment_end;
         Ok::<(), AsciiError>(())
@@ -165,7 +174,6 @@ fn plan_trimmed_text<'a>(
     let retained_bytes = end
         .checked_sub(start)
         .ok_or_else(layout_allocation_failed)?;
-    let document_cells = measure_normalized_range(value, start, end, width_profile, resources)?;
     let materialization_work_units =
         resources.checked_work_add(value.len().max(1), retained_bytes)?;
     Ok(Some(NormalizedTextPlan {
@@ -174,71 +182,10 @@ fn plan_trimmed_text<'a>(
         end,
         metrics: NormalizedTrimmedTextMetrics {
             materialized_bytes: retained_bytes,
-            document_cells,
+            document_cells: committed_cells,
         },
         materialization_work_units,
     }))
-}
-
-fn measure_normalized_range(
-    value: &str,
-    start: usize,
-    end: usize,
-    width_profile: TerminalWidthProfile,
-    resources: &ResourceContext,
-) -> Result<usize> {
-    let mut offset = 0usize;
-    let mut document_cells = 0usize;
-
-    resources.charge_layout_work(1)?;
-    visit_normalized_segments(value, |segment| {
-        segment.check_grapheme_budget(resources)?;
-        resources.charge_layout_work(segment.layout_work())?;
-        let mut buffer = [0u8; 10];
-        let text = segment.text(&mut buffer);
-        resources.charge_layout_work(text.len().max(1))?;
-        let segment_end = resources.checked_work_add(offset, text.len())?;
-        let kept_start = start.max(offset);
-        let kept_end = end.min(segment_end);
-        if kept_start < kept_end {
-            let relative_start = kept_start - offset;
-            let relative_end = kept_end - offset;
-            let width = if relative_start == 0 && relative_end == text.len() {
-                segment.display_width(width_profile)
-            } else {
-                measure_normalized_fragment(
-                    &text[relative_start..relative_end],
-                    width_profile,
-                    resources,
-                )?
-            };
-            document_cells = checked_document_add(resources, document_cells, width)?;
-        }
-        offset = segment_end;
-        Ok::<(), AsciiError>(())
-    })?;
-
-    Ok(document_cells)
-}
-
-fn measure_normalized_fragment(
-    value: &str,
-    width_profile: TerminalWidthProfile,
-    resources: &ResourceContext,
-) -> Result<usize> {
-    let mut document_cells = 0usize;
-    resources.charge_layout_work(value.len().max(1))?;
-    visit_normalized_segments(value, |segment| {
-        segment.check_grapheme_budget(resources)?;
-        resources.charge_layout_work(segment.layout_work())?;
-        document_cells = checked_document_add(
-            resources,
-            document_cells,
-            segment.display_width(width_profile),
-        )?;
-        Ok::<(), AsciiError>(())
-    })?;
-    Ok(document_cells)
 }
 
 fn checked_document_add(resources: &ResourceContext, left: usize, right: usize) -> Result<usize> {
@@ -305,6 +252,7 @@ mod tests {
             ("\talpha\t", Some("\\u{9}alpha\\u{9}")),
             (" \u{301}word ", Some(" \u{301}word")),
             ("  边\u{7}  ", Some("边\\u{7}")),
+            ("  a   b  ", Some("a   b")),
         ] {
             let resources = ResourceContext::new(policy);
             let plan =

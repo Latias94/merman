@@ -553,6 +553,7 @@ impl ResourceContext {
         self.layout_work_used.get()
     }
 
+    #[cfg(test)]
     pub(crate) fn document_cells_used(&self) -> usize {
         self.document_cells_used.get()
     }
@@ -1042,34 +1043,7 @@ impl CheckedOutput {
     }
 
     pub(crate) fn write_fmt(&mut self, arguments: fmt::Arguments<'_>) -> Result<()> {
-        struct Adapter<'a> {
-            output: &'a mut CheckedOutput,
-            error: Option<AsciiError>,
-        }
-
-        impl fmt::Write for Adapter<'_> {
-            fn write_str(&mut self, value: &str) -> fmt::Result {
-                match self.output.push_str(value) {
-                    Ok(()) => Ok(()),
-                    Err(error) => {
-                        self.error = Some(error);
-                        Err(fmt::Error)
-                    }
-                }
-            }
-        }
-
-        let mut adapter = Adapter {
-            output: self,
-            error: None,
-        };
-        if fmt::write(&mut adapter, arguments).is_err() {
-            return Err(adapter.error.unwrap_or(AsciiError::InvalidOption {
-                field: "output",
-                message: "formatting failed",
-            }));
-        }
-        Ok(())
+        crate::safe_text::try_write_fmt(arguments, |value| self.push_str(value))
     }
 
     pub(crate) fn finish(self) -> String {

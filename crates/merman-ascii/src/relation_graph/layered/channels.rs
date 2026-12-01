@@ -46,14 +46,14 @@ enum LabelLane {
 /// Bounded occupancy grids distinguish real terminals from box clearance.
 /// Search never borrows another edge's stem or label area. A failed semantic
 /// candidate is reported to the existing component-summary transaction.
-pub(super) fn plan_private_routes<'text, R, A>(
+pub(super) fn plan_private_routes<R, A>(
     scene: &LayeredRelationScene<'_>,
     relations: &[&R],
     adapter: &A,
     resources: &ResourceContext,
 ) -> std::result::Result<Vec<LayeredRelationRoutePlan>, LayeredRouteBatchError>
 where
-    A: RelationComponentAdapter<'text, R>,
+    A: RelationComponentAdapter<R>,
 {
     let width = scene.width();
     let height = scene.height();
@@ -1162,7 +1162,7 @@ mod tests {
     use crate::color::AsciiColorRole;
     use crate::options::TerminalWidthProfile;
     use crate::relation_graph::{RelationGraphBox, RelationGraphLabel};
-    use crate::safe_text::{ComposedTextPlan, DeferredTextRegistry};
+    use crate::safe_text::SafeTextLine;
     use crate::{AsciiError, AsciiResourceLimitId, AsciiResourcePolicy};
 
     fn port(x: usize, y: usize, side: PhysicalPortSide) -> LayeredRelationPhysicalPort {
@@ -1242,16 +1242,9 @@ mod tests {
     #[test]
     fn endpoint_labels_cannot_replace_their_own_stem_or_borrow_occupied_cells() {
         let resources = ResourceContext::new(AsciiResourcePolicy::default());
-        let mut deferred = DeferredTextRegistry::new();
         let lines = ["1", "0..*"]
             .into_iter()
-            .map(|text| {
-                deferred.try_register(
-                    ComposedTextPlan::try_new(&resources, 1, |push| push(text))?,
-                    TerminalWidthProfile::Unicode,
-                    &resources,
-                )
-            })
+            .map(|text| SafeTextLine::try_from_raw(text, TerminalWidthProfile::Unicode, &resources))
             .collect::<Result<Vec<_>>>()
             .unwrap();
         let label =

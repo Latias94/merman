@@ -4,7 +4,7 @@ use super::normalization::{
     visible_escape_len, visit_normalized_segments,
 };
 use super::width::grapheme_display_width;
-use super::wrapped::{BudgetedWrappedText, WrappedPassConfig, measure_wrapped_prefix_widths};
+use super::wrap::BudgetedWrappedText;
 use crate::Result;
 use crate::color::AsciiColorMode;
 use crate::error::AsciiError;
@@ -15,10 +15,6 @@ use crate::resource::AsciiResourcePolicy;
 use crate::resource::{AsciiResourceLimitId, AsciiResourceLimitPhase, ResourceContext};
 use std::fmt;
 
-/// Normalizes and encodes a family-owned line document.
-///
-/// StructuredText families intentionally do not invent a two-dimensional grid, but they still
-/// share the same authored-text and HTML safety boundary as grid-backed renderers.
 #[cfg(test)]
 pub(crate) fn encode_text_lines(
     lines: Vec<String>,
@@ -37,17 +33,12 @@ pub(crate) struct BudgetedTextDocument {
     resources: ResourceContext,
     width_profile: TerminalWidthProfile,
     color_mode: AsciiColorMode,
-    // Debit bytes only when new semantic text enters retained storage. Buffer-to-buffer moves keep
-    // ownership of their original debit; line separators and prefixes are admitted separately.
     encoded_bytes_used: usize,
     planned_width: usize,
     planned_height: usize,
 }
 
 /// Streams one structured-text row from borrowed fragments.
-///
-/// Every fragment crosses the terminal-safety and resource boundary before it is appended. Callers
-/// should use fragments at structural ASCII boundaries (prefixes, separators, authored fields).
 pub(crate) struct BudgetedTextLine<'document> {
     document: &'document mut BudgetedTextDocument,
     current: String,
@@ -111,87 +102,49 @@ impl BudgetedTextDocument {
         )
     }
 
+    /// Streams one wrapped, prefixed structured-text block in a single bounded pass.
+    ///
+    /// Local rows are materialized directly inside a `ResourceContext::transaction`, enforcing
+    /// `MaxGraphemeBytes`, `MaxDocumentCells`, `MaxOutputBytes`, `MaxLayoutWorkUnits`, and
+    /// `try_reserve` incrementally. Any failure leaves both the document and shared ledger
+    /// untouched.
     pub(crate) fn push_wrapped_prefixed_line_with(
         &mut self,
         first_prefix: &str,
         continuation_prefix: &str,
         max_width: usize,
-        render: impl Fn(&mut BudgetedWrappedText<'_>) -> Result<()>,
+        render: impl FnOnce(&mut BudgetedWrappedText<'_>) -> Result<()>,
     ) -> Result<()> {
-        // The producer is replayed after admission. Production callers must therefore remain
-        // deterministic and avoid externally visible side effects.
-        let (prefix_width, prefix_width_work) = measure_wrapped_prefix_widths(
-            first_prefix,
-            continuation_prefix,
-            self.width_profile,
-            &self.resources,
-        )?;
-        let available = if prefix_width < max_width {
-            max_width - prefix_width
-        } else {
-            max_width.max(1)
-        };
         let first_separator = usize::from(!self.lines.is_empty());
-        let base_layout_work = self.resources.layout_work_used();
-        let base_document_cells = self.resources.document_cells_used();
         let base_output_bytes = self.encoded_bytes_used;
-        let pass_config = WrappedPassConfig {
-            resources: self.resources.clone(),
-            width_profile: self.width_profile,
-            color_mode: self.color_mode,
-            first_prefix,
-            continuation_prefix,
-            available,
-            base_layout_work,
-            fixed_layout_work: prefix_width_work,
-            base_document_cells,
-            base_output_bytes,
-        };
+        let width_profile = self.width_profile;
+        let color_mode = self.color_mode;
 
-        let mut planner = BudgetedWrappedText::measure(pass_config.clone());
-        planner.charge_layout_work(1)?;
-        planner.admit_first_prefix(first_separator)?;
-        render(&mut planner)?;
-        let plan = planner.finish()?.metrics;
-        let total_layout_work = prefix_width_work
-            .checked_add(plan.layout_work.checked_mul(2).ok_or_else(|| {
-                self.resources
-                    .policy()
-                    .overflow(AsciiResourceLimitId::MaxLayoutWorkUnits)
-            })?)
-            .ok_or_else(|| {
-                self.resources
-                    .policy()
-                    .overflow(AsciiResourceLimitId::MaxLayoutWorkUnits)
-            })?;
-
-        self.resources
-            .check_usage(total_layout_work, plan.document_cells)?;
-        let total_output_bytes = base_output_bytes
-            .checked_add(plan.output_bytes)
-            .ok_or_else(|| {
-                self.resources
-                    .policy()
-                    .overflow(AsciiResourceLimitId::MaxOutputBytes)
-            })?;
-        self.resources
-            .check(AsciiResourceLimitId::MaxOutputBytes, total_output_bytes)?;
-
-        let mut materializer = BudgetedWrappedText::materialize(pass_config, plan.rows)?;
-        materializer.charge_layout_work(1)?;
-        materializer.admit_first_prefix(first_separator)?;
-        render(&mut materializer)?;
-        let materialized = materializer.finish()?;
-        materialized.verify_metrics(plan)?;
+        let (rows, final_output_bytes) = self.resources.transaction(|resources| {
+            let mut writer = BudgetedWrappedText::try_new(
+                resources.clone(),
+                width_profile,
+                color_mode,
+                first_prefix,
+                continuation_prefix,
+                max_width,
+                base_output_bytes,
+                first_separator,
+            )?;
+            render(&mut writer)?;
+            writer.finish()
+        })?;
 
         self.lines
-            .try_reserve(materialized.rows.len())
+            .try_reserve(rows.len())
             .map_err(|_| document_allocation_error())?;
-        self.resources
-            .charge_usage(total_layout_work, plan.document_cells)?;
-        self.encoded_bytes_used = total_output_bytes;
-        for row in materialized.rows {
-            self.record_materialized_row(&row)?;
+        self.encoded_bytes_used = final_output_bytes;
+        for (row, width) in rows {
+            self.planned_width = self.planned_width.max(width);
+            self.planned_height = self
+                .planned_height
+                .checked_add(1)
+                .ok_or_else(|| self.resources.overflow(AsciiResourceLimitId::MaxGridCells))?;
             self.lines.push(row);
         }
         Ok(())
@@ -242,16 +195,6 @@ impl BudgetedTextDocument {
             .checked_add(1)
             .ok_or_else(|| self.resources.overflow(AsciiResourceLimitId::MaxGridCells))?;
         self.lines.push(line);
-        Ok(())
-    }
-
-    fn record_materialized_row(&mut self, row: &str) -> Result<()> {
-        let width = crate::text::display_width_with_profile(row, self.width_profile);
-        self.planned_width = self.planned_width.max(width);
-        self.planned_height = self
-            .planned_height
-            .checked_add(1)
-            .ok_or_else(|| self.resources.overflow(AsciiResourceLimitId::MaxGridCells))?;
         Ok(())
     }
 
@@ -385,8 +328,6 @@ pub(crate) fn charge_text_layout(resources: &ResourceContext, value: &str) -> Re
     })
 }
 
-/// Streams one authored terminal line through the safety boundary without first materializing its
-/// normalized expansion. Returning `false` from `visit` stops at the current display boundary.
 enum SafeLineVisitError {
     Stop,
     Render(AsciiError),
@@ -439,11 +380,6 @@ pub(crate) fn visit_safe_line_graphemes(
     }
 }
 
-/// Streams one authored terminal line as normalized fragments.
-///
-/// Visible escapes remain one fragment so callers that own wrapping can keep `\u{...}` tokens
-/// intact whenever the viewport can contain them. The final `usize` is the largest emitted
-/// grapheme byte length represented by the fragment.
 pub(crate) fn visit_safe_line_fragments(
     resources: &mut ResourceContext,
     value: &str,
@@ -496,7 +432,8 @@ fn visit_visible_escape_graphemes(
     Ok(())
 }
 
-pub(super) fn try_write_fmt(
+/// Single shared `fmt::Write` adapter for fallible ASCII output writers.
+pub(crate) fn try_write_fmt(
     arguments: fmt::Arguments<'_>,
     mut push_str: impl FnMut(&str) -> Result<()>,
 ) -> Result<()> {
@@ -505,10 +442,7 @@ pub(super) fn try_write_fmt(
         error: Option<AsciiError>,
     }
 
-    impl<F> fmt::Write for Adapter<'_, F>
-    where
-        F: FnMut(&str) -> Result<()>,
-    {
+    impl<F: FnMut(&str) -> Result<()>> fmt::Write for Adapter<'_, F> {
         fn write_str(&mut self, value: &str) -> fmt::Result {
             match (self.push_str)(value) {
                 Ok(()) => Ok(()),
@@ -526,7 +460,7 @@ pub(super) fn try_write_fmt(
     };
     if fmt::write(&mut adapter, arguments).is_err() {
         return Err(adapter.error.unwrap_or(AsciiError::InvalidOption {
-            field: "structured_text",
+            field: "output",
             message: "formatting failed",
         }));
     }

@@ -13,9 +13,8 @@ use crate::relation_graph::{
 };
 use crate::resource::{AsciiResourceLimitPhase, LogicalExtent, ResourceContext};
 use crate::safe_text::{
-    ComposedTextPlan, DeferredTextLine, DeferredTextPart, DeferredTextRegistry, charge_text_layout,
-    terminal_char_display_width, terminal_single_line_text_requires_normalization,
-    terminal_text_requires_normalization,
+    SafeTextLine, charge_text_layout, terminal_char_display_width,
+    terminal_single_line_text_requires_normalization, terminal_text_requires_normalization,
 };
 #[cfg(test)]
 use crate::text::StyledLine;
@@ -179,7 +178,6 @@ fn render_er_diagram_impl(
     let authored_entity_identities = index_unique_er_entity_identities(model, &resources)?;
     let charset = ErCharset::for_options(options);
     resources = execution.resource_context(&resources, merman_model::OperationPhase::Layout);
-    let mut deferred_text = DeferredTextRegistry::new();
     let mut boxes = Vec::new();
     boxes
         .try_reserve_exact(model.entities.len())
@@ -191,7 +189,6 @@ fn render_er_diagram_impl(
             entity,
             options,
             charset,
-            &mut deferred_text,
             &mut resources,
         )?);
     }
@@ -204,13 +201,7 @@ fn render_er_diagram_impl(
                 options.terminal_width_profile,
                 &resources,
             )?;
-            return render_er_document_lines(
-                lines,
-                options,
-                &mut resources,
-                &deferred_text,
-                execution,
-            );
+            return render_er_document_lines(lines, options, &mut resources, execution);
         }
         if direction.is_reversed() {
             let lines = relation_graph::stacked_box_lines_ordered(
@@ -219,25 +210,16 @@ fn render_er_diagram_impl(
                 true,
                 &mut resources,
             )?;
-            return render_er_document_lines(
-                lines,
-                options,
-                &mut resources,
-                &deferred_text,
-                execution,
-            );
+            return render_er_document_lines(lines, options, &mut resources, execution);
         }
-        return relation_graph::render_stacked_boxes_with_deferred_options_with_execution(
+        return relation_graph::render_stacked_boxes_with_options_with_execution(
             &boxes,
             options,
             &mut resources,
-            &deferred_text,
             execution,
         );
     }
 
-    // Preserve the established relationship-path work receipt at its original layout-phase
-    // admission point even though semantic validation now owns and returns the reusable index.
     resources.charge_layout_work(model.entities.len())?;
     let context = ErRenderContext {
         options,
@@ -250,7 +232,6 @@ fn render_er_diagram_impl(
         &authored_entity_identities,
         &context,
         &mut resources,
-        &mut deferred_text,
         execution,
     )?;
     execution.checkpoint(merman_model::OperationPhase::Emit)?;
@@ -301,11 +282,9 @@ fn render_er_components<'model>(
     authored_entity_identities: &HashMap<&'model str, &'model str>,
     context: &ErRenderContext<'_>,
     resources: &mut ResourceContext,
-    deferred_text: &mut DeferredTextRegistry<'model>,
     execution: AsciiExecution<'_>,
 ) -> Result<String> {
-    let labels =
-        prepare_er_relation_labels(relationships, context.options, deferred_text, resources)?;
+    let labels = prepare_er_relation_labels(relationships, context.options, resources)?;
     let mut layouts = Vec::new();
     layouts
         .try_reserve_exact(relationships.len())
@@ -339,37 +318,23 @@ fn render_er_components<'model>(
     };
     if context.direction.is_horizontal() {
         let lines = render_horizontal_er_component_lines(
-            boxes,
-            &layouts,
-            context,
-            &adapter,
-            resources,
-            deferred_text,
-            execution,
+            boxes, &layouts, context, &adapter, resources, execution,
         )?;
-        return render_er_document_lines(
-            lines,
-            context.options,
-            resources,
-            deferred_text,
-            execution,
-        );
+        return render_er_document_lines(lines, context.options, resources, execution);
     }
-    relation_graph::render_relation_components_with_deferred_with_execution(
+    relation_graph::render_relation_components_with_execution(
         boxes,
         &layouts,
         context.options,
         resources,
         &adapter,
-        deferred_text,
         execution,
     )
 }
 
-fn prepare_er_relation_labels<'model>(
-    relationships: &'model [ErRelationship],
+fn prepare_er_relation_labels(
+    relationships: &[ErRelationship],
     options: &AsciiRenderOptions,
-    deferred_text: &mut DeferredTextRegistry<'model>,
     resources: &ResourceContext,
 ) -> Result<Vec<Option<RelationGraphLabel>>> {
     resources.transaction(|resources| {
@@ -381,31 +346,27 @@ fn prepare_er_relation_labels<'model>(
             plans.push(RelationGraphLabelPlan::try_new(
                 &relationship.role_a,
                 options.terminal_width_profile,
-                deferred_text,
                 resources,
             )?);
         }
         RelationGraphLabelBatchPlan::try_new(plans, resources)?.materialize(
             options.color_mode == crate::color::AsciiColorMode::Html,
-            deferred_text,
             resources,
         )
     })
 }
 
-fn render_entity_box<'a>(
-    authored_identity: &'a str,
-    entity: &'a ErEntity,
+fn render_entity_box(
+    authored_identity: &str,
+    entity: &ErEntity,
     options: &AsciiRenderOptions,
     charset: ErCharset,
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &mut ResourceContext,
 ) -> Result<RenderedEntityBox> {
     let sections = entity_sections(
         authored_identity,
         entity,
         options.terminal_width_profile,
-        deferred_text,
         resources,
     )?;
     render_box_sections(entity.id.clone(), sections, options, charset, resources)
@@ -413,7 +374,7 @@ fn render_entity_box<'a>(
 
 fn render_box_sections(
     id: String,
-    sections: Vec<Vec<DeferredTextLine>>,
+    sections: Vec<Vec<SafeTextLine>>,
     options: &AsciiRenderOptions,
     charset: ErCharset,
     resources: &mut ResourceContext,
@@ -430,7 +391,7 @@ fn render_box_sections(
         border_role: AsciiColorRole::NodeBorder,
         text_role: AsciiColorRole::Text,
     };
-    relation_graph::RelationGraphBox::from_deferred_sections(
+    relation_graph::RelationGraphBox::from_safe_sections(
         id,
         &sections,
         options.box_border_padding,
@@ -440,13 +401,12 @@ fn render_box_sections(
     )
 }
 
-fn entity_sections<'a>(
-    authored_identity: &'a str,
-    entity: &'a ErEntity,
+fn entity_sections(
+    authored_identity: &str,
+    entity: &ErEntity,
     width_profile: TerminalWidthProfile,
-    deferred_text: &mut DeferredTextRegistry<'a>,
     resources: &ResourceContext,
-) -> Result<Vec<Vec<DeferredTextLine>>> {
+) -> Result<Vec<Vec<SafeTextLine>>> {
     let mut header = Vec::new();
     let (display_owner, display_label) = entity_display(entity);
     let disclose_display =
@@ -456,10 +416,13 @@ fn entity_sections<'a>(
     header
         .try_reserve_exact(1 + usize::from(disclose_display) + usize::from(disclose_identity))
         .map_err(|_| layout_allocation_failed())?;
-    let header_plan = ComposedTextPlan::try_new(resources, 1, |push| push(display_label))?;
-    header.push(deferred_text.try_register(header_plan, width_profile, resources)?);
+    header.push(SafeTextLine::try_from_raw(
+        display_label,
+        width_profile,
+        resources,
+    )?);
     if disclose_display {
-        header.push(deferred_text.try_register_framed_value(
+        header.push(SafeTextLine::try_framed_value(
             display_owner,
             display_label,
             width_profile,
@@ -467,7 +430,7 @@ fn entity_sections<'a>(
         )?);
     }
     if disclose_identity {
-        header.push(deferred_text.try_register_framed_value(
+        header.push(SafeTextLine::try_framed_value(
             "id(bytes=",
             authored_identity,
             width_profile,
@@ -485,7 +448,7 @@ fn entity_sections<'a>(
         .try_reserve_exact(entity.attributes.len())
         .map_err(|_| layout_allocation_failed())?;
     for attribute in &entity.attributes {
-        let line = register_er_attribute_line(attribute, width_profile, deferred_text, resources)?;
+        let line = build_er_attribute_line(attribute, width_profile, resources)?;
         if line.width() > 0 {
             attributes.push(line);
         }
@@ -517,93 +480,60 @@ fn attribute_text_with_probe(
 ) -> Result<String> {
     resources.transaction(move |resources| {
         let options = AsciiRenderOptions::ascii();
-        let mut deferred = DeferredTextRegistry::new();
-        let line = register_er_attribute_line(
-            attribute,
-            options.terminal_width_profile,
-            &mut deferred,
-            resources,
-        )?;
+        let line = build_er_attribute_line(attribute, options.terminal_width_profile, resources)?;
         let mut styled = StyledLine::with_resources(options.terminal_width_profile, resources);
-        styled.try_push_deferred_text(&line, AsciiColorRole::Text)?;
+        styled.try_push_safe_line(&line, AsciiColorRole::Text)?;
         let lines = [RelationGraphLine::from_styled(styled)];
         let mut emit_resources = resources.clone();
-        relation_graph::render_lines_with_deferred_probe(
+        relation_graph::render_lines_with_probe(
             &lines,
             &options,
             &mut emit_resources,
-            &deferred,
             before_materialize,
         )
     })
 }
 
-fn register_er_attribute_line<'a>(
-    attribute: &'a ErAttribute,
+fn build_er_attribute_line(
+    attribute: &ErAttribute,
     width_profile: TerminalWidthProfile,
-    deferred: &mut DeferredTextRegistry<'a>,
     resources: &ResourceContext,
-) -> Result<DeferredTextLine> {
+) -> Result<SafeTextLine> {
     resources.transaction(|resources| {
-        let ty = deferred.try_register_framed_value(
-            "type(bytes=",
-            &attribute.ty,
-            width_profile,
-            resources,
-        )?;
-        let name = deferred.try_register_framed_value(
+        let ty =
+            SafeTextLine::try_framed_value("type(bytes=", &attribute.ty, width_profile, resources)?;
+        let name = SafeTextLine::try_framed_value(
             " name(bytes=",
             &attribute.name,
             width_profile,
             resources,
         )?;
-        let keys = register_er_framed_keys(&attribute.keys, width_profile, deferred, resources)?;
-        let comment = deferred.try_register_framed_value(
+        let keys = build_er_framed_keys(&attribute.keys, width_profile, resources)?;
+        let comment = SafeTextLine::try_framed_value(
             " comment(bytes=",
             &attribute.comment,
             width_profile,
             resources,
         )?;
-        DeferredTextLine::try_concat(&[&ty, &name, &keys, &comment], resources)
+        SafeTextLine::try_concat(&[&ty, &name, &keys, &comment], resources)
     })
 }
 
-fn register_er_framed_keys<'a>(
-    keys: &'a [String],
+fn build_er_framed_keys(
+    keys: &[String],
     width_profile: TerminalWidthProfile,
-    deferred: &mut DeferredTextRegistry<'a>,
     resources: &ResourceContext,
-) -> Result<DeferredTextLine> {
-    resources.transaction(|resources| {
-        let scratch_work = keys.len().max(1);
-        resources.check_usage(scratch_work, 0)?;
-
-        let mut key_lines = Vec::new();
-        key_lines
-            .try_reserve_exact(keys.len())
-            .map_err(|_| layout_allocation_failed())?;
-        for key in keys {
-            key_lines.push(deferred.try_register(
-                ComposedTextPlan::try_new(resources, 1, |push| push(key))?,
-                width_profile,
-                resources,
-            )?);
+) -> Result<SafeTextLine> {
+    SafeTextLine::try_build(width_profile, resources, |builder| {
+        builder.push_static(" keys=[")?;
+        for (index, key) in keys.iter().enumerate() {
+            let key_line = SafeTextLine::try_from_raw(key, width_profile, resources)?;
+            builder.push_static(if index == 0 { "bytes=" } else { ", bytes=" })?;
+            builder.push_decimal(key.len())?;
+            builder.push_static(" ")?;
+            builder.push_quoted_line(&key_line)?;
         }
-
-        let line =
-            deferred.try_register_parts(width_profile, resources, keys.len().max(1), |push| {
-                push(DeferredTextPart::Static(" keys=["))?;
-                for (index, (key, key_line)) in keys.iter().zip(&key_lines).enumerate() {
-                    let prefix = if index == 0 { "bytes=" } else { ", bytes=" };
-                    push(DeferredTextPart::Static(prefix))?;
-                    push(DeferredTextPart::Decimal(key.len()))?;
-                    push(DeferredTextPart::Static(" "))?;
-                    push(DeferredTextPart::QuotedLine(key_line))?;
-                }
-                push(DeferredTextPart::Static("]"))
-            })?;
-        resources.charge_layout_work(scratch_work)?;
-        Ok(line)
+        builder.push_static("]")
     })
 }
 
@@ -611,25 +541,17 @@ fn render_er_document_lines(
     lines: Vec<RelationGraphLine>,
     options: &AsciiRenderOptions,
     resources: &mut ResourceContext,
-    deferred_text: &DeferredTextRegistry<'_>,
     execution: AsciiExecution<'_>,
 ) -> Result<String> {
-    relation_graph::render_lines_with_deferred_options_with_execution(
-        &lines,
-        options,
-        resources,
-        deferred_text,
-        execution,
-    )
+    relation_graph::render_lines_with_options_with_execution(&lines, options, resources, execution)
 }
 
-fn render_horizontal_er_component_lines<'model>(
+fn render_horizontal_er_component_lines(
     boxes: &[RenderedEntityBox],
-    layouts: &[ErRelationLayout<'model>],
+    layouts: &[ErRelationLayout<'_>],
     context: &ErRenderContext<'_>,
     adapter: &ErRelationComponentAdapter,
     resources: &mut ResourceContext,
-    deferred_text: &mut DeferredTextRegistry<'model>,
     execution: AsciiExecution<'_>,
 ) -> Result<Vec<RelationGraphLine>> {
     relation_graph::render_horizontal_relation_components_with_execution(
@@ -639,7 +561,6 @@ fn render_horizontal_er_component_lines<'model>(
         context.options,
         resources,
         adapter,
-        deferred_text,
         execution,
     )
 }
@@ -784,13 +705,12 @@ fn er_relationship_rows(
     Ok(relation_lines)
 }
 
-fn plan_parallel_vertical_relationships<'plan, 'model>(
+fn plan_parallel_vertical_relationships<'plan>(
     boxes: Vec<&'plan RenderedEntityBox>,
-    layouts: Vec<&'plan ErRelationLayout<'model>>,
+    layouts: Vec<&'plan ErRelationLayout<'_>>,
     options: &AsciiRenderOptions,
     charset: ErCharset,
     resources: &mut ResourceContext,
-    deferred: &mut DeferredTextRegistry<'model>,
 ) -> Result<RelationRegionPlan<'plan>> {
     let width_profile = options.terminal_width_profile;
     let first = layouts
@@ -836,7 +756,6 @@ fn plan_parallel_vertical_relationships<'plan, 'model>(
                 charset,
                 width_profile,
                 resources,
-                deferred,
             )?);
         }
         return Ok(RelationRegionPlan::Summary(
@@ -960,22 +879,19 @@ fn parallel_er_lane_rows(
     Ok(rows)
 }
 
-fn er_relationship_summary_row<'model>(
-    layout: &ErRelationLayout<'model>,
+fn er_relationship_summary_row(
+    layout: &ErRelationLayout<'_>,
     charset: ErCharset,
     width_profile: TerminalWidthProfile,
     resources: &ResourceContext,
-    deferred: &mut DeferredTextRegistry<'model>,
 ) -> Result<RelationGraphSummaryRow> {
     let relationship = layout.relationship;
-    // Summary rows retain semantic source/target identity. Direction changes physical placement
-    // and port selection only; it must not relabel the relationship terminals.
     let left_cardinality =
         horizontal_cardinality_marker(layout.top_cardinality, PhysicalPortSide::Right, charset)?;
     let right_cardinality =
         horizontal_cardinality_marker(layout.bottom_cardinality, PhysicalPortSide::Left, charset)?;
     let relation = er_relationship_summary_line(&relationship.rel_spec.rel_type, charset)?;
-    let source = deferred.try_register_framed_value(
+    let source = SafeTextLine::try_framed_value(
         layout
             .endpoint_kinds
             .map_or("id(bytes=", |kinds| kinds[0].summary_prefix()),
@@ -983,16 +899,12 @@ fn er_relationship_summary_row<'model>(
         width_profile,
         resources,
     )?;
-    let connector = deferred.try_register(
-        ComposedTextPlan::try_new(resources, 3, |push| {
-            push(left_cardinality)?;
-            push(relation)?;
-            push(right_cardinality)
-        })?,
-        width_profile,
-        resources,
-    )?;
-    let target = deferred.try_register_framed_value(
+    let connector = SafeTextLine::try_from_raw_fragments(width_profile, resources, |push| {
+        push(left_cardinality)?;
+        push(relation)?;
+        push(right_cardinality)
+    })?;
+    let target = SafeTextLine::try_framed_value(
         layout
             .endpoint_kinds
             .map_or("id(bytes=", |kinds| kinds[1].summary_prefix()),
@@ -1010,18 +922,17 @@ fn er_relationship_summary_row<'model>(
     ))
 }
 
-fn er_relationship_summary_row_for_reason<'model>(
-    layout: &ErRelationLayout<'model>,
+fn er_relationship_summary_row_for_reason(
+    layout: &ErRelationLayout<'_>,
     charset: ErCharset,
     reason: relation_graph::LayeredRelationSummaryReason,
     width_profile: TerminalWidthProfile,
     resources: &ResourceContext,
-    deferred: &mut DeferredTextRegistry<'model>,
 ) -> Result<RelationGraphSummaryRow> {
     match reason {
         relation_graph::LayeredRelationSummaryReason::RouteCollision
         | relation_graph::LayeredRelationSummaryReason::OverlayCollision => {
-            er_relationship_summary_row(layout, charset, width_profile, resources, deferred)
+            er_relationship_summary_row(layout, charset, width_profile, resources)
         }
     }
 }
@@ -1056,7 +967,7 @@ fn er_layered_error(error: LayeredRelationError) -> AsciiError {
     }
 }
 
-impl<'model> relation_graph::RelationComponentAdapter<'model, ErRelationLayout<'model>>
+impl<'model> relation_graph::RelationComponentAdapter<ErRelationLayout<'model>>
     for ErRelationComponentAdapter
 {
     fn direction_transform(&self) -> relation_graph::DirectionTransform {
@@ -1241,16 +1152,8 @@ impl<'model> relation_graph::RelationComponentAdapter<'model, ErRelationLayout<'
         layouts: Vec<&'plan ErRelationLayout<'model>>,
         options: &AsciiRenderOptions,
         resources: &mut ResourceContext,
-        deferred: &mut DeferredTextRegistry<'model>,
     ) -> Result<RelationRegionPlan<'plan>> {
-        plan_parallel_vertical_relationships(
-            boxes,
-            layouts,
-            options,
-            self.charset,
-            resources,
-            deferred,
-        )
+        plan_parallel_vertical_relationships(boxes, layouts, options, self.charset, resources)
     }
 
     fn build_summary_row(
@@ -1258,7 +1161,6 @@ impl<'model> relation_graph::RelationComponentAdapter<'model, ErRelationLayout<'
         layout: &ErRelationLayout<'model>,
         reason: relation_graph::LayeredRelationSummaryReason,
         resources: &ResourceContext,
-        deferred: &mut DeferredTextRegistry<'model>,
     ) -> Result<RelationGraphSummaryRow> {
         er_relationship_summary_row_for_reason(
             layout,
@@ -1266,7 +1168,6 @@ impl<'model> relation_graph::RelationComponentAdapter<'model, ErRelationLayout<'
             reason,
             self.width_profile,
             resources,
-            deferred,
         )
     }
 
@@ -1600,13 +1501,11 @@ mod tests {
         materialized: &Cell<bool>,
     ) -> (Result<String>, (usize, usize), (usize, usize)) {
         let mut resources = ResourceContext::new(policy);
-        let mut deferred = DeferredTextRegistry::new();
         let relation_box = render_entity_box(
             &entity.id,
             entity,
             options,
             ErCharset::for_options(options),
-            &mut deferred,
             &mut resources,
         )
         .expect("ER section fixture should plan before final output admission");
@@ -1620,13 +1519,10 @@ mod tests {
             resources.layout_work_used(),
             resources.document_cells_used(),
         );
-        let result = relation_graph::render_lines_with_deferred_probe(
-            &lines,
-            options,
-            &mut resources,
-            &deferred,
-            || materialized.set(true),
-        );
+        let result =
+            relation_graph::render_lines_with_probe(&lines, options, &mut resources, || {
+                materialized.set(true)
+            });
         let after = (
             resources.layout_work_used(),
             resources.document_cells_used(),
@@ -1694,22 +1590,14 @@ mod tests {
             "unknown ER diagram directions",
         )
         .expect("ER summary direction should be valid");
-        let mut deferred = DeferredTextRegistry::new();
         let mut boxes = Vec::new();
         boxes
             .try_reserve_exact(model.entities.len())
             .expect("ER summary box allocation should succeed");
         for (authored_identity, entity) in &model.entities {
             boxes.push(
-                render_entity_box(
-                    authored_identity,
-                    entity,
-                    options,
-                    charset,
-                    &mut deferred,
-                    &mut resources,
-                )
-                .expect("ER summary box should plan"),
+                render_entity_box(authored_identity, entity, options, charset, &mut resources)
+                    .expect("ER summary box should plan"),
             );
         }
         let authored_entity_identities = index_unique_er_entity_identities(model, &resources)
@@ -1719,17 +1607,15 @@ mod tests {
             .try_reserve_exact(model.relationships.len())
             .expect("ER summary layout allocation should succeed");
         for relationship in &model.relationships {
-            let label_plan = RelationGraphLabelPlan::try_new(
+            let label = RelationGraphLabelPlan::try_new(
                 &relationship.role_a,
                 options.terminal_width_profile,
-                &deferred,
                 &resources,
             )
-            .expect("ER summary label should plan");
-            let label = label_plan
-                .map(|plan| plan.materialize(&mut deferred, &resources))
-                .transpose()
-                .expect("ER summary label should materialize");
+            .expect("ER summary label should plan")
+            .map(|plan| plan.materialize(&resources))
+            .transpose()
+            .expect("ER summary label should materialize");
             layouts.push(ErRelationLayout {
                 transform: direction.transform(),
                 relationship,
@@ -1762,20 +1648,16 @@ mod tests {
             options,
             &mut resources,
             &adapter,
-            &mut deferred,
         )
         .expect("ER summary should plan");
         let before = (
             resources.layout_work_used(),
             resources.document_cells_used(),
         );
-        let result = relation_graph::render_lines_with_deferred_probe(
-            &lines,
-            options,
-            &mut resources,
-            &deferred,
-            || materialized.set(true),
-        );
+        let result =
+            relation_graph::render_lines_with_probe(&lines, options, &mut resources, || {
+                materialized.set(true)
+            });
         let after = (
             resources.layout_work_used(),
             resources.document_cells_used(),
@@ -1848,26 +1730,21 @@ mod tests {
         let options = AsciiRenderOptions::ascii();
 
         let measured_resources = ResourceContext::new(unbounded_policy());
-        let mut measured_registry = DeferredTextRegistry::new();
-        let measured = prepare_er_relation_labels(
-            &model.relationships,
-            &options,
-            &mut measured_registry,
-            &measured_resources,
-        )
-        .expect("the aggregate relation-label batch should materialize without limits");
+        let measured =
+            prepare_er_relation_labels(&model.relationships, &options, &measured_resources)
+                .expect("the aggregate relation-label batch should materialize without limits");
         assert_eq!(measured.iter().flatten().count(), 2);
         let aggregate_bytes = measured
             .iter()
             .flatten()
             .flat_map(RelationGraphLabel::lines)
-            .map(DeferredTextLine::plain_bytes)
+            .map(SafeTextLine::plain_bytes)
             .sum::<usize>();
         let aggregate_document_cells = measured
             .iter()
             .flatten()
             .flat_map(RelationGraphLabel::lines)
-            .map(DeferredTextLine::width)
+            .map(SafeTextLine::width)
             .sum::<usize>();
         let aggregate_grid_cells = measured
             .iter()
@@ -1895,17 +1772,10 @@ mod tests {
             exact_resources
                 .charge_usage(PRIOR_WORK, PRIOR_DOCUMENT)
                 .expect("the exact fixture checkpoint should fit");
-            let mut exact_registry = DeferredTextRegistry::new();
-            prepare_er_relation_labels(
-                &model.relationships,
-                &options,
-                &mut exact_registry,
-                &exact_resources,
-            )
-            .unwrap_or_else(|error| {
-                panic!("the exact aggregate {limit:?} budget should materialize: {error:?}")
-            });
-            assert!(exact_registry.entry_count() > 0, "limit={limit:?}");
+            prepare_er_relation_labels(&model.relationships, &options, &exact_resources)
+                .unwrap_or_else(|error| {
+                    panic!("the exact aggregate {limit:?} budget should materialize: {error:?}")
+                });
             assert_eq!(
                 exact_resources.document_cells_used(),
                 PRIOR_DOCUMENT,
@@ -1923,14 +1793,9 @@ mod tests {
                 below_resources.layout_work_used(),
                 below_resources.document_cells_used(),
             );
-            let mut below_registry = DeferredTextRegistry::new();
-            let error = prepare_er_relation_labels(
-                &model.relationships,
-                &options,
-                &mut below_registry,
-                &below_resources,
-            )
-            .unwrap_err();
+            let error =
+                prepare_er_relation_labels(&model.relationships, &options, &below_resources)
+                    .unwrap_err();
             assert!(matches!(
                 error,
                 AsciiError::ResourceLimitExceeded(details)
@@ -1938,7 +1803,6 @@ mod tests {
                         && details.actual == actual
                         && details.max == actual - 1
             ));
-            assert_eq!(below_registry.entry_count(), 0, "limit={limit:?}");
             assert_eq!(
                 (
                     below_resources.layout_work_used(),
@@ -2001,36 +1865,26 @@ mod tests {
         )
         .expect("horizontal ER direction should be valid");
         let mut resources = ResourceContext::new(policy);
-        let mut deferred_text = DeferredTextRegistry::new();
         let mut boxes = Vec::new();
         for (authored_identity, entity) in &model.entities {
             boxes.push(
-                render_entity_box(
-                    authored_identity,
-                    entity,
-                    &options,
-                    charset,
-                    &mut deferred_text,
-                    &mut resources,
-                )
-                .expect("horizontal ER entity should plan"),
+                render_entity_box(authored_identity, entity, &options, charset, &mut resources)
+                    .expect("horizontal ER entity should plan"),
             );
         }
         let authored_entity_identities = index_unique_er_entity_identities(&model, &resources)
             .expect("horizontal ER identities should plan");
         let mut layouts = Vec::new();
         for relationship in &model.relationships {
-            let label_plan = RelationGraphLabelPlan::try_new(
+            let label = RelationGraphLabelPlan::try_new(
                 &relationship.role_a,
                 options.terminal_width_profile,
-                &deferred_text,
                 &resources,
             )
-            .expect("horizontal ER label should plan");
-            let label = label_plan
-                .map(|plan| plan.materialize(&mut deferred_text, &resources))
-                .transpose()
-                .expect("horizontal ER label should materialize");
+            .expect("horizontal ER label should plan")
+            .map(|plan| plan.materialize(&resources))
+            .transpose()
+            .expect("horizontal ER label should materialize");
             layouts.push(ErRelationLayout {
                 transform: direction.transform(),
                 relationship,
@@ -2082,7 +1936,6 @@ mod tests {
             &context,
             &adapter,
             &mut resources,
-            &mut deferred_text,
             AsciiExecution::new(&control, &policy),
         )
         .expect_err("scheduled cancellation must precede horizontal ER work exhaustion");
