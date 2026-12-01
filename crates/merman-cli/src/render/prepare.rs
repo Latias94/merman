@@ -113,15 +113,15 @@ pub(super) enum PreparedGraphicalOutput {
     Svg,
     #[cfg(feature = "png")]
     Png {
-        options: merman::svg::export::RasterOptions,
+        options: Box<merman::svg::export::RasterOptions>,
     },
     #[cfg(feature = "jpeg")]
     Jpeg {
-        options: merman::svg::export::RasterOptions,
+        options: Box<merman::svg::export::RasterOptions>,
     },
     #[cfg(feature = "pdf")]
     Pdf {
-        options: merman::svg::export::PdfOptions,
+        options: Box<merman::svg::export::PdfOptions>,
     },
 }
 
@@ -529,12 +529,12 @@ pub(crate) fn prepare_graphical_output(
         } => (
             destination,
             PreparedGraphicalOutput::Png {
-                options: raster_options(
+                options: Box::new(raster_options(
                     raster,
                     embedded_images,
                     output_background.clone(),
                     &common.resources,
-                ),
+                )),
             },
             SvgPipelineKind::ResvgSafe,
         ),
@@ -546,12 +546,12 @@ pub(crate) fn prepare_graphical_output(
         } => (
             destination,
             PreparedGraphicalOutput::Jpeg {
-                options: raster_options(
+                options: Box::new(raster_options(
                     raster,
                     embedded_images,
                     output_background.clone(),
                     &common.resources,
-                ),
+                )),
             },
             SvgPipelineKind::ResvgSafe,
         ),
@@ -564,14 +564,14 @@ pub(crate) fn prepare_graphical_output(
         } => (
             destination,
             PreparedGraphicalOutput::Pdf {
-                options: pdf_options(
+                options: Box::new(pdf_options(
                     options,
                     embedded_images,
                     output_background.clone(),
                     &common,
                     mmdc_compat,
                     mmdc_fit_width_px,
-                ),
+                )),
             },
             SvgPipelineKind::ResvgSafe,
         ),

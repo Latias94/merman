@@ -16,7 +16,7 @@ use crate::cli::CompletionArgs;
 use crate::cli::FixArgs;
 #[cfg(any(feature = "svg", feature = "ascii"))]
 use crate::cli::NativeThemeCliArgs;
-#[cfg(feature = "native-fonts")]
+#[cfg(feature = "markdown")]
 use crate::cli::RenderFormat;
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 use crate::cli::RenderInputKind;
