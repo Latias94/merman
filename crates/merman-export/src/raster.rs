@@ -306,7 +306,8 @@ impl PreparedRaster {
     /// Allocates and encodes JPEG together with the exact resources and compositing evidence used.
     #[cfg(feature = "jpeg")]
     pub fn encode_jpeg_with_report(self) -> Result<(Vec<u8>, RasterExportReport)> {
-        const CHECKPOINT_CHUNK_BYTES: usize = 4 * 1024;
+        // 64 KiB = 16,384 RGBA pixels per cooperative deadline checkpoint.
+        const CHECKPOINT_CHUNK_BYTES: usize = 64 * 1024;
 
         let control = self.control.clone();
         #[cfg(feature = "native-fonts")]
