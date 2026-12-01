@@ -42,25 +42,26 @@ pub fn prepare(
 ) -> Result<UsecasePrepared> {
     work.checkpoint(OperationPhase::Layout)?;
     let css = resolve_css(config, native, canvas);
-    let mut control = OperationLayoutWorkControl::new(Arc::clone(work));
-    let mut grid_labels = GridLabels::new(
-        config,
-        &css.root_font,
-        native.is_some(),
-        measurer,
-        math_renderer,
-        work,
-    );
-    let (node_plans, edge_plans) = measure::measure(
-        model,
-        config,
-        &css,
-        measurer,
-        math_renderer,
-        &mut control,
-        Some(&mut grid_labels),
-    )?;
-    let labels = grid_labels.finish();
+    let (node_plans, edge_plans, labels) =
+        OperationLayoutWorkControl::scope(Arc::clone(work), |control| {
+            let mut grid_labels = GridLabels::new(
+                config,
+                &css.root_font,
+                native.is_some(),
+                measurer,
+                math_renderer,
+            );
+            let (node_plans, edge_plans) = measure::measure(
+                model,
+                config,
+                &css,
+                measurer,
+                math_renderer,
+                control,
+                Some(&mut grid_labels),
+            )?;
+            Ok((node_plans, edge_plans, grid_labels.finish()))
+        })?;
 
     work.charge(node_plans.len())?;
     let mut slots = HashMap::new();
@@ -257,5 +258,125 @@ pub(super) fn allocation_error() -> Error {
 pub(super) fn invalid_projection(detail: &str) -> Error {
     Error::InvalidModel {
         message: format!("Invalid Usecase Grid projection: {detail}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::presentation_config;
+    use merman_model::families::usecase::{
+        UsecaseArrowType, UsecaseBoundary, UsecaseNode, UsecaseNodeKind, UsecaseNote,
+        UsecaseRelationship, UsecaseRelationshipType,
+    };
+    use merman_render_core::{
+        resources::{RenderResourcePolicy, ResourceLimitId},
+        text::DeterministicTextMeasurer,
+    };
+
+    fn sample_model() -> UsecaseDiagramModel {
+        UsecaseDiagramModel {
+            direction: "LR".into(),
+            nodes: vec![
+                UsecaseNode {
+                    id: "User".into(),
+                    label: "U".into(),
+                    kind: UsecaseNodeKind::Actor,
+                    parent_id: None,
+                    label_type: Default::default(),
+                    actor_type: Default::default(),
+                    icon: None,
+                    business: false,
+                    stereotype: None,
+                    classes: Vec::new(),
+                    styles: Vec::new(),
+                },
+                UsecaseNode {
+                    id: "Login".into(),
+                    label: "L".into(),
+                    kind: UsecaseNodeKind::UseCaseEllipse,
+                    parent_id: Some("Sys".into()),
+                    label_type: Default::default(),
+                    actor_type: Default::default(),
+                    icon: None,
+                    business: false,
+                    stereotype: None,
+                    classes: Vec::new(),
+                    styles: Vec::new(),
+                },
+            ],
+            boundaries: vec![UsecaseBoundary {
+                id: "Sys".into(),
+                label: "S".into(),
+                label_type: Default::default(),
+                members: vec!["Login".into()],
+                package: false,
+                classes: Vec::new(),
+                styles: Vec::new(),
+            }],
+            relationships: vec![UsecaseRelationship {
+                id: "rel".into(),
+                explicit_id: true,
+                source: "User".into(),
+                target: "Login".into(),
+                relationship_type: UsecaseRelationshipType::Association,
+                arrow_type: UsecaseArrowType::Point,
+                label: Some("uses".into()),
+                label_type: Some(Default::default()),
+                dotted: false,
+                minlen: 1,
+                classes: Vec::new(),
+                styles: Vec::new(),
+                animate: false,
+                animation: None,
+            }],
+            notes: vec![UsecaseNote {
+                id: "note1".into(),
+                target: "Login".into(),
+                label: "N".into(),
+                label_type: Default::default(),
+            }],
+            json_nodes: Vec::new(),
+            class_defs: Vec::new(),
+            title: None,
+            acc_title: None,
+            acc_description: None,
+        }
+    }
+
+    #[test]
+    fn usecase_grid_prepare_rejects_at_exact_off_by_one_ceiling_including_buffered_measure_work() {
+        let model = sample_model();
+        let config = presentation_config(serde_json::json!({"htmlLabels": true}));
+        let measurer = DeterministicTextMeasurer::default();
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+
+        let probe = Arc::new(OperationWorkMeter::new(policy));
+        prepare(&model, &config, None, None, &measurer, None, &probe).unwrap();
+        let exact = probe.used();
+        assert!(exact > 1);
+
+        let exact_meter = Arc::new(OperationWorkMeter::new(
+            policy
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, exact)
+                .unwrap(),
+        ));
+        prepare(&model, &config, None, None, &measurer, None, &exact_meter).unwrap();
+        assert_eq!(exact_meter.used(), exact);
+
+        let off_by_one = Arc::new(OperationWorkMeter::new(
+            policy
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, exact - 1)
+                .unwrap(),
+        ));
+        let err = prepare(&model, &config, None, None, &measurer, None, &off_by_one).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::ResourceLimitExceeded(ref limit)
+                    if limit.limit == "max_layout_work_units" && limit.max == exact - 1
+            ),
+            "expected off-by-1 max_layout_work_units rejection, got {err:?}"
+        );
     }
 }

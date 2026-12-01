@@ -45,6 +45,35 @@ pub fn layout(
     work_control: &mut OperationLayoutWorkControl,
     work: &OperationWorkMeter,
 ) -> Result<(ClassDiagramLayout, ClassPreparedLabels, GridPaint)> {
+    work_control.flush_for_direct_meter()?;
+    let result = layout_inner(
+        model,
+        config,
+        measurer,
+        math_renderer,
+        render,
+        interface_text_layout,
+        work_control,
+        work,
+    );
+    work_control.refresh_after_direct_meter();
+    result
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Class Grid shares the operation's measurement settings and work control."
+)]
+fn layout_inner(
+    model: &ClassDiagramModel,
+    config: &PresentationConfig,
+    measurer: &dyn TextMeasurer,
+    math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
+    render: &ClassRenderConfig,
+    interface_text_layout: CreateTextLayoutPolicy,
+    work_control: &mut OperationLayoutWorkControl,
+    work: &OperationWorkMeter,
+) -> Result<(ClassDiagramLayout, ClassPreparedLabels, GridPaint)> {
     let namespace_count = model.namespaces().len();
     let item_count = work_control.checked_add(namespace_count, model.classes().len())?;
     let item_count = work_control.checked_add(item_count, model.notes().len())?;

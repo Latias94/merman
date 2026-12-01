@@ -52,7 +52,7 @@ pub(in crate::class) fn prepare_label_rect(
     work: &mut OperationLayoutWorkControl,
     meter: &OperationWorkMeter,
 ) -> Result<(ClassGridLabel, Option<ClassPreparedMath>)> {
-    meter.charge(raw_label.len().max(1))?;
+    work.with_direct_meter(|meter| Ok(meter.charge(raw_label.len().max(1))?))?;
     let style = render.text_style();
     let wrapping_width = render.interface_wrapping_width;
     let width = Some(wrapping_width);
@@ -82,7 +82,7 @@ pub(in crate::class) fn prepare_label_rect(
         } else {
             math.unwrap_or_else(|| class_plain_html_fragment(raw_label, config))
         };
-        meter.charge(fragment.len().max(1))?;
+        work.with_direct_meter(|meter| Ok(meter.charge(fragment.len().max(1))?))?;
         let metrics = prepared_math
             .as_ref()
             .map(|math| math.label.metrics())

@@ -59,6 +59,35 @@ pub fn layout(
     work_control: &mut OperationLayoutWorkControl,
     work: &OperationWorkMeter,
 ) -> Result<Option<(ClassDiagramLayout, ClassPreparedLabels)>> {
+    work_control.flush_for_direct_meter()?;
+    let result = layout_inner(
+        model,
+        config,
+        measurer,
+        math_renderer,
+        render,
+        interface_text_layout,
+        work_control,
+        work,
+    );
+    work_control.refresh_after_direct_meter();
+    result
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Class providers share prepared styles and operation-owned measurement inputs."
+)]
+fn layout_inner(
+    model: &ClassDiagramModel,
+    config: &PresentationConfig,
+    measurer: &dyn TextMeasurer,
+    math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
+    render: &ClassRenderConfig,
+    interface_text_layout: CreateTextLayoutPolicy,
+    work_control: &mut OperationLayoutWorkControl,
+    work: &OperationWorkMeter,
+) -> Result<Option<(ClassDiagramLayout, ClassPreparedLabels)>> {
     let namespace_count = model.namespaces().len();
     let node_count = work_control.checked_add(model.classes().len(), model.notes().len())?;
     let node_count = work_control.checked_add(node_count, model.interfaces().len())?;

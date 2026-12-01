@@ -29,6 +29,7 @@ fn compute_adapter_batch_limit(meter: &OperationWorkMeter) -> usize {
 /// The kernels expose different neutral control traits and consume the same render operation's
 /// cumulative resource budget. Keeping one adapter
 /// prevents each family from inventing a subtly different sticky-error or overflow mapping.
+#[must_use = "call finish() or use OperationLayoutWorkControl::scope() so buffered adapter work errors are not dropped silently"]
 pub struct OperationLayoutWorkControl {
     meter: Arc<OperationWorkMeter>,
     rejection: RefCell<Option<OperationWorkError>>,
@@ -40,6 +41,10 @@ pub struct OperationLayoutWorkControl {
 }
 
 impl OperationLayoutWorkControl {
+    /// Creates an unmanaged work control.
+    ///
+    /// Prefer [`Self::scope`] or [`Self::try_scope`] in production code so buffered adapter work
+    /// and trailing layout checkpoints are always flushed and propagated before returning `Ok`.
     pub fn new(meter: Arc<OperationWorkMeter>) -> Self {
         let adapter_batch_limit = compute_adapter_batch_limit(&meter);
         Self {
@@ -53,22 +58,87 @@ impl OperationLayoutWorkControl {
         }
     }
 
+    /// Runs `f` with a fresh work control and flushes any buffered adapter work plus a final
+    /// layout checkpoint before returning `Ok`.
+    pub fn scope<T, F>(meter: Arc<OperationWorkMeter>, f: F) -> Result<T>
+    where
+        F: FnOnce(&mut Self) -> Result<T>,
+    {
+        Self::try_scope(meter, f)
+    }
+
+    /// Generic-error companion to [`Self::scope`] for phases returning a family error type.
+    pub fn try_scope<T, E, F>(meter: Arc<OperationWorkMeter>, f: F) -> std::result::Result<T, E>
+    where
+        E: From<Error>,
+        F: FnOnce(&mut Self) -> std::result::Result<T, E>,
+    {
+        let mut work = Self::new(meter);
+        let value = f(&mut work)?;
+        work.finish()?;
+        Ok(value)
+    }
+
+    /// Flushes buffered adapter work, runs a layout checkpoint, invokes `f` with the underlying
+    /// shared `OperationWorkMeter`, and refreshes the adapter batch limit afterward.
+    ///
+    /// Use this (or [`Self::try_with_direct_meter`]) whenever a phase holding a live
+    /// `OperationLayoutWorkControl` hands work directly to `&Arc<OperationWorkMeter>` or
+    /// `&OperationWorkMeter`.
+    pub fn with_direct_meter<T, F>(&mut self, f: F) -> Result<T>
+    where
+        F: FnOnce(&Arc<OperationWorkMeter>) -> Result<T>,
+    {
+        self.try_with_direct_meter(f)
+    }
+
+    /// Generic-error companion to [`Self::with_direct_meter`] for phases returning a family error
+    /// type.
+    pub fn try_with_direct_meter<T, E, F>(&mut self, f: F) -> std::result::Result<T, E>
+    where
+        E: From<Error>,
+        F: FnOnce(&Arc<OperationWorkMeter>) -> std::result::Result<T, E>,
+    {
+        self.flush_for_direct_meter()?;
+        let result = f(&self.meter);
+        self.refresh_after_direct_meter();
+        result
+    }
+
+    /// Flushes buffered adapter work and runs a layout checkpoint before entering a direct-meter
+    /// phase.
+    ///
+    /// Prefer [`Self::with_direct_meter`] when possible so [`Self::refresh_after_direct_meter`]
+    /// cannot be forgotten on return.
+    pub fn flush_for_direct_meter(&mut self) -> Result<()> {
+        self.finish()
+    }
+
+    /// Refreshes adapter batch headroom and latches any terminal recorded during a direct-meter
+    /// phase.
+    pub fn refresh_after_direct_meter(&mut self) {
+        if let Err(error) = self.meter.checkpoint(merman_model::OperationPhase::Layout) {
+            if self.rejection.borrow().is_none() {
+                let _ = self.record_rejection(error);
+            } else {
+                self.rejected.set(true);
+                self.adapter_batch_limit = 0;
+            }
+        } else {
+            self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+        }
+    }
+
     #[cfg(feature = "math-labels")]
     pub fn prepare_renderer_owned_math_label(
         &mut self,
         renderer: &(dyn crate::math::MathRenderer + Send + Sync),
         request: crate::math::PrepareMathLabelRequest<'_>,
     ) -> Result<Option<Arc<crate::math::PreparedMathLabel>>> {
-        let had_pending = self.pending_adapter != 0;
-        self.flush_adapter()?;
-        if !had_pending
-            && let Err(error) = self.meter.checkpoint(merman_model::OperationPhase::Layout)
-        {
-            return Err(self.record_rejection(error));
-        }
+        self.flush_for_direct_meter()?;
         match renderer.prepare_renderer_owned_label(request, &self.meter) {
             Ok(label) => {
-                self.adapter_batch_limit = compute_adapter_batch_limit(&self.meter);
+                self.refresh_after_direct_meter();
                 Ok(label)
             }
             Err(error) => Err(self.record_rejection(error)),
@@ -1232,5 +1302,192 @@ mod adapter_batch_tests {
         };
         assert_eq!(error.cause, ResourceLimitCause::ArithmeticOverflow);
         assert_eq!(meter.used(), base + 3);
+    }
+
+    #[test]
+    fn scope_flushes_trailing_buffered_work_and_propagates_ceiling_and_cancellation() {
+        // Normal scope flushes < ADAPTER_BATCH trailing visits before returning Ok.
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        ));
+        let value = OperationLayoutWorkControl::scope(Arc::clone(&meter), |work| {
+            for _ in 0..7 {
+                work.charge_adapter(1)?;
+            }
+            assert_eq!(meter.used(), 0);
+            Ok(42usize)
+        })
+        .unwrap();
+        assert_eq!(value, 42);
+        assert_eq!(meter.used(), 7);
+
+        // Cancellation after buffered 1-unit visits (or with 0 buffered units) is propagated by
+        // scope instead of being swallowed on Drop.
+        for buffered in [0usize, 13] {
+            let control = OperationControl::new();
+            let meter = Arc::new(OperationWorkMeter::new_with_control(
+                RenderResourcePolicy::unbounded_for_trusted_input(),
+                control.clone(),
+            ));
+            let err = OperationLayoutWorkControl::scope(Arc::clone(&meter), |work| {
+                for _ in 0..buffered {
+                    work.charge_adapter(1)?;
+                }
+                assert_eq!(meter.used(), 0);
+                control.cancel();
+                Ok(())
+            })
+            .unwrap_err();
+            assert!(matches!(
+                err,
+                Error::Cancelled(OperationCancelled {
+                    phase: OperationPhase::Layout,
+                    reason: CancelReason::Requested,
+                })
+            ));
+            assert_eq!(meter.used(), 0);
+        }
+
+        // Even if an external charge consumed the remaining headroom on the shared meter while
+        // < ADAPTER_BATCH units were buffered, scope rejects at the exact off-by-1 ceiling on
+        // finish rather than swallowing the failure in Drop.
+        let policy = RenderResourcePolicy::constrained()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 9)
+            .unwrap();
+        let meter = Arc::new(OperationWorkMeter::new(policy));
+        let shared = Arc::clone(&meter);
+        let Error::ResourceLimitExceeded(error) =
+            OperationLayoutWorkControl::scope(Arc::clone(&meter), |work| {
+                for _ in 0..3 {
+                    work.charge_adapter(1)?;
+                }
+                assert_eq!(shared.used(), 0);
+                shared.charge(7)?;
+                Ok(())
+            })
+            .unwrap_err()
+        else {
+            panic!("expected ResourceLimitExceeded from trailing buffered flush");
+        };
+        assert_eq!(error.cause, ResourceLimitCause::Ceiling);
+        assert_eq!((error.actual, error.max), (10, 9));
+        assert_eq!(meter.used(), 7);
+    }
+
+    #[test]
+    fn with_direct_meter_flushes_before_handoff_and_refreshes_batch_limit_after() {
+        // Exact ceiling 10: 3 buffered + 6 direct + 1 trailing adapter visit fits, and the next
+        // 1-unit visit rejects immediately with actual=11, max=10.
+        let exact_policy = RenderResourcePolicy::constrained()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 10)
+            .unwrap();
+        let meter = Arc::new(OperationWorkMeter::new(exact_policy));
+        OperationLayoutWorkControl::scope(Arc::clone(&meter), |work| {
+            for _ in 0..3 {
+                work.charge_adapter(1)?;
+            }
+            assert_eq!(meter.used(), 0);
+            work.with_direct_meter(|direct| {
+                assert_eq!(direct.used(), 3);
+                direct.charge(6)?;
+                Ok(())
+            })?;
+            assert_eq!(meter.used(), 9);
+            assert_eq!(work.adapter_batch_limit, 1);
+
+            work.charge_adapter(1)?;
+            assert_eq!(meter.used(), 10);
+
+            let Error::ResourceLimitExceeded(error) = work.charge_adapter(1).unwrap_err() else {
+                panic!("expected ResourceLimitExceeded at exact ceiling 10");
+            };
+            assert_eq!(error.cause, ResourceLimitCause::Ceiling);
+            assert_eq!((error.actual, error.max), (11, 10));
+            assert_eq!(meter.used(), 10);
+            Err::<(), _>(Error::ResourceLimitExceeded(error))
+        })
+        .unwrap_err();
+        assert_eq!(meter.used(), 10);
+
+        // Off-by-1 ceiling 9: 3 buffered visits must flush BEFORE the 7-unit direct-meter phase so
+        // 3 + 7 = 10 > 9 rejects inside the direct-meter phase instead of succeeding at 7 <= 9.
+        let off_by_one_policy = RenderResourcePolicy::constrained()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 9)
+            .unwrap();
+        let meter = Arc::new(OperationWorkMeter::new(off_by_one_policy));
+        let Error::ResourceLimitExceeded(error) =
+            OperationLayoutWorkControl::scope(Arc::clone(&meter), |work| {
+                for _ in 0..3 {
+                    work.charge_adapter(1)?;
+                }
+                work.with_direct_meter(|direct| {
+                    assert_eq!(direct.used(), 3);
+                    direct.charge(7)?;
+                    Ok(())
+                })
+            })
+            .unwrap_err()
+        else {
+            panic!("expected ResourceLimitExceeded at off-by-1 ceiling 9");
+        };
+        assert_eq!(error.cause, ResourceLimitCause::Ceiling);
+        assert_eq!((error.actual, error.max), (10, 9));
+        assert_eq!(meter.used(), 3);
+
+        // Cancellation before with_direct_meter aborts before invoking the direct-meter closure.
+        let control = OperationControl::new();
+        let meter = Arc::new(OperationWorkMeter::new_with_control(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+            control.clone(),
+        ));
+        let mut invoked = false;
+        let err = OperationLayoutWorkControl::scope(Arc::clone(&meter), |work| {
+            work.charge_adapter(1)?;
+            control.cancel();
+            work.with_direct_meter(|_| {
+                invoked = true;
+                Ok(())
+            })
+        })
+        .unwrap_err();
+        assert!(!invoked);
+        assert!(matches!(err, Error::Cancelled(_)));
+        assert_eq!(meter.used(), 0);
+
+        // A recoverable family error returned from try_with_direct_meter after charging direct
+        // work still refreshes adapter_batch_limit so a fallback path enforces the exact ceiling.
+        #[derive(Debug)]
+        enum PhaseError {
+            Recoverable,
+            Host(Error),
+        }
+        impl From<Error> for PhaseError {
+            fn from(error: Error) -> Self {
+                Self::Host(error)
+            }
+        }
+        let meter = Arc::new(OperationWorkMeter::new(exact_policy));
+        let result: std::result::Result<(), PhaseError> =
+            OperationLayoutWorkControl::try_scope(Arc::clone(&meter), |work| {
+                for _ in 0..3 {
+                    work.charge_adapter(1)?;
+                }
+                let attempt: std::result::Result<(), PhaseError> =
+                    work.try_with_direct_meter(|direct| {
+                        direct.charge(6).map_err(Error::from)?;
+                        Err(PhaseError::Recoverable)
+                    });
+                assert!(matches!(attempt, Err(PhaseError::Recoverable)));
+                assert_eq!(meter.used(), 9);
+                assert_eq!(work.adapter_batch_limit, 1);
+                work.charge_adapter(1)?;
+                work.charge_adapter(1)?;
+                Ok(())
+            });
+        let Err(PhaseError::Host(Error::ResourceLimitExceeded(error))) = result else {
+            panic!("expected ResourceLimitExceeded after recoverable direct-meter fallback");
+        };
+        assert_eq!((error.actual, error.max), (11, 10));
+        assert_eq!(meter.used(), 10);
     }
 }

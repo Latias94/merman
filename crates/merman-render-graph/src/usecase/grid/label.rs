@@ -4,8 +4,7 @@ use super::allocation_error;
 use crate::label_rect::LabelRect;
 use crate::usecase::measure::UsecaseHtmlContent;
 use merman_model::{
-    OperationPhase, families::usecase::UsecaseLabelType, family::DiagramFamilyId,
-    presentation::PresentationConfig,
+    families::usecase::UsecaseLabelType, family::DiagramFamilyId, presentation::PresentationConfig,
 };
 use merman_render_core::{
     LayoutLabel, Result,
@@ -19,7 +18,7 @@ use merman_render_core::{
         math_label_metrics_for_layout, render_math_html_label,
     },
     number_format::canonical_number as fmt,
-    resources::{OperationWorkMeter, PreparedTextRetainedReservation},
+    resources::PreparedTextRetainedReservation,
     svg_output::SvgOutput,
     text::{
         TextMeasurer, TextMetrics, TextStyle, WrapMode,
@@ -43,7 +42,6 @@ pub(in crate::usecase) struct GridLabels<'a> {
     wrapping_width: f64,
     measurer: &'a dyn TextMeasurer,
     math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
-    work: &'a Arc<OperationWorkMeter>,
     labels: Vec<GridLabel>,
 }
 
@@ -54,7 +52,6 @@ impl<'a> GridLabels<'a> {
         native: bool,
         measurer: &'a dyn TextMeasurer,
         math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
-        work: &'a Arc<OperationWorkMeter>,
     ) -> Self {
         let svg_edge_font = (!native).then(|| TextStyle {
             font_size: MERMAID_EDGE_LABEL_FONT_SIZE,
@@ -71,7 +68,6 @@ impl<'a> GridLabels<'a> {
                 .unwrap_or(120.0),
             measurer,
             math_renderer,
-            work,
             labels: Vec::new(),
         }
     }
@@ -87,7 +83,6 @@ impl<'a> GridLabels<'a> {
         if source.is_empty() {
             return Ok(());
         }
-        self.work.charge(source.len())?;
         let capacity = self.labels.capacity();
         let next_capacity = if self.labels.len() == capacity {
             capacity.saturating_mul(2).max(1)
@@ -95,11 +90,14 @@ impl<'a> GridLabels<'a> {
             capacity
         };
         // The label that grows the buffer owns the entire new tranche, including empty slots.
-        let owner_bytes = (next_capacity - capacity)
-            .checked_mul(std::mem::size_of::<GridLabel>())
-            .ok_or_else(|| self.work.arithmetic_overflow())?;
-        self.work
-            .preflight_prepared_text_retained_bytes(owner_bytes)?;
+        let owner_bytes = control.with_direct_meter(|work| {
+            work.charge(source.len())?;
+            let owner_bytes = (next_capacity - capacity)
+                .checked_mul(std::mem::size_of::<GridLabel>())
+                .ok_or_else(|| work.arithmetic_overflow())?;
+            work.preflight_prepared_text_retained_bytes(owner_bytes)?;
+            Ok(owner_bytes)
+        })?;
         let source = super::super::create_text_source(source, kind);
         let (body, box_, bytes) = if self.html {
             if let Some(formula) =
@@ -203,10 +201,9 @@ impl<'a> GridLabels<'a> {
             let bytes = flowchart_svg_label_rows_heap_bytes(&rows);
             (GridLabelBody::Svg { rows, x, y }, rect, bytes)
         };
-        self.work.checkpoint(OperationPhase::Layout)?;
-        let _retained = self
-            .work
-            .reserve_prepared_text_retained_bytes(owner_bytes.saturating_add(bytes))?;
+        control.checkpoint()?;
+        let _retained =
+            control.reserve_prepared_text_retained_bytes(owner_bytes.saturating_add(bytes))?;
         if next_capacity > capacity {
             self.labels
                 .try_reserve_exact(next_capacity - self.labels.len())
@@ -392,7 +389,10 @@ fn centered(metrics: TextMetrics) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use merman_render_core::{resources::RenderResourcePolicy, text::DeterministicTextMeasurer};
+    use merman_render_core::{
+        resources::{OperationWorkMeter, RenderResourcePolicy},
+        text::DeterministicTextMeasurer,
+    };
 
     #[test]
     fn retained_svg_label_charge_includes_unused_owner_slots() {
@@ -403,20 +403,20 @@ mod tests {
         ));
         let font = TextStyle::default();
         let measurer = DeterministicTextMeasurer::default();
-        let mut labels = GridLabels::new(&config, &font, false, &measurer, None, &meter);
-        let mut control = OperationLayoutWorkControl::new(Arc::clone(&meter));
-        for slot in 0..3 {
-            labels
-                .measure(
+        let retained = OperationLayoutWorkControl::scope(Arc::clone(&meter), |control| {
+            let mut labels = GridLabels::new(&config, &font, false, &measurer, None);
+            for slot in 0..3 {
+                labels.measure(
                     slot,
                     "ordinary words",
                     UsecaseLabelType::Text,
                     "#000",
-                    &mut control,
-                )
-                .unwrap();
-        }
-        let retained = labels.finish();
+                    control,
+                )?;
+            }
+            Ok(labels.finish())
+        })
+        .unwrap();
         assert!(retained.capacity() > retained.len());
         let word_bytes = retained
             .iter()

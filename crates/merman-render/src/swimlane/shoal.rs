@@ -87,18 +87,24 @@ pub(super) fn solve(
     execution: &LayoutExecution<'_>,
     paint: PaintInputs<'_>,
 ) -> Result<SwimlaneShoal> {
-    let mut work = OperationLayoutWorkControl::new(execution.work_meter());
+    OperationLayoutWorkControl::scope(execution.work_meter(), |work| {
+        solve_with_work(input, effective_config, routing, execution, paint, work)
+    })
+}
+
+fn solve_with_work(
+    input: CanonicalFlowSwimlaneInput<'_, '_>,
+    effective_config: &PresentationConfig,
+    routing: RoutingStyle,
+    execution: &LayoutExecution<'_>,
+    paint: PaintInputs<'_>,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<SwimlaneShoal> {
     let marker_style = execution
         .native_family_theme()
         .map_or(MarkerStyle::Classic, |theme| theme.form.marker_style);
-    let (graph, columns, bindings) = measure(
-        &input,
-        effective_config,
-        routing,
-        paint,
-        marker_style,
-        &mut work,
-    )?;
+    let (graph, columns, bindings) =
+        measure(&input, effective_config, routing, paint, marker_style, work)?;
     let CanonicalFlowSwimlaneInput {
         working,
         render_model: view,
@@ -106,7 +112,7 @@ pub(super) fn solve(
         ..
     } = input;
     let ids = |&slot: &usize| working.nodes[slot].id.as_str();
-    let edge_ports = columns.edge_ports(&graph, &mut work)?;
+    let edge_ports = columns.edge_ports(&graph, work)?;
     let pool_width = if execution.adaptation == LayoutAdaptation::FitWidth {
         columns.horizontal_header_width
     } else {
@@ -144,10 +150,10 @@ pub(super) fn solve(
             allow_turn: !columns.has_expanded_shells(),
             ..Default::default()
         },
-        &mut work,
+        work,
     )?;
     drop(graph);
-    columns.restore_shells(&mut solved, &mut work)?;
+    columns.restore_shells(&mut solved, work)?;
     if pool_width > 0.0 {
         let width = solved.bounds.width + pool_width;
         if !width.is_finite() {
@@ -158,8 +164,7 @@ pub(super) fn solve(
             width,
         ));
     }
-    let routes = bindings.project(working, solved, view.edges.len(), visible_edges, &mut work)?;
-    work.finish()?;
+    let routes = bindings.project(working, solved, view.edges.len(), visible_edges, work)?;
     Ok(SwimlaneShoal { routes, placement })
 }
 

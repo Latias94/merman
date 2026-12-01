@@ -70,7 +70,6 @@ pub fn prepare_layout(
         {
             return Err(backend.unavailable_for("requirement"));
         }
-        let mut work = OperationLayoutWorkControl::new(Arc::clone(work_meter));
         let measured = super::measure_requirement(
             model,
             request.config,
@@ -78,7 +77,7 @@ pub fn prepare_layout(
             settings,
             work_meter,
         )?;
-        match backend {
+        OperationLayoutWorkControl::scope(Arc::clone(work_meter), |work| match backend {
             #[cfg(feature = "layout-elk")]
             GraphLayoutBackend::Elk(algorithm) if providers.elk => super::elk::layout(
                 &model.relationships,
@@ -87,7 +86,7 @@ pub fn prepare_layout(
                 request.measurer,
                 algorithm.algorithm(),
                 merman_render_core::layout_backend::elk_operation_seed(providers.operation_context),
-                &mut work,
+                work,
             ),
             #[cfg(feature = "layout-dagre")]
             GraphLayoutBackend::Dagre if providers.dagre => super::dagre::layout(
@@ -95,10 +94,10 @@ pub fn prepare_layout(
                 measured,
                 settings,
                 request.measurer,
-                &mut work,
+                work,
             ),
             _ => Err(backend.unavailable_for("requirement")),
-        }
+        })
     }
     #[cfg(not(any(feature = "layout-dagre", feature = "layout-elk")))]
     Err(backend.unavailable_for("requirement"))

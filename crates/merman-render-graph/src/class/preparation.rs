@@ -140,11 +140,13 @@ impl ClassPreparation<'_> {
 
         self.work_meter
             .preflight_class_complexity(self.model, OperationPhase::Layout)?;
-        let mut work = OperationLayoutWorkControl::new(Arc::clone(self.work_meter));
-        let preparation_work = class_layout_work_units(self.model, &work)?;
-        work.charge_adapter(preparation_work)?;
-        backend.validate_rootless_graph()?;
-        let (layout, labels, routes) = solve(&render_config, &mut work)?;
+        let (layout, labels, routes) =
+            OperationLayoutWorkControl::scope(Arc::clone(self.work_meter), |work| {
+                let preparation_work = class_layout_work_units(self.model, work)?;
+                work.charge_adapter(preparation_work)?;
+                backend.validate_rootless_graph()?;
+                solve(&render_config, work)
+            })?;
         let node_visual_plan = ClassNodeVisualPlan::resolve_with_css_cascade(
             self.model,
             self.work_meter,

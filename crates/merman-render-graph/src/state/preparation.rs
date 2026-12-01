@@ -90,10 +90,9 @@ impl StatePreparation<'_> {
         let attempt = {
             let style = self.resolve_style(GraphLayoutBackend::Layered);
             let labels = StateLabelSidecarBuilder::default();
-            self.admit(
-                GraphLayoutBackend::Layered,
-                &mut OperationLayoutWorkControl::new(Arc::clone(work)),
-            )?;
+            OperationLayoutWorkControl::scope(Arc::clone(work), |control| {
+                self.admit(GraphLayoutBackend::Layered, control)
+            })?;
             layered::layout(
                 self.model,
                 self.config.as_config(),
@@ -143,15 +142,19 @@ impl StatePreparation<'_> {
         self.prepare_classic(backend, |style, labels, work| {
             match (backend, providers, style, labels, work) {
                 #[cfg(feature = "layout-grid")]
-                (GraphLayoutBackend::Grid, _, style, labels, _) => super::grid::layout(
-                    self.model,
-                    self.config,
-                    style,
-                    self.measurer,
-                    labels,
-                    self.work_meter,
-                )
-                .map(|(layout, paint)| (layout, StateRoutePlan::Grid(paint))),
+                (GraphLayoutBackend::Grid, _, style, labels, work) => {
+                    work.with_direct_meter(|meter| {
+                        super::grid::layout(
+                            self.model,
+                            self.config,
+                            style,
+                            self.measurer,
+                            labels,
+                            meter,
+                        )
+                        .map(|(layout, paint)| (layout, StateRoutePlan::Grid(paint)))
+                    })
+                }
                 #[cfg(feature = "layout-dagre")]
                 (GraphLayoutBackend::Dagre, providers, style, labels, work) if providers.dagre => {
                     super::dagre::layout(
@@ -196,11 +199,11 @@ impl StatePreparation<'_> {
     ) -> Result<PreparedState<Routes>> {
         let labels = StateLabelSidecarBuilder::default();
         let style = self.resolve_style(backend);
-        let (layout, routes) = {
-            let mut work = OperationLayoutWorkControl::new(Arc::clone(self.work_meter));
-            self.admit(backend, &mut work)?;
-            solve(&style, &labels, &mut work)?
-        };
+        let (layout, routes) =
+            OperationLayoutWorkControl::scope(Arc::clone(self.work_meter), |work| {
+                self.admit(backend, work)?;
+                solve(&style, &labels, work)
+            })?;
         Ok((layout, routes, labels.finish(), style))
     }
 
@@ -302,5 +305,164 @@ mod tests {
                 if error.actual == ADAPTER_WORK && error.max == cap
         ));
         assert_eq!(work.used(), 0);
+    }
+
+    #[test]
+    fn state_preparation_flushes_scoped_work_and_enforces_exact_off_by_one_budget() {
+        let model = StateDiagramRenderModel {
+            nodes: vec![
+                serde_json::from_value(serde_json::json!({"id": "A", "shape": "rect"})).unwrap(),
+                serde_json::from_value(serde_json::json!({"id": "B", "shape": "rect"})).unwrap(),
+            ],
+            edges: vec![
+                serde_json::from_value(serde_json::json!({
+                    "id": "e1",
+                    "start": "A",
+                    "end": "B",
+                    "classes": "",
+                    "label": ""
+                }))
+                .unwrap(),
+            ],
+            ..Default::default()
+        };
+        let config = PresentationConfig::default();
+        let measurer = DeterministicTextMeasurer::default();
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+
+        #[cfg(feature = "layout-shoal")]
+        {
+            let empty_layout = || StateDiagramLayout {
+                nodes: Vec::new(),
+                edges: Vec::new(),
+                clusters: Vec::new(),
+                bounds: None,
+                uses_elk_adapter_dom: false,
+                elk_edge_paths: Default::default(),
+            };
+
+            let probe = Arc::new(OperationWorkMeter::new(policy));
+            StatePreparation {
+                model: &model,
+                config: &config,
+                native_theme: None,
+                canvas_background: None,
+                measurer: &measurer,
+                work_meter: &probe,
+            }
+            .prepare_canonical(|_, _, work| {
+                work.charge_adapter(1)?;
+                Ok((empty_layout(), ()))
+            })
+            .unwrap();
+            let exact = probe.used();
+            assert!(exact > 1);
+
+            let control = merman_model::OperationControl::new();
+            let cancelled_meter = Arc::new(OperationWorkMeter::new_with_control(
+                policy,
+                control.clone(),
+            ));
+            let err = StatePreparation {
+                model: &model,
+                config: &config,
+                native_theme: None,
+                canvas_background: None,
+                measurer: &measurer,
+                work_meter: &cancelled_meter,
+            }
+            .prepare_canonical(|_, _, work| {
+                work.charge_adapter(1)?;
+                control.cancel();
+                Ok((empty_layout(), ()))
+            })
+            .unwrap_err();
+            assert!(matches!(err, Error::Cancelled(_)));
+
+            let off_by_one = Arc::new(OperationWorkMeter::new(
+                policy
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, exact - 1)
+                    .unwrap(),
+            ));
+            let err = StatePreparation {
+                model: &model,
+                config: &config,
+                native_theme: None,
+                canvas_background: None,
+                measurer: &measurer,
+                work_meter: &off_by_one,
+            }
+            .prepare_canonical(|_, _, work| {
+                work.charge_adapter(1)?;
+                Ok((empty_layout(), ()))
+            })
+            .unwrap_err();
+            assert!(matches!(
+                err,
+                Error::ResourceLimitExceeded(limit)
+                    if limit.limit == "max_layout_work_units" && limit.max == exact - 1
+            ));
+        }
+
+        #[cfg(feature = "layout-grid")]
+        {
+            let providers = RootlessLayoutProviders {
+                dagre: false,
+                elk: false,
+                allow_dagre_retry: false,
+                operation_context: None,
+            };
+            let probe = Arc::new(OperationWorkMeter::new(policy));
+            StatePreparation {
+                model: &model,
+                config: &config,
+                native_theme: None,
+                canvas_background: None,
+                measurer: &measurer,
+                work_meter: &probe,
+            }
+            .prepare_noncanonical(GraphLayoutBackend::Grid, providers)
+            .unwrap();
+            let exact = probe.used();
+            assert!(exact > 1);
+
+            let exact_meter = Arc::new(OperationWorkMeter::new(
+                policy
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, exact)
+                    .unwrap(),
+            ));
+            StatePreparation {
+                model: &model,
+                config: &config,
+                native_theme: None,
+                canvas_background: None,
+                measurer: &measurer,
+                work_meter: &exact_meter,
+            }
+            .prepare_noncanonical(GraphLayoutBackend::Grid, providers)
+            .unwrap();
+            assert_eq!(exact_meter.used(), exact);
+
+            let off_by_one = Arc::new(OperationWorkMeter::new(
+                policy
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, exact - 1)
+                    .unwrap(),
+            ));
+            let err = StatePreparation {
+                model: &model,
+                config: &config,
+                native_theme: None,
+                canvas_background: None,
+                measurer: &measurer,
+                work_meter: &off_by_one,
+            }
+            .prepare_noncanonical(GraphLayoutBackend::Grid, providers)
+            .unwrap_err();
+            assert!(matches!(
+                err,
+                Error::ResourceLimitExceeded(limit)
+                    if limit.limit == "max_layout_work_units" && limit.max == exact - 1
+            ));
+        }
     }
 }

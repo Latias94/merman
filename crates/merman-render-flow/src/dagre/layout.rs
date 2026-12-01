@@ -549,18 +549,19 @@ pub fn layout(
     edge_style_plan: &FlowchartEdgeStylePlan,
     work_meter: Arc<OperationWorkMeter>,
 ) -> Result<DagreFlowchartLayout> {
-    let mut work_control = OperationLayoutWorkControl::new(work_meter);
-    layout_flowchart_with_model(
-        model,
-        render_label_sources,
-        class_defs,
-        effective_config,
-        measurer,
-        math_renderer,
-        svg_label_sidecar,
-        edge_style_plan,
-        &mut work_control,
-    )
+    OperationLayoutWorkControl::scope(work_meter, |work_control| {
+        layout_flowchart_with_model(
+            model,
+            render_label_sources,
+            class_defs,
+            effective_config,
+            measurer,
+            math_renderer,
+            svg_label_sidecar,
+            edge_style_plan,
+            work_control,
+        )
+    })
 }
 
 #[allow(

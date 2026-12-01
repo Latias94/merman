@@ -419,13 +419,27 @@ pub(super) fn place_exterior(
     relations: &[C4RelLayout],
     diagram: &DiagramBounds,
     horizontal: Option<[f64; 2]>,
-    measure: &C4Measurement<'_>,
+    (typography, conf, measurer): (
+        &merman_render_graph::c4::C4TypographyThemePlan,
+        &merman_render_graph::c4::C4LayoutSettings,
+        &dyn crate::text::TextMeasurer,
+    ),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
     work.charge_adapter(work.checked_mul(routes.len(), 2)?)?;
     let max_width = horizontal.map(|[left, right]| right - left);
-    let reference_cutout = |reference: &mut C4RelLayout| -> Result<Option<Rect>> {
-        Ok(measure_c4_relation_label(reference, measure, true)?.map(|(cutout, _)| cutout))
+    let reference_cutout = |reference: &mut C4RelLayout,
+                            work: &mut OperationLayoutWorkControl|
+     -> Result<Option<Rect>> {
+        work.with_direct_meter(|meter| {
+            let measure = C4Measurement {
+                typography,
+                conf,
+                measurer,
+                work: meter,
+            };
+            Ok(measure_c4_relation_label(reference, &measure, true)?.map(|(cutout, _)| cutout))
+        })
     };
     let mut bottom = diagram.max_y;
     for route in routes.iter().filter(|route| route.seated) {
@@ -448,18 +462,25 @@ pub(super) fn place_exterior(
         reference.techn = None;
         reference.label.text = format!("{} {arrow} {} ({})", relation.from, relation.to, index + 1);
         reference.label.line_count = split_mermaid_common_br_lines(&reference.label.text).len();
-        let mut cutout = reference_cutout(&mut reference)?;
+        let mut cutout = reference_cutout(&mut reference, work)?;
         if let Some(width) = max_width
-            && cutout.is_some_and(|cutout| {
-                measure.typography.routed_caption_footprint(cutout).width() > width
-            })
+            && cutout
+                .is_some_and(|cutout| typography.routed_caption_footprint(cutout).width() > width)
         {
-            reference.label.text = measure.wrap_routed_reference(&reference.label.text, width)?;
+            reference.label.text = work.with_direct_meter(|meter| {
+                let measure = C4Measurement {
+                    typography,
+                    conf,
+                    measurer,
+                    work: meter,
+                };
+                measure.wrap_routed_reference(&reference.label.text, width)
+            })?;
             reference.label.line_count = split_mermaid_common_br_lines(&reference.label.text).len();
-            cutout = reference_cutout(&mut reference)?;
+            cutout = reference_cutout(&mut reference, work)?;
         }
         if let Some(cutout) = cutout {
-            let ink = measure.typography.routed_caption_footprint(cutout);
+            let ink = typography.routed_caption_footprint(cutout);
             let y = label.ink.y0 - SHAFT_CLEARANCE - ink.y1;
             let shift = Vec2::new(label.origin.x, y);
             reference.label.y = y - label.origin.y;

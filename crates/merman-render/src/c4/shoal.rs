@@ -178,7 +178,28 @@ pub(crate) fn layout_c4_shoal(
     cluster_theme: &C4ClusterThemePlan,
     execution: &LayoutExecution<'_>,
 ) -> Result<(C4DiagramLayout, C4ShoalGeometry)> {
-    let mut work = OperationLayoutWorkControl::new(execution.work_meter());
+    OperationLayoutWorkControl::scope(execution.work_meter(), |work| {
+        layout_c4_shoal_with_work(
+            model,
+            authored_rows,
+            effective_config,
+            typography,
+            cluster_theme,
+            execution,
+            work,
+        )
+    })
+}
+
+fn layout_c4_shoal_with_work(
+    model: &C4DiagramModel,
+    authored_rows: Option<C4RowPreferences>,
+    effective_config: &Value,
+    typography: &C4TypographyThemePlan,
+    cluster_theme: &C4ClusterThemePlan,
+    execution: &LayoutExecution<'_>,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<(C4DiagramLayout, C4ShoalGeometry)> {
     let shape_count = model.shapes.len();
     let boundary_count = model.boundaries.len();
     let relation_count = model.rels.len();
@@ -188,17 +209,12 @@ pub(crate) fn layout_c4_shoal(
     )?)?;
 
     let conf = C4ConfigView::new(effective_config).layout_settings();
-    let measure = C4Measurement {
-        typography,
-        conf: &conf,
-        measurer: execution.text_measurer(),
-        work: execution.work_meter_ref(),
-    };
+    let measurer = execution.text_measurer();
     let mut node_indices = FxHashMap::default();
     for (ordinal, shape) in model.shapes.iter().enumerate() {
         work.charge_adapter(shape.alias.len())?;
         if node_indices
-            .insert(shape.alias.as_str(), index(ordinal, &work)?)
+            .insert(shape.alias.as_str(), index(ordinal, work)?)
             .is_some()
         {
             return Err(invalid(format!(
@@ -228,7 +244,7 @@ pub(crate) fn layout_c4_shoal(
             continue;
         }
         if group_indices
-            .insert(alias, index(group_ids.len(), &work)?)
+            .insert(alias, index(group_ids.len(), work)?)
             .is_some()
         {
             return Err(invalid(format!("c4: duplicate boundary alias `{alias}`")));
@@ -331,7 +347,15 @@ pub(crate) fn layout_c4_shoal(
             shape.techn.as_ref().map_or(0, |text| text.as_str().len()),
         )?;
         work.charge_adapter(text_bytes)?;
-        let layout = measure_c4_shape(shape, &measure);
+        let layout = work.with_direct_meter(|meter| {
+            let measure = C4Measurement {
+                typography,
+                conf: &conf,
+                measurer,
+                work: meter,
+            };
+            Ok(measure_c4_shape(shape, &measure))
+        })?;
         let (profile, size, dx) = c4_shape(
             super::c4_node_shape(shape),
             conf.look,
@@ -344,7 +368,7 @@ pub(crate) fn layout_c4_shoal(
         graph.nodes.push(MeasuredNode {
             size,
             contour: shoal_contour(&profile, size),
-            seq: index(ordinal, &work)?,
+            seq: index(ordinal, work)?,
             parent: parent(&shape.parent_boundary)?,
             port_span: Some(profile.port_span(Side::Top)),
             perpendicular_port_span: Some(profile.port_span(Side::Left)),
@@ -361,16 +385,25 @@ pub(crate) fn layout_c4_shoal(
     let mut boundaries = work.try_vec_with_capacity(boundary_count)?;
     let mut title_centers = work.try_vec_with_capacity(boundary_count)?;
     for (ordinal, boundary) in model.boundaries.iter().enumerate() {
-        let (mut layout, _) = prepare_c4_boundary_layout(boundary, title_width, &measure)?;
-        let title = if boundary.parent_boundary.is_empty() {
-            None
-        } else {
-            title_ink(&mut layout, &measure)?
-        };
+        let (layout, title) = work.with_direct_meter(|meter| {
+            let measure = C4Measurement {
+                typography,
+                conf: &conf,
+                measurer,
+                work: meter,
+            };
+            let (mut layout, _) = prepare_c4_boundary_layout(boundary, title_width, &measure)?;
+            let title = if boundary.parent_boundary.is_empty() {
+                None
+            } else {
+                title_ink(&mut layout, &measure)?
+            };
+            Ok((layout, title))
+        })?;
         if group_indices.contains_key(boundary.alias.as_str()) {
             let height = title.map_or(0.0, |ink| ink.height());
             graph.groups.push(MeasuredGroup {
-                seq: index(ordinal, &work)?,
+                seq: index(ordinal, work)?,
                 parent: if boundary.parent_boundary.is_empty() {
                     None
                 } else {
@@ -410,7 +443,7 @@ pub(crate) fn layout_c4_shoal(
         }
         + if sketch.is_some() { 1.0 } else { 0.0 };
     let measure_ink_later = merman_render_core::text::measurement::measurement_reuse_key(
-        measure.measurer,
+        measurer,
         crate::environment::TextMeasurementOperation::MermaidCalculateTextDimensions,
     )
     .is_some();
@@ -440,10 +473,18 @@ pub(crate) fn layout_c4_shoal(
             layout.rel_type.clone_from(&rel.rel_type);
             (layout, labels[previous])
         } else {
-            let mut layout =
-                measure_c4_relation(rel, ordinal, &model.c4_type, &measure, measure_ink_later)?;
-            let label = labels::RelationLabel::prepare(&mut layout, &measure)?;
-            (layout, label)
+            work.with_direct_meter(|meter| {
+                let measure = C4Measurement {
+                    typography,
+                    conf: &conf,
+                    measurer,
+                    work: meter,
+                };
+                let mut layout =
+                    measure_c4_relation(rel, ordinal, &model.c4_type, &measure, measure_ink_later)?;
+                let label = labels::RelationLabel::prepare(&mut layout, &measure)?;
+                Ok((layout, label))
+            })?
         };
         let label_size = label.as_ref().map(|label| label.size(shaft_outset));
         let source = endpoint(&rel.from_alias, "from")?;
@@ -470,7 +511,7 @@ pub(crate) fn layout_c4_shoal(
         node_ids(),
         group_ids.iter().copied(),
         execution,
-        &mut work,
+        work,
     )?;
     let input = Placement {
         width: if let Some(max_width) = fit_ink_width {
@@ -488,7 +529,7 @@ pub(crate) fn layout_c4_shoal(
         ..Default::default()
     };
     let options = input.options_for(&graph);
-    let measured = project_input(&graph, &input, &mut work)?;
+    let measured = project_input(&graph, &input, work)?;
     let row_limit = |value: f64| (value.is_finite() && value >= 1.0).then_some(value as usize);
     let rows = if let Some(authored) = authored_rows {
         let card_columns = authored.cards.and_then(row_limit);
@@ -507,7 +548,7 @@ pub(crate) fn layout_c4_shoal(
         .prefer_columns(true, true)
     };
     let geometry = crate::layout_work::measure_layout_solve!(card_grid::layout_with_hints(
-        &measured, &options, rows, &mut work,
+        &measured, &options, rows, work,
     ))
     .map_err(|error| work.map_shoal_error(error))?;
     // Captions without a grid seat remain in `labels` for the painted-shaft search.
@@ -520,7 +561,7 @@ pub(crate) fn layout_c4_shoal(
     {
         edge.label = route.label_center.and(original.label);
     }
-    let mut solved = project_output(&graph, geometry, &mut work)?;
+    let mut solved = project_output(&graph, geometry, work)?;
     let routes = CanonicalRoutes::from_solved(
         &graph,
         &solved,
@@ -533,7 +574,7 @@ pub(crate) fn layout_c4_shoal(
         },
         ids.iter().map(String::as_str),
         CaptionClearance::Cutout,
-        &mut work,
+        work,
     )?;
 
     let mut bounds = Bounds {
@@ -579,36 +620,39 @@ pub(crate) fn layout_c4_shoal(
         if record_shafts && sketch.is_none() {
             paint_scratch.route.record_segments();
         }
-        let mut painted = routes.paint_points_with_scratch(
-            id,
-            edge.points.iter().map(|p| (p.x, p.y)),
-            Vec2::ZERO,
-            stroke_outset,
-            paint_style,
-            execution.work_meter_ref(),
-            &mut paint_scratch,
-        )?;
-        let mut rough_centerline = None;
-        let rough = if let Some(randomness) = &sketch {
-            let randomness = element_randomness(randomness, "c4.relation", id);
-            let (d, geometry) = constrained_rough_edge_with_geometry(
-                &painted.path.d,
-                painted.markers,
-                execution.work_meter_ref(),
-                &randomness,
+        let (painted, rough_centerline, rough) = work.with_direct_meter(|meter| {
+            let mut painted = routes.paint_points_with_scratch(
+                id,
+                edge.points.iter().map(|p| (p.x, p.y)),
+                Vec2::ZERO,
+                stroke_outset,
+                paint_style,
+                meter,
+                &mut paint_scratch,
             )?;
-            let ink = geometry.bounding_box();
-            rough_centerline = Some(std::mem::replace(&mut painted.path.d, d));
-            painted.path.bounds = Bounds {
-                min_x: ink.x0,
-                min_y: ink.y0,
-                max_x: ink.x1,
-                max_y: ink.y1,
+            let mut rough_centerline = None;
+            let rough = if let Some(randomness) = &sketch {
+                let randomness = element_randomness(randomness, "c4.relation", id);
+                let (d, geometry) = constrained_rough_edge_with_geometry(
+                    &painted.path.d,
+                    painted.markers,
+                    meter,
+                    &randomness,
+                )?;
+                let ink = geometry.bounding_box();
+                rough_centerline = Some(std::mem::replace(&mut painted.path.d, d));
+                painted.path.bounds = Bounds {
+                    min_x: ink.x0,
+                    min_y: ink.y0,
+                    max_x: ink.x1,
+                    max_y: ink.y1,
+                };
+                Some(geometry)
+            } else {
+                None
             };
-            Some(geometry)
-        } else {
-            None
-        };
+            Ok((painted, rough_centerline, rough))
+        })?;
         let markers = marker_ink(&painted, marker_glyph, marker_casing);
         if record_shafts {
             shafts.push(labels::prepare_shaft(
@@ -616,7 +660,7 @@ pub(crate) fn layout_c4_shoal(
                 paint_scratch.route.segments(),
                 rough.as_ref(),
                 &markers,
-                &mut work,
+                work,
             )?);
         }
         let [start, .., end] = painted.data_points.as_slice() else {
@@ -642,7 +686,7 @@ pub(crate) fn layout_c4_shoal(
         });
     }
     if check_placement {
-        let shafts = labels::ShaftIndex::new(&shafts, stroke_outset, &mut work)?;
+        let shafts = labels::ShaftIndex::new(&shafts, stroke_outset, work)?;
         work.charge_adapter(solved.groups.len())?;
         for group in &mut solved.groups {
             let Some(title) = &mut group.title else {
@@ -660,7 +704,7 @@ pub(crate) fn layout_c4_shoal(
             };
             let candidates = [center, sides[0], sides[1]]
                 .map(|x| kurbo::Rect::from_center_size((x, title.y), (title.width, title.height)));
-            (title.x, group.title_struck) = shafts.title_position(candidates, &mut work)?;
+            (title.x, group.title_struck) = shafts.title_position(candidates, work)?;
         }
         if check_labels {
             let wall_count = work.checked_mul(solved.groups.len(), 5)?;
@@ -703,20 +747,14 @@ pub(crate) fn layout_c4_shoal(
                 let half = width.max(bounds.max_x - bounds.min_x) / 2.0;
                 [center - half, center + half]
             });
-            if labels::reseat(
-                &mut painted_routes,
-                &shafts,
-                obstacles,
-                horizontal,
-                &mut work,
-            )? {
+            if labels::reseat(&mut painted_routes, &shafts, obstacles, horizontal, work)? {
                 labels::place_exterior(
                     &mut painted_routes,
                     &relations,
                     &bounds,
                     horizontal,
-                    &measure,
-                    &mut work,
+                    (typography, &conf, measurer),
+                    work,
                 )?;
             }
         }
@@ -727,7 +765,7 @@ pub(crate) fn layout_c4_shoal(
         node_ids(),
         group_ids.iter().copied(),
         execution,
-        &mut work,
+        work,
     )?;
 
     for ((shape, rect), dx) in shapes.iter_mut().zip(&solved.nodes).zip(shape_offsets) {
@@ -835,7 +873,6 @@ pub(crate) fn layout_c4_shoal(
         shapes,
         relations,
     );
-    work.finish()?;
     Ok((
         layout,
         C4ShoalGeometry {

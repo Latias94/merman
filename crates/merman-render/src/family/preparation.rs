@@ -712,11 +712,9 @@ fn prepare_er_family<'parsed>(
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
     #[cfg(feature = "layout-shoal")]
     let render_model = if execution.layout_backend() == GraphLayoutBackend::Shoal {
-        crate::er::topology::project(
-            model,
-            topology,
-            &mut crate::layout_work::OperationLayoutWorkControl::new(execution.work_meter()),
-        )?
+        crate::layout_work::OperationLayoutWorkControl::scope(execution.work_meter(), |work| {
+            crate::er::topology::project(model, topology, work)
+        })?
     } else {
         None
     };
@@ -1226,4 +1224,112 @@ pub(super) fn prepare_non_class_render<'parsed>(
         }
     };
     FamilyRenderArtifact::new(parsed, family, context)
+}
+
+#[cfg(all(test, feature = "diagram-er", feature = "layout-shoal"))]
+mod tests {
+    use super::*;
+    use crate::environment::RenderEnvironment;
+    use crate::resources::{RenderResourcePolicy, ResourceLimitId};
+    use merman_core::{MermaidEngine, ParseOptions};
+
+    #[test]
+    fn er_topology_projection_and_family_preparation_enforce_exact_off_by_one_budget() {
+        // Colliding subgraph/entity name forces er::topology::project through its full projection
+        // loop, ending in trailing `work.charge_adapter(1)?` per relationship.
+        let source = r#"---
+config:
+  layout: shoal
+---
+erDiagram
+    A {
+        int id
+    }
+    B {
+        int id
+    }
+    subgraph A
+        B
+    end
+    A ||--o{ B : owns
+"#;
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let RenderSemanticModel::Er(model) = parsed.model() else {
+            panic!("expected ER model");
+        };
+        let topology = parsed.render_context().er_render_topology();
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+
+        // 1. Direct scoped topology projection: exact fits, exact - 1 rejects.
+        let probe_meter = std::sync::Arc::new(crate::resources::OperationWorkMeter::new(policy));
+        let projected = crate::layout_work::OperationLayoutWorkControl::scope(
+            std::sync::Arc::clone(&probe_meter),
+            |work| crate::er::topology::project(model, topology, work),
+        )
+        .unwrap();
+        assert!(projected.is_some());
+        let project_exact = probe_meter.used();
+        assert!(project_exact > 1);
+
+        let project_off_by_one = std::sync::Arc::new(crate::resources::OperationWorkMeter::new(
+            policy
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, project_exact - 1)
+                .unwrap(),
+        ));
+        let project_err = crate::layout_work::OperationLayoutWorkControl::scope(
+            std::sync::Arc::clone(&project_off_by_one),
+            |work| crate::er::topology::project(model, topology, work),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            project_err,
+            Error::ResourceLimitExceeded(limit)
+                if limit.limit == "max_layout_work_units" && limit.max == project_exact - 1
+        ));
+
+        // 2. Full family preparation (prepare_er_family): exact fits, exact - 1 rejects.
+        let options = LayoutOptions::headless_svg_defaults();
+        let full_probe = RenderEnvironment::deterministic()
+            .with_resource_policy(policy)
+            .begin_session()
+            .unwrap();
+        let full_probe_meter = std::sync::Arc::clone(full_probe.work_meter());
+        prepare_layout(&parsed, &options, full_probe).unwrap();
+        let full_exact = full_probe_meter.used();
+        assert!(full_exact > project_exact);
+
+        let exact_session = RenderEnvironment::deterministic()
+            .with_resource_policy(
+                policy
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, full_exact)
+                    .unwrap(),
+            )
+            .begin_session()
+            .unwrap();
+        let exact_meter = std::sync::Arc::clone(exact_session.work_meter());
+        prepare_layout(&parsed, &options, exact_session).unwrap();
+        assert_eq!(exact_meter.used(), full_exact);
+
+        let denied_session = RenderEnvironment::deterministic()
+            .with_resource_policy(
+                policy
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, full_exact - 1)
+                    .unwrap(),
+            )
+            .begin_session()
+            .unwrap();
+        let err = match prepare_layout(&parsed, &options, denied_session) {
+            Ok(_) => panic!("expected off-by-1 max_layout_work_units rejection"),
+            Err(err) => err,
+        };
+        assert!(matches!(
+            err,
+            Error::ResourceLimitExceeded(limit)
+                if limit.limit == "max_layout_work_units" && limit.max == full_exact - 1
+        ));
+    }
 }
