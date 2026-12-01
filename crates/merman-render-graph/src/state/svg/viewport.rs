@@ -5,6 +5,7 @@ use merman_render_core::{
     number_format::canonicalize_number,
     svg_bounds::{svg_emitted_bounds_from_svg, svg_path_bounds_from_d},
     svg_edge_parity::edge_path::outward_marker_contact,
+    theme_svg::elevation::DepthFilters,
     theme_svg::marker::CanonicalMarkerSpec,
     theme_svg::viewport::{TitleExtents, ViewportSolver},
 };
@@ -15,6 +16,7 @@ pub(super) struct StateViewport<'a> {
     origin: Vec2,
     depth: usize,
     classic_scan_work: usize,
+    depth_filters: DepthFilters,
 }
 
 impl<'a> StateViewport<'a> {
@@ -25,7 +27,12 @@ impl<'a> StateViewport<'a> {
             origin: Vec2::ZERO,
             depth: 0,
             classic_scan_work: 0,
+            depth_filters: DepthFilters::default(),
         }
+    }
+
+    pub(super) fn depth_filters_mut(&mut self) -> &mut DepthFilters {
+        &mut self.depth_filters
     }
 
     pub(super) fn is_painted(&self) -> bool {

@@ -446,76 +446,22 @@ impl StateCompatibilityPlan {
         let connector = roles.stroke_connector.to_string();
         let primary = roles.text_primary.to_string();
         let callout_text = roles.text_callout.to_string();
-        let source_edge_background = owns("themeVariables.edgeLabelBackground");
-        let source_svg_background = !html_labels && owns("themeVariables.labelBackgroundColor");
-        let native_edge_label_paint = (!source_edge_background && !source_svg_background)
-            .then_some(StateEdgeLabelPaint {
-                mode: theme.form.edge_label_bg,
-                canvas,
-                node: surface,
-                border,
-                #[cfg(feature = "layout-shoal")]
-                automatic_caption: merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption::for_theme(theme, background),
-            });
-        let (label_background, edge_label_background) = if native_edge_label_paint.is_some() {
-            (String::new(), String::new())
-        } else {
-            let edge = config
-                .get_str("themeVariables.edgeLabelBackground")
-                .unwrap_or("rgba(232,232,232, 0.8)");
-            // The more specific SVG rect rule normally uses labelBackgroundColor.
-            let label = if source_edge_background && !source_svg_background {
-                edge
-            } else {
-                config
-                    .get_str("themeVariables.labelBackgroundColor")
-                    .or_else(|| config.get_str("themeVariables.mainBkg"))
-                    .unwrap_or("#ECECFF")
-            };
-            (label.to_owned(), edge.to_owned())
-        };
-        let transition_paths = [
-            "themeVariables.transitionLabelColor",
-            "themeVariables.tertiaryTextColor",
-        ];
-        let transition_label_color = if transition_paths.into_iter().any(owns) {
-            transition_paths
-                .into_iter()
-                .find_map(|path| config.get_str(path).filter(|color| !color.is_empty()))
-                .or_else(|| config.get_str("themeVariables.textColor"))
-                .unwrap_or("#333")
-                .to_owned()
-        } else {
-            primary.clone()
-        };
-        let alt_background = if owns("themeVariables.altBackground") {
-            config
-                .get_str("themeVariables.altBackground")
-                .filter(|color| !color.is_empty())
-                .unwrap_or("#efefef")
-                .to_owned()
-        } else {
-            container.clone()
-        };
-        let composite_background = if owns("themeVariables.compositeBackground") {
-            config
-                .get_str("themeVariables.compositeBackground")
-                .filter(|color| !color.is_empty())
-                .or_else(|| config.get_str("themeVariables.background"))
-                .unwrap_or("white")
-                .to_owned()
-        } else {
-            container
-        };
-        let composite_title_background = if owns("themeVariables.compositeTitleBackground") {
-            config
-                .get_str("themeVariables.compositeTitleBackground")
-                .or_else(|| config.get_str("themeVariables.mainBkg"))
-                .unwrap_or("#ECECFF")
-                .to_owned()
-        } else {
-            roles.surface_emphasis.to_string()
-        };
+        let native_edge_label_paint = Some(StateEdgeLabelPaint {
+            mode: theme.form.edge_label_bg,
+            canvas,
+            node: surface,
+            border,
+            #[cfg(feature = "layout-shoal")]
+            automatic_caption:
+                merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption::for_theme(
+                    theme, background,
+                ),
+        });
+        let (label_background, edge_label_background) = (String::new(), String::new());
+        let transition_label_color = primary.clone();
+        let alt_background = container.clone();
+        let composite_background = container;
+        let composite_title_background = roles.surface_emphasis.to_string();
         let (padding, spacing) = match theme.form.density {
             Density::Compact => (0.85, 0.85),
             Density::Balanced => (1.0, 1.0),
@@ -861,6 +807,10 @@ impl StateCompatibilityPlan {
 
     pub fn native_edge_style(&self) -> Option<merman_theme_contract::v2::EdgeStyle> {
         self.native_edge_style
+    }
+
+    pub(crate) const fn is_native(&self) -> bool {
+        self.native_edge_style.is_some()
     }
 
     pub(crate) fn native_edge_curve(&self) -> Option<&'static str> {

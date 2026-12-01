@@ -122,7 +122,10 @@ impl NativeTheme {
         self
     }
 
-    #[cfg(feature = "diagram-pie")]
+    #[allow(
+        dead_code,
+        reason = "Used by enabled diagram families with translucent fills."
+    )]
     pub(crate) const fn export_backdrop(&self) -> Option<Color> {
         self.export_backdrop
     }

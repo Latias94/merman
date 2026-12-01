@@ -171,6 +171,7 @@ pub(super) fn hand_drawn_shape_path(
 
 pub(super) fn write_node_depth(
     out: &mut impl SvgOutput,
+    filters: &mut elevation_svg::DepthFilters,
     native: &BlockNativeStyle,
     id: &str,
     geometry: &BlockShapeGeometry,
@@ -187,7 +188,7 @@ pub(super) fn write_node_depth(
     };
     let origin = (geometry.allocated.x, geometry.allocated.y);
     options.work_meter.charge_emit_work(path.elements().len())?;
-    let _ = elevation_svg::write_depth(out, &native.elevation, id, &path, origin);
+    let _ = filters.write_depth(out, &native.elevation, id, &path, origin);
     out.checkpoint()?;
     Ok(Some(
         elevation_svg::bounds(&native.elevation, path.bounding_box())

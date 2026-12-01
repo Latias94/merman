@@ -27,11 +27,19 @@ impl VennStyle {
         layout: &VennDiagramLayout,
         model: &VennDiagramModel,
         canvas: Option<Color>,
+        export_backdrop: Option<Color>,
         work: &OperationWorkMeter,
     ) -> Result<Self> {
         let mut css_binding = VennCssBinding::resolve(config.as_value(), model, layout, work)?;
         let native = if let Some(theme) = theme {
-            native_theme::apply_paints(&mut css_binding, theme, config, layout, canvas, work)?;
+            native_theme::apply_paints(
+                &mut css_binding,
+                theme,
+                layout,
+                canvas,
+                export_backdrop,
+                work,
+            )?;
             Some(native_theme::VennNativeTypography::resolve(theme, config))
         } else {
             None

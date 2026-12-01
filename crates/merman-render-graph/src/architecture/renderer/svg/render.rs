@@ -487,6 +487,7 @@ pub fn render_architecture_diagram_svg_typed_with_config(
         let card = kurbo::Rect::new(0.0, 0.0, icon_size_px, icon_size_px);
         let silhouette = kurbo::RoundedRect::from_rect(card, native.radius).to_path(0.1);
         let silhouette_bounds = silhouette.bounding_box();
+        let mut depth_filters = elevation::DepthFilters::default();
         for (index, service) in model
             .nodes
             .iter()
@@ -498,7 +499,7 @@ pub fn render_architecture_diagram_svg_typed_with_config(
                 .get(service.id.as_str())
                 .copied()
                 .unwrap_or((0.0, 0.0));
-            let _ = elevation::write_depth(
+            let _ = depth_filters.write_depth(
                 &mut out,
                 &native.elevation,
                 &format!("{}-architecture-service-{index}", diagram_id.semantic_str()),

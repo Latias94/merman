@@ -65,78 +65,49 @@ impl TimelineStyle {
     fn resolve_native(config: &PresentationConfig, theme: &FamilyTheme) -> Self {
         let config_view = super::TimelineConfigView::new(config.as_value());
         let typography = &theme.typography;
-        let source_family = ["themeVariables.fontFamily", "fontFamily"]
-            .into_iter()
-            .filter(|path| config.explicit_config_owns_path(path))
-            .find_map(|path| {
-                config
-                    .get_str(path)
-                    .and_then(merman_render_core::config::normalized_config_font_family)
-            });
+        let source_family = config
+            .explicit_config_owns_path("fontFamily")
+            .then(|| config.get_str("fontFamily"))
+            .flatten()
+            .and_then(merman_render_core::config::normalized_config_font_family);
         let body_family = source_family
             .clone()
             .unwrap_or_else(|| font_family_css(typography.stack(typography.body_family)));
         let title_family = source_family
             .unwrap_or_else(|| font_family_css(typography.stack(typography.title_family)));
-        let has_config_size = config.explicit_config_owns_path("themeVariables.fontSize");
-        let font_size = if has_config_size {
-            config_view.configured_font_size().unwrap_or_default()
-        } else {
-            TimelineFontSize {
-                css: format!("{}px", typography.base_size_px),
-                used_px: Some(typography.base_size_px),
-            }
+        let font_size = TimelineFontSize {
+            css: format!("{}px", typography.base_size_px),
+            used_px: Some(typography.base_size_px),
         };
-        let font_size_px = font_size.used_px.unwrap_or(16.0);
+        let font_size_px = typography.base_size_px;
         let layout_font_size = if config.explicit_config_owns_path("fontSize") {
-            config_view.root_font_size_px().unwrap_or_else(|| {
-                if has_config_size {
-                    font_size_px
-                } else {
-                    config_view.render_font_size_px()
-                }
-            })
+            config_view
+                .root_font_size_px()
+                .unwrap_or_else(|| config_view.render_font_size_px())
         } else {
             font_size_px
         };
-        let is_redux = config
-            .get_str("theme")
-            .is_some_and(|theme| theme.contains("redux"));
-        let configured_weight = (is_redux
-            && config.explicit_config_owns_path("themeVariables.fontWeight")
-            && super::timeline_theme_color_limit(config.as_value()) != 0)
-            .then(|| {
-                merman_render_core::config::config_css_number_or_string(
-                    config,
-                    &["themeVariables", "fontWeight"],
-                )
-                .unwrap_or_else(|| "normal".into())
-            });
         let label_weight = typography.label_weight.to_string();
-        let node_weight = configured_weight
-            .as_deref()
-            .unwrap_or(&label_weight)
-            .to_owned();
-        let mut text_style = TextStyle {
+        let node_weight = label_weight.clone();
+        let text_style = TextStyle {
             font_family: Some(body_family.clone()),
             font_size: font_size_px,
-            font_weight: None,
+            font_weight: Some(label_weight.clone()),
             font_style: None,
         };
-        // Explicit Redux weight inherits from the unweighted measurement style, as in Mermaid.
-        let mut node_text_style =
-            TimelineCssBinding::node_style_for_weight(&text_style, configured_weight.as_deref());
-        if configured_weight.is_none() {
-            node_text_style.font_weight = Some(label_weight.clone());
-        }
-        text_style.font_weight = Some(label_weight);
+        let node_text_style = TextStyle {
+            font_family: Some(body_family.clone()),
+            font_size: font_size_px,
+            font_weight: Some(label_weight),
+            font_style: None,
+        };
         let title_style = TextStyle {
             font_family: Some(title_family),
             font_size: font_size_px * 1.9375,
             font_weight: Some(typography.title_weight.to_string()),
             font_style: None,
         };
-        let native = TimelineNativeStyle::new(theme, config, &config_view, is_redux, node_weight);
+        let native = TimelineNativeStyle::new(theme, node_weight);
         let common_css = PreparedCommonCss::with_resolved_typography(
             config.as_value(),
             body_family,
@@ -172,7 +143,7 @@ impl TimelineStyle {
 
     pub(crate) fn gradient_stops(&self) -> Option<&[Option<String>; 2]> {
         match &self.appearance {
-            TimelineAppearance::Native(native) => native.gradient_stops.as_ref(),
+            TimelineAppearance::Native(_) => None,
             TimelineAppearance::Mermaid(css) => css.use_neo_gradient.then_some(&css.gradient_stops),
         }
     }
@@ -197,7 +168,7 @@ mod tests {
     use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     #[test]
-    fn native_timeline_projects_authored_gradient_and_redux_font_weight() {
+    fn native_timeline_uses_theme_typography_and_drops_mermaid_theme_variables() {
         let config = presentation_config(serde_json::json!({
             "theme": "redux", "look": "neo", "fontSize": "18px",
             "themeVariables": {
@@ -208,17 +179,23 @@ mod tests {
         let theme = ThemeCompiler::new()
             .compile_preset(BuiltinPreset::Studio, None)
             .unwrap();
-        let plan = TimelineStyle::resolve(&config, Some(theme.family("timeline")));
+        let family = theme.family("timeline");
+        let plan = TimelineStyle::resolve(&config, Some(family));
         let settings = plan.layout_settings();
+        let expected_weight = family.typography.label_weight.to_string();
         assert!(plan.css_binding().is_none());
         assert!(settings.is_neo);
         assert_eq!(settings.layout_font_size, 18.0);
-        assert_eq!(settings.node_text_style.font_size, 24.0);
-        assert_eq!(settings.node_text_style.font_weight.as_deref(), Some("700"));
-        assert_eq!(plan.native().unwrap().node_weight, "bold !important");
-        let [start, stop] = plan.gradient_stops().unwrap();
-        assert_eq!(start.as_deref(), None);
-        assert_eq!(stop.as_deref(), Some("#112233"));
+        assert_eq!(
+            settings.node_text_style.font_size,
+            family.typography.base_size_px
+        );
+        assert_eq!(
+            settings.node_text_style.font_weight.as_deref(),
+            Some(expected_weight.as_str())
+        );
+        assert_eq!(plan.native().unwrap().node_weight, expected_weight);
+        assert!(plan.gradient_stops().is_none());
     }
 
     #[test]

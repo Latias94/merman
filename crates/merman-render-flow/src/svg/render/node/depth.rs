@@ -102,20 +102,15 @@ pub(in crate::svg) fn render_flowchart_node_depth(
                 ) + kurbo::Vec2::new(center.0, center.1),
             );
         }
-        if ctx.layout.route_contract.is_canonical_axis() {
-            ctx.work_meter.charge(silhouette.elements().len())?;
-            let _ =
-                filters.write_depth(out, &native.elevation, &id.to_string(), &silhouette, center);
-        } else {
-            write_native_node_depth(
-                out,
-                &native.elevation,
-                id,
-                &silhouette,
-                center,
-                ctx.work_meter,
-            )?;
-        }
+        write_native_node_depth(
+            out,
+            filters,
+            &native.elevation,
+            id,
+            &silhouette,
+            center,
+            ctx.work_meter,
+        )?;
     }
     out.checkpoint()?;
     Ok(bounds)
