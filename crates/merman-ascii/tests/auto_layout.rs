@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 use merman_ascii::{
     AsciiColorMode, AsciiError, AsciiLayoutProfile, AsciiOutputOutcome, AsciiProjection,

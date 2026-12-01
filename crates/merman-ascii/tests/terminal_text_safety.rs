@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 use merman_ascii::{AsciiColorMode, AsciiRenderOptions, TerminalWidthProfile};
 use merman_model::families::class::ClassDiagram;

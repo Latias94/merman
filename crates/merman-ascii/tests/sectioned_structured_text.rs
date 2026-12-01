@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 use merman_ascii::{AsciiError, AsciiRenderOptions};
 use merman_model::families::journey::{JourneyDiagramModel, JourneyTask};

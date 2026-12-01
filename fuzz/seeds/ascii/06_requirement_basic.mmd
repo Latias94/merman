@@ -1,0 +1,11 @@
+requirementDiagram
+  requirement req1 {
+    id: R-1
+    text: Handle terminal safely
+    risk: high
+    verifymethod: test
+  }
+  element suite {
+    type: test suite
+  }
+  suite - verifies -> req1

@@ -1,5 +1,3 @@
-#![cfg(feature = "diagram-flowchart")]
-
 use merman_ascii::{
     AsciiColorMode, AsciiDiagram, AsciiError, AsciiExtent, AsciiFallbackReason,
     AsciiGraphPresentation, AsciiLayoutProfile, AsciiOutputOutcome, AsciiProjection,

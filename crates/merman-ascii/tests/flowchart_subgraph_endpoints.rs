@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 use merman_ascii::{AsciiColorMode, AsciiRenderOptions};
 use merman_core::{ParseOptions, SemanticParser, presentation::MermaidEngine};

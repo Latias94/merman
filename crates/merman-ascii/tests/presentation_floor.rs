@@ -1,6 +1,4 @@
-#![cfg(feature = "diagram-flowchart")]
-
-mod support;
+use crate::support;
 
 use merman_ascii::{
     AsciiLayoutProfile, AsciiOutputOutcome, AsciiProjection, AsciiRenderOptions,
