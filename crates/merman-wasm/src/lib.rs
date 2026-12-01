@@ -102,7 +102,6 @@ const WASM_OPERATIONS: &[OperationKey] = &[
     OperationKey::LayoutJson,
     #[cfg(feature = "svg")]
     OperationKey::ResolveTheme,
-    #[cfg(feature = "compat-json")]
     OperationKey::SemanticJson,
     #[cfg(feature = "svg")]
     OperationKey::Svg,
@@ -482,16 +481,16 @@ pub fn ascii_capabilities() -> Result<JsValue, JsValue> {
     json_value_result(wasm_artifact_contract().metadata_json("ascii-capabilities"))
 }
 
-#[cfg(feature = "ascii")]
+#[cfg(any(feature = "ascii", test))]
 fn wasm_ascii_supported_diagrams() -> &'static [&'static str] {
+    #[cfg(feature = "ascii")]
     if wasm_artifact_contract()
         .runtime_capabilities()
         .has_capability("ascii")
     {
-        merman_bindings_core::ascii_supported_diagrams()
-    } else {
-        &[]
+        return merman_bindings_core::ascii_supported_diagrams();
     }
+    &[]
 }
 
 #[cfg(any(
@@ -501,6 +500,7 @@ fn wasm_ascii_supported_diagrams() -> &'static [&'static str] {
     feature = "compat-json",
     test
 ))]
+#[cfg_attr(test, allow(dead_code))]
 fn options_bytes(options_json: Option<&str>) -> &[u8] {
     options_json.unwrap_or_default().as_bytes()
 }
@@ -638,6 +638,7 @@ fn invalid_wasm_timeout() -> BindingError {
     feature = "compat-json",
     test
 ))]
+#[cfg_attr(test, allow(dead_code))]
 fn wasm_operation_control(timeout: Option<Duration>) -> OperationControl {
     timeout.map_or_else(OperationControl::new, |timeout| {
         OperationControl::new().with_deadline(timeout)
@@ -651,6 +652,7 @@ fn wasm_operation_control(timeout: Option<Duration>) -> OperationControl {
     feature = "compat-json",
     test
 ))]
+#[cfg_attr(test, allow(dead_code))]
 fn execute_wasm_operation(
     operation_id: &'static str,
     source: &[u8],
@@ -667,6 +669,7 @@ fn execute_wasm_operation(
 }
 
 #[cfg(any(feature = "svg", feature = "ascii", test))]
+#[cfg_attr(test, allow(dead_code))]
 fn execute_wasm_operation_result(
     operation_id: &'static str,
     source: &[u8],
