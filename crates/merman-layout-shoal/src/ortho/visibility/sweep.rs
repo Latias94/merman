@@ -540,10 +540,10 @@ fn trace_faces(
                         min: left0,
                         max: right0,
                     };
-                    if lines.last() != Some(&seg) {
-                        if lines
+                    if lines[row_start..].last() != Some(&seg) {
+                        if lines[row_start..]
                             .last()
-                            .is_some_and(|prev| prev.fixed == y && prev.min > seg.min)
+                            .is_some_and(|prev| prev.min > seg.min)
                         {
                             row_unsorted = true;
                         }
@@ -570,10 +570,10 @@ fn trace_faces(
                     min: left1,
                     max: right1,
                 };
-                if lines.last() != Some(&seg) {
-                    if lines
+                if lines[row_start..].last() != Some(&seg) {
+                    if lines[row_start..]
                         .last()
-                        .is_some_and(|prev| prev.fixed == y && prev.min > seg.min)
+                        .is_some_and(|prev| prev.min > seg.min)
                     {
                         row_unsorted = true;
                     }
@@ -1007,5 +1007,32 @@ mod tests {
             trace_swept(Axis::Horizontal, &walls, &seeds, &mut work).unwrap(),
             trace_direct(Axis::Horizontal, &walls, &seeds, &mut work).unwrap(),
         );
+    }
+
+    #[test]
+    fn trace_faces_does_not_compare_first_vertical_row_against_horizontal_tail() {
+        // Construct > MAX_DIRECT_TRACE_RECTS (16) walls where the last horizontal face
+        // shares its fixed coordinate with the first vertical face (x == y == 0.0),
+        // exercising the row_start guard in trace_faces across axes.
+        let mut walls = Vec::new();
+        for i in 0..20 {
+            let x = f64::from(i) * 10.0;
+            walls.push(Bounds {
+                x: [x, x + 4.0],
+                y: [-20.0, 0.0],
+            });
+        }
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let lines = corridors(&walls, &walls, CorridorSeeds::Faces, &mut work).unwrap();
+        let split = lines.partition_point(|l| l.axis == Axis::Horizontal);
+        assert!(split > 0 && split < lines.len());
+        for slice in [&lines[..split], &lines[split..]] {
+            assert!(
+                slice
+                    .windows(2)
+                    .all(|w| super::super::grid::line_order(&w[0], &w[1]).is_le())
+            );
+        }
     }
 }

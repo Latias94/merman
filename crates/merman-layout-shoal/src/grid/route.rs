@@ -353,6 +353,7 @@ impl Plan {
                     let target_cross = cross(side, other);
                     if !(band[0]..=band[1]).contains(&target_cross)
                         && let [first, .., last] = gutters.tracks(owner)[trans]
+                        && *first <= *last
                         && {
                             let clamped = target_cross.clamp(*first, *last);
                             (target_cross < band[0] && clamped <= band[0])
@@ -612,7 +613,12 @@ impl GroupSlots {
         } else {
             (last + pitch).max(lo)
         };
-        preferred.clamp(low.min(high), high)
+        let low = low.min(high);
+        if low <= high {
+            preferred.clamp(low, high)
+        } else {
+            preferred
+        }
     }
 }
 
@@ -923,7 +929,8 @@ impl Routing<'_> {
                         .contour
                         .inset_at(node.size, first.side, cross - face_center);
                     if inset.is_finite() {
-                        along -= sign as f64 * inset.clamp(0.0, [body.width, body.height][axis]);
+                        along -= sign as f64
+                            * inset.clamp(0.0, [body.width, body.height][axis].max(0.0));
                     }
                 }
                 site.at = if axis == 0 {
@@ -1615,7 +1622,9 @@ pub(crate) fn draw(
             for &i in groups.iter() {
                 work.visit(1)?;
                 let site = plan.sites[i];
-                if let Some((terminal, [lo, hi])) = site.projected_contact {
+                if let Some((terminal, [lo, hi])) = site.projected_contact
+                    && lo <= hi
+                {
                     let pref = cross(site.side, plan.sites[terminal].at).clamp(lo, hi);
                     changed |= pref != site.preferred;
                     plan.sites[i].preferred = pref;
@@ -1682,6 +1691,7 @@ pub(crate) fn draw(
             };
             let mut sr = ScopeRouter {
                 ctx: &ctx,
+                is_group: scope != hierarchy.root(),
                 bounds: ctx.bounds(scope),
                 tracks: gutters.tracks(scope),
                 card_grid,
@@ -1797,6 +1807,7 @@ pub(crate) fn draw(
 
 struct ScopeRouter<'a> {
     ctx: &'a Routing<'a>,
+    is_group: bool,
     bounds: Rect,
     tracks: [&'a [f64]; 2],
     card_grid: bool,
@@ -1806,6 +1817,30 @@ struct ScopeRouter<'a> {
     router: OrthoRouter,
     lanes: LaneUse,
     recorded: usize,
+}
+
+fn inset_bounds(frame: Rect, inset: f64, leads: [RoutePoint; 2]) -> Rect {
+    if inset <= 0.0 {
+        return frame;
+    }
+    let right = frame.x + frame.width;
+    let bottom = frame.y + frame.height;
+    let x0 = (frame.x + inset)
+        .min(leads[0].x)
+        .min(leads[1].x)
+        .max(frame.x);
+    let y0 = (frame.y + inset)
+        .min(leads[0].y)
+        .min(leads[1].y)
+        .max(frame.y);
+    let x1 = (right - inset).max(leads[0].x).max(leads[1].x).min(right);
+    let y1 = (bottom - inset).max(leads[0].y).max(leads[1].y).min(bottom);
+    Rect {
+        x: x0,
+        y: y0,
+        width: (x1 - x0).max(0.0),
+        height: (y1 - y0).max(0.0),
+    }
 }
 
 impl ScopeRouter<'_> {
@@ -1831,22 +1866,40 @@ impl ScopeRouter<'_> {
             self.ctx.lead(from, part.from.inner),
             self.ctx.lead(to, part.to.inner),
         );
+        let (pitch, sep) = (
+            self.ctx.options.spacing.port_pitch,
+            self.ctx.metrics.separation,
+        );
+        let channel_bounds = if self.is_group {
+            inset_bounds(
+                self.bounds,
+                sep.min(crate::MIN_MARKER_LEAD),
+                [start.0, end.0],
+            )
+        } else {
+            self.bounds
+        };
+        let search_bounds = if self.is_group {
+            inset_bounds(self.bounds, sep, [start.0, end.0])
+        } else {
+            self.bounds
+        };
         let gspan = GutterSpan {
             leads: [start, end],
             contacts: [from.at, to.at],
-            bounds: self.bounds,
+            bounds: channel_bounds,
             prefer_outward_gutter: from.cross_band || to.cross_band,
             runways: None,
+        };
+        let search_span = GutterSpan {
+            bounds: search_bounds,
+            ..gspan
         };
         let guarded = GutterSpan {
             runways: self.runways.as_ref().map(|r| (r, part.edge)),
             ..gspan
         };
         let early_gutters = self.card_grid && position(start.0) != position(end.0);
-        let (pitch, sep) = (
-            self.ctx.options.spacing.port_pitch,
-            self.ctx.metrics.separation,
-        );
         let labelled = part.labels.iter().any(Option::is_some);
 
         // Stage 1: fast/channel shortcuts.
@@ -1937,11 +1990,26 @@ impl ScopeRouter<'_> {
                 self.router.record_route(pts, work)?;
             }
             self.recorded = routes.len();
-            match span(&mut self.router, gspan, sep, work)? {
+            match span(&mut self.router, search_span, sep, work)? {
                 Some(path) => path,
-                None => gutter_route(&self.router, gspan, self.tracks, work)?.ok_or(
-                    LayoutError::InvalidInput("no clear orthogonal channel in grid scope"),
-                )?,
+                None => match gutter_route(&self.router, search_span, self.tracks, work)? {
+                    Some(path) => path,
+                    None => match gutter_route(&self.router, gspan, self.tracks, work)? {
+                        Some(path) => path,
+                        None => gutter_route(
+                            &self.router,
+                            GutterSpan {
+                                bounds: self.bounds,
+                                ..gspan
+                            },
+                            self.tracks,
+                            work,
+                        )?
+                        .ok_or(LayoutError::InvalidInput(
+                            "no clear orthogonal channel in grid scope",
+                        ))?,
+                    },
+                },
             }
         };
 
@@ -1975,7 +2043,18 @@ impl ScopeRouter<'_> {
                     work,
                 )? {
                     Some(path) => Some(path),
-                    None => gutter_route(&self.router, guarded, self.tracks, work)?,
+                    None => match gutter_route(
+                        &self.router,
+                        GutterSpan {
+                            bounds: search_bounds,
+                            ..guarded
+                        },
+                        self.tracks,
+                        work,
+                    )? {
+                        Some(path) => Some(path),
+                        None => gutter_route(&self.router, guarded, self.tracks, work)?,
+                    },
                 }
             };
             if let Some(path) = replacement {

@@ -1447,3 +1447,38 @@ fn asymmetric_diamond_places_merge_node_past_longest_branch() {
         }
     }
 }
+
+#[test]
+fn tight_architecture_group_with_four_labeled_internal_edges_does_not_panic() {
+    let mut edges = vec![
+        edge(0, 1, Side::Right, Side::Left),
+        edge(0, 2, Side::Bottom, Side::Top),
+        edge(1, 3, Side::Bottom, Side::Top),
+        edge(2, 3, Side::Right, Side::Left),
+    ];
+    for e in &mut edges {
+        e.label = Some(Size {
+            width: 180.0,
+            height: 28.0,
+        });
+    }
+    let graph = Graph {
+        direction: Direction::Right,
+        nodes: (0..4).map(|i| node(i, Some(0))).collect(),
+        groups: vec![group(0, None)],
+        edges,
+        ..Default::default()
+    };
+    let options = Options {
+        width_policy: crate::WidthPolicy::FitWidth {
+            max_width: 240.0,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        },
+        ..Options::default()
+    };
+    let solved = layout_with_control(&graph, &[], &options, &mut NoopWorkControl).unwrap();
+    assert_eq!(solved.edges.len(), 4);
+    assert!(solved.edges.iter().all(|e| e.label_center.is_some()));
+}

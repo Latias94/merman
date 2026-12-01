@@ -169,6 +169,8 @@ fn aspect_target(options: &Options) -> f64 {
 
 struct Placer<'a> {
     graph: &'a Graph,
+    hierarchy: &'a Hierarchy,
+    projections: &'a [Projection],
     drawing: &'a mut LayoutOutput,
     margin: f64,
     gap: Size,
@@ -176,6 +178,31 @@ struct Placer<'a> {
 }
 
 impl Placer<'_> {
+    fn relative_center(
+        &self,
+        mut item: usize,
+        boundary_scope: usize,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<[f64; 2]> {
+        let r = rect(self.drawing, item);
+        let mut center = [r.center().x, r.center().y];
+        while item != self.hierarchy.node_count + boundary_scope {
+            work.visit(1)?;
+            let parent = self.hierarchy.parent[item];
+            let pad = group_padding(self.graph.groups.get(parent), self.margin);
+            center[0] += pad.left;
+            center[1] += pad.top;
+            if parent == boundary_scope {
+                break;
+            }
+            item = self.hierarchy.node_count + parent;
+            let pr = rect(self.drawing, item);
+            center[0] += pr.x;
+            center[1] += pr.y;
+        }
+        Ok(center)
+    }
+
     fn anchor(&self, item: usize, height: f64) -> f64 {
         self.graph
             .nodes
@@ -220,11 +247,14 @@ impl Placer<'_> {
         }
         let count = items.len();
         let (mut average, mut present) = (Size::default(), [false; 2]);
+        let (mut min_w, mut max_w) = (f64::INFINITY, 0.0_f64);
         for &item in items {
             work.visit(1)?;
             let card = rect(self.drawing, item);
             average.width += card.width / count as f64;
             average.height += card.height / count as f64;
+            min_w = min_w.min(card.width);
+            max_w = max_w.max(card.width);
             present[usize::from(item >= self.graph.nodes.len())] = true;
         }
         let target = aspect_target(self.options);
@@ -259,29 +289,23 @@ impl Placer<'_> {
         };
         let (mut gaps, mut columns, mut total_width) = eval(self, natural, work)?;
         if total_width > available && natural > 1 {
-            if natural <= 17 {
-                for c in (1..natural).rev() {
-                    (gaps, columns, total_width) = eval(self, c, work)?;
-                    if total_width <= available {
-                        break;
-                    }
-                }
+            // total_width(c) is non-monotonic in c when wide cards collide in the same column
+            // at some c values, so search downward from the highest feasible column count.
+            // Any c columns need at least max_w + (c - 1) * (min_w + gap.width).
+            let step = min_w + self.gap.width;
+            let hi = if available < max_w {
+                1
+            } else if step > 0.0 {
+                let bound = ((available - max_w) / step).floor().min(natural as f64) as usize;
+                bound.saturating_add(2).min(natural - 1).max(1)
             } else {
-                let (mut lo, mut hi, mut best) = (1, natural - 1, None);
-                while lo <= hi {
-                    let mid = lo + (hi - lo) / 2;
-                    let res = eval(self, mid, work)?;
-                    if res.2 <= available {
-                        best = Some(res);
-                        lo = mid + 1;
-                    } else {
-                        hi = mid - 1;
-                    }
+                natural - 1
+            };
+            for c in (1..=hi).rev() {
+                (gaps, columns, total_width) = eval(self, c, work)?;
+                if total_width <= available {
+                    break;
                 }
-                (gaps, columns, total_width) = match best {
-                    Some(res) => res,
-                    None => eval(self, 1, work)?,
-                };
             }
         }
         let cols = columns.len();
@@ -342,6 +366,7 @@ impl Placer<'_> {
 
     fn scope_cells(
         &mut self,
+        scope_id: usize,
         scope: &Scope,
         demands: &[CaptionDemand],
         available: f64,
@@ -399,54 +424,192 @@ impl Placer<'_> {
             height: offset + boundary_size.height,
         };
         if can_compact && local[0].is_empty() {
-            let mut col_size = Size {
-                height: cards.len().saturating_sub(1) as f64 * self.gap.height,
-                ..Size::default()
-            };
-            for &item in cards {
-                work.visit(1)?;
-                let c = rect(self.drawing, item);
-                col_size.width = col_size.width.max(c.width);
-                col_size.height += c.height;
+            let boundary_item = boundaries[0];
+            let boundary_scope = boundary_item - nodes;
+            work.charge(
+                cards
+                    .len()
+                    .checked_mul(2)
+                    .ok_or(WorkError::ArithmeticOverflow)?,
+            )?;
+            let mut target_sum = filled(cards.len(), [0.0_f64; 2])?;
+            let mut target_cnt = filled(cards.len(), 0usize)?;
+            work.visit(self.projections.len())?;
+            for proj in self.projections {
+                if proj.scope != scope_id {
+                    continue;
+                }
+                let [Some(a), Some(b)] = proj.items else {
+                    continue;
+                };
+                let (card_item, target_end) = if b == boundary_item && a < nodes {
+                    (a, proj.ends[1])
+                } else if a == boundary_item && b < nodes {
+                    (b, proj.ends[0])
+                } else {
+                    continue;
+                };
+                if target_end == boundary_item {
+                    continue;
+                }
+                if let Some(slot) = cards.iter().position(|&c| c == card_item) {
+                    let center = self.relative_center(target_end, boundary_scope, work)?;
+                    target_sum[slot][0] += center[0];
+                    target_sum[slot][1] += center[1];
+                    target_cnt[slot] += 1;
+                }
             }
-            let mut side_gap = self.gap.width;
-            for room in column_room {
+            let half_w = boundary_size.width * 0.5;
+            let mut left_slots = Vec::new();
+            let mut right_slots = Vec::new();
+            for slot in 0..cards.len() {
                 work.visit(1)?;
-                side_gap = side_gap.max(room.gap(self.gap.width, self.margin));
+                if target_cnt[slot] > 0
+                    && target_sum[slot][0] / target_cnt[slot] as f64 > half_w + 1.0
+                {
+                    push(&mut right_slots, slot)?;
+                } else {
+                    push(&mut left_slots, slot)?;
+                }
             }
-            let (width, height) = (
-                col_size.width + side_gap + boundary_size.width,
-                boundary_size.height,
-            );
+            let measure_side =
+                |slots: &[usize], work: &mut Work<'_>| -> LayoutResult<(Size, f64)> {
+                    let mut size = Size {
+                        height: slots.len().saturating_sub(1) as f64 * self.gap.height,
+                        ..Size::default()
+                    };
+                    let mut side_gap = self.gap.width;
+                    for &slot in slots {
+                        work.visit(1)?;
+                        let c = rect(self.drawing, cards[slot]);
+                        size.width = size.width.max(c.width);
+                        size.height += c.height;
+                        if let Some(&room) = column_room.get(slot) {
+                            side_gap = side_gap.max(room.gap(self.gap.width, self.margin));
+                        }
+                    }
+                    Ok((size, side_gap))
+                };
+            let (left_size, left_gap) = measure_side(&left_slots, work)?;
+            let (right_size, right_gap) = measure_side(&right_slots, work)?;
+            let height = boundary_size.height;
+            let two_sided = !left_slots.is_empty() && !right_slots.is_empty();
+            let width = if left_slots.is_empty() {
+                0.0
+            } else {
+                left_size.width + left_gap
+            } + boundary_size.width
+                + if right_slots.is_empty() {
+                    0.0
+                } else {
+                    right_gap + right_size.width
+                };
             let target = aspect_target(self.options);
-            if col_size.height <= height
-                && width * height < stacked.width * stacked.height
-                && width / target < stacked.height.max(stacked.width / target)
-            {
-                let (column, [mut columns, mut rows]) = self.cells(
-                    cards,
-                    &[],
-                    available,
-                    CardGridOptions::with_column_limits(Some(1), None),
-                    work,
-                )?;
-                let top = (height - column.height).max(0.0) / 2.0;
-                for &item in cards {
-                    work.visit(1)?;
-                    item_rect_mut(self.drawing, item).y += top;
+            let fits_compact = if two_sided {
+                // Flanking both sides keeps external cards adjacent to their connected boundary
+                // columns instead of routing right-half connections across the full boundary.
+                width <= height * (target * 2.5)
+                    && width * height <= stacked.width * stacked.height * 1.5
+            } else {
+                width * height < stacked.width * stacked.height
+                    && width / target < stacked.height.max(stacked.width / target)
+            };
+            if left_size.height <= height && right_size.height <= height && fits_compact {
+                let place_side = |this: &mut Self,
+                                  slots: &[usize],
+                                  x_origin: f64,
+                                  align_to_targets: bool,
+                                  work: &mut Work<'_>|
+                 -> LayoutResult<(Size, Vec<f64>)> {
+                    work.charge(slots.len())?;
+                    let mut side_items = reserved(slots.len())?;
+                    for &slot in slots {
+                        work.visit(1)?;
+                        side_items.push(cards[slot]);
+                    }
+                    let (column, [_, mut rows]) = this.cells(
+                        &side_items,
+                        &[],
+                        available,
+                        CardGridOptions::with_column_limits(Some(1), None),
+                        work,
+                    )?;
+                    let slack = (height - column.height).max(0.0);
+                    let top = if align_to_targets {
+                        let (mut delta_sum, mut count) = (0.0_f64, 0usize);
+                        for &slot in slots {
+                            work.visit(1)?;
+                            if target_cnt[slot] > 0 {
+                                let item = cards[slot];
+                                let r = rect(this.drawing, item);
+                                let desired_y = target_sum[slot][1] / target_cnt[slot] as f64;
+                                delta_sum += desired_y - (r.y + this.anchor(item, r.height));
+                                count += 1;
+                            }
+                        }
+                        if count > 0 && delta_sum.is_finite() {
+                            let inset = (slack * 0.5).min(this.margin * 0.5);
+                            let hi = (slack - inset).max(inset);
+                            (delta_sum / count as f64).clamp(inset, hi)
+                        } else {
+                            slack / 2.0
+                        }
+                    } else {
+                        slack / 2.0
+                    };
+                    for &item in &side_items {
+                        work.visit(1)?;
+                        let slot_rect = item_rect_mut(this.drawing, item);
+                        slot_rect.x += x_origin;
+                        slot_rect.y += top;
+                    }
+                    let inner_rows = rows.len().saturating_sub(1);
+                    for track in &mut rows[1..inner_rows] {
+                        work.visit(1)?;
+                        *track += top;
+                    }
+                    Ok((column, rows))
+                };
+
+                work.charge(4)?;
+                let mut columns = reserved(4)?;
+                columns.push(0.0);
+                let mut rows = Vec::new();
+                push(&mut rows, 0.0)?;
+                let mut cursor_x = 0.0;
+                let mut final_height = height;
+                if !left_slots.is_empty() {
+                    let (col, left_rows) = place_side(self, &left_slots, 0.0, two_sided, work)?;
+                    final_height = final_height.max(col.height);
+                    columns.push(col.width + left_gap / 2.0);
+                    cursor_x = col.width + left_gap;
+                    for &t in &left_rows[1..left_rows.len().saturating_sub(1)] {
+                        push(&mut rows, t)?;
+                    }
                 }
-                item_rect_mut(self.drawing, boundaries[0]).x += column.width + side_gap;
-                columns[1] = column.width + side_gap / 2.0;
-                push(&mut columns, 0.0)?;
-                let inner_rows = rows.len() - 1;
-                for track in &mut rows[1..inner_rows] {
-                    work.visit(1)?;
-                    *track += top;
+                item_rect_mut(self.drawing, boundary_item).x += cursor_x;
+                cursor_x += boundary_size.width;
+                if !right_slots.is_empty() {
+                    columns.push(cursor_x + right_gap / 2.0);
+                    let (col, right_rows) =
+                        place_side(self, &right_slots, cursor_x + right_gap, true, work)?;
+                    final_height = final_height.max(col.height);
+                    for &t in &right_rows[1..right_rows.len().saturating_sub(1)] {
+                        push(&mut rows, t)?;
+                    }
                 }
+                columns.push(0.0);
+                if rows.len() > 2 {
+                    work.charge_sort(rows.len() - 1)?;
+                    rows[1..].sort_unstable_by(f64::total_cmp);
+                    work.visit(rows.len())?;
+                    rows.dedup();
+                }
+                push(&mut rows, 0.0)?;
                 return Ok((
                     Size {
                         width,
-                        height: height.max(column.height),
+                        height: final_height,
                     },
                     [columns, rows],
                 ));
@@ -478,9 +641,11 @@ impl Placer<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn place(
     graph: &Graph,
     hierarchy: &Hierarchy,
+    projections: &[Projection],
     caption_demands: &[Vec<CaptionDemand>],
     metrics: Metrics,
     options: &Options,
@@ -560,6 +725,8 @@ pub(super) fn place(
     {
         let mut placer = Placer {
             graph,
+            hierarchy,
+            projections,
             drawing: &mut drawing,
             margin,
             gap,
@@ -570,7 +737,7 @@ pub(super) fn place(
             let scope = &hierarchy.scopes[id];
             let pad = group_padding(graph.groups.get(id), margin);
             let (content, tracks) =
-                placer.scope_cells(scope, &caption_demands[id], available[id], hints, work)?;
+                placer.scope_cells(id, scope, &caption_demands[id], available[id], hints, work)?;
             gutters[id] = tracks;
             let width = content.width.max(scope.caption.width) + pad.left + pad.right;
             let height = content.height + pad.top + pad.bottom;

@@ -80,7 +80,14 @@ pub fn layout_with_hints(
     let projections = hierarchy.edges(graph, &mut metrics, &mut work)?;
     let demands = place::caption_demands(graph, &hierarchy, &projections, metrics, &mut work)?;
     let (mut drawing, gutters) = place::place(
-        graph, &hierarchy, &demands, metrics, options, hints, &mut work,
+        graph,
+        &hierarchy,
+        &projections,
+        &demands,
+        metrics,
+        options,
+        hints,
+        &mut work,
     )?;
 
     work.charge(projections.len())?;

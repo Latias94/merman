@@ -436,7 +436,7 @@ impl Placement<'_> {
             }
         }
         for ax in 0..2 {
-            work.charge(n * 2)?;
+            work.charge(n.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
             let mut indeg = filled(n, 0usize)?;
             let mut adj: Vec<Vec<(usize, i64)>> = reserved(n)?;
             adj.resize_with(n, Vec::new);
@@ -847,7 +847,7 @@ fn column_neighbors(
     work.sort(&mut items, |&a, &b| {
         blocks[a].at[0].cmp(&blocks[b].at[0]).then(a.cmp(&b))
     })?;
-    let mut events = reserved(2 * count)?;
+    let mut events = reserved(count.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
     for (index, &item) in items.iter().enumerate() {
         work.visit(1)?;
         let b = blocks[item];

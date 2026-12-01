@@ -220,9 +220,13 @@ impl DiagProj {
         } else if cross >= hi {
             b
         } else {
-            (b - a)
-                .mul_add((cross - lo) / (hi - lo), a)
-                .clamp(a.min(b), a.max(b))
+            let val = (b - a).mul_add((cross - lo) / (hi - lo), a);
+            let (min_a, max_a) = (a.min(b), a.max(b));
+            if min_a <= max_a {
+                val.clamp(min_a, max_a)
+            } else {
+                val
+            }
         }
     }
 
@@ -338,9 +342,16 @@ impl CandidateRun {
         self.start + (along - self.run.from).abs()
     }
     fn lower_cost(self, span: [f64; 2], target: f64) -> f64 {
+        if !span[0].is_finite() || !span[1].is_finite() || span[0] > span[1] {
+            return f64::INFINITY;
+        }
         let [left, right] = span.map(|at| self.arc(at));
         let nearest = self.arc(self.run.from.clamp(span[0], span[1]));
-        (target - target.clamp(nearest, left.max(right))).abs()
+        let farthest = left.max(right);
+        if !nearest.is_finite() || !farthest.is_finite() || nearest > farthest {
+            return f64::INFINITY;
+        }
+        (target - target.clamp(nearest, farthest)).abs()
     }
 }
 
@@ -522,6 +533,9 @@ impl Scene {
     ) -> LayoutResult<Option<f64>> {
         blocked.clear();
         let [lo, hi] = line.span;
+        if !lo.is_finite() || !hi.is_finite() || lo > hi {
+            return Ok(None);
+        }
         let desired = preferred.clamp(lo, hi);
         let mut desired_blocked = false;
         let mut block = |span: Option<[f64; 2]>| -> LayoutResult<bool> {
@@ -764,11 +778,14 @@ impl Scene {
                 cand.span[0].max(along_room[0] + half[axis]),
                 cand.span[1].min(along_room[1] - half[axis]),
             ];
+            if !span[0].is_finite() || !span[1].is_finite() || span[0] > span[1] {
+                continue;
+            }
             let along_cost = cand.lower_cost(span, req.target);
             let can_win = |cost, best: Option<(f64, usize, Point)>| {
                 best.is_none_or(|(old, ord, _)| (cost, cand.ordinal) < (old, ord))
             };
-            if span[0] > span[1] || !can_win(along_cost, best) {
+            if !can_win(along_cost, best) {
                 continue;
             }
             let line = SeatLine {
@@ -1534,5 +1551,91 @@ mod tests {
             seat.y >= 350.0 && seat.y <= 400.0,
             "expected extended local seat near y=360, got {seat:?}"
         );
+    }
+
+    #[test]
+    fn tight_scope_clipping_candidate_span_empty_does_not_panic() {
+        let mut noop = NoopWorkControl;
+        let mut work = Work::new(&mut noop);
+        let scene = Scene {
+            solids: Bvh::build_with_work(Vec::new(), |obs: &SolidObstacle| obs.bounds, &mut work)
+                .unwrap(),
+            routes: Bvh::build_with_work(
+                Vec::new(),
+                |obs: &RouteObstacle| obs.shaft.bounds(),
+                &mut work,
+            )
+            .unwrap(),
+            labels: BoundsIndex::default(),
+            clearance: 8.0,
+            card_grid: true,
+        };
+        let route = [
+            knot(Point { x: 100.0, y: 120.0 }, Axis::Horizontal),
+            knot(Point { x: 140.0, y: 120.0 }, Axis::Horizontal),
+        ];
+        // Container width is 80px while caption width + padding requires >120px along the run,
+        // clipping cand.span into an empty interval (span[0] > span[1]).
+        let tight_scope = Some(Bounds {
+            x: [80.0, 160.0],
+            y: [80.0, 160.0],
+        });
+        let mut scratch = SearchScratch::default();
+        let seat = scene
+            .near_route(
+                &route,
+                0,
+                0.5,
+                [0.0, 0.0],
+                Size {
+                    width: 140.0,
+                    height: 24.0,
+                },
+                tight_scope,
+                &mut scratch,
+                &mut work,
+            )
+            .unwrap();
+        // Relaxed root pass (card_grid = true) seats the caption without panicking.
+        assert!(seat.is_some());
+
+        // Also check non-card_grid (Architecture) where the tight scope stays enforced.
+        let arch_scene = Scene {
+            card_grid: false,
+            ..scene
+        };
+        let arch_seat = arch_scene
+            .near_route(
+                &route,
+                0,
+                0.5,
+                [0.0, 0.0],
+                Size {
+                    width: 140.0,
+                    height: 24.0,
+                },
+                tight_scope,
+                &mut scratch,
+                &mut work,
+            )
+            .unwrap();
+        assert!(arch_seat.is_none());
+
+        // Defensive guard inside CandidateRun::lower_cost itself.
+        let cand = CandidateRun {
+            run: Run {
+                axis: 0,
+                cross: 120.0,
+                from: 100.0,
+                to: 140.0,
+            },
+            ordinal: 0,
+            start: 0.0,
+            span: [100.0, 140.0],
+            preferred: 120.0,
+            lower_cost: 0.0,
+        };
+        assert_eq!(cand.lower_cost([150.0, 90.0], 20.0), f64::INFINITY);
+        assert_eq!(cand.lower_cost([f64::NAN, 140.0], 20.0), f64::INFINITY);
     }
 }

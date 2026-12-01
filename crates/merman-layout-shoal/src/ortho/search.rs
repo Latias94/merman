@@ -84,7 +84,7 @@ impl Goal {
         }
         let mut best = f64::INFINITY;
         for ray in self.rays {
-            if ray.min == ray.max {
+            if ray.min.partial_cmp(&ray.max) != Some(std::cmp::Ordering::Less) {
                 continue;
             }
             let along = project(ray.axis, from).0.clamp(ray.min, ray.max);

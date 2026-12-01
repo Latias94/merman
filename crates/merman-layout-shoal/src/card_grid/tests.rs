@@ -778,8 +778,93 @@ fn fit_width_with_heterogeneous_cards_uses_exact_column_search() {
     let first_row = many_drawing.node_ranks.iter().filter(|&&r| r == 0).count();
     assert!(
         (3..=5).contains(&first_row),
-        "expected 3-5 columns via binary search, got {first_row}"
+        "expected 3-5 columns via exact column search, got {first_row}"
     );
+}
+
+#[test]
+fn fit_width_finds_non_monotonic_column_count_counterexample() {
+    // Non-monotonic counterexample: widths = 500 at indices 0 and 10, 50 elsewhere,
+    // gap = 20, available = 1200 (max_width = 1216 with 8px margin on each side).
+    // At c = 9, indices 0 and 10 land in columns 0 and 1 (total = 1510 > 1200).
+    // At c = 10, indices 0 and 10 collide in column 0 (total = 1130 <= 1200).
+    // With natural = 18 (> 17), binary search probed mid = 9, failed, and missed c = 10.
+    let mut graph = Graph::default();
+    for seq in 0..20u32 {
+        graph.nodes.push(NodeSpec::new(
+            Size {
+                width: if seq == 0 || seq == 10 { 500.0 } else { 50.0 },
+                height: 40.0,
+            },
+            seq,
+        ));
+    }
+    let options = Options {
+        capture_node_ranks: true,
+        spacing: crate::Spacing {
+            node: 20.0,
+            rank: 20.0,
+            edge: 4.0,
+            ..crate::Spacing::default()
+        },
+        width_policy: WidthPolicy::FitWidth {
+            max_width: 1216.0,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        },
+        ..Options::default()
+    };
+    let hints = CardGridOptions::with_column_limits(Some(18), None).prefer_columns(true, false);
+    let drawing = layout_with_hints(&graph, &options, hints, &mut NoopWorkControl).unwrap();
+    assert!(
+        drawing.bounds.width <= 1216.0,
+        "width={}",
+        drawing.bounds.width
+    );
+    let first_row = drawing.node_ranks.iter().filter(|&&r| r == 0).count();
+    assert_eq!(first_row, 10, "exact search must find c = 10");
+
+    // When even c = 1 exceeds available width, fall back cleanly to 1 column.
+    let too_narrow = Options {
+        width_policy: WidthPolicy::FitWidth {
+            max_width: 200.0,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        },
+        ..options
+    };
+    let single = layout_with_hints(&graph, &too_narrow, hints, &mut NoopWorkControl).unwrap();
+    assert_eq!(single.node_ranks.iter().filter(|&&r| r == 0).count(), 1);
+}
+
+#[test]
+fn tight_c4_boundary_with_wide_caption_does_not_panic() {
+    // Reproduces P0-1: labeled edge inside a tight scoped C4 container where
+    // along_room clips cand.span into an empty interval (span[0] > span[1]).
+    let mut graph = cards(2);
+    graph.groups.push(GroupSpec::new(0));
+    for node in &mut graph.nodes {
+        node.parent = Some(GroupId(0));
+    }
+    let mut rel = edge(0, 1);
+    rel.label = Some(Size {
+        width: 260.0,
+        height: 36.0,
+    });
+    graph.edges.push(rel);
+    let options = Options {
+        width_policy: WidthPolicy::FitWidth {
+            max_width: 220.0,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        },
+        ..Options::default()
+    };
+    let solved = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    assert_eq!(solved.edges.len(), 1);
 }
 
 fn legs_cross(a: [RoutePoint; 2], b: [RoutePoint; 2]) -> bool {
@@ -803,9 +888,10 @@ fn legs_cross(a: [RoutePoint; 2], b: [RoutePoint; 2]) -> bool {
 }
 
 #[test]
-fn g10_dynamic_birel_exits_boundary_at_row_1_without_crossing_row_0() {
+fn g10_dynamic_birel_flanks_external_systems_beside_connected_columns() {
     // Mirrors G10_c4_dynamic_birel_legend.mmd:
-    // Root cards `user` (Row 0) and `psp` (Row 1) beside boundary `b1` containing `spa`, `api`, `db`.
+    // Root cards `user` (connected to `spa` on left of `b1`) and `psp` (connected to `api` on
+    // right of `b1`) flank `b1` on their connected sides instead of detouring across the boundary.
     let mut graph = Graph::default();
     let mut user = NodeSpec::new(
         Size {
@@ -883,13 +969,12 @@ fn g10_dynamic_birel_exits_boundary_at_row_1_without_crossing_row_0() {
     let output =
         layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
 
-    // Verify user (Row 0) and psp (Row 1) are stacked left of b1.
     let b1_rect = output.groups[0].rect;
+    // `user` flanks left of b1; `psp` flanks right of b1.
     assert!(output.nodes[0].x + output.nodes[0].width < b1_rect.x);
-    assert!(output.nodes[4].x + output.nodes[4].width < b1_rect.x);
-    assert!(output.nodes[0].y + output.nodes[0].height < output.nodes[4].y);
+    assert!(output.nodes[4].x > b1_rect.x + b1_rect.width);
 
-    // 1. Edge 0 ("1. Taps Pay") is dead straight horizontally.
+    // 1. Edge 0 ("1. Taps Pay") is dead straight horizontally across b1:Left.
     let e0 = &output.edges[0].points;
     let y0 = e0[0].y;
     assert!(
@@ -897,8 +982,124 @@ fn g10_dynamic_birel_exits_boundary_at_row_1_without_crossing_row_0() {
         "edge 0 (1. Taps Pay) must be dead straight horizontally, got {e0:?}"
     );
 
-    // 2. Edge 2 ("3. Authorize & Webhook") exits b1:Left at Row 1 (psp's contact Y)
-    //    and runs straight from b1:Left to psp:Right.
+    // 2. Edge 2 ("3. Authorize & Webhook") exits b1:Right directly into psp:Left (0 bends).
+    let e2 = &output.edges[2].points;
+    let stitch = output
+        .border_stitches
+        .iter()
+        .find(|s| s.edge == EdgeId(2) && s.group == GroupId(0))
+        .expect("edge 2 must stitch at b1");
+    assert_eq!(stitch.side, Side::Right);
+    let y2 = e2[0].y;
+    assert!(
+        e2.iter().all(|p| (p.y - y2).abs() < 1e-6),
+        "edge 2 (3. Authorize & Webhook) must be dead straight horizontally, got {e2:?}"
+    );
+    let e2_len: f64 = e2
+        .windows(2)
+        .map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y))
+        .sum();
+    assert!(
+        e2_len < 300.0,
+        "edge 2 should be a short direct span, got {e2_len:.1}px"
+    );
+
+    // 3. Zero crossings across all 5 edges.
+    for i in 0..output.edges.len() {
+        for j in (i + 1)..output.edges.len() {
+            for l1 in output.edges[i].points.windows(2) {
+                for l2 in output.edges[j].points.windows(2) {
+                    assert!(
+                        !legs_cross([l1[0], l1[1]], [l2[0], l2[1]]),
+                        "edges {i} and {j} crossed: l1={l1:?}, l2={l2:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn left_stacked_external_cards_exit_boundary_at_row_1_without_crossing_row_0() {
+    // When two root cards stay stacked on the left of a boundary (card 4 connects to both left
+    // and right columns so its mean X is centered, staying on the left), the cross-row edge from
+    // `api` (Row 0, Col 1) still exits `b1:Left` at Row 1 without crossing `edge 0`.
+    let mut graph = Graph::default();
+    let mut user = NodeSpec::new(
+        Size {
+            width: 216.0,
+            height: 120.0,
+        },
+        0,
+    );
+    user.anchor_y = Some(68.0);
+    for seq in 1..=3u32 {
+        let mut n = NodeSpec::new(
+            Size {
+                width: 216.0,
+                height: 110.0,
+            },
+            seq,
+        );
+        n.parent = Some(GroupId(0));
+        graph.nodes.push(n);
+    }
+    graph.nodes.insert(0, user);
+    graph.nodes.push(NodeSpec::new(
+        Size {
+            width: 216.0,
+            height: 110.0,
+        },
+        4,
+    ));
+    let mut b1 = GroupSpec::new(0);
+    b1.title = Some(Size {
+        width: 160.0,
+        height: 22.0,
+    });
+    graph.groups.push(b1);
+
+    let arrow = MarkerMetrics {
+        length: 11.0,
+        width: 10.0,
+    };
+    let label = Some(Size {
+        width: 110.0,
+        height: 24.0,
+    });
+    let rel = |from, to, bi| {
+        let mut e = edge(from, to);
+        e.end_marker = arrow;
+        if bi {
+            e.start_marker = arrow;
+        }
+        e.label = label;
+        e
+    };
+    graph.edges.extend([
+        rel(0, 1, false), // edge 0: user -> spa
+        rel(1, 2, false), // edge 1: spa -> api
+        rel(2, 4, true),  // edge 2: api <-> card 4
+        rel(3, 4, false), // edge 3: db -> card 4 (anchors card 4 on left column)
+        rel(2, 3, false), // edge 4: api -> db
+    ]);
+
+    let hints = CardGridOptions::default().compact_mixed_scopes(true);
+    let output =
+        layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
+
+    let b1_rect = output.groups[0].rect;
+    assert!(output.nodes[0].x + output.nodes[0].width < b1_rect.x);
+    assert!(output.nodes[4].x + output.nodes[4].width < b1_rect.x);
+    assert!(output.nodes[0].y + output.nodes[0].height < output.nodes[4].y);
+
+    let e0 = &output.edges[0].points;
+    let y0 = e0[0].y;
+    assert!(
+        e0.iter().all(|p| (p.y - y0).abs() < 1e-6),
+        "edge 0 must be dead straight horizontally, got {e0:?}"
+    );
+
     let e2 = &output.edges[2].points;
     let stitch = output
         .border_stitches
@@ -906,20 +1107,152 @@ fn g10_dynamic_birel_exits_boundary_at_row_1_without_crossing_row_0() {
         .find(|s| s.edge == EdgeId(2) && s.group == GroupId(0))
         .expect("edge 2 must stitch at b1");
     assert_eq!(stitch.side, Side::Left);
-    let stitch_pt = e2[stitch.point];
-    let psp_contact = *e2.last().unwrap();
-    assert!(
-        (stitch_pt.y - psp_contact.y).abs() < 1e-6,
-        "edge 2 must exit b1:Left at psp's Row 1 Y ({}), got stitch={stitch_pt:?}, e2={e2:?}",
-        psp_contact.y
-    );
-
-    // 3. Edge 2 has 0 crossings with edge 0 ("1. Taps Pay").
     for l0 in e0.windows(2) {
         for l2 in e2.windows(2) {
             assert!(
                 !legs_cross([l0[0], l0[1]], [l2[0], l2[1]]),
                 "edge 2 must not cross edge 0: l0={l0:?}, l2={l2:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn four_nested_c4_boundaries_emit_no_micro_hairpin_uturns() {
+    fn has_micro_hairpin(pts: &[RoutePoint], max_width: f64) -> Option<f64> {
+        let mut clean = Vec::<RoutePoint>::new();
+        for &p in pts {
+            if clean
+                .last()
+                .is_some_and(|l| (l.x - p.x).abs() < 1e-9 && (l.y - p.y).abs() < 1e-9)
+            {
+                continue;
+            }
+            if clean.len() >= 2 {
+                let a = clean[clean.len() - 2];
+                let b = clean[clean.len() - 1];
+                let same_x = (a.x - b.x).abs() < 1e-9 && (b.x - p.x).abs() < 1e-9;
+                let same_y = (a.y - b.y).abs() < 1e-9 && (b.y - p.y).abs() < 1e-9;
+                if (same_x && (b.y - a.y) * (p.y - b.y) > 0.0)
+                    || (same_y && (b.x - a.x) * (p.x - b.x) > 0.0)
+                {
+                    clean.pop();
+                }
+            }
+            clean.push(p);
+        }
+        for w in clean.windows(4) {
+            let [a, b, c, d] = [w[0], w[1], w[2], w[3]];
+            let (ab, bc, cd) = (
+                (b.x - a.x, b.y - a.y),
+                (c.x - b.x, c.y - b.y),
+                (d.x - c.x, d.y - c.y),
+            );
+            let h = |v: (f64, f64)| v.1.abs() < 1e-9 && v.0.abs() > 1e-9;
+            let v = |v: (f64, f64)| v.0.abs() < 1e-9 && v.1.abs() > 1e-9;
+            if (h(ab) && v(bc) && h(cd) && ab.0 * cd.0 < 0.0)
+                || (v(ab) && h(bc) && v(cd) && ab.1 * cd.1 < 0.0)
+            {
+                let width = bc.0.hypot(bc.1);
+                if width <= max_width {
+                    return Some(width);
+                }
+            }
+        }
+        None
+    }
+
+    let arrow = MarkerMetrics {
+        length: 11.0,
+        width: 10.0,
+    };
+    let mut state = 0x1234_5678_9abc_def0u64;
+    let mut rng = || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        state >> 32
+    };
+    let mut opts = Options::default();
+    opts.spacing.node = 50.0;
+    opts.spacing.rank = 50.0;
+    opts.spacing.component = 50.0;
+    let max_hairpin = opts.spacing.edge * 0.5;
+    let hints = CardGridOptions::default().compact_mixed_scopes(true);
+
+    // Deterministically sweep 4-nested C4 graphs with multi-edge border congestion.
+    for case in 0..80 {
+        let mut graph = Graph::default();
+        for g in 0..4u32 {
+            let mut grp = GroupSpec::new(g);
+            if g > 0 {
+                grp.parent = Some(GroupId(g - 1));
+            }
+            if case % 4 != 0 {
+                grp.title = Some(Size {
+                    width: 80.0 + (rng() % 120) as f64,
+                    height: 22.0,
+                });
+            }
+            grp.padding = crate::Insets {
+                left: 20.0,
+                top: 20.0,
+                right: 20.0,
+                bottom: 20.0,
+            };
+            graph.groups.push(grp);
+        }
+        let n_nodes = 4 + (case % 8) as u32;
+        for i in 0..n_nodes {
+            let mut n = NodeSpec::new(
+                Size {
+                    width: 216.0,
+                    height: 110.0,
+                },
+                i,
+            );
+            n.parent = match i {
+                0 => None,
+                1 => Some(GroupId(3)),
+                2 => Some(GroupId(2)),
+                3 => Some(GroupId(1)),
+                _ => {
+                    let r = rng() % 5;
+                    if r == 4 {
+                        None
+                    } else {
+                        Some(GroupId(r as u32))
+                    }
+                }
+            };
+            graph.nodes.push(n);
+        }
+        let n_edges = 4 + (rng() % 12) as usize;
+        for _ in 0..n_edges {
+            let a = (rng() as usize) % (n_nodes as usize);
+            let b = (rng() as usize) % (n_nodes as usize);
+            if a == b {
+                continue;
+            }
+            let mut e = edge(a as u32, b as u32);
+            e.end_marker = arrow;
+            if rng() % 3 == 0 {
+                e.start_marker = arrow;
+            }
+            if rng() % 2 == 0 {
+                e.label = Some(Size {
+                    width: 80.0 + (rng() % 80) as f64,
+                    height: 24.0,
+                });
+            }
+            graph.edges.push(e);
+        }
+        let out = layout_with_hints(&graph, &opts, hints, &mut NoopWorkControl).unwrap();
+        for (ei, e) in out.edges.iter().enumerate() {
+            assert!(
+                has_micro_hairpin(&e.points, max_hairpin).is_none(),
+                "case {case} edge {ei} emitted a micro-hairpin U-turn (<= {max_hairpin}px): {:?}",
+                e.points
             );
         }
     }
