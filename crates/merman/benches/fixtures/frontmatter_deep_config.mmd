@@ -1,16 +1,104 @@
 ---
+title: Frontmatter deep config
 config:
-  a:
-    b:
-      c:
-        d:
-          e:
-            f:
-              g:
-                h:
-                  i:
-                    j:
-                      value: true
+  theme: base
+  fontFamily: "Inter, sans-serif"
+  flowchart:
+    curve: basis
+    diagramPadding: 16
+    htmlLabels: true
+    nodeSpacing: 48
+    padding: 12
+    rankSpacing: 64
+    wrappingWidth: 240
+    subGraphTitleMargin:
+      top: 8
+      bottom: 12
+  c4:
+    c4ShapeInRow: 4
+    c4BoundaryInRow: 2
+    flowchart:
+      curve: linear
+      nodeSpacing: 60
+      rankSpacing: 70
+      subGraphTitleMargin:
+        top: 10
+        bottom: 14
+  elk:
+    mergeEdges: true
+    nodePlacementStrategy: BRANDES_KOEPF
+    cycleBreakingStrategy: GREEDY
+    forceNodeModelOrder: false
+  gitGraph:
+    showBranches: true
+    showCommitLabel: true
+    mainBranchName: main
+    nodeLabel:
+      width: 75
+      height: 100
+      x: -25
+      y: 0
+  xyChart:
+    width: 720
+    height: 480
+    chartOrientation: vertical
+    xAxis:
+      showLabel: true
+      labelFontSize: 14
+      tickLength: 5
+      axisLineWidth: 2
+    yAxis:
+      showLabel: true
+      showTitle: true
+      titleFontSize: 16
+      tickWidth: 2
+  themeVariables:
+    primaryColor: "#dbeafe"
+    primaryTextColor: "#0f172a"
+    primaryBorderColor: "#2563eb"
+    lineColor: "#475569"
+    secondaryColor: "#f1f5f9"
+    tertiaryColor: "#e2e8f0"
+    xyChart:
+      backgroundColor: "#ffffff"
+      titleColor: "#111827"
+      xAxisLabelColor: "#374151"
+      yAxisLabelColor: "#374151"
+    radar:
+      axisColor: "#64748b"
+      axisStrokeWidth: 2
+      curveOpacity: 0.35
+  sankey:
+    width: 640
+    height: 400
+    nodeAlignment: justify
+    nodeColors:
+      alpha: "#2563eb"
+      beta: "#16a34a"
+      gamma: "#d97706"
+      delta: "#dc2626"
+  treeView:
+    rowIndent: 24
+    paddingX: 16
+    paddingY: 12
+    filenameIcons:
+      Cargo.toml: rust
+      README.md: book
+    extensionIcons:
+      rs: rust
+      ts: code
+      mmd: diagram
+  grid:
+    columns: 3
+    columnGap: 24
+    rowGap: 18
+    placements:
+      A:
+        row: 1
+        column: 1
+      B:
+        row: 1
+        column: 2
 ---
 flowchart TD
   A[Start] --> B[End]

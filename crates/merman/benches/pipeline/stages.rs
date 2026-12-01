@@ -126,6 +126,7 @@ const FRONTMATTER_FIXTURES: &[(&str, &str)] = &[
     fixture!("frontmatter_basic"),
     fixture!("frontmatter_indented"),
     fixture!("frontmatter_deep_config"),
+    fixture!("frontmatter_large_body"),
 ];
 // End of generated pipeline fixtures.
 
