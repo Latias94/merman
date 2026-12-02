@@ -31,19 +31,21 @@ impl<'a> FlowchartClassDefinitions<'a> {
         self.source
     }
 
-    /// Charge the original declarations for every occurrence before exposing the shared result.
     pub fn prepare_shell(
         &self,
         class: &'static str,
-        charge: impl FnMut(usize) -> Result<()>,
+        mut charge: impl FnMut(usize) -> Result<()>,
     ) -> Result<Option<RefMut<'_, FlowchartPreparedClassShell>>> {
-        let Some(declarations) = self.charge_shell(class, charge)? else {
+        let Some(declarations) = self.source.get(class) else {
             return Ok(None);
         };
-        Ok(Some(RefMut::map(self.shells.borrow_mut(), |shells| {
-            shells.entry(class).or_insert_with(|| {
-                FlowchartPreparedClassShell::new(&FlowchartClassDefStyles::prepare(declarations))
-            })
+        let mut shells = self.shells.borrow_mut();
+        if let std::collections::hash_map::Entry::Vacant(entry) = shells.entry(class) {
+            let styles = FlowchartClassDefStyles::prepare_with_charge(declarations, &mut charge)?;
+            entry.insert(FlowchartPreparedClassShell::new(&styles));
+        }
+        Ok(Some(RefMut::map(shells, |shells| {
+            shells.get_mut(class).unwrap()
         })))
     }
 
@@ -54,29 +56,15 @@ impl<'a> FlowchartClassDefinitions<'a> {
         class: &'static str,
         charge: impl FnMut(usize) -> Result<()>,
     ) -> Result<Option<FlowchartClassDefStyles>> {
-        let Some(declarations) = self.charge_shell(class, charge)? else {
+        let Some(declarations) = self.source.get(class) else {
             return Ok(None);
         };
-        let styles = FlowchartClassDefStyles::prepare(declarations);
+        let styles = FlowchartClassDefStyles::prepare_with_charge(declarations, charge)?;
         self.shells
             .borrow_mut()
             .entry(class)
             .or_insert_with(|| FlowchartPreparedClassShell::new(&styles));
         Ok(Some(styles))
-    }
-
-    fn charge_shell(
-        &self,
-        class: &str,
-        mut charge: impl FnMut(usize) -> Result<()>,
-    ) -> Result<Option<&[String]>> {
-        let Some(declarations) = self.source.get(class) else {
-            return Ok(None);
-        };
-        for declaration in declarations {
-            charge(declaration.len())?;
-        }
-        Ok(Some(declarations))
     }
 }
 
@@ -134,6 +122,7 @@ struct FlowchartShellLabelStyles {
 #[derive(Debug)]
 struct FlowchartShellFont {
     declaration: Arc<FlowchartStyleDeclaration>,
+    measurable: bool,
 }
 
 impl FlowchartShellLabelStyles {
@@ -164,9 +153,28 @@ impl FlowchartShellLabelStyles {
                 if owned {
                     *winner = Some(FlowchartShellFont {
                         declaration: Arc::clone(declaration),
+                        measurable: false,
                     });
                 }
             }
+        }
+        for font in labels.fonts.iter_mut().flatten() {
+            font.measurable = match font.declaration.property() {
+                "font-family" => {
+                    text::parse_css_font_stack(font.declaration.value()).is_some()
+                        && mermaid_style::is_static_css_font_family_list(font.declaration.value())
+                }
+                "font-size" => {
+                    font.declaration
+                        .svg_number_or_px()
+                        .is_some_and(|size| size >= 0.0)
+                        && font
+                            .declaration
+                            .resolve_font_size_px(mermaid_style::CssFontSizeContext::uniform(16.0))
+                            .is_some()
+                }
+                _ => false,
+            };
         }
         labels
     }
@@ -180,8 +188,17 @@ pub struct FlowchartClassDefStyles {
 
 impl FlowchartClassDefStyles {
     pub fn prepare(declarations: &[String]) -> Self {
+        Self::prepare_with_charge(declarations, |_| Ok::<_, std::convert::Infallible>(()))
+            .unwrap_or_else(|never| match never {})
+    }
+
+    pub(crate) fn prepare_with_charge<E>(
+        declarations: &[String],
+        mut charge: impl FnMut(usize) -> std::result::Result<(), E>,
+    ) -> std::result::Result<Self, E> {
         let mut styles = Self::default();
-        for raw in declarations {
+        for raw in declarations.iter().rev() {
+            charge(raw.len().max(1))?;
             Self::set(&mut styles.shape, raw);
             // Preserve FlowDB's source-sensitive textStyles transform before CSSOM identity.
             if raw.contains("color") {
@@ -191,7 +208,9 @@ impl FlowchartClassDefStyles {
                 Self::set(&mut styles.text, &raw);
             }
         }
-        styles
+        styles.shape.reverse();
+        styles.text.reverse();
+        Ok(styles)
     }
 
     fn set(styles: &mut IndexMap<String, Arc<FlowchartStyleDeclaration>>, raw: &str) {
@@ -199,9 +218,9 @@ impl FlowchartClassDefStyles {
             return;
         };
         let property = declaration.property().to_owned();
-        // CSSOM replacement moves a normalized property to its final declaration position.
-        styles.shift_remove(&property);
-        styles.insert(property, Arc::new(declaration));
+        styles
+            .entry(property)
+            .or_insert_with(|| Arc::new(declaration));
     }
 }
 
@@ -297,24 +316,28 @@ pub struct FlowchartStructuralFontSource {
     pub(crate) declaration: Arc<FlowchartStyleDeclaration>,
     depth: u8,
     content_owned: bool,
+    measurable: bool,
 }
 
 impl FlowchartStructuralFontSource {
     pub(crate) fn measurable(&self) -> bool {
+        self.measurable
+    }
+
+    fn apply(&self, style: &mut Cow<'_, TextStyle>) {
         match self.declaration.property() {
-            "font-family" => text::parse_css_font_stack(self.declaration.value()).is_some(),
-            // Relative sizes may be applied at several matching spans/ancestors. Admit only
-            // absolute values here rather than inventing a CSS inheritance evaluator.
+            "font-family" => self
+                .declaration
+                .value()
+                .clone_into(style.to_mut().font_family.get_or_insert_with(String::new)),
             "font-size" => {
-                self.declaration
-                    .svg_number_or_px()
-                    .is_some_and(|size| size >= 0.0)
-                    && self
-                        .declaration
-                        .resolve_font_size_px(mermaid_style::CssFontSizeContext::uniform(16.0))
-                        .is_some()
+                if let Some(size) = self.declaration.resolve_font_size_px(
+                    mermaid_style::CssFontSizeContext::uniform(style.font_size),
+                ) {
+                    style.to_mut().font_size = size;
+                }
             }
-            _ => false,
+            _ => {}
         }
     }
 
@@ -378,6 +401,7 @@ impl FlowchartStructuralLabelTypography {
                     declaration: Arc::clone(declaration),
                     depth: foreground_depth,
                     content_owned: false,
+                    measurable: false,
                 });
             }
             if dom.html && !css_html_labels {
@@ -414,6 +438,7 @@ impl FlowchartStructuralLabelTypography {
                         declaration: Arc::clone(&winner.declaration),
                         depth,
                         content_owned,
+                        measurable: winner.measurable,
                     });
                 }
             }
@@ -428,55 +453,58 @@ impl FlowchartStructuralLabelTypography {
             .map_or(FlowchartSourceFacetStatus::Absent, |source| source.status())
     }
 
-    pub fn apply_to_parent<'a>(&self, parent: Cow<'a, TextStyle>) -> Cow<'a, TextStyle> {
-        if self.font_stack.is_none() && self.font_size.is_none() {
-            return parent;
-        }
-        let mut cascade = mermaid_style::TextStyleCascade::new(
-            &parent,
-            mermaid_style::CssFontSizeContext::uniform(parent.font_size),
-        );
+    pub fn apply_to_parent<'a>(&self, mut parent: Cow<'a, TextStyle>) -> Cow<'a, TextStyle> {
         for source in self.font_stack.iter().chain(&self.font_size) {
             if source.measurable() && !source.content_owned {
-                cascade.observe(
-                    source.declaration.property(),
-                    source.declaration.value(),
-                    true,
-                );
+                source.apply(&mut parent);
             }
         }
-        Cow::Owned(cascade.finish().into_owned())
+        parent
     }
 
     pub fn apply_to_content(&self, style: &mut Cow<'_, TextStyle>) {
-        if !self
-            .font_stack
-            .iter()
-            .chain(&self.font_size)
-            .any(|source| source.measurable() && source.content_owned)
-        {
-            return;
-        }
-        let mut cascade = mermaid_style::TextStyleCascade::new(
-            style.as_ref(),
-            mermaid_style::CssFontSizeContext::uniform(style.font_size),
-        );
         for source in self.font_stack.iter().chain(&self.font_size) {
             if source.measurable() && source.content_owned {
-                cascade.observe(
-                    source.declaration.property(),
-                    source.declaration.value(),
-                    true,
-                );
+                source.apply(style);
             }
         }
-        *style = Cow::Owned(cascade.finish().into_owned());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classdef_cssom_order_is_the_order_of_last_accepted_declarations() {
+        let mut declarations = (0..5_120)
+            .map(|index| format!("--value-{index}:first"))
+            .collect::<Vec<_>>();
+        declarations.push("color:red".to_owned());
+        declarations.extend(
+            (0..5_120)
+                .rev()
+                .map(|index| format!("--value-{index}:last")),
+        );
+        declarations.extend(
+            ["--value-17:url(unsafe.svg)", r"c\6flor:blue", "color:green"].map(str::to_owned),
+        );
+        let mut charged = 0;
+        let styles = FlowchartClassDefStyles::prepare_with_charge(&declarations, |_| {
+            charged += 1;
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+        assert_eq!(charged, declarations.len());
+        assert_eq!(styles.shape.len(), 5_121);
+        for (index, (property, declaration)) in (0..5_120).rev().zip(&styles.shape) {
+            assert_eq!(property, &format!("--value-{index}"));
+            assert_eq!(declaration.value(), "last");
+        }
+        assert_eq!(styles.shape.last().unwrap().0, "color");
+        assert_eq!(styles.shape["color"].value(), "green");
+        assert_eq!(styles.text["fill"].value(), "green");
+    }
 
     #[test]
     fn structural_projection_bounds_catalog_work_and_propagates_rejection() {
@@ -521,14 +549,17 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(reused_work, expanded_work);
+        assert_eq!(reused_work + source.len(), expanded_work);
         assert!(Arc::ptr_eq(
             &first.font_size.unwrap().declaration,
             &reused.font_size.unwrap().declaration,
         ));
 
-        let rejected =
-            FlowchartStructuralLabelTypography::prepare(&class_defs, true, dom, |units| {
+        let rejected = FlowchartStructuralLabelTypography::prepare(
+            &FlowchartClassDefinitions::new(&definitions),
+            true,
+            dom,
+            |units| {
                 if units == source.len() {
                     Err(merman_render_core::Error::InvalidModel {
                         message: "test work limit".to_owned(),
@@ -536,10 +567,45 @@ mod tests {
                 } else {
                     Ok(())
                 }
-            });
+            },
+        );
         assert!(
             rejected.is_err(),
             "source parsing must propagate the operation's work rejection"
         );
+    }
+
+    #[test]
+    fn structural_label_shell_reuses_font_stack_admission_including_rejection() {
+        let overlong = format!("\"{}\"", "a".repeat(1_024));
+        let base = TextStyle::default();
+        let dom = FlowchartLabelDom::node("squareRect", "Label", "text", false, false);
+        for (value, expected) in [(overlong.as_str(), false), ("monospace", true)] {
+            let definitions =
+                IndexMap::from([("label".into(), vec![format!("font-family:{value}")])]);
+            let classes = FlowchartClassDefinitions::new(&definitions);
+            let mut prepared_declaration = None;
+            for _ in 0..256 {
+                let typography =
+                    FlowchartStructuralLabelTypography::prepare(&classes, true, dom, |_| Ok(()))
+                        .unwrap();
+                let stack = typography
+                    .font_stack
+                    .as_ref()
+                    .expect("label owns the font stack");
+                let first =
+                    prepared_declaration.get_or_insert_with(|| Arc::clone(&stack.declaration));
+                assert!(Arc::ptr_eq(first, &stack.declaration));
+                assert_eq!(stack.measurable(), expected);
+                let mut style = Cow::Borrowed(&base);
+                typography.apply_to_content(&mut style);
+                let expected_family = if expected {
+                    Some(value)
+                } else {
+                    base.font_family.as_deref()
+                };
+                assert_eq!(style.font_family.as_deref(), expected_family);
+            }
+        }
     }
 }

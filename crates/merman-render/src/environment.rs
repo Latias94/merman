@@ -456,6 +456,37 @@ impl RenderSession {
         self.resource_policy
     }
 
+    /// Checks Flowchart, Swimlane and Agentflow HTML against the shared session budget.
+    /// Other families retain their cancellation-only traversal.
+    #[doc(hidden)]
+    pub fn unsupported_native_html_style(
+        &self,
+        parsed: &merman_model::presentation::PresentationDiagram,
+        config: &merman_model::presentation::PresentationConfig,
+    ) -> Result<Option<String>, merman_render_core::resources::OperationWorkError> {
+        crate::family::native_typography::unsupported_native_html_style_with_meter(
+            parsed,
+            config,
+            self.capability_policy,
+            self.work_meter(),
+        )
+    }
+
+    /// Checks Flowchart, Swimlane and Agentflow source styles against the shared session budget.
+    /// Other families retain their cancellation-only traversal.
+    #[doc(hidden)]
+    pub fn unsupported_native_text_style(
+        &self,
+        parsed: &merman_model::presentation::PresentationDiagram,
+        config: &merman_model::presentation::PresentationConfig,
+    ) -> Result<Option<String>, merman_render_core::resources::OperationWorkError> {
+        crate::family::native_typography::unsupported_native_text_style_with_meter(
+            parsed,
+            config,
+            self.work_meter(),
+        )
+    }
+
     pub const fn font_catalog(&self) -> &FontCatalog {
         &self.font_catalog
     }

@@ -1,6 +1,25 @@
 use crate::RenderCapabilityPolicy;
 use merman_model::presentation::{PresentationConfig, PresentationDiagram, RenderSemanticModel};
-use merman_model::{OperationControl, OperationControlResult, OperationPhase};
+use merman_model::{
+    CancelReason, OperationCancelled, OperationControl, OperationControlResult, OperationPhase,
+};
+use merman_render_core::resources::{OperationWorkError, OperationWorkMeter, RenderResourcePolicy};
+
+fn cancellation_only(
+    admission: Result<Option<String>, OperationWorkError>,
+) -> OperationControlResult<Option<String>> {
+    match admission {
+        Ok(property) => Ok(property),
+        Err(OperationWorkError::Cancelled(error)) => Err(error),
+        Err(
+            OperationWorkError::ResourceLimitExceeded(_)
+            | OperationWorkError::ForeignResourceTerminal(_),
+        ) => Err(OperationCancelled {
+            phase: OperationPhase::Semantic,
+            reason: CancelReason::Requested,
+        }),
+    }
+}
 
 #[cfg(any(
     feature = "diagram-flowchart",
@@ -17,31 +36,54 @@ use merman_model::{OperationControl, OperationControlResult, OperationPhase};
 use merman_render_core::mermaid_style::native_typography as declaration_scan;
 
 /// Inspects the paired canonical declarations used by the selected family renderer.
+/// The legacy cancellation-only result reports a latched resource terminal as interruption.
 pub fn unsupported_native_text_style(
     parsed: &PresentationDiagram,
     control: &OperationControl,
 ) -> OperationControlResult<Option<String>> {
-    unsupported_native_text_style_with_config(parsed, &parsed.metadata().effective_config, control)
+    let meter = OperationWorkMeter::new_with_control(
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+        control.clone(),
+    );
+    cancellation_only(unsupported_native_text_style_with_meter(
+        parsed,
+        &parsed.metadata().effective_config,
+        &meter,
+    ))
 }
 
 pub fn unsupported_native_text_style_with_config(
+    parsed: &PresentationDiagram,
+    config: &PresentationConfig,
+    control: &OperationControl,
+) -> crate::Result<Option<String>> {
+    let meter =
+        OperationWorkMeter::new_with_control(RenderResourcePolicy::default(), control.clone());
+    unsupported_native_text_style_with_meter(parsed, config, &meter).map_err(Into::into)
+}
+
+pub(crate) fn unsupported_native_text_style_with_meter(
     parsed: &PresentationDiagram,
     #[allow(
         unused_variables,
         reason = "Only some diagram families consult render configuration."
     )]
     config: &PresentationConfig,
-    control: &OperationControl,
-) -> OperationControlResult<Option<String>> {
-    let control = control.for_phase(OperationPhase::Semantic);
-    control.checkpoint()?;
+    meter: &OperationWorkMeter,
+) -> Result<Option<String>, OperationWorkError> {
+    meter.checkpoint(OperationPhase::Semantic)?;
+    let control = meter.control().for_phase(OperationPhase::Semantic);
     #[cfg(feature = "diagram-gantt")]
     if let RenderSemanticModel::Gantt(model) = parsed.model() {
-        return crate::gantt::unsupported_native_font_size(model, config, &control);
+        return Ok(crate::gantt::unsupported_native_font_size(
+            model, config, &control,
+        )?);
     }
     #[cfg(feature = "diagram-git-graph")]
     if let RenderSemanticModel::GitGraph(model) = parsed.model() {
-        return crate::gitgraph::unsupported_native_font_size(model, config, &control);
+        return Ok(crate::gitgraph::unsupported_native_font_size(
+            model, config, &control,
+        )?);
     }
     #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
     if let RenderSemanticModel::Flowchart(model) = parsed.model() {
@@ -54,18 +96,58 @@ pub fn unsupported_native_text_style_with_config(
         if parsed.metadata().diagram_type != "swimlane"
             && config.get_str("layout") != Some("swimlane")
         {
-            return merman_render_flow::typography::unsupported_source_style(
-                model, context, config, &control,
+            return merman_render_flow::typography::unsupported_source_style_with_meter(
+                model, context, config, meter,
             );
         }
         for (ordinal, subgraph) in model.subgraphs.iter().enumerate() {
             let (_, styles) = context.effective_subgraph_css(ordinal, subgraph);
+            charge_style_lists([styles], meter)?;
             if let Some(property) = declaration_scan::style_lists([styles], &control)? {
                 return Ok(Some(property));
             }
         }
+        charge_style_lists(flowchart_style_lists(model), meter)?;
     }
-    unsupported_native_model_text_style(parsed.model(), &control)
+    #[cfg(feature = "diagram-agentflow")]
+    if let RenderSemanticModel::Agentflow(model) = parsed.model() {
+        charge_style_lists(model.authored.declaration_styles(), meter)?;
+    }
+    Ok(unsupported_native_model_text_style(
+        parsed.model(),
+        &control,
+    )?)
+}
+
+#[cfg(any(
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane",
+    feature = "diagram-agentflow"
+))]
+fn charge_style_lists<'a>(
+    lists: impl IntoIterator<Item = &'a [String]>,
+    meter: &OperationWorkMeter,
+) -> Result<(), OperationWorkError> {
+    for styles in lists {
+        meter.charge_work(1, OperationPhase::Semantic)?;
+        for style in styles {
+            meter.charge_work(1 + style.len().div_ceil(64), OperationPhase::Semantic)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+fn flowchart_style_lists(
+    model: &merman_model::families::flowchart::FlowchartModel,
+) -> impl Iterator<Item = &[String]> {
+    model
+        .class_defs
+        .values()
+        .map(Vec::as_slice)
+        .chain(model.nodes.iter().map(|node| node.styles.as_slice()))
+        .chain(model.edges.iter().map(|edge| edge.style.as_slice()))
+        .chain(model.edge_defaults.iter().map(|edge| edge.style.as_slice()))
 }
 
 fn unsupported_native_model_text_style(
@@ -76,16 +158,9 @@ fn unsupported_native_model_text_style(
     control.checkpoint()?;
     match model {
         #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-        RenderSemanticModel::Flowchart(model) => declaration_scan::style_lists(
-            model
-                .class_defs
-                .values()
-                .map(Vec::as_slice)
-                .chain(model.nodes.iter().map(|node| node.styles.as_slice()))
-                .chain(model.edges.iter().map(|edge| edge.style.as_slice()))
-                .chain(model.edge_defaults.iter().map(|edge| edge.style.as_slice())),
-            &control,
-        ),
+        RenderSemanticModel::Flowchart(model) => {
+            declaration_scan::style_lists(flowchart_style_lists(model), &control)
+        }
         #[cfg(feature = "diagram-mindmap")]
         RenderSemanticModel::Mindmap(model) => declaration_scan::style_lists(
             model.nodes.iter().map(|node| node.css_styles.as_slice()),
@@ -293,19 +368,36 @@ fn unsupported_native_model_text_style(
 }
 
 /// Inspects only the inline HTML labels that the selected family actually renders as HTML.
+/// The legacy cancellation-only result reports a latched resource terminal as interruption.
 pub fn unsupported_native_html_style(
     parsed: &PresentationDiagram,
     control: &OperationControl,
 ) -> OperationControlResult<Option<String>> {
-    unsupported_native_html_style_with_config(
+    let meter = OperationWorkMeter::new_with_control(
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+        control.clone(),
+    );
+    cancellation_only(unsupported_native_html_style_with_meter(
         parsed,
         &parsed.metadata().effective_config,
         RenderCapabilityPolicy::unrestricted(),
-        control,
-    )
+        &meter,
+    ))
 }
 
 pub fn unsupported_native_html_style_with_config(
+    parsed: &PresentationDiagram,
+    config: &PresentationConfig,
+    capability_policy: RenderCapabilityPolicy,
+    control: &OperationControl,
+) -> crate::Result<Option<String>> {
+    let meter =
+        OperationWorkMeter::new_with_control(RenderResourcePolicy::default(), control.clone());
+    unsupported_native_html_style_with_meter(parsed, config, capability_policy, &meter)
+        .map_err(Into::into)
+}
+
+pub(crate) fn unsupported_native_html_style_with_meter(
     parsed: &PresentationDiagram,
     #[allow(
         unused_variables,
@@ -317,29 +409,35 @@ pub fn unsupported_native_html_style_with_config(
         reason = "ER relationship labels depend on Grid capability admission."
     )]
     capability_policy: RenderCapabilityPolicy,
-    control: &OperationControl,
-) -> OperationControlResult<Option<String>> {
-    let control = control.for_phase(OperationPhase::Semantic);
-    control.checkpoint()?;
+    meter: &OperationWorkMeter,
+) -> Result<Option<String>, OperationWorkError> {
+    meter.checkpoint(OperationPhase::Semantic)?;
+    #[cfg(any(
+        feature = "diagram-mindmap",
+        feature = "diagram-er",
+        feature = "diagram-requirement"
+    ))]
+    let control = meter.control().for_phase(OperationPhase::Semantic);
     match parsed.model() {
         #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
         RenderSemanticModel::Flowchart(model) => {
             let default_context = Default::default();
-            merman_render_flow::typography::unsupported_flowchart_html_style(
+            merman_render_flow::typography::unsupported_flowchart_html_style_with_meter(
                 model,
                 parsed
                     .render_context()
                     .flowchart_render_context()
                     .unwrap_or(&default_context),
                 config,
-                config.get_str("layout") == Some("swimlane"),
-                &control,
+                parsed.metadata().diagram_type == "swimlane"
+                    || config.get_str("layout") == Some("swimlane"),
+                meter,
             )
         }
         #[cfg(feature = "diagram-mindmap")]
-        RenderSemanticModel::Mindmap(model) => {
-            merman_render_graph::mindmap::unsupported_html_style(model, config, &control)
-        }
+        RenderSemanticModel::Mindmap(model) => Ok(
+            merman_render_graph::mindmap::unsupported_html_style(model, config, &control)?,
+        ),
         #[cfg(feature = "diagram-er")]
         RenderSemanticModel::Er(model) => {
             let grid_available = crate::layout_grid_available()
@@ -352,22 +450,24 @@ pub fn unsupported_native_html_style_with_config(
             } else {
                 None
             };
-            merman_render_graph::er::unsupported_html_style_with_topology(
-                model,
-                config,
-                grid_available,
-                topology,
-                &control,
+            Ok(
+                merman_render_graph::er::unsupported_html_style_with_topology(
+                    model,
+                    config,
+                    grid_available,
+                    topology,
+                    &control,
+                )?,
             )
         }
         #[cfg(feature = "diagram-requirement")]
-        RenderSemanticModel::Requirement(model) => {
-            merman_render_graph::requirement::unsupported_html_style(model, config, &control)
-        }
+        RenderSemanticModel::Requirement(model) => Ok(
+            merman_render_graph::requirement::unsupported_html_style(model, config, &control)?,
+        ),
         #[cfg(feature = "diagram-agentflow")]
         RenderSemanticModel::Agentflow(model) => {
-            merman_render_flow::typography::unsupported_agentflow_html_style(
-                model, config, &control,
+            merman_render_flow::typography::unsupported_agentflow_html_style_with_meter(
+                model, config, meter,
             )
         }
         _ => Ok(None),
@@ -433,6 +533,67 @@ mod treemap_tests {
     }
 }
 
+#[cfg(all(test, feature = "diagram-flowchart"))]
+#[test]
+fn flowchart_native_typography_admission_uses_session_limits_and_semantic_phase() {
+    use merman_core::{MermaidEngine, ParseOptions};
+    use merman_model::OperationLedgerError;
+    use merman_render_core::resources::ResourceLimitId;
+
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync("flowchart TD\nA[Label]\n", ParseOptions::strict())
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let config = &parsed.metadata().effective_config;
+    let policy = RenderResourcePolicy::trusted_native();
+    let environment =
+        crate::environment::RenderEnvironment::deterministic().with_resource_policy(policy);
+    let session = environment.begin_session().unwrap();
+    assert_eq!(
+        session
+            .work_meter()
+            .policy()
+            .value(ResourceLimitId::MaxSvgBytes),
+        Some(128 * 1024 * 1024)
+    );
+    assert_eq!(
+        session
+            .unsupported_native_html_style(&parsed, config)
+            .unwrap(),
+        None
+    );
+    assert!(session.work_meter().used() > 1);
+
+    let control = OperationControl::new();
+    let session = environment
+        .with_resource_policy(
+            policy
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 1)
+                .unwrap(),
+        )
+        .begin_session_with_control(control.clone())
+        .unwrap();
+    assert!(
+        matches!(session.unsupported_native_html_style(&parsed, config),
+        Err(OperationWorkError::ResourceLimitExceeded(error)) if error.limit == "max_layout_work_units")
+    );
+    assert!(
+        matches!(control.terminal_checkpoint_at(OperationPhase::Layout),
+        Err(OperationLedgerError::ResourceLimitExceeded(error)) if error.phase == OperationPhase::Semantic)
+    );
+    assert!(matches!(
+        session.unsupported_native_text_style(&parsed, config),
+        Err(OperationWorkError::ResourceLimitExceeded(_))
+    ));
+    for check in [unsupported_native_html_style, unsupported_native_text_style] {
+        assert_eq!(
+            check(&parsed, &control).unwrap_err().phase,
+            OperationPhase::Semantic
+        );
+    }
+}
+
 #[cfg(all(test, feature = "diagram-block"))]
 mod tests {
     use super::*;
@@ -472,4 +633,49 @@ mod tests {
             None
         );
     }
+}
+
+#[cfg(all(test, feature = "diagram-agentflow"))]
+#[test]
+fn agentflow_html_typography_admission_checks_switch_before_containment() {
+    use merman_core::{MermaidEngine, ParseOptions};
+    use merman_model::{MermaidConfig, resources::InputResourcePolicy};
+    use merman_render_core::resources::ResourceLimitId;
+
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(
+            "agentflow-beta\nflow A\nend\nflow B\nend\n",
+            ParseOptions::strict(),
+        )
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let policy = RenderResourcePolicy::default()
+        .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 1)
+        .unwrap();
+    let config = |enabled| {
+        PresentationConfig::from_config_controlled(
+            MermaidConfig::from_value(serde_json::json!({"htmlLabels": enabled})),
+            &InputResourcePolicy::default(),
+            &OperationControl::new(),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let session = crate::environment::RenderEnvironment::deterministic()
+        .with_resource_policy(policy)
+        .begin_session()
+        .unwrap();
+    assert_eq!(
+        session
+            .unsupported_native_html_style(&parsed, &config(false))
+            .unwrap(),
+        None
+    );
+    assert_eq!(session.work_meter().used(), 0);
+    assert!(
+        matches!(session.unsupported_native_html_style(&parsed, &config(true)),
+            Err(OperationWorkError::ResourceLimitExceeded(error)) if error.limit == "max_layout_work_units"
+        )
+    );
 }
