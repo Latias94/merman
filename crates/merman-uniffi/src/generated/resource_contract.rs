@@ -45,6 +45,7 @@ pub enum MermanResourceOverrideId {
     MaxAsciiNestingDepth,
     MaxPreparedTextRetainedBytes,
     MaxGeometryJsonBytes,
+    MaxLayoutJsonBytes,
 }
 
 impl MermanResourceOverrideId {
@@ -73,6 +74,7 @@ impl MermanResourceOverrideId {
         Self::MaxAsciiNestingDepth => "max_ascii_nesting_depth",
         Self::MaxPreparedTextRetainedBytes => "max_prepared_text_retained_bytes",
         Self::MaxGeometryJsonBytes => "max_geometry_json_bytes",
+        Self::MaxLayoutJsonBytes => "max_layout_json_bytes",
         }
     }
 }

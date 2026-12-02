@@ -100,7 +100,7 @@ and terminal output. Start with the [capability guide] for feature selection or 
 
 ## Optional themes
 
-Theme v2 (on `main`; published `0.11.0` uses Theme v1) offers 13 native presets and 19 appearances
+Theme v2 (on `main`; published `0.11.0` uses Theme v1) offers 21 native presets and 31 appearances
 across all 34 SVG diagram families, including Studio, Paper Cut, and Pop Art. Use
 `merman-cli theme list` to inspect presets and appearances, or export an editable JSON document
 with `merman-cli theme export studio -o studio.theme.json`. [Theme guide][theme guide]

@@ -57,6 +57,37 @@ fn compatible_svg(svg: &str) -> merman_render::svg::ResvgCompatibleSvg {
     merman_render::svg::finalize_resvg_svg(svg, &session).unwrap()
 }
 
+#[test]
+fn encoded_output_limit_checks_each_materialized_format_at_the_exact_boundary() {
+    let svg = compatible_svg(concat!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">"#,
+        r#"<rect width="8" height="8" fill="red"/></svg>"#,
+    ));
+    let encode = |format, limit| match format {
+        "PNG" => super::prepare_raster(&svg, &fixture_raster_options())?
+            .with_encoded_output_limit(limit)
+            .encode_png(),
+        "JPEG" => super::prepare_raster(&svg, &fixture_raster_options())?
+            .with_encoded_output_limit(limit)
+            .encode_jpeg(),
+        "PDF" => super::prepare_pdf(&svg, &fixture_pdf_options())?
+            .with_encoded_output_limit(limit)
+            .encode(),
+        _ => unreachable!(),
+    };
+    for format in ["PNG", "JPEG", "PDF"] {
+        let bytes = encode(format, None).unwrap();
+        let length = bytes.len() as u64;
+        assert_eq!(encode(format, Some(length)).unwrap(), bytes, "{format}");
+        let failure = encode(format, Some(length - 1)).unwrap_err();
+        let details = failure.resource_limit_details().unwrap();
+        assert_eq!(details.limit_id, MAX_ENCODED_OUTPUT_BYTES_RESOURCE_LIMIT_ID);
+        assert_eq!(details.phase, "encoded_output");
+        assert_eq!(details.actual, length);
+        assert_eq!(details.max, length - 1);
+    }
+}
+
 fn plan_embedded_data_resources(svg: &str, limit: EmbeddedImageLimit) -> Result<EmbeddedDataPlan> {
     let svg = compatible_svg(svg);
     plan_embedded_data_resource_bytes(

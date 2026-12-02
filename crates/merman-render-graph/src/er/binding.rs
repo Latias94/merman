@@ -45,10 +45,12 @@ impl ErCssBinding {
         config: &(impl ConfigLookup + ?Sized),
     ) -> Self {
         let roles = &theme.roles;
-        let render_settings = ErConfigView::new(config).render_settings_with_resolved_typography(
-            native.body_family.as_deref(),
-            native.font_size,
-        );
+        let mut render_settings = ErConfigView::new(config)
+            .render_settings_with_resolved_typography(
+                native.body_family.as_deref(),
+                native.font_size,
+            );
+        native.apply_entity_measurement(&mut render_settings.entity_measurement);
         let font_family = render_settings.font_family.clone();
         let text_color = roles.text_primary.to_string();
         let line_color = roles.stroke_connector.to_string();

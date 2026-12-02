@@ -643,8 +643,15 @@ impl FlowchartSvgLabelSidecarBuilder {
         if !self.record_render_id(owner, render_id) {
             return failed_prepared_metrics();
         }
-        let prepared = match PreparedFlowchartHtmlLabel::prepare(&request, self.work_meter.as_ref())
-        {
+        let code_family = self
+            .base_typography
+            .as_ref()
+            .and_then(FlowchartBaseTypographyPlan::code_font_family);
+        let prepared = match PreparedFlowchartHtmlLabel::prepare_with_code_font(
+            &request,
+            self.work_meter.as_ref(),
+            code_family,
+        ) {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.record_prepared_work_error(error);

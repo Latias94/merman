@@ -864,7 +864,9 @@ fn prepare_sequence_compact<'a>(
 
     let canvas = compact_canvas(request.canvas_background, policy, meter)?;
     let has_root_canvas = native.is_some() || request.canvas_background.is_some();
-    let settings = SequenceRenderSettings::from_resolved_typography(config, prepared.typography());
+    let mut settings =
+        SequenceRenderSettings::from_resolved_typography(config, prepared.typography());
+    settings.apply_density(prepared.native(), config);
     let native_width = native.map(|theme| theme.form.stroke_width as f32);
     let native_radius = native.map(|theme| theme.form.radius as f32);
     let connector_width = native.map(|theme| theme.connector_width());

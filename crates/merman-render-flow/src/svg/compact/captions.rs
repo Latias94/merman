@@ -127,6 +127,7 @@ pub(super) fn shaft_elements(
             } => PathEl::CurveTo(svg_point(control1), svg_point(control2), svg_point(end)),
             ScenePathCommand::ArcTo {
                 radii,
+                x_axis_rotation_deg,
                 large_arc,
                 clockwise,
                 end,
@@ -136,7 +137,7 @@ pub(super) fn shaft_elements(
                     from: current,
                     to: svg_point(end),
                     radii: Vec2::new(rx, ry),
-                    x_rotation: 0.0,
+                    x_rotation: canonicalize_number(x_axis_rotation_deg).to_radians(),
                     large_arc,
                     sweep: clockwise,
                 };
@@ -169,6 +170,7 @@ fn compact_shaft_charges_each_cubic_generated_by_an_arc() {
         ScenePathCommand::MoveTo([0.0, 0.0]),
         ScenePathCommand::ArcTo {
             radii: [5000.0, 5000.0],
+            x_axis_rotation_deg: 0.0,
             large_arc: true,
             clockwise: true,
             end: [1000.0, 1000.0],

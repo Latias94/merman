@@ -1,6 +1,6 @@
 use super::document::{
-    ElevationEffect, ElevationSpec, FillInk, FormPatch, RoleOverrides, ThemeDocumentFields,
-    TypographyPatch,
+    DataPatch, ElevationEffect, ElevationSpec, FillInk, FormPatch, RoleOverrides,
+    ThemeDocumentFields, TypographyPatch,
 };
 use super::{
     FontRole, MAX_FAMILIES_PER_OVERRIDE, MAX_FAMILY_OVERRIDES, Paint, SCHEMA_VERSION, Texture,
@@ -154,25 +154,8 @@ pub(super) fn document(doc: &ThemeDocumentFields) -> Result<(), ThemeError> {
         if let Some(patch) = &layer.roles {
             roles(&format!("{path}.roles"), patch)?;
         }
-        if let Some(data) = &layer.data {
-            for (name, colors) in [("ink", &data.ink), ("fill", &data.fill)] {
-                if let Some(colors) = colors {
-                    bounds(
-                        &format!("{path}.data.{name}"),
-                        colors.len() as f64,
-                        4.0,
-                        16.0,
-                    )?;
-                }
-            }
-            if let Some(FillInk::Color(color)) = data.fill_ink
-                && color.channels()[3] != 255
-            {
-                return Err(ThemeError::invalid(
-                    format!("{path}.data.fill_ink"),
-                    "use an opaque label color or auto",
-                ));
-            }
+        if let Some(patch) = &layer.data {
+            data(&format!("{path}.data"), patch)?;
         }
         if let Some(canvas) = &layer.canvas {
             if let Some(padding) = canvas.padding_px {
@@ -217,6 +200,9 @@ pub(super) fn document(doc: &ThemeDocumentFields) -> Result<(), ThemeError> {
         if let Some(patch) = &patch.roles {
             roles(&format!("{path}.roles"), patch)?;
         }
+        if let Some(patch) = &patch.data {
+            data(&format!("{path}.data"), patch)?;
+        }
         if let Some(patch) = &patch.form {
             form(&format!("{path}.form"), patch)?;
         }
@@ -226,6 +212,23 @@ pub(super) fn document(doc: &ThemeDocumentFields) -> Result<(), ThemeError> {
         if let Some(spec) = &patch.elevation {
             elevation(&format!("{path}.elevation"), spec)?;
         }
+    }
+    Ok(())
+}
+
+fn data(path: &str, patch: &DataPatch) -> Result<(), ThemeError> {
+    for (name, colors) in [("ink", &patch.ink), ("fill", &patch.fill)] {
+        if let Some(colors) = colors {
+            bounds(&format!("{path}.{name}"), colors.len() as f64, 4.0, 16.0)?;
+        }
+    }
+    if let Some(FillInk::Color(color)) = patch.fill_ink
+        && color.channels()[3] != 255
+    {
+        return Err(ThemeError::invalid(
+            format!("{path}.fill_ink"),
+            "use an opaque label color or auto",
+        ));
     }
     Ok(())
 }

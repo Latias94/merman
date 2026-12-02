@@ -63,15 +63,15 @@ pub(crate) struct ThemeCheckArgs {
     #[arg(value_name = "FILE", value_hint = ValueHint::FilePath)]
     pub(crate) input: Option<PathBuf>,
 
-    /// Check this appearance. Defaults to the document's default appearance.
+    /// Check only this appearance. When omitted, check all available appearances, including those inherited via `extends`.
     #[arg(long, value_parser = appearance_value_parser())]
     pub(crate) appearance: Option<Appearance>,
 
-    /// Fail when any checked contrast pair misses its target.
+    /// Exit with status 1 if any checked appearance misses a contrast target.
     #[arg(long)]
     pub(crate) strict_contrast: bool,
 
-    /// Print the resolved theme, contrast ratios, and diagnostics as JSON.
+    /// Print JSON with an aggregate `ok` and, when checking multiple appearances, per-appearance results in `appearances`.
     #[arg(long)]
     pub(crate) json: bool,
 

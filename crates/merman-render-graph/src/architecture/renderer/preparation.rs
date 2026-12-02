@@ -45,7 +45,7 @@ impl ArchitecturePreparedArtifact {
             measurer,
             operation_seed,
             work_meter,
-            group_theme.native_style().map(|native| &native.layout_text),
+            group_theme.native_style(),
         )?;
         let mut services = layout.cytoscape_service_bounds.iter();
         let members = model.nodes.iter().zip(&layout.nodes).map(|(model, node)| {

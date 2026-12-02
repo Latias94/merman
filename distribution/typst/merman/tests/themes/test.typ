@@ -17,7 +17,7 @@
 #let svg = mermaid-svg.with(id: "theme-v2", pipeline: "readable")
 #let catalog = theme-catalog()
 #assert.eq(catalog.schema_version, 2)
-#assert.eq(catalog.presets.len(), 13)
+#assert.eq(catalog.presets.len(), 21)
 #assert(catalog.mermaid_themes.contains("forest"))
 #assert(catalog.families.any(family => family.id == "flowchart"))
 #assert.eq(merman-capabilities().metadata_ids, ("theme-catalog",))

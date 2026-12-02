@@ -12,9 +12,9 @@ use merman_theme_contract::v2::{Appearance, Color};
 
 use super::write_pie_group_open;
 use crate::pie::{
-    PIE_LEGEND_RECT_SIZE_PX, PIE_LEGEND_SPACING_PX, PIE_TITLE_BASELINE_Y_PX, PIE_TITLE_CLASS,
-    PieDiagramLayout, PieNativeStyle, PieRenderSettings, native_legend_baseline_y,
-    native_pie_slice_path, pie_group_offset, pie_legend_text, pie_slice_class,
+    PIE_LEGEND_RECT_SIZE_PX, PIE_TITLE_BASELINE_Y_PX, PIE_TITLE_CLASS, PieDiagramLayout,
+    PieNativeStyle, PieRenderSettings, native_legend_baseline_y, native_pie_slice_path,
+    pie_group_offset, pie_legend_text, pie_slice_class,
 };
 
 /// Resolved canvas and text inputs supplied by the native-rendering host.
@@ -95,7 +95,7 @@ pub fn write_native_svg_body(
     }
 
     let legend_size = fmt(PIE_LEGEND_RECT_SIZE_PX);
-    let legend_text_x = fmt(PIE_LEGEND_RECT_SIZE_PX + PIE_LEGEND_SPACING_PX);
+    let legend_text_x = fmt(PIE_LEGEND_RECT_SIZE_PX + style.legend_spacing);
     let legend_text_y = fmt(native_legend_baseline_y((context.title_vertical_extents)(
         &style.label,
     )));

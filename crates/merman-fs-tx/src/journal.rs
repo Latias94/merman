@@ -1,4 +1,5 @@
 use crate::engine::TransactionError;
+use crate::identity::FileIdentity;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -506,6 +507,7 @@ pub(crate) struct JournalEntry {
     pub(crate) target: RelativeTarget,
     pub(crate) prior: PriorState,
     pub(crate) prior_mode: Option<u32>,
+    pub(crate) installed_identity: Option<FileIdentity>,
 }
 
 #[derive(Debug, Clone)]
@@ -540,6 +542,7 @@ impl JournalState {
                         target: entry.target.encoded()?,
                         prior: entry.prior,
                         prior_mode: entry.prior_mode,
+                        installed_identity: entry.installed_identity,
                     })
                 })
                 .collect::<Result<Vec<_>, TransactionError>>()?,
@@ -604,6 +607,7 @@ impl JournalState {
                         )?,
                         prior: entry.prior,
                         prior_mode: entry.prior_mode,
+                        installed_identity: entry.installed_identity,
                     })
                 })
                 .collect::<Result<Vec<_>, TransactionError>>()?,
@@ -616,8 +620,35 @@ impl JournalState {
         validate_identifier(&self.id, evidence, "transaction")?;
         self.owner.validate(evidence)?;
         validate_entries(&self.entries, evidence)?;
-        for entry in &self.entries {
+        for (index, entry) in self.entries.iter().enumerate() {
             validate_prior_mode(entry, evidence)?;
+            if entry.installed_identity.is_some()
+                && !match (entry.prior, entry.operation, self.phase) {
+                    (
+                        PriorState::Missing,
+                        TransactionOperation::Write,
+                        JournalPhase::Publishing,
+                    ) => index <= self.next_index,
+                    (
+                        PriorState::Missing,
+                        TransactionOperation::Write,
+                        JournalPhase::RollingBack
+                        | JournalPhase::RolledBack
+                        | JournalPhase::Committed,
+                    )
+                    | (
+                        PriorState::Present,
+                        TransactionOperation::Delete,
+                        JournalPhase::RollingBack | JournalPhase::RolledBack,
+                    ) => true,
+                    _ => false,
+                }
+            {
+                return Err(TransactionError::invalid_state(
+                    evidence,
+                    "journal entry has an installation identity outside a no-clobber install",
+                ));
+            }
         }
         if self.next_index > self.entries.len() {
             return Err(TransactionError::invalid_state(
@@ -746,6 +777,37 @@ impl JournalState {
                 ),
             ));
         }
+        for (index, (old, new)) in self.entries.iter().zip(&newer.entries).enumerate() {
+            if old.installed_identity == new.installed_identity {
+                continue;
+            }
+            let allowed = new.installed_identity.is_some()
+                && match (self.phase, newer.phase, new.prior, new.operation) {
+                    (
+                        JournalPhase::Publishing,
+                        JournalPhase::Publishing,
+                        PriorState::Missing,
+                        TransactionOperation::Write,
+                    ) => {
+                        index == newer.next_index
+                            && (old.installed_identity.is_none()
+                                || (cfg!(windows) && self.next_index == newer.next_index))
+                    }
+                    (
+                        JournalPhase::RollingBack,
+                        JournalPhase::RollingBack,
+                        PriorState::Present,
+                        TransactionOperation::Delete,
+                    ) => true,
+                    _ => false,
+                };
+            if !allowed {
+                return Err(TransactionError::invalid_state(
+                    evidence,
+                    "journal successor changed an installation identity outside its install step",
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -790,6 +852,8 @@ struct JournalEntryWire {
     prior: PriorState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prior_mode: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installed_identity: Option<FileIdentity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -974,6 +1038,9 @@ impl GenerationManifest {
         }
         Ok(manifest)
     }
+
+    /// Maximum encoded size accepted by [`Self::decode_bounded`].
+    pub const MAX_ENCODED_BYTES: usize = MAX_STATE_BYTES as usize;
 
     pub fn read_bounded(
         path: impl AsRef<Path>,

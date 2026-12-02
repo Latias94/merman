@@ -1,0 +1,202 @@
+{
+  "$schema": "https://merman.dev/schemas/theme-v2.schema.json",
+  "schema_version": 2,
+  "id": "aurora",
+  "name": "Aurora",
+  "description": "Modern SaaS ambient-gradient theme with luminous dark glow, pearl-mist daylight, and pill edge labels.",
+  "category": "art",
+  "default_appearance": "dark",
+  "typography": {
+    "sans": [
+      "Inter",
+      "Plus Jakarta Sans",
+      "Segoe UI",
+      "Arial",
+      "Noto Sans SC",
+      "sans-serif"
+    ],
+    "mono": [
+      "JetBrains Mono",
+      "Cascadia Mono",
+      "Consolas",
+      "Noto Sans Mono CJK SC",
+      "monospace"
+    ],
+    "serif": [
+      "Newsreader",
+      "Georgia",
+      "Noto Serif SC",
+      "serif"
+    ],
+    "body_family": "sans",
+    "title_family": "sans",
+    "code_family": "mono",
+    "base_size_px": 14,
+    "title_weight": 600,
+    "label_weight": 500
+  },
+  "form": {
+    "density": "balanced",
+    "radius": 10,
+    "container_radius": 14,
+    "stroke_width": 1.25,
+    "connector_width": 1.45,
+    "edge_style": "curved",
+    "marker_style": "stealth",
+    "edge_label_bg": "pill",
+    "chart": {
+      "gridlines": true,
+      "bar_radius": 5,
+      "line_markers": true,
+      "pie_gap_px": 2,
+      "pie_opacity": 0.94
+    }
+  },
+  "appearances": {
+    "light": {
+      "seed": {
+        "canvas": "#F7F8FF",
+        "surface": "#FFFFFF",
+        "ink": "#14182E",
+        "accent": "#4F46E5",
+        "callout": "#EEF2FF"
+      },
+      "roles": {
+        "canvas": {
+          "kind": "linear_gradient",
+          "angle_deg": 135,
+          "stops": [
+            {
+              "offset": 0.0,
+              "color": "#F5F8FF"
+            },
+            {
+              "offset": 0.5,
+              "color": "#F7F4FF"
+            },
+            {
+              "offset": 1.0,
+              "color": "#F2FAFF"
+            }
+          ]
+        },
+        "surface.container": "#EEF1FC",
+        "surface.emphasis": "#E0E7FF",
+        "stroke.border": "#7E89B0",
+        "stroke.connector": "#4A567E",
+        "stroke.guide": "#D6DCF0",
+        "text.muted": "#4B5578",
+        "text.callout": "#312E81"
+      },
+      "elevation": "soft",
+      "data": {
+        "ink": [
+          "#4338CA",
+          "#0A7368",
+          "#B34109",
+          "#B01757",
+          "#036499",
+          "#7C5200",
+          "#6B21A8",
+          "#334155"
+        ],
+        "fill": [
+          "#C4CEFF",
+          "#96F0DF",
+          "#FED09E",
+          "#FBC4E2",
+          "#B0E3FC",
+          "#FCE484",
+          "#D8C9FE",
+          "#CBD5E1"
+        ],
+        "fill_ink": "#14182E"
+      }
+    },
+    "dark": {
+      "seed": {
+        "canvas": "#0B0F1D",
+        "surface": "#141B30",
+        "ink": "#EDF2FF",
+        "accent": "#818CF8",
+        "callout": "#251E42"
+      },
+      "roles": {
+        "canvas": {
+          "kind": "linear_gradient",
+          "angle_deg": 135,
+          "stops": [
+            {
+              "offset": 0.0,
+              "color": "#090D1A"
+            },
+            {
+              "offset": 0.5,
+              "color": "#11142B"
+            },
+            {
+              "offset": 1.0,
+              "color": "#0B1626"
+            }
+          ]
+        },
+        "surface.container": "#101629",
+        "surface.emphasis": "#222B52",
+        "stroke.border": "#58689E",
+        "stroke.connector": "#8FA1D6",
+        "stroke.guide": "#232D4D",
+        "text.muted": "#A3B1DB",
+        "text.callout": "#E0E7FF"
+      },
+      "canvas": {
+        "textures": [
+          {
+            "kind": "radial_wash",
+            "color": "#6366F1",
+            "opacity": 0.09,
+            "cx": 0.25,
+            "cy": 0.2,
+            "radius": 0.75
+          },
+          {
+            "kind": "radial_wash",
+            "color": "#06B6D4",
+            "opacity": 0.06,
+            "cx": 0.85,
+            "cy": 0.8,
+            "radius": 0.65
+          }
+        ]
+      },
+      "elevation": {
+        "kind": "glow",
+        "color": "#6366F1",
+        "blur": 6,
+        "opacity": 0.24
+      },
+      "data": {
+        "ink": [
+          "#818CF8",
+          "#2DD4BF",
+          "#FBBF24",
+          "#FB7185",
+          "#38BDF8",
+          "#E879F9",
+          "#FB923C",
+          "#CBD5E1"
+        ],
+        "fill": [
+          "#292F78",
+          "#0B5C54",
+          "#6B4C08",
+          "#7A1C3C",
+          "#0D4778",
+          "#5E1E73",
+          "#6E320E",
+          "#334059"
+        ],
+        "fill_ink": "#F1F5FF"
+      }
+    }
+  }
+}

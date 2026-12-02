@@ -181,7 +181,10 @@ mod tests {
             assert_eq!(measured.font_size, emitted.font_size);
             assert_eq!(measured.font_weight, emitted.font_weight);
         }
-        assert_eq!(layout.bounds.unwrap().min_x, 225.0 - 1_000.123_456 / 2.0);
+        assert_eq!(
+            layout.bounds.unwrap().min_x,
+            layout.center_x - 1_000.123_456 / 2.0
+        );
     }
 
     #[test]

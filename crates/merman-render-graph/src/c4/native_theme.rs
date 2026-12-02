@@ -1,7 +1,7 @@
 use merman_model::presentation::PresentationConfig;
 #[cfg(feature = "layout-shoal")]
 use merman_theme_contract::v2::{Color, EdgeLabelBackground};
-use merman_theme_contract::v2::{EdgeStyle, MarkerStyle};
+use merman_theme_contract::v2::{DataPalette, Density, EdgeStyle, MarkerStyle};
 
 use merman_render_core::mermaid_style::font_family_css;
 use merman_render_core::theme_svg::marker::CanonicalMarkerSpec;
@@ -9,6 +9,7 @@ use merman_theme_contract::v2::FamilyTheme;
 
 #[derive(Debug)]
 pub struct C4NativeStyle {
+    pub density: Density,
     pub radius: f64,
     pub(crate) shape_width: f64,
     pub connector_width: f64,
@@ -18,6 +19,7 @@ pub struct C4NativeStyle {
     pub(crate) title_family: String,
     pub(crate) title_weight: u16,
     pub(crate) text_ink: String,
+    pub(crate) node_palette: Option<DataPalette>,
     #[cfg(feature = "layout-shoal")]
     pub(crate) container_background: Color,
     #[cfg(feature = "layout-shoal")]
@@ -32,6 +34,7 @@ impl C4NativeStyle {
 
     pub(super) fn resolve(theme: &FamilyTheme, title_family: String) -> Self {
         Self {
+            density: theme.form.density,
             radius: theme.form.radius,
             shape_width: theme.form.stroke_width,
             connector_width: theme.form.connector_width,
@@ -41,6 +44,7 @@ impl C4NativeStyle {
             title_family,
             title_weight: theme.typography.title_weight,
             text_ink: theme.roles.text_primary.to_string(),
+            node_palette: theme.node_ordinal_palette.then(|| theme.data.clone()),
             #[cfg(feature = "layout-shoal")]
             container_background: theme.roles.surface_container,
             #[cfg(feature = "layout-shoal")]

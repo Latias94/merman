@@ -375,6 +375,14 @@ impl PreparedFlowchartHtmlLabel {
         request: &FlowchartLabelMetricsRequest<'_>,
         work_meter: Option<&Arc<OperationWorkMeter>>,
     ) -> Result<Self, OperationWorkError> {
+        Self::prepare_with_code_font(request, work_meter, None)
+    }
+
+    pub(crate) fn prepare_with_code_font(
+        request: &FlowchartLabelMetricsRequest<'_>,
+        work_meter: Option<&Arc<OperationWorkMeter>>,
+        code_font_family: Option<&str>,
+    ) -> Result<Self, OperationWorkError> {
         let resolved_config = flowchart_label_sanitize_config(request.config);
         let owner_bytes = std::mem::size_of::<PreparedFlowchartHtmlLabel>()
             .saturating_add(FLOWCHART_PREPARED_OWNER_SLOT_BYTES)
@@ -421,6 +429,11 @@ impl PreparedFlowchartHtmlLabel {
             // Preserve the string sanitizer's fail-closed compatibility behavior.
             Err(_) => String::new(),
         };
+        let xhtml = if let Some(family) = code_font_family {
+            native_code_font(xhtml, family, owner_bytes, work)?
+        } else {
+            xhtml
+        };
         let retained_bytes = owner_bytes.saturating_add(xhtml.len());
         let reservation = work_meter
             .map(|work| work.reserve_prepared_text_retained_bytes(retained_bytes))
@@ -448,6 +461,71 @@ impl PreparedFlowchartHtmlLabel {
     pub fn matches(&self, source: &str, label_type: &str) -> bool {
         self.source.as_ref() == source && self.label_type.as_ref() == label_type
     }
+}
+
+fn native_code_font(
+    xhtml: String,
+    family: &str,
+    owner_bytes: usize,
+    work: &OperationWorkMeter,
+) -> Result<String, OperationWorkError> {
+    use quick_xml::events::Event;
+
+    let font = format!(
+        "font-family:{};",
+        merman_render_core::xml::escape_attr_display(family)
+    );
+    let mut reader = quick_xml::Reader::from_str(&xhtml);
+    let mut output = String::new();
+    let mut cursor = 0;
+    let mut retained = owner_bytes.saturating_add(xhtml.len());
+    work.charge(1 + xhtml.len() / 64)?;
+    loop {
+        let start = reader.buffer_position() as usize;
+        let (tag, empty) = match reader.read_event() {
+            Ok(Event::Start(tag)) => (tag, false),
+            Ok(Event::Empty(tag)) => (tag, true),
+            Ok(Event::Eof) => break,
+            Err(_) => return Ok(xhtml),
+            _ => continue,
+        };
+        let name = tag.name();
+        if !matches!(name.as_ref(), "code" | "kbd" | "samp" | "tt") {
+            continue;
+        }
+        work.charge(1)?;
+        retained = retained.saturating_add(font.len()).saturating_add(9);
+        work.preflight_prepared_text_retained_bytes(retained)?;
+        let mut styled = quick_xml::events::BytesStart::new(name.as_ref());
+        let mut style = font.clone();
+        for attr in tag.attributes() {
+            let Ok(attr) = attr else {
+                return Ok(xhtml);
+            };
+            if attr.key.as_ref() == "style" {
+                style.push_str(&attr.value);
+            } else {
+                styled.push_attribute(attr);
+            }
+        }
+        styled.push_attribute(quick_xml::events::attributes::Attribute {
+            key: quick_xml::name::QName("style"),
+            value: std::borrow::Cow::Borrowed(&style),
+        });
+        output.push_str(&xhtml[cursor..start]);
+        output.push('<');
+        output.push_str(styled.as_ref());
+        if empty {
+            output.push('/');
+        }
+        output.push('>');
+        cursor = reader.buffer_position() as usize;
+    }
+    if cursor == 0 {
+        return Ok(xhtml);
+    }
+    output.push_str(&xhtml[cursor..]);
+    Ok(output)
 }
 
 #[derive(Debug)]

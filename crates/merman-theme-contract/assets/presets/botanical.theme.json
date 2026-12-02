@@ -1,0 +1,133 @@
+{
+  "$schema": "https://merman.dev/schemas/theme-v2.schema.json",
+  "schema_version": 2,
+  "id": "botanical",
+  "name": "Botanical",
+  "description": "Sunlit linen editorial theme pairing deep forest olive ink, baked terracotta accents, and tactile ceramic depth.",
+  "category": "art",
+  "typography": {
+    "sans": [
+      "Plus Jakarta Sans",
+      "Inter",
+      "Segoe UI",
+      "Arial",
+      "Noto Sans SC",
+      "sans-serif"
+    ],
+    "mono": [
+      "JetBrains Mono",
+      "Cascadia Mono",
+      "Consolas",
+      "Noto Sans Mono CJK SC",
+      "monospace"
+    ],
+    "serif": [
+      "Newsreader",
+      "Georgia",
+      "Noto Serif SC",
+      "serif"
+    ],
+    "body_family": "sans",
+    "title_family": "serif",
+    "code_family": "mono",
+    "base_size_px": 14.5,
+    "title_weight": 600,
+    "label_weight": 500
+  },
+  "form": {
+    "density": "airy",
+    "radius": 10,
+    "container_radius": 14,
+    "stroke_width": 1.25,
+    "connector_width": 1.45,
+    "edge_style": "curved",
+    "marker_style": "stealth",
+    "edge_label_bg": "pill",
+    "chart": {
+      "gridlines": true,
+      "bar_radius": 5,
+      "line_markers": true,
+      "pie_gap_px": 2,
+      "pie_opacity": 0.94
+    }
+  },
+  "appearances": {
+    "light": {
+      "seed": {
+        "canvas": "#F6F2E9",
+        "surface": "#FFFDF8",
+        "ink": "#1E3026",
+        "accent": "#B34725",
+        "callout": "#F5E6C8"
+      },
+      "roles": {
+        "surface.container": "#E9EDE2",
+        "surface.emphasis": "#F6E3D7",
+        "stroke.border": "#6B7F6E",
+        "stroke.connector": "#334F3E",
+        "stroke.guide": "#CFD5C5",
+        "text.muted": "#465C4E",
+        "text.title": "#9E3B1D",
+        "text.callout": "#593E12",
+        "text.on_emphasis": "#7A2B12"
+      },
+      "canvas": {
+        "textures": [
+          {
+            "kind": "radial_wash",
+            "color": "#E8C38E",
+            "opacity": 0.12,
+            "cx": 0.15,
+            "cy": 0.15,
+            "radius": 0.75
+          },
+          {
+            "kind": "fibers",
+            "color": "#9B9079",
+            "opacity": 0.05,
+            "angle_deg": 45,
+            "cross": true
+          }
+        ]
+      },
+      "elevation": {
+        "kind": "layered_stack",
+        "layers": [
+          {
+            "dx": 0,
+            "dy": 4,
+            "blur": 5,
+            "color": "#1E3026",
+            "opacity": 0.1
+          },
+          {
+            "dx": 2.5,
+            "dy": 2.5,
+            "blur": 0,
+            "color": "#D4B89B",
+            "opacity": 0.65
+          }
+        ]
+      },
+      "data": {
+        "ink": [
+          "#9E3B1D",
+          "#215F46",
+          "#235275",
+          "#825C08",
+          "#6B3D64",
+          "#3E4E42"
+        ],
+        "fill": [
+          "#F0BDA8",
+          "#B4DBC8",
+          "#B6D4E8",
+          "#F2DCA2",
+          "#DCC2D8",
+          "#D3D9CC"
+        ],
+        "fill_ink": "#1E3026"
+      }
+    }
+  }
+}

@@ -1,5 +1,6 @@
 //! Flowchart v2 triangle (Extract).
 
+use crate::shape_geometry::details::TriangleGeometry;
 use crate::svg::escape_attr;
 use crate::svg::util;
 
@@ -14,7 +15,10 @@ pub(in crate::svg::render::node) fn render_triangle_extract(
     label: &mut super::super::FlowchartNodeLabelState<'_>,
     details: &mut crate::svg::types::FlowchartRenderDetails,
 ) {
-    let (metrics, p, h, path_data) = prepare_triangle_extract_geometry(ctx, common, label);
+    let (label_height, triangle) = prepare_triangle_extract_geometry(ctx, common, label);
+    let w = triangle.width;
+    let h = triangle.height;
+    let path_data = path_from_points(&triangle.points);
     if common.look_is_hand_drawn() {
         let rough_paths = helpers::timed_node_roughjs(common.timing, details, || {
             roughjs_paths_for_hand_drawn_svg_path(
@@ -31,7 +35,7 @@ pub(in crate::svg::render::node) fn render_triangle_extract(
             let _ = write!(
                 out,
                 r#"<g transform="translate({},{})" class="outer-path" style="{}">"#,
-                util::fmt(-h / 2.0),
+                util::fmt(-w / 2.0),
                 util::fmt(h / 2.0),
                 escape_attr(helpers::hand_drawn_group_style(common)),
             );
@@ -44,7 +48,7 @@ pub(in crate::svg::render::node) fn render_triangle_extract(
                 out,
                 r#"<path d="{}" class="outer-path" transform="translate({}, {})" style="{}"/>"#,
                 escape_attr(&path_data),
-                util::fmt(-h / 2.0),
+                util::fmt(-w / 2.0),
                 util::fmt(h / 2.0),
                 escape_attr(common.style),
             );
@@ -66,7 +70,7 @@ pub(in crate::svg::render::node) fn render_triangle_extract(
         let _ = write!(
             out,
             r#"<g transform="translate({},{})" class="outer-path"{}>"#,
-            util::fmt(-h / 2.0),
+            util::fmt(-w / 2.0),
             util::fmt(h / 2.0),
             styles.group_attr(),
         );
@@ -77,7 +81,7 @@ pub(in crate::svg::render::node) fn render_triangle_extract(
             out,
             r#"<path d="{}" class="outer-path" transform="translate({}, {})" style="{}"/>"#,
             escape_attr(&path_data),
-            util::fmt(-h / 2.0),
+            util::fmt(-w / 2.0),
             util::fmt(h / 2.0),
             escape_attr(common.style),
         );
@@ -95,15 +99,20 @@ pub(in crate::svg::render::node) fn render_triangle_extract(
         ctx.measurer
             .measure_svg_create_text_bbox_y_offset_px(label.text, &node_text_style)
     };
-    let padding_term = if ctx.node_html_labels { p / 2.0 } else { p };
-    label.dy = h / 2.0 - metrics.height / 2.0 - padding_term + bbox_y_offset;
+    label.dy = triangle.label_y(
+        label_height,
+        ctx.node_padding,
+        ctx.node_html_labels,
+        bbox_y_offset,
+        false,
+    );
 }
 
 fn prepare_triangle_extract_geometry(
     ctx: &crate::svg::types::FlowchartRenderCtx<'_>,
     common: &super::super::FlowchartNodeGeometry<'_>,
     label: &super::super::FlowchartNodeLabelState<'_>,
-) -> (merman_render_core::text::TextMetrics, f64, f64, String) {
+) -> (f64, TriangleGeometry) {
     let metrics = helpers::compute_node_label_metrics(
         ctx,
         common.node_id,
@@ -114,16 +123,21 @@ fn prepare_triangle_extract_geometry(
         common.node_styles,
     );
 
-    let p = ctx.node_padding;
-    let (tw, h) = if common.canonical_axis {
-        (common.layout_node.width, common.layout_node.height)
+    let triangle = if common.canonical_axis {
+        TriangleGeometry::from_dimensions(
+            common.layout_node.width,
+            common.layout_node.height,
+            false,
+        )
     } else {
-        let size = metrics.width + if common.look_is_neo() { 2.0 * p } else { p } + metrics.height;
-        (size, size)
+        TriangleGeometry::new(
+            (metrics.width, metrics.height).into(),
+            ctx.node_padding,
+            common.look_is_neo(),
+            false,
+        )
     };
-    let pts = vec![(0.0, 0.0), (tw, 0.0), (tw / 2.0, -h)];
-    let path_data = path_from_points(&pts);
-    (metrics, p, h, path_data)
+    (metrics.height, triangle)
 }
 
 pub(super) fn advance_triangle_extract_rough_geometry(
@@ -131,7 +145,8 @@ pub(super) fn advance_triangle_extract_rough_geometry(
     common: &super::super::FlowchartNodeGeometry<'_>,
     label: &mut super::super::FlowchartNodeLabelState<'_>,
 ) {
-    let (_, _, _, path_data) = prepare_triangle_extract_geometry(ctx, common, label);
+    let (_, triangle) = prepare_triangle_extract_geometry(ctx, common, label);
+    let path_data = path_from_points(&triangle.points);
     let target = super::super::roughjs::RoughGeometryTarget::Query;
     let _ = helpers::prepare_node_path(common, &path_data, target);
 }

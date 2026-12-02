@@ -276,6 +276,10 @@ mod tests {
                 }
             }
         }
-        assert_eq!(checked, 19 * 4);
+        let appearances: usize = BuiltinPreset::ALL
+            .iter()
+            .map(|preset| preset.supported_appearances().len())
+            .sum();
+        assert_eq!(checked, appearances * 4);
     }
 }

@@ -555,12 +555,10 @@ F --> G{{Prepare}}";
         .children()
         .filter(roxmltree::Node::is_element)
         .collect();
-    assert_eq!(children.len(), 14);
+    assert_eq!(children.len(), 15);
     let figures: std::collections::HashMap<_, _> = children
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| (pair[1].text().unwrap(), (pair[0], pair[1])))
+        .split_inclusive(|node| node.has_tag_name("text"))
+        .map(|parts| (parts.last().unwrap().text().unwrap(), parts))
         .collect();
     let parity_node = |label| {
         parity
@@ -608,24 +606,26 @@ F --> G{{Prepare}}";
         ("Store", "path"),
         ("Prepare", "polygon"),
     ] {
-        let (shape, text) = figures[label];
+        let [shape, .., text] = figures[label] else {
+            panic!("{label} must have a shape and caption");
+        };
         assert!(shape.has_tag_name(expected), "{label}");
         assert!(text.has_tag_name("text"), "{label}");
     }
-    assert_eq!(figures["Check"].0.attribute("rx"), Some("9"));
-    let stadium = figures["Done"].0;
+    assert_eq!(figures["Check"][0].attribute("rx"), Some("9"));
+    let stadium = figures["Done"][0];
     let height = stadium.attribute("height").unwrap().parse::<f64>().unwrap();
     let radius = stadium.attribute("rx").unwrap().parse::<f64>().unwrap();
     assert!((2.0 * radius - height).abs() < 1e-6);
     let circle = parity_node("Loop").first_element_child().unwrap();
-    assert_eq!(figures["Loop"].0.attribute("r"), circle.attribute("r"));
+    assert_eq!(figures["Loop"][0].attribute("r"), circle.attribute("r"));
     for label in ["Choose", "Prepare"] {
         let node = parity_node(label);
         let source = node.first_element_child().unwrap();
         let [node_x, node_y] = position(node);
         let [offset_x, offset_y] = position(source);
         let expected = points(source);
-        let actual = points(figures[label].0);
+        let actual = points(figures[label][0]);
         assert_eq!(actual.len(), expected.len());
         for ([actual_x, actual_y], [source_x, source_y]) in actual.into_iter().zip(expected) {
             assert!((actual_x - (node_x + offset_x + source_x)).abs() < 1e-5);
@@ -633,19 +633,19 @@ F --> G{{Prepare}}";
         }
     }
     let store = parity_node("Store");
-    let cylinder = figures["Store"].0;
-    assert_eq!(cylinder.attribute("d").unwrap().matches('A').count(), 3);
+    let [cylinder, rim, caption] = figures["Store"] else {
+        panic!("the cylinder must paint its silhouette, rim, and caption in order");
+    };
+    assert_eq!(cylinder.attribute("d").unwrap().matches('A').count(), 2);
+    assert!(cylinder.attribute("d").unwrap().ends_with('Z'));
+    assert_eq!(rim.attribute("d").unwrap().matches('A').count(), 1);
+    assert_eq!(rim.attribute("fill"), Some("none"));
     assert!(cylinder.attribute("marker-end").is_none());
     let label = store
         .children()
         .find(|node| node.attribute("class") == Some("label"))
         .unwrap();
-    let label_y = figures["Store"]
-        .1
-        .attribute("y")
-        .unwrap()
-        .parse::<f64>()
-        .unwrap();
+    let label_y = caption.attribute("y").unwrap().parse::<f64>().unwrap();
     assert!((label_y - (position(store)[1] + position(label)[1])).abs() < 1e-5);
     let expected = shafts(parity.root_element());
     let actual = shafts(root);
@@ -729,7 +729,7 @@ fn compact_flowchart_zero_padding_keeps_the_circle_and_diamond_strokes() {
 
 #[cfg(feature = "layout-dagre")]
 #[test]
-fn compact_flowchart_hard_shadows_follow_circle_and_diamond_contours() {
+fn compact_flowchart_hard_shadows_follow_circle_diamond_and_cylinder_contours() {
     let body = "flowchart LR\nA((Loop)) --> B{Choose} --> C[(Store)]";
     let request = compact_request()
         .with_native_theme(ThemeSelection::preset(BuiltinPreset::Cyberpunk, None))
@@ -753,7 +753,7 @@ fn compact_flowchart_hard_shadows_follow_circle_and_diamond_contours() {
             .iter()
             .map(|node| node.tag_name().name())
             .collect::<Vec<_>>(),
-        ["circle", "circle", "polygon", "polygon"]
+        ["circle", "circle", "polygon", "polygon", "path", "path"]
     );
     assert!(
         shadows
@@ -763,6 +763,9 @@ fn compact_flowchart_hard_shadows_follow_circle_and_diamond_contours() {
     let circle = layer("node").first_element_child().unwrap();
     assert_eq!(circle.attribute("r"), shadows[0].attribute("r"));
     assert_ne!(circle.attribute("cx"), shadows[0].attribute("cx"));
+    for shadow in &shadows[4..] {
+        assert!(shadow.attribute("d").unwrap().ends_with('Z'));
+    }
 
     let elements = document
         .descendants()
@@ -901,7 +904,7 @@ fn assert_compact_unsupported(result: Result<String, RenderError>, expected: &st
 }
 
 #[test]
-fn compact_flowchart_refuses_collapsed_subgraphs_for_each_layout() {
+fn compact_flowchart_paints_collapsed_subgraphs_for_each_layout() {
     let body =
         "flowchart LR\nsubgraph Hidden[Hidden]\nA[Plan]\nend\nHidden@{view: collapsed}\nB[Ship]";
     for config in [
@@ -921,9 +924,21 @@ fn compact_flowchart_refuses_collapsed_subgraphs_for_each_layout() {
             }),
             "missing collapsed node for {config}"
         );
-        assert_compact_unsupported(
-            render_with_config(config, body, compact_request()),
-            "flowchart-collapsed-cluster",
+        let compact = render_with_config(config, body, compact_request()).unwrap();
+        let compact = roxmltree::Document::parse(&compact).unwrap();
+        let texts = compact
+            .descendants()
+            .filter(|node| node.has_tag_name("text"))
+            .filter_map(|node| node.text())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts.iter().filter(|&&text| text == "Hidden").count(),
+            1,
+            "{config}"
+        );
+        assert!(
+            !texts.contains(&"Plan") && texts.contains(&"Ship"),
+            "{config}"
         );
     }
 }

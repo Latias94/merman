@@ -305,13 +305,15 @@ system-timing = ["merman/system-timing", "merman-analysis?/system-timing"]
 # Tool leaves own both their user-visible surface and their direct dependency.
 icons = ["svg", "dep:url"]
 markdown = [
+    "dep:pulldown-cmark",
     "dep:sha2",
+    "dep:url",
     "svg",
     "dep:merman-fs-tx",
     "merman-fs-tx/journal",
 ]
 network-icons = ["icons", "dep:merman-icon-fetch"]
-parallel-markdown = ["markdown", "dep:rayon"]
+parallel-markdown = ["markdown"]
 rustdoc = [
     "dep:merman-doc",
     "markdown",
@@ -332,7 +334,7 @@ merman-analysis = { workspace = true, optional = true, default-features = false 
 merman-doc = { workspace = true, optional = true }
 merman-fs-tx = { workspace = true, optional = true }
 merman-icon-fetch = { workspace = true, optional = true }
-rayon = { workspace = true, optional = true }
+pulldown-cmark = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = { workspace = true, optional = true }
@@ -347,6 +349,7 @@ assert_cmd = "2.2.2"
 clap_mangen.workspace = true
 merman-ascii-test-contracts = { path = "../merman-ascii-test-contracts" }
 png.workspace = true
+rayon.workspace = true
 roxmltree.workspace = true
 tempfile = "3.27.0"
 toml = { workspace = true, features = ["display"] }

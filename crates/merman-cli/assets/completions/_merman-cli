@@ -133,15 +133,15 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 '-V[Print version]' \
 '--version[Print version]' \
-':preset -- Built-in Merman preset to export:(studio prism paper monograph gruvbox tokyo paper-cut riso carbon-copy blueprint lacquer cyberpunk pop-art)' \
+':preset -- Built-in Merman preset to export:(studio prism paper monograph swiss high-contrast gruvbox tokyo paper-cut riso carbon-copy blueprint lacquer cyberpunk pop-art aurora sketch bauhaus phosphor ukiyo botanical)' \
 && ret=0
 ;;
 (check)
 _arguments "${_arguments_options[@]}" : \
-'--appearance=[Check this appearance. Defaults to the document'\''s default appearance]:APPEARANCE:(light dark)' \
+'--appearance=[Check only this appearance. When omitted, check all available appearances, including those inherited via \`extends\`]:APPEARANCE:(light dark)' \
 '--operation-timeout-ms=[Cancel the complete command operation after this many milliseconds]:MILLISECONDS:_default' \
-'--strict-contrast[Fail when any checked contrast pair misses its target]' \
-'--json[Print the resolved theme, contrast ratios, and diagnostics as JSON]' \
+'--strict-contrast[Exit with status 1 if any checked appearance misses a contrast target]' \
+'--json[Print JSON with an aggregate \`ok\` and, when checking multiple appearances, per-appearance results in \`appearances\`]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '-V[Print version]' \

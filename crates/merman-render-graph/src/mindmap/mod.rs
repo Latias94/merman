@@ -802,7 +802,7 @@ fn prepare_mindmap_attempt(
                     let owner_bytes = std::mem::size_of::<(String, MindmapPreparedMath)>()
                         .saturating_add(std::mem::size_of::<usize>())
                         .saturating_add(n.id.len());
-                    let ink = appearance.html_label_ink(n);
+                    let ink = appearance.html_label_ink(n, index);
                     let request = PrepareMathLabelRequest::flowchart(
                         mindmap_label_text_for_layout(&n.label),
                         config,

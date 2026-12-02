@@ -21,6 +21,17 @@ pub(crate) enum RenderedDiagram {
     RustdocTheme { light: String, dark: String },
 }
 
+impl RenderedDiagram {
+    pub(crate) fn variants(&self) -> merman_doc::SvgVariants<'_> {
+        match self {
+            Self::Single(svg) => merman_doc::SvgVariants::Single(svg),
+            Self::RustdocTheme { light, dark } => {
+                merman_doc::SvgVariants::RustdocTheme { light, dark }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum DiagramOrigin {
     Inline,

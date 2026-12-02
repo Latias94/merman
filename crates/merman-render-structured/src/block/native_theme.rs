@@ -1,4 +1,4 @@
-use merman_theme_contract::v2::{EdgeLabelBackground, Elevation, Form};
+use merman_theme_contract::v2::{DataPalette, EdgeLabelBackground, Elevation, Form};
 
 use merman_render_core::config::{HandDrawnSeedPolicy, HtmlLabelsPolicy, ResolvedRootConfig};
 use merman_render_core::mermaid_style::font_family_css;
@@ -12,6 +12,7 @@ use super::BlockCssThemeBinding;
 pub struct BlockNativeStyle {
     pub form: Form,
     pub(crate) elevation: Elevation,
+    pub(crate) node_palette: Option<DataPalette>,
     #[cfg(feature = "layout-shoal")]
     pub(crate) canvas_caption: Option<TransparentCanvasCaption>,
 }
@@ -38,6 +39,7 @@ impl BlockNativeStyle {
             Self {
                 form: theme.form,
                 elevation: theme.elevation.clone(),
+                node_palette: theme.node_ordinal_palette.then(|| theme.data.clone()),
                 #[cfg(feature = "layout-shoal")]
                 canvas_caption: TransparentCanvasCaption::for_theme(theme, background),
             },

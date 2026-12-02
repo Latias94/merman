@@ -9,7 +9,7 @@ use merman_render_core::{
 };
 
 use super::super::{NodeBodyGeometry, NodeBodySvg, OuterPathTranslation, prepare_node_path};
-use super::{DocumentLabelOffset, generate_full_sine_wave_points, path_from_points};
+use super::{DocumentLabelOffset, SINE_WAVE_POINT_COUNT, full_sine_wave_points, path_from_points};
 
 pub struct LinedWaveDocumentBody {
     pub label: DocumentLabelOffset,
@@ -20,6 +20,8 @@ pub struct LinedWaveDocumentBody {
 }
 
 impl LinedWaveDocumentBody {
+    pub(crate) const OUTLINE_POINTS: usize = SINE_WAVE_POINT_COUNT + 7;
+
     pub fn from_label(label_width: f64, label_height: f64, padding: f64, neo: bool) -> Self {
         let padding_x = if neo { 16.0 } else { padding };
         let padding_y = if neo { 12.0 } else { padding };
@@ -45,14 +47,18 @@ impl LinedWaveDocumentBody {
         }
     }
 
-    fn points(&self) -> Vec<(f64, f64)> {
+    pub(crate) fn translation(&self) -> f64 {
+        -self.wave_amplitude / 2.0
+    }
+
+    pub(crate) fn points(&self) -> Vec<(f64, f64)> {
         let w = self.width;
         let final_h = self.final_height;
         let ext = self.extension;
-        let mut points: Vec<(f64, f64)> = Vec::new();
+        let mut points = Vec::with_capacity(Self::OUTLINE_POINTS);
         points.push((-w / 2.0 - ext, -final_h / 2.0));
         points.push((-w / 2.0 - ext, final_h / 2.0));
-        points.extend(generate_full_sine_wave_points(
+        points.extend(full_sine_wave_points(
             -w / 2.0 - ext,
             final_h / 2.0,
             w / 2.0 + ext,

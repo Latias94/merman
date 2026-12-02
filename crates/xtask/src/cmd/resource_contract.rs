@@ -245,6 +245,7 @@ const UNIFFI_RESOURCE_OVERRIDE_WIRE_ORDER: &[&str] = &[
     "max_ascii_nesting_depth",
     "max_prepared_text_retained_bytes",
     "max_geometry_json_bytes",
+    "max_layout_json_bytes",
 ];
 
 #[derive(Clone, Copy)]
@@ -1190,6 +1191,7 @@ mod tests {
                 "max_ascii_nesting_depth",
                 "max_prepared_text_retained_bytes",
                 "max_geometry_json_bytes",
+                "max_layout_json_bytes",
             ]
         );
         assert_eq!(

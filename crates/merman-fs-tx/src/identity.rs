@@ -26,6 +26,92 @@ pub struct DirectoryIdentity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileSystemIdentity(u64);
 
+#[cfg(feature = "journal")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FileIdentity {
+    volume: u64,
+    index: [u64; 2],
+}
+
+#[cfg(feature = "journal")]
+impl FileIdentity {
+    pub(crate) const MAX_ENCODED: Self = Self {
+        volume: u64::MAX,
+        index: [u64::MAX, if cfg!(windows) { u64::MAX } else { 0 }],
+    };
+
+    #[cfg(unix)]
+    pub(crate) fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+
+        Self {
+            volume: metadata.dev(),
+            index: [metadata.ino(), 0],
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn from_file(file: &File) -> io::Result<Self> {
+        file.metadata()
+            .map(|metadata| Self::from_metadata(&metadata))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn from_file(file: &File) -> io::Result<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{
+            ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+        };
+
+        let mut information = FILE_ID_INFO::default();
+        let succeeded = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle().cast(),
+                FileIdInfo,
+                (&raw mut information).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        };
+        if succeeded != 0 {
+            let [low, high] = information.FileId.Identifier.as_chunks::<8>().0 else {
+                unreachable!("a 128-bit file ID contains two 64-bit words");
+            };
+            return Ok(Self {
+                volume: information.VolumeSerialNumber,
+                index: [u64::from_le_bytes(*low), u64::from_le_bytes(*high)],
+            });
+        }
+        let error = io::Error::last_os_error();
+        if !error.raw_os_error().is_some_and(|code| {
+            matches!(
+                code as u32,
+                ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED
+            )
+        }) {
+            return Err(error);
+        }
+
+        let information = windows_file_information(file)?;
+        Ok(Self {
+            volume: u64::from(information.dwVolumeSerialNumber),
+            index: [
+                (u64::from(information.nFileIndexHigh) << 32)
+                    | u64::from(information.nFileIndexLow),
+                0,
+            ],
+        })
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub(crate) fn from_file(_file: &std::fs::File) -> io::Result<Self> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 impl DirectoryIdentity {
     pub fn open(path: &Path) -> io::Result<Self> {
         #[cfg(windows)]
@@ -106,6 +192,15 @@ impl DirectoryIdentity {
 
 #[cfg(all(windows, feature = "journal"))]
 fn windows_filesystem_identity(file: &File) -> io::Result<FileSystemIdentity> {
+    Ok(FileSystemIdentity(u64::from(
+        windows_file_information(file)?.dwVolumeSerialNumber,
+    )))
+}
+
+#[cfg(all(windows, feature = "journal"))]
+fn windows_file_information(
+    file: &File,
+) -> io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
@@ -118,9 +213,7 @@ fn windows_filesystem_identity(file: &File) -> io::Result<FileSystemIdentity> {
     if succeeded == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(FileSystemIdentity(u64::from(
-        information.dwVolumeSerialNumber,
-    )))
+    Ok(information)
 }
 
 #[cfg(feature = "journal")]

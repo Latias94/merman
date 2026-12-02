@@ -199,7 +199,12 @@ impl BlockTypographyThemePlan {
                     .for_root(&root)
                 }),
             padding: super::config::BlockConfigView::with_root(config, Cow::Borrowed(&root))
-                .padding(),
+                .padding()
+                * if config.explicit_config_owns_path("block.padding") {
+                    1.0
+                } else {
+                    theme.form.density.scales().0
+                },
             text_style,
         }
     }

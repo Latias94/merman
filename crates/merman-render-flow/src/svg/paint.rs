@@ -622,6 +622,13 @@ pub fn prepare_edge_routes(
             ctx.config,
             ctx.work_meter,
             ctx.uses_elk_adapter_dom,
+            |edge| {
+                if ctx.uses_elk_adapter_dom {
+                    Some(edge_geom::elk_edge_curve(ctx, edge))
+                } else {
+                    edge.interpolate.as_deref()
+                }
+            },
             preserve_dash_mask_length,
         )?;
     }
@@ -656,9 +663,8 @@ pub(super) fn prepare_rough_edge_paths(
     if !hand_drawn && !theme_sketch {
         return Ok(None);
     }
-    let viewport = ViewportSolver::new(ctx.work_meter);
-    #[cfg(feature = "canonical-edge-paint")]
-    let mut viewport = viewport;
+    let canonical = ctx.layout.route_contract.is_canonical_axis();
+    let mut viewport = ViewportSolver::new(ctx.work_meter);
     for edge in edges {
         if !hand_drawn && has_authored_curve(ctx, edge.key) {
             continue;
@@ -666,15 +672,13 @@ pub(super) fn prepare_rough_edge_paths(
         let Some(entry) = cache.get_mut(&edge.key) else {
             continue;
         };
-        if entry.geom.line_hop_applied || entry.geom.emitted_d_for_label.is_some() {
+        if (entry.geom.line_hop_applied && (canonical || !theme_sketch))
+            || entry.geom.emitted_d_for_label.is_some()
+        {
             continue;
         }
         ctx.work_meter.charge(entry.geom.d.len().max(1))?;
-        #[cfg(feature = "canonical-edge-paint")]
-        if matches!(
-            ctx.layout.route_contract,
-            FlowchartSvgRoute::CanonicalAxis(_)
-        ) {
+        if theme_sketch || canonical {
             let markers = ctx.marker_metrics(edge.key, edge.edge)?;
             let segment = edge
                 .key
@@ -686,13 +690,12 @@ pub(super) fn prepare_rough_edge_paths(
                 "flow.edge",
                 identity.to_le_bytes(),
             );
-            let (path, shaft) =
-                merman_render_core::rough_svg::constrained_rough_edge_with_geometry(
-                    &entry.geom.d,
-                    markers,
-                    ctx.work_meter,
-                    &randomness,
-                )?;
+            let paint_shaft = if canonical {
+                merman_render_core::rough_svg::constrained_rough_edge_with_geometry
+            } else {
+                merman_render_core::rough_svg::constrained_rough_edge_with_short_shaft_split
+            };
+            let (path, shaft) = paint_shaft(&entry.geom.d, markers, ctx.work_meter, &randomness)?;
             let bounds = kurbo::Shape::bounding_box(&shaft);
             entry.geom.pb = Some(path_bounds::SvgPathBounds {
                 min_x: bounds.x0,
@@ -730,12 +733,15 @@ pub(super) fn prepare_rough_edge_paths(
 pub(super) fn uses_theme_sketch(ctx: &FlowchartRenderCtx<'_>) -> bool {
     use merman_theme_contract::v2::EdgeStyle;
 
-    ctx.layout.route_contract.is_canonical_axis()
-        && ctx.native.is_some_and(|native| {
-            native.form.edge_style == EdgeStyle::Sketch
-                && crate::theme::default_curve(native.form.edge_style, ctx.model, ctx.config)
-                    .is_some()
-        })
+    matches!(
+        ctx.layout.route_contract,
+        FlowchartSvgRoute::CanonicalAxis(_)
+            | FlowchartSvgRoute::DagreParity
+            | FlowchartSvgRoute::ElkParity
+    ) && ctx.native.is_some_and(|native| {
+        native.form.edge_style == EdgeStyle::Sketch
+            && crate::theme::default_curve(native.form.edge_style, ctx.model, ctx.config).is_some()
+    })
 }
 
 pub(super) fn has_authored_curve(
@@ -943,7 +949,8 @@ pub fn prepare_query_rough_paths(
     if needed.is_empty() {
         return Ok(false);
     }
-    if ctx.layout.route_contract.is_canonical_axis()
+    if uses_theme_sketch(ctx)
+        || ctx.layout.route_contract.is_canonical_axis()
         || !ctx.hand_drawn_seed.seed().may_use_math_random()
     {
         for edge in hierarchy

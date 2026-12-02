@@ -9,25 +9,32 @@ use super::{BlockNode, allocation_failed};
 #[derive(Debug)]
 pub struct BlockNodeSource<'a> {
     pub(crate) color_index: Option<usize>,
+    pub(crate) ordinal: Option<usize>,
     pub label: &'a str,
     pub block_type: &'a str,
     pub(crate) classes: &'a [String],
 }
 
 impl<'a> BlockNodeSource<'a> {
-    fn new(node: &'a BlockNode, color_index: Option<usize>) -> Self {
+    fn new(node: &'a BlockNode, color_index: Option<usize>, ordinal: Option<usize>) -> Self {
         Self {
             color_index,
+            ordinal,
             label: &node.label,
             block_type: &node.block_type,
             classes: &node.classes,
         }
     }
 
-    pub(super) fn for_record(model: &'a BlockDiagramRenderModel, record: usize) -> Self {
+    pub(super) fn for_record(
+        model: &'a BlockDiagramRenderModel,
+        record: usize,
+        ordinal: Option<usize>,
+    ) -> Self {
         Self::new(
             &model.blocks_flat[record],
             model.visuals.color_indices.get(record).copied().flatten(),
+            ordinal,
         )
     }
 }
@@ -76,7 +83,7 @@ mod tests {
         let sources = resolve_block_node_sources(&model, &[0, 1, 3], &work).unwrap();
         assert_eq!(sources["A"], 1);
         assert_eq!(sources["B"], 3);
-        assert_eq!(BlockNodeSource::for_record(&model, 0).label, "First");
-        assert_eq!(BlockNodeSource::for_record(&model, 1).label, "Second");
+        assert_eq!(BlockNodeSource::for_record(&model, 0, None).label, "First");
+        assert_eq!(BlockNodeSource::for_record(&model, 1, None).label, "Second");
     }
 }

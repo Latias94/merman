@@ -82,6 +82,84 @@ fn assert_success(output: &Output) {
     );
 }
 
+#[test]
+fn markdown_backup_budget_rejects_aggregate_existing_outputs_for_both_dialects() {
+    for (command, manifest_name) in [
+        (
+            &["batch", "input.md", "--output-dir", "out"][..],
+            ".merman-manifest.json",
+        ),
+        (
+            &["mmdc", "-i", "input.md", "-o", "out/input.md"][..],
+            "input.md.merman-manifest.json",
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("input.md"), TWO_CHARTS).unwrap();
+        let root = temp.path().join("out");
+        fs::create_dir(&root).unwrap();
+        let mut args = command.to_vec();
+        args.extend(["--resource-limit", "max_staged_bytes=65536", "--quiet"]);
+        assert_success(&run_in(temp.path(), &args));
+
+        let targets = [
+            ("input.md", vec![b'd'; 40 * 1024]),
+            ("input-1.svg", vec![b'a'; 40 * 1024]),
+            ("input-2.svg", fs::read(root.join("input-2.svg")).unwrap()),
+            (manifest_name, fs::read(root.join(manifest_name)).unwrap()),
+        ];
+        for (path, bytes) in &targets[..2] {
+            fs::write(root.join(path), bytes).unwrap();
+        }
+        let failure = run_in(temp.path(), &args);
+        assert_eq!(exit_code(&failure), 1, "{}", stderr(&failure));
+        let stderr = stderr(&failure);
+        assert!(
+            stderr.contains("resource limit exceeded: max_staged_bytes"),
+            "{stderr}"
+        );
+        for (path, bytes) in targets {
+            assert_eq!(fs::read(root.join(path)).unwrap(), bytes, "{path}");
+        }
+        assert!(!root.join(".merman.transaction").exists());
+    }
+}
+
+#[test]
+fn native_batch_backup_budget_includes_deleted_stale_artifacts() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("input.md");
+    fs::write(&input, TWO_CHARTS).unwrap();
+    let root = temp.path().join("out");
+    let args = [
+        "batch",
+        "input.md",
+        "--output-dir",
+        "out",
+        "--resource-limit",
+        "max_staged_bytes=65536",
+        "--quiet",
+    ];
+    assert_success(&run_in(temp.path(), &args));
+
+    let stale = root.join("input-2.svg");
+    let old = vec![b's'; 80 * 1024];
+    fs::write(&stale, &old).unwrap();
+    let manifest = root.join(".merman-manifest.json");
+    let previous = fs::read(&manifest).unwrap();
+    fs::write(&input, "# No charts\n").unwrap();
+    let failure = run_in(temp.path(), &args);
+    assert_eq!(exit_code(&failure), 1, "{}", stderr(&failure));
+    assert!(
+        stderr(&failure).contains("resource limit exceeded: max_staged_bytes"),
+        "{}",
+        stderr(&failure)
+    );
+    assert_eq!(fs::read(stale).unwrap(), old);
+    assert_eq!(fs::read(manifest).unwrap(), previous);
+    assert!(!root.join(".merman.transaction").exists());
+}
+
 #[cfg(feature = "diagram-flowchart")]
 #[test]
 fn batch_reports_all_failed_charts_without_publishing_successes() {
@@ -1151,5 +1229,28 @@ fn native_batch_stdin_requires_a_file_name_and_output_directory() {
         fs::read_dir(temp.path()).expect("read tempdir").count(),
         0,
         "invalid stdin invocation must not create output state"
+    );
+}
+
+#[test]
+fn native_batch_rebases_stdin_links_from_the_working_directory() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let output = run_with_stdin(
+        temp.path(),
+        &[
+            "batch",
+            "-",
+            "--stdin-file-name",
+            "guide.md",
+            "--output-dir",
+            "out",
+            "--quiet",
+        ],
+        "[guide](./intro.md)\n",
+    );
+    assert_success(&output);
+    assert_eq!(
+        fs::read_to_string(temp.path().join("out/guide.md")).unwrap(),
+        "[guide](../intro.md)\n"
     );
 }

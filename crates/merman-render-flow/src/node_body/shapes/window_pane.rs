@@ -1,5 +1,6 @@
 //! Flowchart v2 window pane shape.
 
+use crate::shape_geometry::details::WindowPaneGeometry;
 use merman_render_core::{
     number_format::canonical_number as fmt,
     rough_svg::paths::{RoughGeometryTarget, roughjs_paths_for_svg_path},
@@ -69,41 +70,43 @@ fn prepare_window_pane_geometry(
 ) -> (f64, String) {
     // Mermaid `windowPane.ts` (non-handDrawn): RoughJS multi-subpath with `roughness=0` + a
     // fixed `rectOffset=10` and a translation of `(+5, +5)`.
-    let rect_offset = 10.0;
-    let out_w = geometry.width.max(1.0);
-    let out_h = geometry.height.max(1.0);
-    let w = (out_w - rect_offset).max(1.0);
-    let h = (out_h - rect_offset).max(1.0);
-    let x = -w / 2.0;
-    let y = -h / 2.0;
+    let WindowPaneGeometry {
+        offset,
+        left,
+        top,
+        right,
+        bottom,
+        divider_x,
+        divider_y,
+    } = WindowPaneGeometry::new((geometry.width, geometry.height).into());
 
     // Label transform includes the same `rectOffset/2` shift as the container.
-    *label_dx = rect_offset / 2.0;
-    *label_dy = rect_offset / 2.0;
+    *label_dx = offset / 2.0;
+    *label_dy = offset / 2.0;
 
     let path_data = format!(
         "M{},{} L{},{} L{},{} L{},{} L{},{} M{},{} L{},{} M{},{} L{},{}",
-        fmt(x - rect_offset),
-        fmt(y - rect_offset),
-        fmt(x + w),
-        fmt(y - rect_offset),
-        fmt(x + w),
-        fmt(y + h),
-        fmt(x - rect_offset),
-        fmt(y + h),
-        fmt(x - rect_offset),
-        fmt(y - rect_offset),
-        fmt(x - rect_offset),
-        fmt(y),
-        fmt(x + w),
-        fmt(y),
-        fmt(x),
-        fmt(y - rect_offset),
-        fmt(x),
-        fmt(y + h),
+        fmt(left),
+        fmt(top),
+        fmt(right),
+        fmt(top),
+        fmt(right),
+        fmt(bottom),
+        fmt(left),
+        fmt(bottom),
+        fmt(left),
+        fmt(top),
+        fmt(left),
+        fmt(divider_y),
+        fmt(right),
+        fmt(divider_y),
+        fmt(divider_x),
+        fmt(top),
+        fmt(divider_x),
+        fmt(bottom),
     );
 
-    (rect_offset, path_data)
+    (offset, path_data)
 }
 
 pub(super) fn advance_rough_geometry(

@@ -140,12 +140,12 @@ impl<'a> C4ConfigView<'a> {
     #[doc(hidden)]
     pub fn routed_layout_settings(
         &self,
-        native: bool,
+        native: Option<merman_theme_contract::v2::Density>,
         config: Option<&merman_model::presentation::PresentationConfig>,
     ) -> C4LayoutSettings {
         const NATIVE_DIAGRAM_MARGIN: f64 = 16.0;
         let mut settings = self.layout_settings();
-        if native {
+        if let Some(density) = native {
             let authored = |path| config.is_some_and(|c| c.explicit_config_owns_path(path));
             if !authored("c4.diagramMarginX") {
                 settings.diagram_margin_x = NATIVE_DIAGRAM_MARGIN;
@@ -153,6 +153,7 @@ impl<'a> C4ConfigView<'a> {
             if !authored("c4.diagramMarginY") {
                 settings.diagram_margin_y = NATIVE_DIAGRAM_MARGIN;
             }
+            settings.apply_density(density, config);
         }
         settings
     }
@@ -274,6 +275,31 @@ pub struct C4LayoutSettings {
     pub(crate) wrap: bool,
     pub(crate) next_line_padding_x: f64,
     pub(crate) use_max_width: bool,
+}
+
+impl C4LayoutSettings {
+    pub(super) fn apply_density(
+        &mut self,
+        density: merman_theme_contract::v2::Density,
+        config: Option<&merman_model::presentation::PresentationConfig>,
+    ) {
+        let (padding, spacing) = density.scales();
+        for (path, value, scale) in [
+            ("c4.diagramMarginX", &mut self.diagram_margin_x, padding),
+            ("c4.diagramMarginY", &mut self.diagram_margin_y, padding),
+            ("c4.c4ShapePadding", &mut self.c4_shape_padding, padding),
+            ("c4.c4ShapeMargin", &mut self.c4_shape_margin, spacing),
+            (
+                "c4.nextLinePaddingX",
+                &mut self.next_line_padding_x,
+                spacing,
+            ),
+        ] {
+            if !config.is_some_and(|config| config.explicit_config_owns_path(path)) {
+                *value *= scale;
+            }
+        }
+    }
 }
 
 impl C4LayoutSettings {

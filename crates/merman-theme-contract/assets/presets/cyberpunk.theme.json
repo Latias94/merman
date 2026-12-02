@@ -56,7 +56,8 @@
       "canvas": {
         "textures": [
           { "kind": "radial_wash", "color": "#F3E600", "opacity": 0.04, "cx": 0.5, "cy": 0.4, "radius": 0.7 },
-          { "kind": "grid", "step_px": 28, "color": "#29F3EC", "opacity": 0.05 }
+          { "kind": "grid", "step_px": 28, "color": "#29F3EC", "opacity": 0.05 },
+          { "kind": "scanlines", "step_px": 4, "color": "#000000", "opacity": 0.10 }
         ]
       },
       "elevation": {

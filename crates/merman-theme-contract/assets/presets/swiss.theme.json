@@ -1,0 +1,168 @@
+{
+  "$schema": "https://merman.dev/schemas/theme-v2.schema.json",
+  "schema_version": 2,
+  "id": "swiss",
+  "name": "Swiss",
+  "description": "Dieter Rams and Swiss modernist precision with achromatic surfaces, hairline grids, and a single signal-vermilion accent.",
+  "category": "reading",
+  "default_appearance": "light",
+  "typography": {
+    "sans": [
+      "Inter",
+      "Helvetica Neue",
+      "Segoe UI",
+      "Arial",
+      "Noto Sans SC",
+      "sans-serif"
+    ],
+    "mono": [
+      "JetBrains Mono",
+      "Cascadia Mono",
+      "Consolas",
+      "Noto Sans Mono CJK SC",
+      "monospace"
+    ],
+    "serif": [
+      "Newsreader",
+      "Georgia",
+      "Noto Serif SC",
+      "serif"
+    ],
+    "body_family": "sans",
+    "title_family": "sans",
+    "code_family": "mono",
+    "base_size_px": 13.5,
+    "title_weight": 700,
+    "label_weight": 500
+  },
+  "form": {
+    "density": "balanced",
+    "radius": 3,
+    "container_radius": 4,
+    "stroke_width": 1.15,
+    "connector_width": 1.35,
+    "edge_style": "orthogonal",
+    "marker_style": "stealth",
+    "edge_label_bg": "pill",
+    "elevation": "crisp",
+    "chart": {
+      "gridlines": true,
+      "bar_radius": 1,
+      "line_markers": true,
+      "pie_gap_px": 1.5,
+      "pie_opacity": 0.96
+    }
+  },
+  "appearances": {
+    "light": {
+      "seed": {
+        "canvas": "#FAFAFA",
+        "surface": "#FFFFFF",
+        "ink": "#141414",
+        "accent": "#C83E0A",
+        "callout": "#F4EFE6"
+      },
+      "roles": {
+        "surface.container": "#F1F1F0",
+        "surface.emphasis": "#FFF0EA",
+        "stroke.border": "#7A7A7A",
+        "stroke.connector": "#2E2E2E",
+        "stroke.guide": "#D9D9D9",
+        "text.muted": "#525252",
+        "text.title": "#0F0F0F",
+        "text.callout": "#26231F",
+        "text.on_emphasis": "#9A2D06"
+      },
+      "canvas": {
+        "textures": [
+          {
+            "kind": "grid",
+            "step_px": 24,
+            "major_every": 4,
+            "color": "#141414",
+            "opacity": 0.03,
+            "major_opacity": 0.06
+          }
+        ]
+      },
+      "data": {
+        "ink": [
+          "#B83508",
+          "#0F4C99",
+          "#0D6959",
+          "#7A5400",
+          "#3D3D42",
+          "#9A1C5B",
+          "#0B6687",
+          "#533A94"
+        ],
+        "fill": [
+          "#FFCBB3",
+          "#B5D6FA",
+          "#AEE6D6",
+          "#F7E08E",
+          "#DEDEE0",
+          "#F2C2DC",
+          "#B8E3F2",
+          "#D8CCF5"
+        ],
+        "fill_ink": "#141414"
+      }
+    },
+    "dark": {
+      "seed": {
+        "canvas": "#0A0A0B",
+        "surface": "#141416",
+        "ink": "#F4F4F5",
+        "accent": "#FF6A2B",
+        "callout": "#1D1D21"
+      },
+      "roles": {
+        "surface.container": "#101012",
+        "surface.emphasis": "#232329",
+        "stroke.border": "#66666E",
+        "stroke.connector": "#B4B4BC",
+        "stroke.guide": "#27272C",
+        "text.muted": "#A1A1AA",
+        "text.title": "#FFFFFF",
+        "text.callout": "#F4F4F5",
+        "text.on_emphasis": "#FFFFFF"
+      },
+      "canvas": {
+        "textures": [
+          {
+            "kind": "grid",
+            "step_px": 24,
+            "major_every": 4,
+            "color": "#FFFFFF",
+            "opacity": 0.03,
+            "major_opacity": 0.06
+          }
+        ]
+      },
+      "data": {
+        "ink": [
+          "#FF6A2B",
+          "#66B2FF",
+          "#40DFC0",
+          "#F7CE46",
+          "#D4D4D8",
+          "#F472B6",
+          "#38BDF8",
+          "#C084FC"
+        ],
+        "fill": [
+          "#8C2D09",
+          "#103A70",
+          "#0E5E4F",
+          "#705600",
+          "#3A3A44",
+          "#7D164B",
+          "#0C4E6E",
+          "#482680"
+        ],
+        "fill_ink": "#F8FAFC"
+      }
+    }
+  }
+}

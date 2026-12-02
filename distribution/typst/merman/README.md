@@ -45,7 +45,7 @@ The same Mermaid source can use a Merman preset, a Theme v2 document, or a class
 #mermaid(source, theme: "forest")
 ```
 
-Pass a Merman preset ID, a Theme v2 document, or a selector such as `(preset: "studio", precedence: "source")` or `(document: custom)` to `theme`. Set `appearance` to `"light"` or `"dark"` to select a supported appearance. Otherwise the theme uses its default, or a dark appearance when [document context](#document-fonts) detects a dark page. Get all 13 presets, their appearances, and the available Mermaid names from [theme-catalog](#theme-catalog).
+Pass a Merman preset ID, a Theme v2 document, or a selector such as `(preset: "studio", precedence: "source")` or `(document: custom)` to `theme`. Set `appearance` to `"light"` or `"dark"` to select a supported appearance. Otherwise the theme uses its default, or a dark appearance when [document context](#document-fonts) detects a dark page. Get the built-in presets, their appearances, and the available Mermaid names from [theme-catalog](#theme-catalog).
 
 Classic names such as `"forest"`, `"base"`, and `"neutral"` use Mermaid's own styling. Configure Mermaid theme variables with `site-config: (themeVariables: (...))`. Use `theme: "none"` to clear a profile's theme selection. An explicit `background` sets the canvas base for either rendering path. Use a Typst color such as `white`, `rgb("#111827")`, or `luma(20)`, or a CSS color string. Use `"transparent"` or `"none"` to show the page through the canvas base.
 

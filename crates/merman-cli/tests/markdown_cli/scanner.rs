@@ -59,6 +59,92 @@ fn native_and_mmdc_route_to_distinct_scanner_snapshots() {
 }
 
 #[test]
+fn native_batch_rewrites_quoted_diagrams_and_rebases_only_markdown_destinations() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let docs = temp.path().join("docs");
+    fs::create_dir(&docs).unwrap();
+    let protected = concat!(
+        "<!--\n",
+        "```mermaid\nnot a diagram\n```\n",
+        ":::mermaid\nnot a diagram\n:::\n",
+        "[comment](./hidden.md)\n",
+        "-->\n\n",
+        "    ```mermaid\n    not a diagram\n    ```\n\n",
+        "`[code](./hidden.md)` [local](#here) [root](/root.md) ",
+        "[remote](https://example.test/doc) [cdn](//example.test/img)\n\n",
+    );
+    let quoted = concat!(
+        "> - ```Mermaid\n",
+        ">   flowchart LR\n",
+        ">   A[Quoted diagram]-->B\n",
+        ">   ```\n",
+        ">   After\n\n",
+    );
+    let links = concat!(
+        "[![icon](./image%20one.png?light=1&dark=2#view)](<./notes (final).md> \"literal ](title)\")\n\n",
+        "![ref][pic] [query](?raw=1)\n\n",
+        "> [pic]:\n",
+        ">   <./image two.png> 'ref title'\n",
+        "> [continued](\n",
+        ">   ./notes\\(draft\\).md)\n\n",
+        "> > [guide\n",
+        "> > ](./intro.md \"literal ](title)\")\n",
+    );
+    let source = format!("{protected}{quoted}{links}");
+    fs::write(docs.join("guide.md"), &source).unwrap();
+
+    let output = run(temp.path(), &["batch", "docs/guide.md", "--quiet"]);
+    assert_eq!(exit_code(output.status), 0, "{:?}", output.stderr);
+    let destination = docs.join("guide.merman");
+    assert_eq!(svg_count(&destination), 1);
+    let svg = fs::read_to_string(destination.join("guide-1.svg")).unwrap();
+    assert!(svg.contains("Quoted diagram"));
+    let rewritten = fs::read_to_string(destination.join("guide.md")).unwrap();
+    let expected_links = concat!(
+        "[![icon](../image%20one.png?light=1&dark=2#view)](<../notes (final).md> \"literal ](title)\")\n\n",
+        "![ref][pic] [query](../guide.md?raw=1)\n\n",
+        "> [pic]:\n",
+        ">   <../image two.png> 'ref title'\n",
+        "> [continued](\n",
+        ">   ../notes\\(draft\\).md)\n\n",
+        "> > [guide\n",
+        "> > ](../intro.md \"literal ](title)\")\n",
+    );
+    assert_eq!(
+        rewritten,
+        format!("{protected}> - ![diagram](./guide-1.svg)\n>   After\n\n{expected_links}")
+    );
+}
+
+#[test]
+fn native_and_mmdc_treat_relocation_differently_even_without_diagrams() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let output_dir = temp.path().join("out");
+    fs::create_dir(&output_dir).unwrap();
+    let source = "[guide](\x0c./guide.md)\n\n[unused]: ./unused.md\n";
+    fs::write(temp.path().join("plain.md"), source).unwrap();
+
+    let output = run(
+        temp.path(),
+        &["batch", "plain.md", "--output-dir", "out", "--quiet"],
+    );
+    assert_eq!(exit_code(output.status), 0, "{:?}", output.stderr);
+    assert_eq!(
+        fs::read_to_string(output_dir.join("plain.md")).unwrap(),
+        "[guide](\x0c../guide.md)\n\n[unused]: ../unused.md\n"
+    );
+    let output = run(
+        temp.path(),
+        &["mmdc", "-i", "plain.md", "-o", "out/strict.md", "--quiet"],
+    );
+    assert_eq!(exit_code(output.status), 0, "{:?}", output.stderr);
+    assert_eq!(
+        fs::read_to_string(output_dir.join("strict.md")).unwrap(),
+        source
+    );
+}
+
+#[test]
 fn strict_scanner_preserves_the_pinned_regex_quirks() {
     let tmp = tempfile::tempdir().expect("tempdir");
     fs::write(

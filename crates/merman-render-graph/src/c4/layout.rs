@@ -1096,7 +1096,10 @@ pub(super) fn layout_c4_diagram_typed(
     } = preparation;
     work.charge(1)?;
     let c4_cfg = C4ConfigView::new(config.as_value());
-    let conf = c4_cfg.layout_settings();
+    let mut conf = c4_cfg.layout_settings();
+    if let Some(native) = typography.native_style() {
+        conf.apply_density(native.density, Some(config));
+    }
 
     let c4_shape_in_row = model.layout.c4_shape_in_row.max(1.0);
     let c4_boundary_in_row = model.layout.c4_boundary_in_row.max(1.0);

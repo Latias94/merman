@@ -128,13 +128,14 @@ impl<'a> LegacyEdgeCurve<'a> {
         (self.interpolate == "linear").then_some(self.line_data)
     }
 
-    /// The rounded generator emits only MoveTo and LineTo when it has no interior point.
+    /// Both supported ELK curves emit a straight shaft when there is no interior point.
     #[cfg(all(
         feature = "diagram-flowchart",
         feature = "layout-elk",
         feature = "native-compact"
     ))]
-    pub(crate) fn into_straight_rounded_points(self) -> Option<Vec<LayoutPoint>> {
-        (self.interpolate == "rounded" && self.line_data.len() == 2).then_some(self.line_data)
+    pub(crate) fn into_straight_elk_points(self) -> Option<Vec<LayoutPoint>> {
+        (matches!(self.interpolate, "rounded" | "linear") && self.line_data.len() == 2)
+            .then_some(self.line_data)
     }
 }

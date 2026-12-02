@@ -1,6 +1,5 @@
 //! Bind Flowchart marker inputs from the prepared edge styles and layout paint.
 
-#[cfg(any(feature = "canonical-edge-paint", test))]
 use crate::markers::FlowchartPointMarkerWidth;
 use crate::markers::{FlowchartEdgeMarkers, FlowchartMarkerEmissionPlan};
 #[cfg(any(feature = "canonical-edge-paint", test))]
@@ -112,7 +111,6 @@ pub(super) fn compact_point_marker(
     }
 }
 
-#[cfg(any(feature = "canonical-edge-paint", test))]
 pub(super) fn measure_marker(
     base: Option<crate::markers::FlowchartMarkerBase>,
     setback: Option<f64>,

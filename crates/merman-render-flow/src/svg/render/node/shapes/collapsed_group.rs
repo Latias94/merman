@@ -1,5 +1,9 @@
 //! Mermaid 11.17 collapsed Flowchart subgraph shape.
 
+use crate::shape_geometry::details::{
+    COLLAPSED_AGENTFLOW_RADIUS, COLLAPSED_RADIUS, CollapsedFrame, INDICATOR_RADIUS,
+    INDICATOR_ROW_HEIGHT, INDICATOR_X,
+};
 use crate::svg::escape_attr;
 use crate::svg::{fmt, fmt_display};
 use merman_render_core::theme_svg::edge_label_background::{adaptive_text_ink, literal_fill};
@@ -12,10 +16,6 @@ use super::super::roughjs::{
 #[cfg(feature = "canonical-edge-paint")]
 use super::super::roughjs::{roughjs_closed_outline, roughjs_prepare_closed_outline};
 
-const INDICATOR_ROW_HEIGHT: f64 = 20.0;
-const SEPARATOR_GAP: f64 = 8.0;
-const MIN_WIDTH: f64 = 80.0;
-const RADIUS: f64 = 8.0;
 #[cfg(feature = "canonical-edge-paint")]
 const AGENTFLOW_OUTLINE_OFFSET: f32 = 2.0;
 
@@ -62,11 +62,18 @@ pub(in crate::svg::render::node) fn render_collapsed_group_body(
     label: &mut super::super::FlowchartNodeLabelState<'_>,
     details: &mut crate::svg::types::FlowchartRenderDetails,
 ) -> CollapsedGroupGeometry {
-    let (metrics, padding, width, height, left, top) = collapsed_group_geometry(ctx, common, label);
+    let CollapsedFrame {
+        width,
+        height,
+        left,
+        top,
+        separator_y,
+        label_y,
+    } = collapsed_group_geometry(ctx, common, label);
     let is_agentflow_flow = ctx.diagram_type == "agentflow";
     let (radius, fill, border, stroke_width, class) = if is_agentflow_flow {
         (
-            10.0,
+            COLLAPSED_AGENTFLOW_RADIUS,
             "none",
             ctx.compatibility.collapsed_agentflow_stroke.as_str(),
             0.75,
@@ -74,7 +81,7 @@ pub(in crate::svg::render::node) fn render_collapsed_group_body(
         )
     } else {
         (
-            RADIUS,
+            COLLAPSED_RADIUS,
             ctx.compatibility.cluster_bkg.as_str(),
             ctx.compatibility.cluster_border.as_str(),
             common.stroke_width as f64,
@@ -82,8 +89,7 @@ pub(in crate::svg::render::node) fn render_collapsed_group_body(
         )
     };
 
-    let separator_y = top + padding + metrics.height + SEPARATOR_GAP;
-    label.dy = -(SEPARATOR_GAP + INDICATOR_ROW_HEIGHT) / 2.0;
+    label.dy = label_y;
     let geometry = CollapsedGroupGeometry {
         left,
         width,
@@ -223,12 +229,13 @@ pub(in crate::svg::render::node) fn render_collapsed_group_indicators(
         escape_attr(&border),
     );
     let dot_y = separator_y + INDICATOR_ROW_HEIGHT / 2.0;
-    for x in [-10.0, 0.0, 10.0] {
+    for x in INDICATOR_X {
         let _ = write!(
             out,
-            r#"<circle class="collapsed-indicator" cx="{}" cy="{}" r="2.5" fill="{}"/>"#,
+            r#"<circle class="collapsed-indicator" cx="{}" cy="{}" r="{}" fill="{}"/>"#,
             fmt(x),
             fmt(dot_y),
+            fmt(INDICATOR_RADIUS),
             escape_attr(&border),
         );
     }
@@ -238,14 +245,7 @@ fn collapsed_group_geometry(
     ctx: &crate::svg::types::FlowchartRenderCtx<'_>,
     common: &super::super::FlowchartNodeGeometry<'_>,
     label: &super::super::FlowchartNodeLabelState<'_>,
-) -> (
-    merman_render_core::text::TextMetrics,
-    f64,
-    f64,
-    f64,
-    f64,
-    f64,
-) {
+) -> CollapsedFrame {
     let metrics = helpers::compute_node_label_metrics(
         ctx,
         common.node_id,
@@ -255,15 +255,10 @@ fn collapsed_group_geometry(
         common.node_classes,
         common.node_styles,
     );
-    let padding = 8.0;
-    let width = (metrics.width + padding * 2.0)
-        .max(MIN_WIDTH)
-        .max(common.layout_node.width.max(0.0));
-    let height = (metrics.height + SEPARATOR_GAP + INDICATOR_ROW_HEIGHT + padding * 2.0)
-        .max(common.layout_node.height.max(0.0));
-    let left = -width / 2.0;
-    let top = -height / 2.0;
-    (metrics, padding, width, height, left, top)
+    CollapsedFrame::new(
+        (common.layout_node.width, common.layout_node.height).into(),
+        (metrics.width, metrics.height).into(),
+    )
 }
 
 pub(super) fn advance_rough_geometry(
@@ -274,9 +269,25 @@ pub(super) fn advance_rough_geometry(
     if !common.look_is_hand_drawn() {
         return;
     }
-    let (_, _, w, h, x, y) = collapsed_group_geometry(ctx, common, label);
+    let CollapsedFrame {
+        width,
+        height,
+        left,
+        top,
+        ..
+    } = collapsed_group_geometry(ctx, common, label);
     let agentflow = ctx.diagram_type == "agentflow";
-    let path = rounded_rect_path_d(x, y, w, h, if agentflow { 10.0 } else { RADIUS });
+    let path = rounded_rect_path_d(
+        left,
+        top,
+        width,
+        height,
+        if agentflow {
+            COLLAPSED_AGENTFLOW_RADIUS
+        } else {
+            COLLAPSED_RADIUS
+        },
+    );
     #[cfg(feature = "canonical-edge-paint")]
     if agentflow && common.canonical_axis {
         let _ = roughjs_prepare_closed_outline(

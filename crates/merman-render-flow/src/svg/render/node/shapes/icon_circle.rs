@@ -5,7 +5,7 @@ use crate::svg::{fmt, fmt_display};
 
 use super::super::helpers;
 
-const FRAME_PADDING: f64 = 20.0;
+use crate::shape_geometry::details::{asset_icon_size, asset_label_band, icon_circle_diameter};
 const HAND_DRAWN_FILL_WEIGHT: f64 = 1.5;
 
 pub(in crate::svg::render::node) fn render_icon_circle(
@@ -149,29 +149,18 @@ fn prepare_icon_circle_geometry(
     // Port of Mermaid `iconCircle.ts` (`icon-shape default`). A populated nested icon SVG has an
     // explicit square viewport, while an empty icon group has a zero-sized browser `getBBox()`.
     let has_label = !label.text.is_empty();
-    let label_padding = if has_label { 8.0 } else { 0.0 };
     let top_label = common.node_pos == Some("t");
 
-    let asset_h = common.node_asset_height.unwrap_or(48.0);
-    let asset_w = common.node_asset_width.unwrap_or(48.0);
-    let icon_size = asset_h.max(asset_w);
+    let icon_size = asset_icon_size(common.node_asset_width, common.node_asset_height);
 
-    let mut metrics = common.label_metrics(ctx, label);
-    if !has_label {
-        metrics.width = 0.0;
-        metrics.height = 0.0;
-    }
-
-    let label_bbox_w = metrics.width + if has_label { 4.0 } else { 0.0 };
-    let label_bbox_h = metrics.height + if has_label { 4.0 } else { 0.0 };
+    let metrics = common.label_metrics(ctx, label);
+    let (label_box, label_padding, icon_dy) =
+        asset_label_band((metrics.width, metrics.height).into(), has_label, top_label);
+    let label_bbox_w = label_box.width;
+    let label_bbox_h = label_box.height;
     let diameter = icon_frame_diameter(common);
     let outer_w = diameter.max(label_bbox_w);
     let outer_h = diameter + label_bbox_h + label_padding;
-    let icon_dy = if top_label {
-        label_bbox_h / 2.0 + label_padding / 2.0
-    } else {
-        -label_bbox_h / 2.0 - label_padding / 2.0
-    };
 
     (
         top_label,
@@ -204,12 +193,9 @@ pub(super) fn advance_rough_geometry(
 
 fn icon_frame_diameter(common: &super::super::FlowchartNodeGeometry<'_>) -> f64 {
     let icon_size = if common.node_icon.is_some_and(|s| !s.trim().is_empty()) {
-        common
-            .node_asset_height
-            .unwrap_or(48.0)
-            .max(common.node_asset_width.unwrap_or(48.0))
+        asset_icon_size(common.node_asset_width, common.node_asset_height)
     } else {
         0.0
     };
-    icon_size * std::f64::consts::SQRT_2 + FRAME_PADDING * 2.0
+    icon_circle_diameter(icon_size)
 }

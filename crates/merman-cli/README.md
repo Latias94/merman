@@ -434,10 +434,14 @@ Mermaid theme IDs, and family capabilities. `theme export` writes the editable p
 With `--minimal`, it writes an `extends` template where you can set `seed.accent`, the
 `typography` font stacks, or `form.radius`.
 
-`theme check` reads a file or piped stdin and validates the schema-2 document. It shows WCAG contrast ratios and compiler
-notices. `--strict-contrast` exits with status `1` when a contrast check fails. `--json` emits
-the resolved theme, contrast ratios, and notices. For invalid documents it emits a message and,
-when available, the line, column, and JSON path, then exits with status `2`.
+`theme check` reads a file or piped stdin and validates the schema-2 document. It checks all
+available appearances, including those inherited via `extends`, unless `--appearance`
+selects one. `--strict-contrast` exits with status `1` if any checked appearance misses a
+contrast target. In `--json` output, top-level `ok` is the aggregate check result. Top-level
+theme details describe the selected or primary appearance. When more than one appearance
+is checked, `appearances` contains the status,
+resolved theme, contrast ratios, and notices for each one. For invalid documents, JSON
+includes a message and, when available, the line, column, and JSON path. The exit status is `2`.
 
 ## Markdown Batches
 
@@ -451,6 +455,13 @@ merman-cli batch docs/guide.md --output-dir generated --format pdf
 ```
 
 All charts render into staging before publication. The rewritten document is published last, stale files are removed only when named by the prior validated manifest, and an interrupted commit is recovered under the output lock before new work starts. Switching among supported output formats migrates the same managed generation and removes its prior-format artifacts. A document with no eligible charts is a valid generation.
+
+Native `batch` recognizes backtick, tilde, and colon Mermaid fences inside blockquotes and
+lists, but ignores fence-like text in HTML comments and indented code. When the output
+document moves to another directory, existing relative Markdown links, images, and reference
+destinations are rebased from the input document's directory. For stdin, the working
+directory is the input base.
+Absolute URLs, fragment links, and generated diagram links are not rebased.
 
 The output lock serializes cooperating Merman commands. Each entry is checked against its
 retained identity, prior contents and permissions before publication; complete target checks
@@ -480,7 +491,7 @@ cat README.md | merman-cli batch - \
   --output-dir README.merman
 ```
 
-The `parallel-markdown` Cargo feature adds Rayon-backed bounded scheduling and the `--jobs` option. It implies `markdown`; it does not affect single renders. Without it, `batch` remains fully supported and renders charts serially.
+The `parallel-markdown` Cargo feature adds bounded scheduling on dedicated chart workers and the `--jobs` option. It implies `markdown` and does not affect single renders. Without it, `batch` remains fully supported and renders charts serially.
 
 Strict `mmdc` Markdown uses the pinned upstream fence scanner and output naming. To keep recovery honest, its rewritten document and artifacts must remain below one transaction root on one filesystem; split-root layouts are rejected before output creation or network access. Changing `-e` or `--artefacts` publishes the new namespace but leaves files from the previous namespace untouched.
 

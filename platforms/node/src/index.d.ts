@@ -258,10 +258,12 @@ interface ThemeDataPalette {
   readonly pattern_encoding: boolean;
 }
 
+type ThemeDataPatch = Partial<Omit<ThemeDataPalette, "fill_ink">> & { readonly fill_ink?: string };
+
 export interface ThemeAppearanceLayer {
   readonly seed?: ThemeSeed;
   readonly roles?: Partial<ThemeRoles>;
-  readonly data?: Partial<Omit<ThemeDataPalette, "fill_ink">> & { readonly fill_ink?: string };
+  readonly data?: ThemeDataPatch;
   readonly canvas?: Partial<ThemeCanvas>;
   readonly elevation?: ThemeElevationSpec;
 }
@@ -270,6 +272,7 @@ export interface ThemeFamilyOverride {
   readonly families: readonly string[];
   readonly appearance?: ThemeAppearance;
   readonly roles?: Partial<ThemeRoles>;
+  readonly data?: ThemeDataPatch;
   readonly form?: ThemeFormPatch;
   readonly elevation?: ThemeElevationSpec;
   readonly typography?: Partial<ThemeTypography>;

@@ -200,8 +200,9 @@ pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::Rooted
     let native = prepared.native();
     let compat = prepared.typography().compat_binding();
 
-    let settings =
+    let mut settings =
         SequenceRenderSettings::from_resolved_typography(sanitize_config, prepared.typography());
+    settings.apply_density(prepared.native(), sanitize_config);
     let stroke_width = native.map(|theme| theme.form.stroke_width as f32);
     let radius = native.map(|theme| theme.form.radius as f32);
     let actor_rect_style = super::actor_shapes::SequenceActorRectStyle {

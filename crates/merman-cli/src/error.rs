@@ -538,6 +538,12 @@ fn graphical_retry_option(limit: &merman::render::ResourceLimitExceeded) -> Opti
     {
         use merman::svg::export::*;
         let (flag, default) = match limit.id {
+            MAX_ENCODED_OUTPUT_BYTES_RESOURCE_LIMIT_ID => {
+                return Some(format!(
+                    "--resource-limit max_scheduling_weight_bytes={}",
+                    retry_budget(limit.actual, limit.maximum)
+                ));
+            }
             MAX_EMBEDDED_IMAGE_BYTES_RESOURCE_LIMIT_ID => (
                 "--embedded-image-max-bytes",
                 DEFAULT_MAX_EMBEDDED_IMAGE_BYTES,

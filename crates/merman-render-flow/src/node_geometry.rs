@@ -15,8 +15,8 @@ mod validation;
 
 pub use dimensions::{
     CROSSED_CIRCLE_RADIUS, DelayGeometry, DisplayGeometry, DoubleCircleGeometry, HexagonGeometry,
-    LeanGeometry, LeanKind, NodeLayoutDimensionsRequest, OddGeometry, StadiumGeometry,
-    flowchart_brace_content_dimensions, flowchart_node_render_dimensions,
+    LeanGeometry, LeanKind, NodeLayoutDimensionsRequest, OddGeometry, StackedDocumentGeometry,
+    StadiumGeometry, flowchart_brace_content_dimensions, flowchart_node_render_dimensions,
     flowchart_stacked_document_geometry,
 };
 pub(crate) use label::{

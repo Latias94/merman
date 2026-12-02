@@ -3,14 +3,15 @@
 use std::sync::Arc;
 
 use merman_model::{
-    families::flowchart::{FlowchartModel, FlowchartRenderContext},
+    families::flowchart::{FlowNode, FlowchartModel, FlowchartRenderContext},
     presentation::{PresentationConfig, PresentationMetadata},
 };
 use merman_render_core::{
-    Error, Result,
+    Error, LayoutNode, Result,
     config::ResolvedRootConfig,
     math::{ConfiguredMathBackend, PreparedMathEvidenceLease},
     resources::OperationWorkMeter,
+    text::TextMeasurer,
 };
 use merman_theme_contract::v2::{Color, FamilyTheme};
 
@@ -22,11 +23,15 @@ use crate::{
     },
     node_inventory::{FlowchartNodeLayoutView, FlowchartPreparedNodes},
     projection::FlowchartRenderModelRef,
+    shape_geometry::FlowchartShapeGeometry,
+    shapes::FlowchartShape,
     style::FlowchartEdgeStylePlan,
     svg::{FlowchartSvgLayout, FlowchartSvgModelRequest, SwimlaneSvgLayout},
     svg_label::{FlowchartSvgLabelSidecar, FlowchartSvgLabelSidecarBuilder},
     theme::FlowchartPreparedTheme,
 };
+
+pub(crate) use crate::shape_geometry::prepare_local_shape;
 
 /// The admitted environment for one Flow-family layout and paint preparation.
 pub struct FlowchartPreparation<'a> {
@@ -36,6 +41,7 @@ pub struct FlowchartPreparation<'a> {
     pub native_theme: Option<&'a FamilyTheme>,
     pub canvas_background: Option<Color>,
     pub math_backend: Option<&'a ConfiguredMathBackend>,
+    pub measurer: &'a dyn TextMeasurer,
     pub work_meter: &'a Arc<OperationWorkMeter>,
     pub grid: bool,
     pub swimlane: bool,
@@ -61,6 +67,7 @@ pub struct FlowchartPreparedPaint {
     nodes: Option<FlowchartPreparedNodes>,
     render_config: FlowchartRenderConfig,
     svg_label_sidecar: FlowchartSvgLabelSidecar,
+    shape_geometries: Vec<FlowchartShapeGeometry>,
 }
 
 impl FlowchartPreparation<'_> {
@@ -83,6 +90,7 @@ impl FlowchartPreparation<'_> {
             native_theme,
             canvas_background,
             math_backend,
+            measurer,
             work_meter,
             grid,
             swimlane,
@@ -174,7 +182,7 @@ impl FlowchartPreparation<'_> {
             &render_config.text_style
         };
         edge_style_plan.bind_terminal_typography(terminal_base, label_rect)?;
-        let nodes = FlowchartPreparedNodes::prepare(
+        let mut nodes = FlowchartPreparedNodes::prepare_with_geometry(
             model,
             render_context,
             &class_defs,
@@ -185,7 +193,9 @@ impl FlowchartPreparation<'_> {
             &render_config,
             &work_meter,
             prepare_node_paint,
+            prepare_svg_labels.then_some(measurer),
         )?;
+        let shape_geometries = std::mem::take(&mut nodes.shape_geometries);
         Ok((
             layout,
             FlowchartPreparedPaint {
@@ -194,12 +204,17 @@ impl FlowchartPreparation<'_> {
                 nodes: prepare_node_paint.then_some(nodes),
                 render_config,
                 svg_label_sidecar,
+                shape_geometries,
             },
         ))
     }
 }
 
 impl FlowchartPreparedPaint {
+    pub fn take_shape_geometries(&mut self) -> Vec<FlowchartShapeGeometry> {
+        std::mem::take(&mut self.shape_geometries)
+    }
+
     pub fn prepared_math_evidence(&self) -> PreparedMathEvidenceLease {
         self.svg_label_sidecar.prepared_math_evidence()
     }
@@ -238,4 +253,47 @@ impl FlowchartPreparedPaint {
             render_config: &self.render_config,
         })
     }
+}
+
+pub(super) fn retained_shape_label(
+    node: &LayoutNode,
+    authored: Option<&FlowNode>,
+    text: &str,
+    config: &PresentationConfig,
+    canonical: bool,
+) -> Option<kurbo::Size> {
+    let (mut width, height) = (node.label_width?, node.label_height?);
+    if !canonical && let Some(authored) = authored {
+        width = width.max(crate::node_geometry::flowchart_node_label_min_width(
+            text,
+            authored.layout_shape.as_deref(),
+            config,
+        ));
+    }
+    (width.is_finite() && height.is_finite() && (width > 0.0 || height > 0.0))
+        .then(|| kurbo::Size::new(width.max(0.0), height.max(0.0)))
+}
+
+pub(super) fn shape_uses_label_bbox_y(shape: FlowchartShape, (text, kind): (&str, &str)) -> bool {
+    use FlowchartShape::*;
+    matches!(
+        shape,
+        HorizontalCylinder | Triangle | ManualFile | ManualInput | Bpmn(_)
+    ) || (kind == "markdown"
+        && matches!(
+            shape,
+            Document
+                | LinedDocument
+                | LinedCylinder
+                | TaggedDocument
+                | StackedDocument
+                | DividedRectangle
+                | WindowPane
+                | StackedRectangle
+                | ShadedProcess
+                | BraceLeft
+                | BraceRight
+                | Braces
+        )
+        && merman_render_core::text::mermaid_markdown_to_lines(text, true).len() > 1)
 }

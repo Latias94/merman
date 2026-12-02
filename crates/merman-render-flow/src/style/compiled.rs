@@ -446,7 +446,6 @@ impl FlowchartCompiledStyles {
     }
 
     /// An important declaration on the path outranks generated structural class CSS.
-    #[cfg(any(feature = "canonical-edge-paint", feature = "native-compact", test))]
     pub(crate) fn edge_important_stroke_width(&self) -> Option<&FlowchartStyleDeclaration> {
         self.edge_important_stroke_width.as_deref()
     }

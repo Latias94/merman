@@ -390,17 +390,28 @@ struct HttpResponse<B> {
     body: B,
 }
 
-trait HttpBody {
-    type Error;
+enum BodyChunkError {
+    Timeout,
+    Read,
+}
 
-    async fn next_chunk(&mut self) -> Result<Option<impl AsRef<[u8]>>, Self::Error>;
+impl From<reqwest::Error> for BodyChunkError {
+    fn from(error: reqwest::Error) -> Self {
+        if error.is_timeout() {
+            Self::Timeout
+        } else {
+            Self::Read
+        }
+    }
+}
+
+trait HttpBody {
+    async fn next_chunk(&mut self) -> Result<Option<impl AsRef<[u8]>>, BodyChunkError>;
 }
 
 impl HttpBody for reqwest::Response {
-    type Error = reqwest::Error;
-
-    async fn next_chunk(&mut self) -> Result<Option<impl AsRef<[u8]>>, Self::Error> {
-        self.chunk().await
+    async fn next_chunk(&mut self) -> Result<Option<impl AsRef<[u8]>>, BodyChunkError> {
+        self.chunk().await.map_err(BodyChunkError::from)
     }
 }
 
@@ -928,7 +939,12 @@ fn read_limited_body(
         hop_guard.remaining(workflow_guard, endpoint)?;
         let chunk = wait
             .complete(reader.next_chunk(), |_| read_error())?
-            .map_err(|_| read_error())?;
+            .map_err(|error| match error {
+                BodyChunkError::Timeout => NetworkError::TransportTimeout {
+                    endpoint: endpoint.clone(),
+                },
+                BodyChunkError::Read => read_error(),
+            })?;
         hop_guard.remaining(workflow_guard, endpoint)?;
         let Some(chunk) = chunk else {
             return Ok(body);
@@ -1103,7 +1119,6 @@ mod tests {
     use merman_model::operation::CancelReason;
     use std::cell::Cell;
     use std::collections::{HashMap, VecDeque};
-    use std::convert::Infallible;
     use std::future::{pending, poll_fn};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
@@ -1148,9 +1163,7 @@ mod tests {
     struct FakeBody(VecDeque<Vec<u8>>);
 
     impl HttpBody for FakeBody {
-        type Error = Infallible;
-
-        async fn next_chunk(&mut self) -> Result<Option<impl AsRef<[u8]>>, Self::Error> {
+        async fn next_chunk(&mut self) -> Result<Option<impl AsRef<[u8]>>, BodyChunkError> {
             Ok(self.0.pop_front())
         }
     }
@@ -1329,16 +1342,17 @@ mod tests {
         assert!(transport.calls.is_empty());
     }
 
-    struct DeadlineTransport<'a>(&'a OperationControl);
+    struct CancellingTransport<'a>(&'a OperationControl, CancelReason);
 
-    struct DeadlineBody<'a> {
+    struct CancellingBody<'a> {
         control: &'a OperationControl,
+        reason: CancelReason,
         response: reqwest::Response,
         received_prefix: bool,
     }
 
-    impl<'a> HttpTransport for DeadlineTransport<'a> {
-        type Body = DeadlineBody<'a>;
+    impl<'a> HttpTransport for CancellingTransport<'a> {
+        type Body = CancellingBody<'a>;
 
         async fn get(
             &mut self,
@@ -1356,8 +1370,9 @@ mod tests {
                 location,
                 content_length,
                 peer_addr,
-                body: DeadlineBody {
+                body: CancellingBody {
                     control: self.0,
+                    reason: self.1,
                     response: body,
                     received_prefix: false,
                 },
@@ -1365,16 +1380,21 @@ mod tests {
         }
     }
 
-    impl HttpBody for DeadlineBody<'_> {
-        type Error = reqwest::Error;
-
-        async fn next_chunk(&mut self) -> Result<Option<impl AsRef<[u8]>>, Self::Error> {
+    impl HttpBody for CancellingBody<'_> {
+        async fn next_chunk(&mut self) -> Result<Option<impl AsRef<[u8]>>, BodyChunkError> {
             let chunk = if self.received_prefix {
                 let mut next = pin!(self.response.chunk());
                 poll_fn(|cx| {
                     let result = next.as_mut().poll(cx);
                     if result.is_pending() {
-                        self.control.set_deadline(Duration::ZERO);
+                        match self.reason {
+                            CancelReason::Requested => {
+                                self.control.cancel();
+                            }
+                            CancelReason::DeadlineExceeded => {
+                                self.control.set_deadline(Duration::ZERO);
+                            }
+                        }
                     }
                     result
                 })
@@ -1389,7 +1409,11 @@ mod tests {
 
     #[test]
     fn cancelling_stalled_http_headers_and_body_closes_the_connection() {
-        for stall_in_body in [false, true] {
+        for (stall_in_body, reason) in [
+            (false, CancelReason::Requested),
+            (true, CancelReason::Requested),
+            (true, CancelReason::DeadlineExceeded),
+        ] {
             let control = OperationControl::new();
             let server_control = control.clone();
             let (url, server) = spawn_icon_server(move |mut stream| {
@@ -1408,18 +1432,13 @@ mod tests {
                     policy,
                     &control,
                     &mut FakeResolver::new([]),
-                    &mut DeadlineTransport(&control),
+                    &mut CancellingTransport(&control, reason),
                 )
             } else {
                 SystemNetworkAcquirer::default().fetch(&url, policy, &control)
             };
 
             server.join().unwrap();
-            let reason = if stall_in_body {
-                CancelReason::DeadlineExceeded
-            } else {
-                CancelReason::Requested
-            };
             assert_cancelled(result.unwrap_err(), reason);
         }
     }
@@ -1464,12 +1483,34 @@ mod tests {
             server.join().unwrap();
             let error = result.unwrap_err();
             assert!(
+                matches!(&error, NetworkError::TransportTimeout { .. }),
+                "unexpected network timeout (stall_in_body={stall_in_body}): {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dropped_http_connection_is_not_a_timeout() {
+        for drop_in_body in [false, true] {
+            let (url, server) = spawn_icon_server(move |mut stream| {
+                if drop_in_body {
+                    stream.write_all(PARTIAL_ICON_RESPONSE).unwrap();
+                }
+            });
+            let result = SystemNetworkAcquirer::default().fetch(
+                &url,
+                loopback_policy(Duration::from_secs(5)),
+                &OperationControl::new(),
+            );
+            server.join().unwrap();
+            let error = result.unwrap_err();
+            assert!(
                 matches!(
-                    (stall_in_body, &error),
-                    (false, NetworkError::TransportTimeout { .. })
+                    (drop_in_body, &error),
+                    (false, NetworkError::TransportRequest { .. })
                         | (true, NetworkError::BodyRead { .. })
                 ),
-                "unexpected network timeout (stall_in_body={stall_in_body}): {error:?}"
+                "unexpected error on dropped connection (drop_in_body={drop_in_body}): {error:?}"
             );
         }
     }

@@ -46,7 +46,6 @@ use super::{
     edge_label_cutout,
     paint::with_flowchart_paint_context_in_phase,
     types::{FlowchartEdgeDataPointsScratch, FlowchartRenderCtx},
-    viewbox::{FlowchartRenderedBoundsRequest, prepare_flowchart_rendered_bounds},
 };
 #[cfg(feature = "layout-shoal")]
 use super::{
@@ -540,6 +539,7 @@ fn append_shoal_command(
             clockwise,
             end,
         } => ScenePathCommand::ArcTo {
+            x_axis_rotation_deg: 0.0,
             radii: [radius; 2],
             large_arc: false,
             clockwise,
@@ -583,10 +583,9 @@ fn render_scene(
             return Err(unsupported(meter, "flowchart-shoal-sketch-painted-route"));
         }
     }
-    let minimum_item_count = node_count
-        .checked_mul(2)
-        .and_then(|count| count.checked_add(edges.len()))
-        .and_then(|count| count.checked_add(cluster_count))
+    let minimum_item_count = edges
+        .len()
+        .checked_add(cluster_count)
         .ok_or_else(|| meter.arithmetic_overflow())?;
     let marker_elements = usize::from(marker_count != 0) + 2 * marker_count;
     let single_root_layers = if grouped {
@@ -620,7 +619,6 @@ fn render_scene(
         style: FontStyle::Normal,
         fill: resolved_color(&ctx.compatibility.node_text_color, meter)?,
     };
-    let node_width = css_width(&ctx.compatibility.stroke_width, meter)?;
     let line_color = resolved_color(&ctx.compatibility.line_color, meter)?;
     let connector_width = css_width(&ctx.compatibility.normal_edge_css_width(), meter)?;
     let marker_style = ctx.marker_style();
@@ -628,7 +626,7 @@ fn render_scene(
     let start_viewport = compact_point_viewport(true, marker_mode, Default::default());
 
     let mut clusters = Clusters::new(cluster_count)?;
-    let mut prepared_nodes = PreparedNodes::new(node_count)?;
+    let mut prepared_nodes = PreparedNodes::new(ctx, node_count)?;
     if let Some((order, offsets)) = order.as_ref().zip(group_offsets.as_mut()) {
         for &(cluster, world_y) in &order.clusters {
             clusters.push(
@@ -641,63 +639,41 @@ fn render_scene(
             offsets.titles.push(clusters.title_count());
         }
         for &(id, world_y) in &order.nodes {
-            prepared_nodes.push(ctx, id, world_y, text_style, node_width, &mut element_count)?;
+            prepared_nodes.push(ctx, (id, world_y), text_style, shadows, &mut element_count)?;
         }
     } else {
         for &id in root.dom_order() {
-            prepared_nodes.push(ctx, id, 0.0, text_style, node_width, &mut element_count)?;
+            prepared_nodes.push(ctx, (id, 0.0), text_style, shadows, &mut element_count)?;
         }
     }
-    let shadow_count = prepared_nodes
-        .depth_surfaces()
-        .checked_mul(shadows.layer_count())
-        .ok_or_else(|| meter.arithmetic_overflow())?;
-    if shadow_count != 0 {
+    let shadow_count = prepared_nodes.shadow_count();
+    if shadow_count != 0 && !grouped {
         element_count = element_count
-            .checked_add(shadow_count)
-            .and_then(|count| count.checked_add(usize::from(!grouped)))
+            .checked_add(1)
             .ok_or_else(|| meter.arithmetic_overflow())?;
         meter.preflight_svg_element_count(element_count, OperationPhase::Emit)?;
-        meter.charge_emit_work(shadow_count)?;
     }
     let mut items = Vec::new();
-    let foreground_count = node_count
-        .checked_add(prepared_nodes.row_count())
-        .and_then(|count| count.checked_add(edges.len()))
+    let foreground_count = prepared_nodes
+        .foreground_count()
+        .checked_add(edges.len())
         .ok_or_else(|| meter.arithmetic_overflow())?;
     reserve(&mut items, foreground_count)?;
     let mut depth_items = Vec::new();
     reserve(&mut depth_items, shadow_count)?;
-    let node_bounds =
-        prepared_nodes.append_to(&mut items, &mut depth_items, shadows, meter, |ends| {
-            if let Some(offsets) = &mut group_offsets {
-                offsets.nodes.push(ends);
-            }
-        })?;
+    prepared_nodes.append_to(&mut items, &mut depth_items, meter, |ends| {
+        if let Some(offsets) = &mut group_offsets {
+            offsets.nodes.push(ends);
+        }
+    })?;
+    let node_bounds = prepared_nodes.extents();
     let edge_layer_start = items.len();
-    let mut bounds = if grouped {
-        clusters
-            .geometry()
-            .or_else(|| node_bounds.as_ref().map(|bounds| bounds.geometry))
-            .ok_or_else(|| invalid("Flowchart compact group geometry is empty"))?
-    } else {
-        let bounds = prepare_flowchart_rendered_bounds(
-            FlowchartRenderedBoundsRequest {
-                ctx,
-                subgraph_title_y_shift: 0.0,
-            },
-            hierarchy,
-        )?;
-        Rect::new(
-            bounds.min_x + ctx.tx,
-            bounds.min_y + ctx.ty,
-            bounds.max_x + ctx.tx,
-            bounds.max_y + ctx.ty,
-        )
-    };
-    if let Some(node) = &node_bounds {
-        bounds = bounds.union(node.geometry);
-    }
+    let mut bounds = clusters
+        .geometry()
+        .into_iter()
+        .chain(node_bounds.map(|bounds| bounds.geometry))
+        .reduce(|bounds, next| bounds.union(next))
+        .ok_or_else(|| unsupported(meter, "flowchart-empty-node-paint"))?;
     let mut commands = Vec::new();
     let mut ranges = Vec::new();
     let mut captions = Captions::new(!grouped);
@@ -771,7 +747,6 @@ fn render_scene(
             #[cfg(feature = "layout-shoal")]
             FlowchartSvgRoute::CanonicalAxis(axis) => {
                 let (request, offsets) = charged_edge_route_request(ctx, edge, hierarchy)?;
-                nodes::admit_shoal_rectangle_contacts(ctx, axis, edge.key)?;
                 let geometry = paint_canonical_edge_commands(
                     request,
                     axis,
@@ -789,6 +764,13 @@ fn render_scene(
                 if commands.len() - start < 2 {
                     return Err(unsupported(meter, "flowchart-shoal-painted-route"));
                 }
+                prepared_nodes.admit_shoal_contacts(
+                    ctx,
+                    axis,
+                    edge.key,
+                    geometry.tips,
+                    Vec2::new(offsets.origin_x - ctx.tx, offsets.origin_y - ctx.ty),
+                )?;
                 tips = geometry.tips.map(|tip| tip.map(|tip| tip + translation));
                 let label = ctx
                     .layout_edge(edge.key)

@@ -9,6 +9,7 @@ pub(crate) struct MindmapNativeStyle {
     pub(crate) label: TextStyle,
     pub(crate) title: Color,
     pub(crate) data: DataPalette,
+    pub(crate) node_ordinal_palette: bool,
     pub(crate) node: Color,
     pub(crate) emphasis: Color,
     pub(crate) primary: Color,
@@ -21,11 +22,11 @@ pub(crate) struct MindmapNativeStyle {
 }
 
 impl MindmapNativeStyle {
-    pub(crate) fn node_ink(&self, is_root: bool, section: Option<i32>) -> Color {
+    pub(crate) fn node_ink(&self, is_root: bool, section: Option<i32>, ordinal: usize) -> Color {
         if is_root {
             self.on_emphasis
         } else {
-            self.branch_slot(section)
+            self.node_slot(section, ordinal)
                 .map_or(self.primary, |slot| self.data.fill_ink(slot))
         }
     }
@@ -42,6 +43,7 @@ impl MindmapNativeStyle {
             },
             title: roles.text_title,
             data: theme.data.clone(),
+            node_ordinal_palette: theme.node_ordinal_palette,
             node: roles.surface_node,
             emphasis: roles.surface_emphasis,
             primary: roles.text_primary,
@@ -51,6 +53,14 @@ impl MindmapNativeStyle {
             radius: theme.form.radius,
             stroke_width: theme.form.stroke_width,
             connector_width: theme.form.connector_width,
+        }
+    }
+
+    pub(crate) fn node_slot(&self, section: Option<i32>, ordinal: usize) -> Option<usize> {
+        if self.node_ordinal_palette {
+            Some(ordinal.saturating_sub(1))
+        } else {
+            self.branch_slot(section)
         }
     }
 

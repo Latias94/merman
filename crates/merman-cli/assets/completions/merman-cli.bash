@@ -1902,7 +1902,7 @@ _merman__cli() {
             return 0
             ;;
         merman__cli__subcmd__theme__subcmd__export)
-            opts="-o -h -V --minimal --output --help --version studio prism paper monograph gruvbox tokyo paper-cut riso carbon-copy blueprint lacquer cyberpunk pop-art"
+            opts="-o -h -V --minimal --output --help --version studio prism paper monograph swiss high-contrast gruvbox tokyo paper-cut riso carbon-copy blueprint lacquer cyberpunk pop-art aurora sketch bauhaus phosphor ukiyo botanical"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

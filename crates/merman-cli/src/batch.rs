@@ -2,11 +2,14 @@ use crate::error::CliError;
 use crate::invocation::{ResolvedOutput, ResolvedRenderCommon};
 use crate::io::{is_native_markdown_path, lexical_absolute};
 use crate::markdown::{
-    self, MarkdownChart, MarkdownChartLimitExceeded, MarkdownImage, NumberedOutputNamespace,
+    self, MarkdownImage, MarkdownLinkRelocation, NumberedOutputNamespace, ScannedMarkdown,
 };
+use crate::output::transaction_targets::observe_target;
 use crate::output::{AcquiredTransaction, PublicationGuards};
 use crate::render::{MarkdownRenderContext, render_markdown_charts};
-use crate::resources::{ByteLedgerKind, CheckedBytes, CountLedgerKind, ResolvedResourcePolicy};
+use crate::resources::{
+    ByteLedgerKind, CheckedBytes, CliResourceLimitId, CountLedgerKind, ResolvedResourcePolicy,
+};
 use crate::runtime::{RunContext, SharedWriter};
 use merman_fs_tx::engine::{
     ArtifactNamespace, GenerationDialect, GenerationManifest, GenerationOwner, RelativeTarget,
@@ -27,13 +30,6 @@ pub(crate) enum BatchDialect {
 }
 
 impl BatchDialect {
-    fn scanner(self) -> MarkdownScanner {
-        match self {
-            Self::NativeBatchV1 => markdown::scan_native_limited,
-            Self::Mmdc11_16_0 => markdown::scan_mmdc_11_16_0_limited,
-        }
-    }
-
     fn writes_document(self, output_path: &Path) -> bool {
         match self {
             Self::NativeBatchV1 => true,
@@ -46,15 +42,10 @@ impl BatchDialect {
     }
 }
 
-type MarkdownScanner =
-    for<'source> fn(
-        &'source str,
-        Option<u64>,
-    ) -> Result<Vec<MarkdownChart<'source>>, MarkdownChartLimitExceeded>;
-
 pub(crate) struct PreparedBatch {
     pub(crate) dialect: BatchDialect,
     pub(crate) source: String,
+    pub(crate) link_relocation: Option<MarkdownLinkRelocation>,
     pub(crate) native_theme: Option<merman::theme::ThemeSelection>,
     pub(crate) output: ResolvedOutput,
     pub(crate) common: ResolvedRenderCommon,
@@ -124,6 +115,7 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
     let PreparedBatch {
         dialect,
         source,
+        link_relocation,
         native_theme,
         output,
         common,
@@ -138,7 +130,8 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
     } = prepared;
     crate::operation::checkpoint(&control, merman::OperationPhase::Admission)?;
     let resources = common.resources;
-    let charts = scan_charts(dialect.scanner(), &source, &resources)?;
+    let document = scan_document(dialect, &source, link_relocation.as_ref(), &resources)?;
+    let charts = &document.charts;
     crate::operation::checkpoint(&control, merman::OperationPhase::Semantic)?;
     let mut requested = RequestedLayout::resolve(
         dialect,
@@ -177,12 +170,48 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
         return Ok(());
     }
 
-    let approved = requested.approve(&publications, &approved_root_path)?;
-    let previous = read_previous_manifest(&approved.manifest_path, &approved.root)?;
-    let previous = previous
-        .as_ref()
-        .map(|previous| validate_previous_generation(previous, &approved))
+    let mut approved = requested.approve(&publications, &approved_root_path)?;
+    let mut backup_bytes = resources.checked_bytes(ByteLedgerKind::StagedOutput);
+    let manifest = observe_target(
+        &approved.manifest_path,
+        approved.manifest.generation.clone(),
+        &mut backup_bytes,
+        Some(GenerationManifest::MAX_ENCODED_BYTES),
+        &control,
+        |_| {},
+    )?;
+    approved.manifest.generation = manifest.generation;
+    let previous = manifest
+        .captured_bytes
+        .map(|bytes| {
+            let previous = GenerationManifest::decode_bounded(&bytes, &approved.root)?;
+            validate_previous_generation(&previous, &approved)
+        })
         .transpose()?;
+    let stale_targets = previous
+        .as_ref()
+        .map_or(&[][..], ValidatedPreviousGeneration::stale_artifacts);
+    let mut stale = approved.approve_stale_targets(&acquired, &publications, stale_targets)?;
+    for target in approved
+        .artifacts
+        .iter_mut()
+        .chain(&mut approved.document)
+        .chain(&mut stale)
+    {
+        let path = target.target.to_path(&approved.root)?;
+        target.generation = observe_target(
+            &path,
+            target.generation.clone(),
+            &mut backup_bytes,
+            None,
+            &control,
+            |_| {},
+        )?
+        .generation;
+    }
+    let plan = transaction_plan(&approved, &stale)?;
+    plan.validate_pinned_backup_bytes(resources.value(CliResourceLimitId::MaxStagedBytes))?;
+
     if !charts.is_empty() {
         materialize_artifact_directory(
             &publications,
@@ -192,13 +221,9 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
         )?;
     }
 
-    let stale_targets = previous
-        .as_ref()
-        .map_or(&[][..], ValidatedPreviousGeneration::stale_artifacts);
-    let stale = approved.approve_stale_targets(&acquired, &publications, stale_targets)?;
-
-    let plan = transaction_plan(&approved, &stale)?;
-    let mut staging = context.publication.begin_transaction(acquired, plan)?;
+    let mut staging = context
+        .publication
+        .begin_transaction(acquired, plan, &control)?;
     let setup = (|| {
         let manifest = GenerationManifest::new(
             staging.transaction_id().to_owned(),
@@ -246,7 +271,7 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
                 #[cfg(feature = "parallel-markdown")]
                 jobs,
             );
-            render_markdown_charts(&render_context, &charts, artifact_slots, urls)
+            render_markdown_charts(&render_context, charts, artifact_slots, urls)
         }
         None => Ok(Vec::new()),
     };
@@ -266,7 +291,7 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
     }
     if let Err(error) = stage_generation_metadata(
         &source,
-        &charts,
+        &document,
         &images,
         GenerationMetadataSlots {
             manifest: manifest_slot,
@@ -282,9 +307,7 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
     if let Err(error) = crate::operation::checkpoint(&control, merman::OperationPhase::Emit) {
         return abort_staging(context, staging, error);
     }
-    // This is the final recoverable cancellation boundary. Once readiness starts, the durable
-    // commit state machine must finish or use its existing rollback/recovery protocol.
-    let ready = context.publication.ready_transaction(staging)?;
+    let ready = context.publication.ready_transaction(staging, &control)?;
     context.publication.commit_transaction(ready)?;
     report_chart_count(quiet, charts.len(), &context.stderr);
     report_publication(quiet, &requested, &images, &context.stderr);
@@ -464,14 +487,23 @@ impl ApprovedTarget {
     }
 }
 
-fn scan_charts<'source>(
-    scan: MarkdownScanner,
+fn scan_document<'source>(
+    dialect: BatchDialect,
     source: &'source str,
+    relocation: Option<&'source MarkdownLinkRelocation>,
     resources: &ResolvedResourcePolicy,
-) -> Result<Vec<MarkdownChart<'source>>, CliError> {
+) -> Result<ScannedMarkdown<'source>, CliError> {
     let mut chart_counter = resources.checked_count(CountLedgerKind::MarkdownCharts);
-    let charts = match scan(source, chart_counter.max()) {
-        Ok(charts) => charts,
+    let max_charts = chart_counter.max();
+    let scanned = match dialect {
+        BatchDialect::NativeBatchV1 => {
+            markdown::scan_native_document(source, max_charts, relocation)
+        }
+        BatchDialect::Mmdc11_16_0 => markdown::scan_mmdc_11_16_0_limited(source, max_charts)
+            .map(ScannedMarkdown::without_link_edits),
+    };
+    let document = match scanned {
+        Ok(document) => document,
         Err(error) => {
             debug_assert_eq!(chart_counter.max(), Some(error.max));
             let limit_error = chart_counter
@@ -484,10 +516,10 @@ fn scan_charts<'source>(
             ));
         }
     };
-    let count = u64::try_from(charts.len())
+    let count = u64::try_from(document.charts.len())
         .map_err(|_| CliError::InvalidInput("Markdown chart count overflow".to_string()))?;
     chart_counter.try_add(count)?;
-    Ok(charts)
+    Ok(document)
 }
 
 fn ensure_direct_child(root: &Path, target: &Path, role: &str) -> Result<(), CliError> {
@@ -568,24 +600,6 @@ fn materialize_artifact_directory(
         )));
     }
     Ok(())
-}
-
-fn read_previous_manifest(
-    path: &Path,
-    root: &Path,
-) -> Result<Option<GenerationManifest>, CliError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => GenerationManifest::read_bounded(path, root)
-            .map(Some)
-            .map_err(Into::into),
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(merman_fs_tx::engine::TransactionError::Operational {
-            operation: "inspect generation manifest",
-            path: path.to_path_buf(),
-            source,
-        }
-        .into()),
-    }
 }
 
 fn validate_previous_generation(
@@ -708,7 +722,7 @@ fn issue_stage_slots(
 
 fn stage_generation_metadata(
     source: &str,
-    charts: &[MarkdownChart<'_>],
+    document: &ScannedMarkdown<'_>,
     images: &[MarkdownImage],
     slots: GenerationMetadataSlots,
     manifest_bytes: &[u8],
@@ -717,10 +731,9 @@ fn stage_generation_metadata(
 ) -> Result<(), CliError> {
     charge_and_stage(slots.manifest, manifest_bytes, staged_bytes, control)?;
     if let Some(document_slot) = slots.document {
-        let rewritten_len = markdown::rewritten_markdown_len(source, charts, images)?;
+        let rewritten_len = document.rewritten_len(source, images)?;
         charge_staged_bytes(staged_bytes, rewritten_len)?;
-        let rewritten =
-            markdown::replace_known_charts_with_images(source, charts, images, rewritten_len);
+        let rewritten = document.rewrite(source, images, rewritten_len);
         crate::output::write_stage_slot_controlled(document_slot, rewritten.as_bytes(), control)?;
     }
     Ok(())

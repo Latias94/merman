@@ -1,0 +1,119 @@
+{
+  "$schema": "https://merman.dev/schemas/theme-v2.schema.json",
+  "schema_version": 2,
+  "id": "phosphor",
+  "name": "Phosphor",
+  "description": "Warm amber CRT oscilloscope theme with fine scanlines, soft phosphor glow, and full monospace instrument typography.",
+  "category": "art",
+  "typography": {
+    "sans": [
+      "JetBrains Mono",
+      "Cascadia Mono",
+      "Consolas",
+      "Noto Sans Mono CJK SC",
+      "monospace"
+    ],
+    "mono": [
+      "JetBrains Mono",
+      "Cascadia Mono",
+      "Consolas",
+      "Noto Sans Mono CJK SC",
+      "monospace"
+    ],
+    "serif": [
+      "JetBrains Mono",
+      "Cascadia Mono",
+      "Consolas",
+      "Noto Sans Mono CJK SC",
+      "monospace"
+    ],
+    "body_family": "mono",
+    "title_family": "mono",
+    "code_family": "mono",
+    "base_size_px": 13.5,
+    "title_weight": 700,
+    "label_weight": 500
+  },
+  "form": {
+    "density": "balanced",
+    "radius": 2,
+    "container_radius": 3,
+    "stroke_width": 1.35,
+    "connector_width": 1.5,
+    "edge_style": "orthogonal",
+    "marker_style": "open",
+    "edge_label_bg": "pill",
+    "chart": {
+      "gridlines": true,
+      "bar_radius": 0,
+      "line_markers": true,
+      "pie_gap_px": 2,
+      "pie_opacity": 0.92
+    }
+  },
+  "appearances": {
+    "dark": {
+      "seed": {
+        "canvas": "#0C0905",
+        "surface": "#161108",
+        "ink": "#FFE4A3",
+        "accent": "#FFA62B",
+        "callout": "#2B1E08"
+      },
+      "roles": {
+        "surface.container": "#120D07",
+        "surface.emphasis": "#261B0A",
+        "stroke.border": "#D98A1C",
+        "stroke.connector": "#FFB84D",
+        "stroke.guide": "#4D3511",
+        "text.muted": "#D4A359",
+        "text.title": "#FFB84D",
+        "text.callout": "#FFF0C7",
+        "text.on_emphasis": "#FFE8B0"
+      },
+      "canvas": {
+        "textures": [
+          {
+            "kind": "radial_wash",
+            "color": "#FF9900",
+            "opacity": 0.08,
+            "cx": 0.5,
+            "cy": 0.45,
+            "radius": 0.85
+          },
+          {
+            "kind": "scanlines",
+            "step_px": 4,
+            "color": "#000000",
+            "opacity": 0.25
+          }
+        ]
+      },
+      "elevation": {
+        "kind": "glow",
+        "color": "#FF9E1B",
+        "blur": 5,
+        "opacity": 0.3
+      },
+      "data": {
+        "ink": [
+          "#FFB84D",
+          "#66F0C2",
+          "#FF7A59",
+          "#78C4FF",
+          "#F5E960",
+          "#E39BFF"
+        ],
+        "fill": [
+          "#754806",
+          "#0B5E47",
+          "#7A220F",
+          "#0E467A",
+          "#665E08",
+          "#572275"
+        ],
+        "fill_ink": "#FFF5DB"
+      }
+    }
+  }
+}

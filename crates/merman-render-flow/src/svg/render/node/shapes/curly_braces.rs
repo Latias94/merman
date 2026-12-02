@@ -1,6 +1,10 @@
 //! Flowchart v2 curly brace / comment shapes.
 
 use crate::node_geometry::brace::{circle_points, curly_brace_comment_intersection_points};
+use crate::{
+    shape_geometry::details::{BraceLeg, brace_geometry},
+    shapes::FlowchartShape,
+};
 
 use crate::svg::escape_attr;
 #[cfg(feature = "layout-shoal")]
@@ -36,17 +40,6 @@ impl CurlyBraceCommentPath {
             target, &self.d, 0.7, work_meter, randomness,
         )
     }
-}
-
-enum BraceLeg {
-    Point((f64, f64)),
-    Arc {
-        x: f64,
-        y: f64,
-        samples: usize,
-        start: f64,
-        end: f64,
-    },
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -111,95 +104,44 @@ pub(in crate::svg) fn curly_brace_comment_geometry(
     look_is_neo: bool,
     paint: CurlyBracePaint,
 ) -> CurlyBraceCommentGeometry {
-    let padding = padding.max(0.0);
-    let (w, h) = crate::node_geometry::flowchart_brace_content_dimensions(
-        shape,
-        label_w,
-        label_h,
+    let geometry = brace_geometry(
+        FlowchartShape::resolve(shape).expect("resolved brace shape"),
+        (label_w, label_h).into(),
         padding,
         look_is_neo,
     );
-    let radius = (h * 0.1).max(5.0);
-
-    // Mermaid 12.4 centers the label on its measured box. The left brace still
-    // offsets the label horizontally relative to the brace and its padding.
-    let (group_tx, label_dx) = match shape {
-        "comment" | "brace" | "brace-l" => (radius, (label_w - w) / 2.0 + radius),
-        "brace-r" => (-radius, 0.0),
-        "braces" => (radius - radius / 4.0, 0.0),
-        _ => (0.0, 0.0),
-    };
-
-    let rect_points =
-        curly_brace_comment_intersection_points(shape, label_w, label_h, padding, look_is_neo);
-    let arc = |x, y, samples, start, end| BraceLeg::Arc {
-        x,
-        y,
-        samples,
-        start,
-        end,
-    };
-    let point = |x, y| BraceLeg::Point((x, y));
-    let brace = |legs: &[BraceLeg], negate| CurlyBraceCommentPath {
-        d: match paint {
-            CurlyBracePaint::Mermaid => brace_path(legs, radius, negate),
-            #[cfg(feature = "layout-shoal")]
-            CurlyBracePaint::ShoalHandDrawn => shoal_brace_path(legs, radius, negate),
-        },
-        visible: true,
-    };
-    let right = [
-        arc(w / 2.0, -h / 2.0, 20, -90.0, 0.0),
-        point(w / 2.0 + radius, -radius),
-        arc(w / 2.0 + radius * 2.0, -radius, 20, -180.0, -270.0),
-        arc(w / 2.0 + radius * 2.0, radius, 20, -90.0, -180.0),
-        point(w / 2.0 + radius, h / 2.0),
-        arc(w / 2.0, h / 2.0, 20, 0.0, 90.0),
-    ];
-    let left = [
-        arc(w / 2.0, -h / 2.0, 30, -90.0, 0.0),
-        point(-w / 2.0 - radius, radius),
-        arc(w / 2.0 + radius * 2.0, -radius, 20, -180.0, -270.0),
-        arc(w / 2.0 + radius * 2.0, radius, 20, -90.0, -180.0),
-        point(-w / 2.0 - radius, -h / 2.0),
-        arc(w / 2.0, h / 2.0, 20, 0.0, 90.0),
-    ];
-    let mut paths = if shape == "braces" {
-        let opposing = [
-            arc(
-                -w / 2.0 + radius + radius / 2.0,
-                -h / 2.0,
-                20,
-                -90.0,
-                -180.0,
-            ),
-            point(w / 2.0 - radius / 2.0, radius),
-            arc(-w / 2.0 - radius / 2.0, -radius, 20, 0.0, 90.0),
-            arc(-w / 2.0 - radius / 2.0, radius, 20, -90.0, 0.0),
-            point(w / 2.0 - radius / 2.0, -radius),
-            arc(
-                -w / 2.0 + radius + radius / 2.0,
-                h / 2.0,
-                30,
-                -180.0,
-                -270.0,
-            ),
-        ];
-        // Upstream inserts each path at :first-child: right, left, then the hidden outline.
-        vec![brace(&opposing, true), brace(&left, true)]
-    } else if shape == "brace-r" {
-        vec![brace(&right, false)]
-    } else {
-        vec![brace(&left, true)]
-    };
+    let mut paths: Vec<_> = geometry
+        .strokes
+        .into_iter()
+        .flatten()
+        .map(|stroke| CurlyBraceCommentPath {
+            d: match paint {
+                CurlyBracePaint::Mermaid => {
+                    brace_path(&stroke.legs, geometry.radius, stroke.negate)
+                }
+                #[cfg(feature = "layout-shoal")]
+                CurlyBracePaint::ShoalHandDrawn => {
+                    shoal_brace_path(&stroke.legs, geometry.radius, stroke.negate)
+                }
+            },
+            visible: true,
+        })
+        .collect();
+    let rect_points = curly_brace_comment_intersection_points(
+        shape,
+        label_w,
+        label_h,
+        padding.max(0.0),
+        look_is_neo,
+    );
     paths.push(CurlyBraceCommentPath {
         d: path_from_points(&rect_points),
         visible: false,
     });
 
     CurlyBraceCommentGeometry {
-        group_tx,
-        label_dx,
+        group_tx: geometry.group_tx,
+        label_dx: geometry.label_dx,
         paths,
     }
 }

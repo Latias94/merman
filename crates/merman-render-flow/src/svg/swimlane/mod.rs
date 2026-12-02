@@ -62,15 +62,16 @@ pub(super) fn apply_swimlane_edge_curves<'a>(
     }
 }
 
-pub(super) fn apply_line_hops_to_edge_geometries(
+pub(super) fn apply_line_hops_to_edge_geometries<'a>(
     edge_path_cache: &mut FxHashMap<
         crate::projection::FlowchartEdgeKey,
         FlowchartEdgePathCacheEntry,
     >,
-    render_edges: &[super::render_input::FlowchartRenderEdge<'_>],
+    render_edges: &'a [super::render_input::FlowchartRenderEdge<'_>],
     effective_config: &merman_model::presentation::PresentationConfig,
     work_meter: &merman_render_core::resources::OperationWorkMeter,
     uses_elk_adapter_dom: bool,
+    curve_for_edge: impl Fn(&'a merman_model::families::flowchart::FlowEdge) -> Option<&'a str>,
     preserve_dash_mask_length: impl Fn(&super::render_input::FlowchartRenderEdge<'_>) -> bool,
 ) -> Result<()> {
     use merman_render_core::svg_edge_parity::line_hops::{
@@ -116,11 +117,7 @@ pub(super) fn apply_line_hops_to_edge_geometries(
                 LineHopEdge {
                     id,
                     points: &cache_entry.geom.data_points,
-                    curve: if uses_elk_adapter_dom {
-                        Some("rounded")
-                    } else {
-                        semantic.interpolate.as_deref()
-                    },
+                    curve: curve_for_edge(semantic),
                     arrow_type_start,
                     arrow_type_end,
                 },
@@ -297,6 +294,7 @@ mod tests {
             &merman_model::presentation::PresentationConfig::default(),
             &work_meter,
             false,
+            |edge| edge.interpolate.as_deref(),
             |_| false,
         )
         .expect("apply line hops");
@@ -360,6 +358,13 @@ mod tests {
                     &config,
                     &work_meter,
                     uses_elk_adapter_dom,
+                    |edge| {
+                        if uses_elk_adapter_dom {
+                            Some("rounded")
+                        } else {
+                            edge.interpolate.as_deref()
+                        }
+                    },
                     |edge| edge.key == render_edges[1].key,
                 )
                 .unwrap();
@@ -429,6 +434,7 @@ mod tests {
             &config,
             &work_meter,
             false,
+            |edge| edge.interpolate.as_deref(),
             |_| false,
         )
         .expect("disabled line hops");

@@ -967,6 +967,37 @@ Missing ref: id2,after missing,1d
         assert!(json.get("layout").is_some());
     }
 
+    #[test]
+    fn layout_json_enforces_its_exact_encoded_byte_limit() {
+        let source = b"flowchart TD\nA@{shape: cloud, label: Cloud}\nA --> B";
+        let expected = layout_json(source, b"").unwrap();
+        let options = |limit| {
+            serde_json::to_vec(&serde_json::json!({
+                "resources": {"limits": {"max_layout_json_bytes": limit}}
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            layout_json(source, &options(expected.len())).unwrap(),
+            expected
+        );
+        let error = layout_json(source, &options(expected.len() - 1)).unwrap_err();
+        assert_eq!(error.status(), BindingStatus::ResourceLimitExceeded);
+        let details = error.resource_details().unwrap();
+        assert_eq!(details.limit_id, "max_layout_json_bytes");
+        assert_eq!(details.phase, "geometry_output");
+        assert_eq!(details.actual as usize, expected.len());
+        assert_eq!(details.max as usize, expected.len() - 1);
+        let json: Value = serde_json::from_slice(&expected).unwrap();
+        assert_eq!(
+            json["layout"]["FlowchartV2"]["shapeGeometries"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
     #[cfg(feature = "diagram-ishikawa")]
     #[test]
     fn layout_json_exports_deep_semantic_tree() {

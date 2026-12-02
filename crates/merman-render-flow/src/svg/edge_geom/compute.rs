@@ -202,6 +202,29 @@ struct PreparedEdgePaint<'a> {
     is_cluster_edge: bool,
 }
 
+pub(in crate::svg) fn elk_edge_curve<'a>(
+    ctx: &'a FlowchartRenderCtx<'_>,
+    edge: &'a merman_model::families::flowchart::FlowEdge,
+) -> &'a str {
+    if ctx.native.is_some_and(|native| {
+        native.form.edge_style == merman_theme_contract::v2::EdgeStyle::Sketch
+    }) {
+        edge.interpolate
+            .as_deref()
+            .filter(|curve| !curve.is_empty())
+            .or_else(|| ctx.model.edge_defaults.as_ref()?.interpolate.as_deref())
+            .or_else(|| {
+                ctx.config
+                    .explicit_config_owns_path("flowchart.curve")
+                    .then(|| ctx.config.get_str("flowchart.curve"))
+                    .flatten()
+            })
+            .unwrap_or("rounded")
+    } else {
+        "rounded"
+    }
+}
+
 fn prepare_edge_paint<'a>(
     request: FlowchartEdgePathGeomRequest<'a>,
     le: &merman_render_core::LayoutEdge,
@@ -261,7 +284,7 @@ fn prepare_edge_paint<'a>(
     let interpolate = if missing_section {
         "linear"
     } else if is_elk_layout {
-        "rounded"
+        elk_edge_curve(ctx, edge)
     } else {
         edge.interpolate
             .as_deref()
@@ -467,7 +490,7 @@ pub(in crate::svg) fn elk_straight_painted_route(
         }
     }
     let prepared = prepare_edge_paint(request, le, route, scratch);
-    let shaft = LinearPaintedRoute::from_line_data(prepared.curve.into_straight_rounded_points()?)?
+    let shaft = LinearPaintedRoute::from_line_data(prepared.curve.into_straight_elk_points()?)?
         .with_label(
             prepared.label,
             &prepared.original_label_path_points,

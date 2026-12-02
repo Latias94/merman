@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::compile::{concrete_appearances, load_base};
 use super::contrast::ContrastRole;
@@ -7,8 +7,8 @@ use super::document::{
     RoleOverrides, SeedPatch, ThemeDocumentFields, TypographyPatch, merge_patch,
 };
 use super::{
-    Appearance, Color, MAX_FAMILIES_PER_OVERRIDE, MAX_FAMILY_OVERRIDES, ResolvedThemeV2, Roles,
-    ThemeCompiler, ThemeDocumentV2, ThemeError, validate,
+    Appearance, Color, DataPalette, MAX_FAMILIES_PER_OVERRIDE, MAX_FAMILY_OVERRIDES,
+    ResolvedThemeV2, Roles, ThemeCompiler, ThemeDocumentV2, ThemeError, validate,
 };
 #[cfg(feature = "presets")]
 use super::{BuiltinPreset, SCHEMA_VERSION};
@@ -53,7 +53,7 @@ impl ThemeDocumentV2 {
     ///
     /// Returns `Ok(None)` if the proposed adjustments cannot be faithfully represented within
     /// the Theme v2 document schema (for example, exceeding [`MAX_FAMILY_OVERRIDES`] or
-    /// requiring per-family data color overrides).
+    /// requiring a different explicit label color for each categorical fill).
     pub fn apply_contrast_fix(
         &self,
         before: &ResolvedThemeV2,
@@ -94,85 +94,69 @@ impl ThemeDocumentV2 {
         }
 
         let ink_changed = before.data().ink != after.data().ink;
-        let pie_fill_ink_changed = after
-            .family_overrides
-            .get("pie")
-            .map(|family| family.data.fill_ink.as_ref())
-            .is_some_and(|after_pie_ink| {
-                let before_pie_ink = before
-                    .family_overrides
-                    .get("pie")
-                    .map_or(before.data().fill_ink.as_ref(), |family| {
-                        family.data.fill_ink.as_ref()
-                    });
-                before_pie_ink != after_pie_ink
-            });
-        let fill_ink_changed =
-            before.data().fill_ink != after.data().fill_ink || pie_fill_ink_changed;
-        let has_role_changes = changed_roles != RoleOverrides::default();
-
-        let mut fill_ink_candidates = Vec::new();
-        if fill_ink_changed {
-            fill_ink_candidates.push(Some(FillInk::Auto(Auto::Auto)));
-            if let Some(uniform) = uniform_color(after.data().fill_ink.as_ref()) {
-                fill_ink_candidates.push(Some(FillInk::Color(uniform)));
-            }
+        let fill_ink_patch = if fill_ink_matches(before.data(), after.data()) {
+            None
+        } else if let Some(patch) = authored_fill_ink(after.data()) {
+            Some(patch)
         } else {
-            fill_ink_candidates.push(None);
-        }
-
-        for fill_ink_patch in fill_ink_candidates {
-            let mut next = shared_base.clone();
-            if has_role_changes || ink_changed || fill_ink_patch.is_some() {
-                let layer = ensure_layer_mut(&mut next.fields, appearance);
-                if has_role_changes {
-                    merge_patch(&mut layer.roles, Some(&changed_roles), RoleOverrides::merge);
+            return Ok(None);
+        };
+        let has_role_changes = changed_roles != RoleOverrides::default();
+        let shared_changed = has_role_changes || ink_changed || fill_ink_patch.is_some();
+        let mut next = shared_base;
+        if shared_changed {
+            let layer = ensure_layer_mut(&mut next.fields, appearance);
+            if has_role_changes {
+                merge_patch(&mut layer.roles, Some(&changed_roles), RoleOverrides::merge);
+            }
+            if ink_changed || fill_ink_patch.is_some() {
+                let data = layer.data.get_or_insert_with(DataPatch::default);
+                if ink_changed {
+                    data.ink = Some(after.data().ink.to_vec());
                 }
-                if ink_changed || fill_ink_patch.is_some() {
-                    let data = layer.data.get_or_insert_with(DataPatch::default);
-                    if ink_changed {
-                        data.ink = Some(after.data().ink.to_vec());
-                    }
-                    if let Some(fill_ink) = fill_ink_patch {
-                        data.fill_ink = Some(fill_ink);
-                    }
+                if let Some(fill_ink) = fill_ink_patch {
+                    data.fill_ink = Some(fill_ink);
                 }
             }
-            let with_shared_fixes = ((has_role_changes || ink_changed || fill_ink_patch.is_some())
-                && !after.family_overrides.is_empty())
+        }
+        let with_shared_fixes = shared_changed
             .then(|| ThemeCompiler::new().compile(&next, Some(appearance)))
             .transpose()?;
-            let Some(overrides) = fix_family_overrides(
-                &next.fields.overrides,
-                base.map_or(&[], |inherited| inherited.overrides.as_slice()),
-                with_shared_fixes.as_deref().unwrap_or(before),
-                after,
-                only_appearance,
-            ) else {
-                continue;
-            };
-            next.fields.overrides = overrides;
-            if next == *self {
-                continue;
-            }
-            validate::document(&next.fields)?;
-            let recompiled = ThemeCompiler::new().compile(&next, Some(appearance))?;
-            if fixed_document_matches_preview(&recompiled, after) {
-                return Ok(Some(next));
-            }
+        let Some(overrides) = fix_family_overrides(
+            &next.fields.overrides,
+            with_shared_fixes.as_deref().unwrap_or(before),
+            after,
+            only_appearance,
+        ) else {
+            return Ok(None);
+        };
+        next.fields.overrides = overrides;
+        if next == *self {
+            return Ok(None);
         }
-        Ok(None)
+        validate::document(&next.fields)?;
+        let recompiled = ThemeCompiler::new().compile(&next, Some(appearance))?;
+        Ok(fixed_document_matches_preview(&recompiled, after).then_some(next))
     }
 }
 
-fn uniform_color(colors: &[Color]) -> Option<Color> {
-    let (&first, rest) = colors.split_first()?;
-    rest.iter().all(|&color| color == first).then_some(first)
+fn fill_ink_matches(left: &DataPalette, right: &DataPalette) -> bool {
+    left.fill_ink == right.fill_ink && left.automatic_fill_ink == right.automatic_fill_ink
+}
+
+fn authored_fill_ink(palette: &DataPalette) -> Option<FillInk> {
+    if palette.automatic_fill_ink {
+        return Some(FillInk::Auto(Auto::Auto));
+    }
+    let (&first, rest) = palette.fill_ink.split_first()?;
+    rest.iter()
+        .all(|&color| color == first)
+        .then_some(FillInk::Color(first))
 }
 
 fn fixed_document_matches_preview(recompiled: &ResolvedThemeV2, preview: &ResolvedThemeV2) -> bool {
     if recompiled.data().ink != preview.data().ink
-        || recompiled.data().fill_ink != preview.data().fill_ink
+        || !fill_ink_matches(recompiled.data(), preview.data())
     {
         return false;
     }
@@ -189,7 +173,7 @@ fn fixed_document_matches_preview(recompiled: &ResolvedThemeV2, preview: &Resolv
         let recompiled_family = recompiled.family(id);
         let preview_family = preview.family(id);
         if recompiled_family.data.ink != preview_family.data.ink
-            || recompiled_family.data.fill_ink != preview_family.data.fill_ink
+            || !fill_ink_matches(&recompiled_family.data, &preview_family.data)
         {
             return false;
         }
@@ -234,7 +218,6 @@ fn ensure_layer_mut(
 
 fn fix_family_overrides(
     authored: &[FamilyOverride],
-    inherited: &[FamilyOverride],
     with_shared_fixes: &ResolvedThemeV2,
     after: &ResolvedThemeV2,
     only_appearance: bool,
@@ -248,107 +231,82 @@ fn fix_family_overrides(
         .enumerate()
         .filter(|(_, rule)| applies(rule))
         .collect();
-    let writable_indices: Vec<usize> = active
+    let writable: Vec<_> = active
         .iter()
         .filter(|(_, rule)| only_appearance || rule.appearance == Some(appearance))
-        .map(|&(index, _)| index)
+        .copied()
         .rev()
         .collect();
-    let inherited_rules: Vec<&FamilyOverride> =
-        inherited.iter().filter(|rule| applies(rule)).collect();
-
-    type Corrections = [Option<Color>; ContrastRole::ALL.len()];
+    let families: BTreeSet<_> = after
+        .family_overrides
+        .keys()
+        .chain(with_shared_fixes.family_overrides.keys())
+        .map(String::as_str)
+        .collect();
+    type Corrections = (RoleOverrides, DataPatch);
     let mut pending: BTreeMap<String, Corrections> = BTreeMap::new();
 
-    for (role_slot, &role) in ContrastRole::ALL.iter().enumerate() {
-        let mut last_writer: BTreeMap<&str, isize> = BTreeMap::new();
-        for rule in &inherited_rules {
-            if rule
-                .roles
+    for &role in ContrastRole::ALL {
+        let corrections = families.iter().filter_map(|&id| {
+            let target = role.color(&after.family(id).roles);
+            (role.color(&with_shared_fixes.family(id).roles) != target).then_some((id, target))
+        });
+        let read = |rule: &FamilyOverride| {
+            rule.roles
                 .as_ref()
                 .and_then(|roles| role.get_override(roles))
                 .is_some()
-            {
-                for id in &rule.families {
-                    last_writer.insert(id.as_str(), -1);
-                }
-            }
-        }
-        for &(index, rule) in &active {
-            if rule
-                .roles
-                .as_ref()
-                .and_then(|roles| role.get_override(roles))
-                .is_some()
-            {
-                for id in &rule.families {
-                    last_writer.insert(id.as_str(), index as isize);
-                }
-            }
-        }
-
-        let mut corrections: BTreeMap<&str, Color> = BTreeMap::new();
-        for (id, after_family) in &after.family_overrides {
-            let inherited_color = role.color(&with_shared_fixes.family(id).roles);
-            let target = role.color(&after_family.roles);
-            if inherited_color != target {
-                corrections.insert(id.as_str(), target);
-            }
-        }
-        if corrections.is_empty() {
-            continue;
-        }
-
-        // Prefer editing the winning declaration before adding a role to another rule.
-        for has_role in [true, false] {
-            for &index in &writable_indices {
-                let rule_has_role = overrides[index]
-                    .roles
-                    .as_ref()
-                    .and_then(|roles| role.get_override(roles))
-                    .is_some();
-                if rule_has_role != has_role {
-                    continue;
-                }
-                let winners: Vec<String> = overrides[index]
-                    .families
-                    .iter()
-                    .filter(|id| {
-                        last_writer.get(id.as_str()).copied().unwrap_or(-1) <= index as isize
-                    })
-                    .cloned()
-                    .collect();
-                let Some(first) = winners.first() else {
-                    continue;
-                };
-                let Some(&color) = corrections.get(first.as_str()) else {
-                    continue;
-                };
-                if !winners
-                    .iter()
-                    .all(|id| corrections.get(id.as_str()) == Some(&color))
-                {
-                    continue;
-                }
-                let target_roles = overrides[index]
-                    .roles
-                    .get_or_insert_with(RoleOverrides::default);
-                *role.override_mut(target_roles) = Some(color);
-                for id in winners {
-                    corrections.remove(id.as_str());
-                    if let Some((stable_id, _)) = after.family_overrides.get_key_value(&id) {
-                        last_writer.insert(stable_id.as_str(), index as isize);
-                    }
-                }
-            }
-        }
-
-        for (id, color) in corrections {
-            pending.entry(id.to_owned()).or_default()[role_slot] = Some(color);
+        };
+        let write = |roles: &mut RoleOverrides, color: Color| {
+            *role.override_mut(roles) = Some(color);
+        };
+        for (id, color) in place_family_corrections(
+            &mut overrides,
+            &active,
+            &writable,
+            corrections.collect(),
+            read,
+            |rule, &color| write(rule.roles.get_or_insert_with(RoleOverrides::default), color),
+        ) {
+            write(&mut pending.entry(id.to_owned()).or_default().0, color);
         }
     }
+    let inks = families.iter().filter_map(|&id| {
+        let target = &after.family(id).data.ink;
+        (with_shared_fixes.family(id).data.ink != *target).then(|| (id, target.to_vec()))
+    });
+    for (id, ink) in place_family_corrections(
+        &mut overrides,
+        &active,
+        &writable,
+        inks.collect(),
+        |rule| rule.data.as_ref().is_some_and(|data| data.ink.is_some()),
+        |rule, ink| rule.data.get_or_insert_with(DataPatch::default).ink = Some(ink.clone()),
+    ) {
+        pending.entry(id.to_owned()).or_default().1.ink = Some(ink);
+    }
+    let mut fill_inks = BTreeMap::new();
+    for id in families {
+        let family = after.family(id);
+        if !fill_ink_matches(&with_shared_fixes.family(id).data, &family.data) {
+            fill_inks.insert(id, authored_fill_ink(&family.data)?);
+        }
+    }
+    for (id, fill_ink) in place_family_corrections(
+        &mut overrides,
+        &active,
+        &writable,
+        fill_inks,
+        |rule| {
+            rule.data
+                .as_ref()
+                .is_some_and(|data| data.fill_ink.is_some())
+        },
+        |rule, &ink| rule.data.get_or_insert_with(DataPatch::default).fill_ink = Some(ink),
+    ) {
+        pending.entry(id.to_owned()).or_default().1.fill_ink = Some(fill_ink);
+    }
 
-    // Group identical pending role patches so families share one appearance-scoped override.
     let mut group_order: Vec<Corrections> = Vec::new();
     let mut grouped_families: Vec<Vec<String>> = Vec::new();
     for (id, key) in pending {
@@ -360,13 +318,7 @@ fn fix_family_overrides(
         }
     }
 
-    for (key, families) in group_order.into_iter().zip(grouped_families) {
-        let mut roles = RoleOverrides::default();
-        for (&role, color) in ContrastRole::ALL.iter().zip(key) {
-            if let Some(color) = color {
-                *role.override_mut(&mut roles) = Some(color);
-            }
-        }
+    for ((roles, data), families) in group_order.into_iter().zip(grouped_families) {
         for chunk in families.chunks(MAX_FAMILIES_PER_OVERRIDE) {
             if overrides.len() == MAX_FAMILY_OVERRIDES {
                 return None;
@@ -374,7 +326,8 @@ fn fix_family_overrides(
             overrides.push(FamilyOverride {
                 families: chunk.to_vec(),
                 appearance: Some(appearance),
-                roles: Some(roles.clone()),
+                roles: (roles != RoleOverrides::default()).then(|| roles.clone()),
+                data: (data != DataPatch::default()).then(|| data.clone()),
                 form: None,
                 elevation: None,
                 typography: None,
@@ -383,6 +336,50 @@ fn fix_family_overrides(
         }
     }
     Some(overrides)
+}
+
+fn place_family_corrections<'a, T: PartialEq>(
+    overrides: &mut [FamilyOverride],
+    active: &[(usize, &'a FamilyOverride)],
+    writable: &[(usize, &'a FamilyOverride)],
+    mut corrections: BTreeMap<&'a str, T>,
+    has_value: impl Fn(&FamilyOverride) -> bool,
+    set_value: impl Fn(&mut FamilyOverride, &T),
+) -> BTreeMap<&'a str, T> {
+    if corrections.is_empty() {
+        return corrections;
+    }
+    let mut last_writer = BTreeMap::new();
+    for &(index, rule) in active {
+        if has_value(rule) {
+            last_writer.extend(rule.families.iter().map(|id| (id.as_str(), index)));
+        }
+    }
+    for prefer_existing in [true, false] {
+        for &(index, authored) in writable {
+            let rule = &mut overrides[index];
+            if has_value(rule) != prefer_existing {
+                continue;
+            }
+            let ids = authored
+                .families
+                .iter()
+                .map(String::as_str)
+                .filter(|id| last_writer.get(id).is_none_or(|&last| last <= index));
+            let Some(value) = ids.clone().next().and_then(|id| corrections.get(id)) else {
+                continue;
+            };
+            if ids.clone().all(|id| corrections.get(id) == Some(value)) {
+                set_value(rule, value);
+                let affected: Vec<_> = ids.collect();
+                for id in affected {
+                    corrections.remove(id);
+                    last_writer.insert(id, index);
+                }
+            }
+        }
+    }
+    corrections
 }
 
 fn inline_preset(document: &mut ThemeDocumentFields, base: &ThemeDocumentFields) {

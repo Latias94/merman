@@ -98,13 +98,13 @@ pub(super) fn render_person(
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::node_body) struct PersonGeometry {
-    w: f64,
-    head_radius: f64,
-    body_height: f64,
-    body_radius: f64,
-    body_top: f64,
-    head_center_y: f64,
+pub(crate) struct PersonGeometry {
+    pub(crate) w: f64,
+    pub(crate) head_radius: f64,
+    pub(crate) body_height: f64,
+    pub(crate) body_radius: f64,
+    pub(crate) body_top: f64,
+    pub(crate) head_center_y: f64,
 }
 
 impl PersonGeometry {
@@ -116,7 +116,7 @@ impl PersonGeometry {
         )
     }
 
-    pub(in crate::node_body) fn from_sizes(size: Size, label: Size, padding: f64) -> Self {
+    pub(crate) fn from_sizes(size: Size, label: Size, padding: f64) -> Self {
         let p = padding.max(0.0);
         let w = (label.width + 2.0 * p).max(size.width.max(0.0)).max(100.0);
         let head_radius = (w * 0.23).clamp(16.0, 56.0);

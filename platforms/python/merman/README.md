@@ -125,7 +125,7 @@ before the next checkpoint, so hard preemption requires a worker or process boun
 
 ## Diagram Themes
 
-Call `client.theme_catalog_json()` and decode schema `2` to discover 13 built-in presets, classic Mermaid IDs, and native theme capability flags by family. Each preset lists its appearance choices, default appearance, and six swatches for the default.
+Call `client.theme_catalog_json()` and decode schema `2` to discover built-in presets, classic Mermaid IDs, and native theme capability flags by family. Each preset lists its appearance choices, default appearance, and six swatches for the default.
 
 ```python
 import json
