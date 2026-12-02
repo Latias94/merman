@@ -1,4 +1,5 @@
 use super::{BOX_BORDER_WIDTH, SequenceCheckpointCursor, try_plan_sequence_label};
+use crate::canvas::strokes;
 use crate::color::{AsciiColorRole, AsciiRgb};
 use crate::error::{AsciiError, Result};
 use crate::resource::{AsciiResourceLimitId, AsciiResourceLimitPhase, ResourceContext};
@@ -602,29 +603,29 @@ fn draw_sequence_box(
 
     paint_sequence_box_background(canvas, bounds, sequence_box.background, checkpoints)?;
 
-    for x in bounds.left..=bounds.right {
+    strokes::run(bounds.left..=bounds.right, chars.horizontal, |x, glyph| {
         checkpoints.tick()?;
-        canvas[top].try_set_role(x, chars.horizontal, AsciiColorRole::SequenceFrame)?;
-        canvas[bottom].try_set_role(x, chars.horizontal, AsciiColorRole::SequenceFrame)?;
-    }
-    canvas[top].try_set_role(bounds.left, chars.top_left, AsciiColorRole::SequenceFrame)?;
-    canvas[top].try_set_role(bounds.right, chars.top_right, AsciiColorRole::SequenceFrame)?;
-    canvas[bottom].try_set_role(
-        bounds.left,
-        chars.bottom_left,
-        AsciiColorRole::SequenceFrame,
-    )?;
-    canvas[bottom].try_set_role(
-        bounds.right,
-        chars.bottom_right,
-        AsciiColorRole::SequenceFrame,
+        canvas[top].try_set_role(x, glyph, AsciiColorRole::SequenceFrame)?;
+        canvas[bottom].try_set_role(x, glyph, AsciiColorRole::SequenceFrame)
+    })?;
+    strokes::corners(
+        bounds.left..=bounds.right,
+        top..=bottom,
+        [
+            chars.top_left,
+            chars.top_right,
+            chars.bottom_left,
+            chars.bottom_right,
+        ],
+        |x, y, glyph| canvas[y].try_set_role(x, glyph, AsciiColorRole::SequenceFrame),
     )?;
 
-    for row in canvas.iter_mut().take(bottom).skip(1) {
+    strokes::run(1..bottom, chars.vertical, |y, glyph| {
         checkpoints.tick()?;
-        draw_background_vertical(row, bounds.left, chars.vertical)?;
-        draw_background_vertical(row, bounds.right, chars.vertical)?;
-    }
+        let row = &mut canvas[y];
+        draw_background_vertical(row, bounds.left, glyph)?;
+        draw_background_vertical(row, bounds.right, glyph)
+    })?;
 
     checkpoints.before_charge()?;
     let materialized = match (sequence_box.label, sequence_box.label_plan) {

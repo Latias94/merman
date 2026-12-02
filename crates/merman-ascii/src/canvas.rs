@@ -4,20 +4,67 @@ use crate::options::{AsciiCharset, AsciiRenderOptions, TerminalWidthProfile};
 #[cfg(test)]
 use crate::resource::AsciiResourcePolicy;
 use crate::resource::{AsciiResourceLimitPhase, CheckedOutput, LogicalExtent, ResourceContext};
+#[cfg(test)]
+use crate::safe_text::SafeTextLine;
 use crate::safe_text::{
-    SafeTextLine, terminal_char_display_width, visit_html_escaped_text, visit_safe_line_graphemes,
+    terminal_char_display_width, visit_html_escaped_text, visit_safe_line_graphemes,
 };
 pub(crate) use crate::terminal::CanvasColor;
+#[cfg(test)]
+use crate::terminal::try_write_primary_cell_from_surface_with_resources_and_checkpoint;
 use crate::terminal::{
     Ansi16Color, Ansi16Style, CanvasStyle, GlyphArena, ResolvedCanvasStyle, SurfaceCellCheckpoints,
     TerminalCell, TerminalCellText, owner_index, primary_width_with_checkpoints, style_at,
-    try_write_primary_cell_from_surface_with_resources_and_checkpoint,
     try_write_primary_grapheme_style_with_resources_and_checkpoint,
     try_write_primary_scalar_style_with_resources,
 };
 
 const CANVAS_INITIALIZATION_CHUNK_CELLS: usize = 4_096;
 const CANVAS_WRITE_CHECKPOINT_INTERVAL: usize = 64;
+
+#[cfg(any(feature = "diagram-sequence", feature = "diagram-zenuml"))]
+pub(crate) mod strokes {
+    use crate::Result;
+    use std::ops::RangeInclusive;
+
+    pub(crate) fn run(
+        cells: impl IntoIterator<Item = usize>,
+        glyph: char,
+        mut write: impl FnMut(usize, char) -> Result<()>,
+    ) -> Result<()> {
+        for cell in cells {
+            write(cell, glyph)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn corners(
+        columns: RangeInclusive<usize>,
+        rows: RangeInclusive<usize>,
+        [top_left, top_right, bottom_left, bottom_right]: [char; 4],
+        mut write: impl FnMut(usize, usize, char) -> Result<()>,
+    ) -> Result<()> {
+        let (left, right) = columns.into_inner();
+        let (top, bottom) = rows.into_inner();
+        write(left, top, top_left)?;
+        write(right, top, top_right)?;
+        write(left, bottom, bottom_left)?;
+        write(right, bottom, bottom_right)
+    }
+
+    pub(crate) fn arrowhead(
+        position: usize,
+        tip: char,
+        stem: Option<(usize, char)>,
+        mut write: impl FnMut(usize, char) -> Result<()>,
+    ) -> Result<()> {
+        write(position, tip)?;
+        if let Some((position, glyph)) = stem {
+            write(position, glyph)?;
+        }
+        Ok(())
+    }
+}
 
 pub(crate) const BOX_MASK_NORTH: u8 = 0b0001;
 pub(crate) const BOX_MASK_EAST: u8 = 0b0010;
@@ -365,6 +412,12 @@ impl Canvas {
         self.index(x, y).and_then(|index| self.cells[index].style())
     }
 
+    #[cfg(feature = "diagram-xychart")]
+    pub(crate) fn surface_row(&self, y: usize) -> Option<(&[TerminalCell], &GlyphArena)> {
+        let start = self.index(0, y)?;
+        Some((&self.cells[start..start + self.width], &self.arena))
+    }
+
     #[cfg(test)]
     pub(crate) fn visit_plain_row_display_range(
         &self,
@@ -429,26 +482,6 @@ impl Canvas {
         role: AsciiColorRole,
     ) -> crate::Result<()> {
         self.write_text_style(x, y, text, CanvasStyle::foreground(CanvasColor::role(role)))
-    }
-
-    pub(crate) fn write_safe_line_role(
-        &mut self,
-        x: usize,
-        y: usize,
-        text: &SafeTextLine,
-        role: AsciiColorRole,
-    ) -> crate::Result<()> {
-        if y >= self.height {
-            return Ok(());
-        }
-        let end_x = x.checked_add(text.width()).ok_or_else(|| {
-            self.resources
-                .overflow(crate::resource::AsciiResourceLimitId::MaxGridCells)
-        })?;
-        if end_x > self.width {
-            return Ok(());
-        }
-        self.write_text_role(x, y, text.as_str(), role)
     }
 
     pub(crate) fn write_text_color(
@@ -548,6 +581,7 @@ impl Canvas {
         self.finish_with_options_internal(options, true)
     }
 
+    #[cfg(test)]
     pub(crate) fn try_write_cells_from_surface(
         &mut self,
         x: usize,
@@ -617,12 +651,14 @@ impl Canvas {
     /// Planned renderers use this form when a parent document validates the
     /// materialized region against its geometry. The final encoder remains
     /// responsible for trimming unstyled trailing cells from visible output.
+    #[cfg(test)]
     pub(crate) fn into_styled_lines_preserving_extent(
         self,
     ) -> crate::Result<Vec<crate::text::StyledLine>> {
         self.into_styled_lines(false)
     }
 
+    #[cfg(test)]
     fn into_styled_lines(
         self,
         trim_trailing_cells: bool,
@@ -631,6 +667,7 @@ impl Canvas {
         resources.transaction(|_| self.into_styled_lines_inner(trim_trailing_cells))
     }
 
+    #[cfg(test)]
     fn into_styled_lines_inner(
         self,
         trim_trailing_cells: bool,
@@ -813,6 +850,7 @@ impl Canvas {
         )
     }
 
+    #[cfg(test)]
     fn trimmed_row_end(&self, row_start: usize, mut row_end: usize, preserve_roles: bool) -> usize {
         while row_end > row_start {
             let index = row_end - 1;
@@ -854,8 +892,8 @@ fn admit_trimmed_row(
 /// Encodes planned terminal rows directly in a single pass instead of copying them into a second
 /// `Canvas`.
 ///
-/// Row-oriented renderers such as Sequence already own complete `StyledLine` values. Building a
-/// same-sized canvas would duplicate their cells and grapheme arenas. This entry point reuses the
+/// Row-oriented renderers already own complete `StyledLine` values. Building a same-sized
+/// canvas would duplicate their cells and grapheme arenas. This entry point reuses the
 /// final canvas encoding rules so every color mode keeps identical escaping and output budgeting,
 /// while grid, document, layout-work, output-byte, and cancellation limits are enforced
 /// incrementally inside one rollback-safe transaction.
@@ -890,39 +928,66 @@ where
     )
 }
 
-pub(crate) fn finish_styled_line_iter_with_resources_with_execution<'a, I>(
-    lines: I,
+#[cfg(feature = "diagram-sequence")]
+/// Encodes retained rows after grid admission, preserving any planned trailing cells.
+pub(crate) fn finish_admitted_rows<'a>(
+    lines: impl Iterator<Item = &'a crate::text::StyledLine>,
     options: &AsciiRenderOptions,
-    trim: bool,
-    resources: &mut ResourceContext,
+    resources: &ResourceContext,
     execution: AsciiExecution<'_>,
-) -> crate::Result<String>
-where
-    I: Iterator<Item = &'a crate::text::StyledLine>,
-{
-    finish_styled_line_iter_with_observer(lines, options, trim, resources, execution, || {})
-}
-
-pub(crate) fn finish_styled_line_iter_with_resources_with_execution_and_observer<'a, I>(
-    lines: I,
-    options: &AsciiRenderOptions,
-    trim: bool,
-    resources: &mut ResourceContext,
-    execution: AsciiExecution<'_>,
-    before_materialize: impl FnOnce(),
-) -> crate::Result<String>
-where
-    I: Iterator<Item = &'a crate::text::StyledLine>,
-{
-    debug_assert_eq!(resources.policy(), *execution.resources());
-    finish_styled_line_iter_with_observer(
-        lines,
-        options,
-        trim,
-        resources,
-        execution,
-        before_materialize,
-    )
+) -> crate::Result<String> {
+    let resources = execution.resource_context(resources, merman_model::OperationPhase::Emit);
+    resources.transaction(|resources| {
+        let document = resources.scoped();
+        let style = SurfaceEncodingStyle {
+            mode: options.color_mode,
+            theme: options.color_theme,
+        };
+        // Bounded plain emission keeps its per-append checkpoint and document-first debit.
+        let plain = style.mode == AsciiColorMode::Plain;
+        let mut output = if plain {
+            if resources.remaining_output_bytes_ceiling().is_none() {
+                CheckedOutput::new_unbounded(resources)
+            } else {
+                CheckedOutput::new(resources)
+            }
+        } else {
+            CheckedOutput::try_streaming(resources, lines.size_hint().0.saturating_mul(32))?
+        };
+        let emit = merman_model::OperationPhase::Emit;
+        let mut wrote_row = false;
+        for line in lines {
+            wrote_row = true;
+            execution.checkpoint(emit)?;
+            if plain {
+                document.charge_document_cells(line.len())?;
+                execution.checkpoint(emit)?;
+                document.charge_layout_work(line.len().max(1))?;
+            } else {
+                document.charge_usage(line.len().max(1), line.len())?;
+            }
+            encode_surface_row(
+                &mut output,
+                line.surface_cells(),
+                line.surface_arena(),
+                style,
+                execution,
+            )?;
+            if plain {
+                execution.checkpoint(emit)?;
+            }
+            output.push_char('\n')?;
+        }
+        if plain && !wrote_row {
+            execution.checkpoint(emit)?;
+            document.charge_layout_work(1)?;
+            execution.checkpoint(emit)?;
+            output.push_char('\n')?;
+        } else if !plain && wrote_row {
+            execution.checkpoint(emit)?;
+        }
+        Ok(output.finish())
+    })
 }
 
 fn finish_styled_line_iter<'a, I>(
@@ -949,6 +1014,35 @@ fn finish_styled_line_iter_with_observer<'a, I>(
 where
     I: Iterator<Item = &'a crate::text::StyledLine>,
 {
+    finish_surface_rows(
+        lines.map(crate::text::StyledLine::surface_row),
+        options,
+        trim,
+        resources,
+        execution,
+        before_materialize,
+    )
+}
+
+pub(crate) type SurfaceRow<'a> = (&'a [TerminalCell], &'a GlyphArena);
+
+#[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
+impl Canvas {
+    pub(crate) fn surface_rows(&self) -> impl Iterator<Item = SurfaceRow<'_>> {
+        self.cells
+            .chunks(self.width.max(1))
+            .map(|row| (row, &self.arena))
+    }
+}
+
+pub(crate) fn finish_surface_rows<'a>(
+    rows: impl Iterator<Item = SurfaceRow<'a>>,
+    options: &AsciiRenderOptions,
+    trim: bool,
+    resources: &ResourceContext,
+    execution: AsciiExecution<'_>,
+    before_materialize: impl FnOnce(),
+) -> crate::Result<String> {
     let resources = execution.resource_context(resources, merman_model::OperationPhase::Emit);
     resources.transaction(|resources| {
         let document_resources = resources.scoped();
@@ -957,36 +1051,24 @@ where
             mode: options.color_mode,
             theme: options.color_theme,
         };
-        let capacity_hint = lines.size_hint().0.saturating_mul(32);
+        let capacity_hint = rows.size_hint().0.saturating_mul(32);
         let mut output = CheckedOutput::try_streaming(resources, capacity_hint)?;
         let mut line_count = 0usize;
         let mut max_width = 0usize;
-        for line in lines {
+        for (cells, arena) in rows {
             execution.checkpoint(merman_model::OperationPhase::Emit)?;
             line_count = resources.checked_grid_add(line_count, 1)?;
-            max_width = max_width.max(line.len());
+            max_width = max_width.max(cells.len());
             if max_width > 0 {
                 document_resources.grid_extent(max_width, line_count)?;
             }
             let row_end = if trim {
-                admit_trimmed_row(
-                    line.surface_cells(),
-                    preserve_color,
-                    &document_resources,
-                    execution,
-                )?
-                .end
+                admit_trimmed_row(cells, preserve_color, &document_resources, execution)?.end
             } else {
-                line.len()
+                cells.len()
             };
             document_resources.charge_usage(row_end.max(1), row_end)?;
-            encode_surface_row(
-                &mut output,
-                &line.surface_cells()[..row_end],
-                line.surface_arena(),
-                style,
-                execution,
-            )?;
+            encode_surface_row(&mut output, &cells[..row_end], arena, style, execution)?;
             output.push_char('\n')?;
         }
         if line_count == 0 {

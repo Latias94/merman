@@ -9,7 +9,20 @@ use crate::canvas::Canvas as RawCanvas;
 use crate::color::AsciiColorRole;
 use crate::error::{AsciiError, Result};
 use crate::operation::AsciiExecution;
-use crate::options::{AsciiRenderOptions, GraphLayoutPolicy};
+#[cfg(any(
+    test,
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane",
+    feature = "diagram-state",
+    feature = "diagram-usecase",
+    feature = "diagram-agentflow",
+    feature = "diagram-requirement",
+    feature = "diagram-block",
+    feature = "diagram-architecture",
+    feature = "diagram-c4"
+))]
+use crate::options::AsciiRenderOptions;
+use crate::options::GraphLayoutPolicy;
 #[cfg(test)]
 use crate::resource::AsciiResourcePolicy;
 use crate::resource::{AsciiResourceLimitPhase, ResourceContext};
@@ -168,6 +181,15 @@ fn render_graph_with_resources_and_execution(
     )
 }
 
+#[cfg(any(
+    test,
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane",
+    feature = "diagram-state",
+    feature = "diagram-usecase",
+    feature = "diagram-agentflow",
+    feature = "diagram-requirement"
+))]
 pub(crate) fn render_graph_with_resolved_policy_and_execution(
     graph: &AsciiGraph,
     options: &AsciiRenderOptions,
@@ -199,6 +221,15 @@ pub(crate) fn render_graph_with_resolved_policy_and_execution(
     })?
 }
 
+#[cfg(any(
+    test,
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane",
+    feature = "diagram-state",
+    feature = "diagram-usecase",
+    feature = "diagram-agentflow",
+    feature = "diagram-requirement"
+))]
 fn render_graph_with_resolved_policy_and_execution_inner(
     graph: &AsciiGraph,
     options: &AsciiRenderOptions,
@@ -218,9 +249,76 @@ fn render_graph_with_resolved_policy_and_execution_inner(
         prepare_graph_render_controlled(graph, &layout_policy, &mut layout_resources, execution)?;
     let mut emit_resources =
         execution.resource_context(&layout_resources, merman_model::OperationPhase::Emit);
-    paint_graph_render_controlled(prepared, options, &mut emit_resources, execution)
+    paint_graph_render_controlled(prepared, &mut emit_resources, execution)?
+        .finish_with_options_with_execution(options, execution)
 }
 
+/// A planned graph component whose geometry has been admitted before canvas painting.
+#[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
+pub(crate) struct PreparedGraphCanvas(PreparedGraphRender);
+
+#[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
+impl PreparedGraphCanvas {
+    pub(crate) fn paint(
+        self,
+        resources: &ResourceContext,
+        execution: AsciiExecution<'_>,
+    ) -> Result<RawCanvas> {
+        let execution = execution.with_viewport(crate::AsciiViewportPolicy::unrestricted());
+        let mut emit = execution.resource_context(resources, merman_model::OperationPhase::Emit);
+        paint_graph_render_controlled(self.0, &mut emit, execution)
+    }
+}
+
+/// Plans one component for a caller that admits the combined document before painting.
+#[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
+pub(crate) fn prepare_graph_canvas(
+    graph: &AsciiGraph,
+    layout_policy: &GraphLayoutPolicy,
+    resources: &ResourceContext,
+    execution: AsciiExecution<'_>,
+    planning_allowance: Option<usize>,
+    admit_extent: impl FnOnce(usize, usize) -> Result<()>,
+) -> Result<PreparedGraphCanvas> {
+    let budget = crate::operation::GraphPlanningBudget::for_presentation_and_policy(
+        crate::AsciiGraphPresentation::Strict,
+        resources.policy(),
+    );
+    let execution = execution
+        .with_viewport(crate::AsciiViewportPolicy::unrestricted())
+        .with_component_graph_planning(&budget);
+    let mut layout = execution.resource_context(resources, merman_model::OperationPhase::Layout);
+    let mut planning = match planning_allowance {
+        Some(work) => layout.clone().with_planning_work_allowance(work),
+        None => layout.clone(),
+    };
+    execution.checkpoint(merman_model::OperationPhase::Layout)?;
+    let charset = GraphCharset::for_policy(layout_policy);
+    let super::planning::PlannedGraph {
+        layout: graph_layout,
+        routes: route_scene_plan,
+    } = super::planning::plan_graph(graph, layout_policy, &charset, &mut planning, execution)?;
+    let prepared = prepare_routed_graph_render(
+        graph,
+        graph_layout,
+        route_scene_plan,
+        layout_policy,
+        &mut layout,
+        execution,
+    )?;
+    admit_extent(prepared.width, prepared.height)?;
+    Ok(PreparedGraphCanvas(prepared))
+}
+
+#[cfg(any(
+    test,
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane",
+    feature = "diagram-state",
+    feature = "diagram-usecase",
+    feature = "diagram-agentflow",
+    feature = "diagram-requirement"
+))]
 fn prepare_graph_render_controlled(
     graph: &AsciiGraph,
     layout_policy: &GraphLayoutPolicy,
@@ -285,7 +383,8 @@ pub(super) fn render_positioned_graph(
             )?;
             let mut emit_resources =
                 execution.resource_context(resources, merman_model::OperationPhase::Emit);
-            paint_graph_render_controlled(prepared, options, &mut emit_resources, execution)
+            paint_graph_render_controlled(prepared, &mut emit_resources, execution)?
+                .finish_with_options_with_execution(options, execution)
         });
         match result {
             Err(error)
@@ -344,10 +443,9 @@ fn prepare_routed_graph_render(
 
 fn paint_graph_render_controlled(
     prepared: PreparedGraphRender,
-    options: &AsciiRenderOptions,
     resources: &mut ResourceContext,
     execution: AsciiExecution<'_>,
-) -> Result<String> {
+) -> Result<RawCanvas> {
     let PreparedGraphRender {
         charset,
         layout_policy,
@@ -463,7 +561,7 @@ fn paint_graph_render_controlled(
     }
 
     execution.checkpoint(merman_model::OperationPhase::Emit)?;
-    canvas.finish_with_options_with_execution(options, execution)
+    Ok(canvas)
 }
 
 impl OutputTransform {
@@ -684,13 +782,238 @@ mod tests {
     use super::*;
     use crate::TerminalWidthProfile;
     use crate::canvas::Canvas as RawCanvas;
-    use crate::graph::label::GraphLabel;
-    use crate::graph::model::{GraphDirection, GraphEdgeAttrs, GraphNodeStyle};
+    use crate::graph::label::{
+        DeferredGraphLabelSectionPlan, DeferredGraphNodeLabelPlan, GraphLabel,
+    };
+    use crate::graph::model::{
+        GraphDirection, GraphEdgeAttrs, GraphEdgeMarker, GraphMarkerGlyphs, GraphNodeStyle,
+    };
     use crate::graph::surface::GraphSurface;
     use crate::resource::{AsciiResourceLimitId, AsciiResourcePolicy};
     use crate::text::display_width_with_profile;
     use merman_model::resources::ResourceProfile;
     use merman_model::{CancelReason, OperationControl, OperationPhase};
+
+    #[test]
+    fn rectangular_nodes_keep_every_compartment_in_order() {
+        let resources = ResourceContext::new(AsciiResourcePolicy::unbounded());
+        for (direction, tabular) in [
+            (GraphDirection::TopDown, false),
+            (GraphDirection::BottomTop, true),
+        ] {
+            let section = |text| {
+                DeferredGraphLabelSectionPlan::try_single(
+                    text,
+                    None,
+                    "flowchart",
+                    TerminalWidthProfile::Unicode,
+                    &resources,
+                )
+                .unwrap()
+            };
+            let title = section("Record");
+            let sections = vec![
+                section("key<br>name"),
+                section("attributes"),
+                section("methods"),
+            ];
+            let plan = if tabular {
+                DeferredGraphNodeLabelPlan::table_sections(
+                    title,
+                    sections,
+                    "flowchart",
+                    TerminalWidthProfile::Unicode,
+                    &resources,
+                )
+            } else {
+                DeferredGraphNodeLabelPlan::compartment_sections(
+                    title,
+                    sections,
+                    None,
+                    "flowchart",
+                    TerminalWidthProfile::Unicode,
+                    &resources,
+                )
+            }
+            .unwrap();
+            let mut graph = AsciiGraph::new(direction);
+            graph.add_node_with_prepared_text(
+                "record",
+                plan.materialize_after_admission(&resources).unwrap(),
+                GraphNodeShape::Rect,
+                GraphNodeStyle::default(),
+                Default::default(),
+            );
+            let rendered = render_graph(
+                &graph,
+                &AsciiRenderOptions::unicode(),
+                AsciiResourcePolicy::default(),
+            )
+            .unwrap();
+            let contents: Vec<_> = rendered
+                .lines()
+                .filter_map(|row| {
+                    let row = row.trim();
+                    if row.starts_with('├') && row.ends_with('┤') {
+                        Some("divider")
+                    } else {
+                        row.strip_prefix('│')?
+                            .strip_suffix('│')
+                            .map(str::trim)
+                            .filter(|text| !text.is_empty())
+                    }
+                })
+                .collect();
+            assert_eq!(
+                contents,
+                [
+                    "Record",
+                    "divider",
+                    "key",
+                    "name",
+                    "divider",
+                    "attributes",
+                    "divider",
+                    "methods"
+                ],
+                "{rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn endpoint_labels_follow_their_nodes_in_all_directions() {
+        for direction in [
+            GraphDirection::TopDown,
+            GraphDirection::BottomTop,
+            GraphDirection::LeftRight,
+            GraphDirection::RightLeft,
+        ] {
+            let mut graph = AsciiGraph::new(direction);
+            graph.add_node("a", "origin");
+            graph.add_node("b", "destination");
+            graph.add_edge_with_attrs(
+                "a",
+                "b",
+                GraphEdgeAttrs {
+                    label: Some("middle".into()),
+                    start_label: Some("a:1".into()),
+                    end_label: Some("b:9".into()),
+                    start_marker: GraphEdgeMarker::Point,
+                    ..GraphEdgeAttrs::default()
+                },
+            );
+            let rendered = render_graph(
+                &graph,
+                &AsciiRenderOptions::ascii(),
+                AsciiResourcePolicy::default(),
+            )
+            .unwrap_or_else(|error| panic!("{direction:?}: {error}"));
+            let axis_position = |text: &str| {
+                rendered
+                    .lines()
+                    .enumerate()
+                    .find_map(|(y, row)| {
+                        row.find(text).map(|x| match direction.canonical() {
+                            GraphDirection::LeftRight => x + text.len() / 2,
+                            _ => y,
+                        })
+                    })
+                    .unwrap_or_else(|| panic!("missing {text:?} in {rendered}"))
+            };
+            let [source, start, middle, end, target] =
+                ["origin", "a:1", "middle", "b:9", "destination"].map(axis_position);
+            assert!(
+                source.abs_diff(start) < target.abs_diff(start),
+                "{direction:?}:\n{rendered}"
+            );
+            assert!(
+                target.abs_diff(end) < source.abs_diff(end),
+                "{direction:?}:\n{rendered}"
+            );
+            assert!(
+                (start.min(end)..=start.max(end)).contains(&middle),
+                "{direction:?}:\n{rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn relation_markers_fit_the_terminal_berth_in_both_charsets() {
+        const MARKER: GraphEdgeMarker = GraphEdgeMarker::Terminal {
+            ascii: &GraphMarkerGlyphs {
+                left: "{o",
+                right: "o}",
+                up: "^o",
+                down: "vo",
+            },
+            unicode: &GraphMarkerGlyphs {
+                left: "⋔○",
+                right: "○⋔",
+                up: "△○",
+                down: "▽○",
+            },
+        };
+        for (options, left, right, up, down, stroke) in [
+            (AsciiRenderOptions::ascii(), "{o", "o}", "^o", "vo", '-'),
+            (AsciiRenderOptions::unicode(), "⋔○", "○⋔", "△○", "▽○", '─'),
+            (
+                AsciiRenderOptions::unicode()
+                    .with_terminal_width_profile(TerminalWidthProfile::Cjk),
+                "{o",
+                "o}",
+                "^o",
+                "vo",
+                '-',
+            ),
+        ] {
+            for direction in [
+                GraphDirection::LeftRight,
+                GraphDirection::RightLeft,
+                GraphDirection::TopDown,
+                GraphDirection::BottomTop,
+            ] {
+                let mut graph = AsciiGraph::new(direction);
+                graph.add_node("a", "origin");
+                graph.add_node("b", "destination");
+                graph.add_edge_with_attrs(
+                    "a",
+                    "b",
+                    GraphEdgeAttrs {
+                        start_marker: MARKER,
+                        end_marker: MARKER,
+                        ..GraphEdgeAttrs::default()
+                    },
+                );
+                let compact = options.with_graph_padding_x(0).with_graph_padding_y(0);
+                let rendered = render_graph(&graph, &compact, AsciiResourcePolicy::default())
+                    .unwrap_or_else(|error| panic!("{direction:?}: {error}"));
+                if direction.canonical() == GraphDirection::LeftRight {
+                    let row = rendered.lines().find(|line| line.contains(left)).unwrap();
+                    let (_, tail) = row.split_once(left).unwrap();
+                    let (body, _) = tail.split_once(right).unwrap();
+                    assert_eq!(
+                        body,
+                        stroke.to_string().as_str(),
+                        "{direction:?}:\n{rendered}"
+                    );
+                } else {
+                    let rows: Vec<_> = rendered.lines().collect();
+                    let source = rows.iter().position(|row| row.contains("origin")).unwrap();
+                    let target = rows
+                        .iter()
+                        .position(|row| row.contains("destination"))
+                        .unwrap();
+                    let top = rows.iter().position(|row| row.contains(up)).unwrap();
+                    let bottom = rows.iter().position(|row| row.contains(down)).unwrap();
+                    assert!(
+                        source.min(target) < top && top < bottom && bottom < source.max(target),
+                        "{direction:?}:\n{rendered}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn canvas_transform_preserves_complete_grapheme_clusters() {

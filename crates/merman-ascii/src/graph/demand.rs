@@ -1,7 +1,7 @@
 //! Model-owned endpoint and label demand, before coordinates or route occupancy exist.
 
 use super::label::try_measure_edge_label;
-use super::model::{AsciiGraph, GraphDirection, GraphNodeShape};
+use super::model::{AsciiGraph, GraphDirection, GraphEdgeMarker, GraphNodeShape};
 use super::shape::GraphNodeShapeSize;
 use crate::error::{AsciiError, Result};
 use crate::options::GraphLayoutPolicy;
@@ -13,6 +13,7 @@ struct IncidentDemand {
     first: Option<usize>,
     count: usize,
     independent: bool,
+    side_shoulders: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -93,13 +94,26 @@ impl<'a> SceneDemand<'a> {
                 };
                 if let Some(first) = incident.first {
                     let previous = &graph.edges[first];
-                    incident.independent |= edge.stroke != previous.stroke
+                    let style_mismatch = edge.stroke != previous.stroke
                         || edge.style != previous.style
                         || if source {
                             edge.start_marker != previous.start_marker
                         } else {
                             edge.end_marker != previous.end_marker
                         };
+                    let private_terminal = if source {
+                        edge.start_label.is_some()
+                            || previous.start_label.is_some()
+                            || matches!(edge.start_marker, GraphEdgeMarker::Terminal { .. })
+                            || matches!(previous.start_marker, GraphEdgeMarker::Terminal { .. })
+                    } else {
+                        edge.end_label.is_some()
+                            || previous.end_label.is_some()
+                            || matches!(edge.end_marker, GraphEdgeMarker::Terminal { .. })
+                            || matches!(previous.end_marker, GraphEdgeMarker::Terminal { .. })
+                    };
+                    incident.independent |= style_mismatch || private_terminal;
+                    incident.side_shoulders |= style_mismatch;
                 } else {
                     incident.first = Some(index);
                 }
@@ -110,6 +124,8 @@ impl<'a> SceneDemand<'a> {
                 // BranchAllocation blocks both endpoint groups at a visible self-loop.
                 endpoints[from].incoming.independent = true;
                 endpoints[from].outgoing.independent = true;
+                endpoints[from].incoming.side_shoulders = true;
+                endpoints[from].outgoing.side_shoulders = true;
             }
             if let Some(raw) = &edge.label
                 && let Some(label) = try_measure_edge_label(
@@ -136,6 +152,8 @@ impl<'a> SceneDemand<'a> {
                 for &(_, _, from, to) in pair {
                     endpoints[from].outgoing.independent = true;
                     endpoints[to].incoming.independent = true;
+                    endpoints[from].outgoing.side_shoulders = true;
+                    endpoints[to].incoming.side_shoulders = true;
                 }
             }
         }
@@ -175,17 +193,18 @@ impl<'a> SceneDemand<'a> {
             let span = resources.checked_grid_add(resources.checked_grid_mul(contacts, 2)?, 1)?;
             // Local directions and cross-container edges can use either axis. Reserve
             // both before compound layout chooses their physical endpoint sides.
-            if self.horizontal || self.compound {
+            if self.horizontal || self.compound || demand.loops > 1 {
                 size.height = size.height.max(span);
             }
-            if !self.horizontal || self.compound {
+            if !self.horizontal || self.compound || demand.loops > 1 {
                 size.width = size.width.max(span);
             }
             if !matches!(shape, GraphNodeShape::Rect | GraphNodeShape::StateWithTitle) {
                 // Curved/decorated outlines need shoulders above and below the label.
                 size.height = size.height.max(5);
             }
-            if demand.loops > 0 || demand.incoming.independent || demand.outgoing.independent {
+            if demand.loops > 0 || demand.incoming.side_shoulders || demand.outgoing.side_shoulders
+            {
                 size.height = size.height.max(5);
             }
             if matches!(shape, GraphNodeShape::LeanLeft | GraphNodeShape::LeanRight) {
@@ -238,24 +257,39 @@ impl<'a> SceneDemand<'a> {
         Ok(node_extent.max(resources.checked_grid_add(label, usize::from(label > 0))?))
     }
 
-    pub(super) fn group_clearance(&self, id: &str, resources: &ResourceContext) -> Result<isize> {
+    pub(super) fn group_clearance(
+        &self,
+        id: &str,
+        measure_labels: bool,
+        resources: &ResourceContext,
+    ) -> Result<(isize, isize)> {
         let Some(&index) = self.indices.get(id) else {
-            return Ok(1);
+            return Ok((1, 1));
         };
         let demand = self.endpoints[index];
-        let clearance = if demand.loops > 0 {
-            // Parallel exterior returns need distinct turns, their complete label block,
-            // and reading clearance before the next physical envelope.
-            resources.checked_grid_add(
-                resources.checked_grid_mul(demand.loops, 2)?,
-                resources.checked_grid_add(demand.label_height, 2)?,
-            )?
-        } else if demand.incoming.count > 0 || demand.outgoing.count > 0 {
-            3
-        } else {
-            1
+        let axis_clearance = |label_extent: usize| -> Result<isize> {
+            let clearance = if demand.loops > 0 {
+                // Parallel exterior returns need distinct turns, their complete label block,
+                // and reading clearance before the next physical envelope.
+                resources.checked_grid_add(
+                    resources.checked_grid_mul(demand.loops, 2)?,
+                    resources.checked_grid_add(demand.label_height, 2)?,
+                )?
+            } else if measure_labels && (demand.label_height > 0 || demand.label_width > 0) {
+                // A route between facades needs a reading strip outside both frames along the
+                // axis separating those frames.
+                resources.checked_grid_add(label_extent, 3)?
+            } else if demand.incoming.count > 0 || demand.outgoing.count > 0 {
+                3
+            } else {
+                1
+            };
+            isize::try_from(clearance).map_err(|_| resources.grid_overflow())
         };
-        isize::try_from(clearance).map_err(|_| resources.grid_overflow())
+        Ok((
+            axis_clearance(demand.label_width)?,
+            axis_clearance(demand.label_height)?,
+        ))
     }
 }
 

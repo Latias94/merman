@@ -29,6 +29,7 @@ pub(in crate::graph) struct RoutedLabelDescriptor {
 #[derive(Debug)]
 pub(in crate::graph) struct RoutedLabelCatalogPlan<'a> {
     labels: Vec<Option<RoutedLabelPlan<'a>>>,
+    endpoints: Vec<[Option<RoutedLabelDescriptor>; 2]>,
 }
 
 #[derive(Debug)]
@@ -138,11 +139,14 @@ impl<'a> RoutedLabelCatalogPlan<'a> {
     ) -> Result<Self> {
         resources.charge_layout_work(canonical_source_indices.len())?;
         let mut labels = Vec::new();
+        let mut has_endpoints = false;
         labels
             .try_reserve_exact(canonical_source_indices.len())
             .map_err(|_| label_allocation_failed())?;
         for (catalog_index, source_index) in canonical_source_indices.iter().copied().enumerate() {
             let edge = edges.get(source_index).ok_or_else(label_catalog_mismatch)?;
+            has_endpoints |= edge.stroke.is_visible()
+                && (edge.start_label.is_some() || edge.end_label.is_some());
             let plan = if edge.stroke == GraphEdgeStroke::Invisible {
                 None
             } else {
@@ -162,7 +166,41 @@ impl<'a> RoutedLabelCatalogPlan<'a> {
             };
             labels.push(plan);
         }
-        Ok(Self { labels })
+        let mut endpoints = Vec::new();
+        if has_endpoints {
+            endpoints
+                .try_reserve_exact(canonical_source_indices.len())
+                .map_err(|_| label_allocation_failed())?;
+            for &source_index in canonical_source_indices {
+                resources.charge_layout_work(1)?;
+                let edge = &edges[source_index];
+                let mut descriptors = [None; 2];
+                if edge.stroke.is_visible() {
+                    for (slot, raw) in descriptors
+                        .iter_mut()
+                        .zip([&edge.start_label, &edge.end_label])
+                    {
+                        if let Some(raw) = raw
+                            && let Some(plan) = RoutedLabelPlan::try_new(
+                                labels.len(),
+                                raw,
+                                width_profile,
+                                edge.label_break_policy,
+                                resources,
+                            )?
+                        {
+                            labels
+                                .try_reserve(1)
+                                .map_err(|_| label_allocation_failed())?;
+                            *slot = Some(plan.descriptor);
+                            labels.push(Some(plan));
+                        }
+                    }
+                }
+                endpoints.push(descriptors);
+            }
+        }
+        Ok(Self { labels, endpoints })
     }
 
     pub(in crate::graph) fn descriptor(
@@ -173,6 +211,13 @@ impl<'a> RoutedLabelCatalogPlan<'a> {
             .get(catalog_index)
             .and_then(Option::as_ref)
             .map(|plan| plan.descriptor)
+    }
+
+    pub(super) fn endpoint_descriptors(
+        &self,
+        edge_index: usize,
+    ) -> [Option<RoutedLabelDescriptor>; 2] {
+        self.endpoints.get(edge_index).copied().unwrap_or_default()
     }
 
     pub(in crate::graph) fn materialize(
@@ -468,6 +513,8 @@ mod tests {
             from: from.to_string(),
             to: to.to_string(),
             label: Some(label.to_string()),
+            start_label: None,
+            end_label: None,
             label_break_policy: LabelBreakPolicy::MermaidLabelBreaks,
             stroke: GraphEdgeStroke::Normal,
             start_marker: GraphEdgeMarker::Open,

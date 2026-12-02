@@ -328,12 +328,18 @@ fn validate_routes<'layout>(
         {
             return Ok(Some(index));
         }
-        let expected_label = labels.descriptor(index);
-        if route.plan.labels.len() != usize::from(expected_label.is_some())
-            || route.plan.labels.first().is_some_and(|label| {
-                Some(label.descriptor) != expected_label
-                    || label.placement.width() != label.descriptor.width()
-            })
+        let [start, end] = labels.endpoint_descriptors(index);
+        let mut expected = [
+            (None, labels.descriptor(index)),
+            (Some(MarkerEndpoint::Start), start),
+            (Some(MarkerEndpoint::End), end),
+        ]
+        .into_iter()
+        .filter_map(|(endpoint, descriptor)| descriptor.map(|descriptor| (endpoint, descriptor)));
+        if route.plan.labels.iter().any(|label| {
+            expected.next() != Some((label.anchor.endpoint(), label.descriptor))
+                || label.placement.width() != label.descriptor.width()
+        }) || expected.next().is_some()
         {
             return Ok(Some(index));
         }
@@ -429,6 +435,17 @@ fn presentation_index(
                 retained.marker = Some(owner);
             }
         }
+        for endpoint in MarkerEndpoint::ALL {
+            if let Some(marker) = route.plan.terminal_marker(endpoint) {
+                for coord in marker.footprint.coordinates() {
+                    resources.charge_layout_work(1)?;
+                    presentation
+                        .try_reserve(1)
+                        .map_err(|_| layout_allocation_failed())?;
+                    presentation.entry(coord).or_default().marker = Some(owner);
+                }
+            }
+        }
         for (index, label) in route.plan.labels.iter().enumerate() {
             resources.charge_layout_work(1)?;
             let rect = OccupiedRect::try_new(
@@ -512,6 +529,21 @@ fn route_geometry_is_valid(
             || !terminal_is_continuous(route, cells, attachment, candidate, resources)?
         {
             return Ok(false);
+        }
+        if let Some(marker) = plan.terminal_marker(endpoint) {
+            for coord in marker.footprint.coordinates() {
+                resources.charge_layout_work(1)?;
+                if !presentation.get(&coord).is_some_and(|cell| {
+                    !cell.multiple_routes
+                        && cell.label.is_none()
+                        && cell.marker == Some(route.owner.canonical_edge_index)
+                        && cell
+                            .route
+                            .is_none_or(|owner| owner == route.owner.canonical_edge_index)
+                }) {
+                    return Ok(false);
+                }
+            }
         }
         if marker != GraphEdgeMarker::Open
             && obstacles.marker_candidate_disposition_before_commit(
@@ -629,8 +661,26 @@ fn route_geometry_is_valid(
     };
     for (index, label) in plan.labels.iter().enumerate() {
         resources.charge_layout_work(1)?;
-        let LabelAnchor::Segment { start, end } = label.anchor else {
-            return Ok(false);
+        let (start, end) = match label.anchor {
+            LabelAnchor::Segment { start, end } => (start, end),
+            LabelAnchor::Endpoint {
+                endpoint,
+                coord,
+                direction,
+            } => {
+                let attachment = match endpoint {
+                    MarkerEndpoint::Start => attachments.start,
+                    MarkerEndpoint::End => attachments.end,
+                };
+                if coord == attachment.contact
+                    || !attachment.allows_escape(coord)
+                    || direction != attachment.outward.opposite()
+                {
+                    return Ok(false);
+                }
+                (coord, coord)
+            }
+            LabelAnchor::PlacementHint(_) => return Ok(false),
         };
         if start.x != end.x && start.y != end.y {
             return Ok(false);

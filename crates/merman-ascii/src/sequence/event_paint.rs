@@ -8,6 +8,7 @@ use super::model::{
     SequenceMessageDirection,
 };
 use super::text::{SequenceLine, padded_line_with_checkpoints, trim_right, write_text_role};
+use crate::canvas::strokes;
 use crate::color::AsciiColorRole;
 use crate::error::{AsciiError, Result};
 use crate::resource::{AsciiResourceLimitPhase, ResourceContext};
@@ -126,10 +127,10 @@ pub(super) fn render_message(
         } else {
             line.try_set_role(from, chars.tee_right, AsciiColorRole::Junction)?;
         }
-        for x in line_start..to {
+        strokes::run(line_start..to, style, |x, glyph| {
             checkpoints.tick()?;
-            line.try_set_role(x, style, AsciiColorRole::EdgeLine)?;
-        }
+            line.try_set_role(x, glyph, AsciiColorRole::EdgeLine)
+        })?;
         paint_endpoint_marker(
             &mut line,
             source_marker_x,
@@ -172,10 +173,10 @@ pub(super) fn render_message(
             )?;
         }
         line.try_set_role(target_marker_x, style, AsciiColorRole::EdgeLine)?;
-        for x in line_start..from {
+        strokes::run(line_start..from, style, |x, glyph| {
             checkpoints.tick()?;
-            line.try_set_role(x, style, AsciiColorRole::EdgeLine)?;
-        }
+            line.try_set_role(x, glyph, AsciiColorRole::EdgeLine)
+        })?;
         paint_endpoint_marker(
             &mut line,
             target_marker_x,
@@ -289,14 +290,14 @@ pub(super) fn render_self_message(
     };
     validate_message_direction(message)?;
     top.try_set_role(center, chars.tee_right, AsciiColorRole::Junction)?;
-    for offset in 1..geometry.width {
+    strokes::run(1..geometry.width, style, |offset, glyph| {
         checkpoints.tick()?;
         top.try_set_role(
             resources.checked_grid_add(center, offset)?,
-            style,
+            glyph,
             AsciiColorRole::EdgeLine,
-        )?;
-    }
+        )
+    })?;
     top.try_set_role(
         geometry.loop_right,
         chars.self_top_right,
@@ -363,14 +364,14 @@ pub(super) fn render_self_message(
         )?;
     }
     bottom.try_set_role(geometry.arrow_x, style, AsciiColorRole::EdgeLine)?;
-    for offset in 2..geometry.width - 1 {
+    strokes::run(2..geometry.width - 1, style, |offset, glyph| {
         checkpoints.tick()?;
         bottom.try_set_role(
             resources.checked_grid_add(center, offset)?,
-            style,
+            glyph,
             AsciiColorRole::EdgeLine,
-        )?;
-    }
+        )
+    })?;
     bottom.try_set_role(
         geometry.loop_right,
         chars.self_bottom,
@@ -443,15 +444,22 @@ fn paint_endpoint_marker(
         chars.arrow_left(marker)
     };
     if let Some(glyph) = glyph {
-        line.try_set_role(x, glyph.tip, AsciiColorRole::EdgeArrow)?;
-        if let Some(stem) = glyph.lineward_stem {
-            let stem_x = if points_right {
-                x.checked_sub(1).ok_or_else(invalid_message_geometry)?
-            } else {
-                x.checked_add(1).ok_or_else(invalid_message_geometry)?
-            };
-            line.try_set_role(stem_x, stem, AsciiColorRole::EdgeArrow)?;
-        }
+        let stem = glyph
+            .lineward_stem
+            .map(|stem| {
+                let stem_x = if points_right {
+                    x.checked_sub(1)
+                } else {
+                    x.checked_add(1)
+                };
+                stem_x
+                    .map(|position| (position, stem))
+                    .ok_or_else(invalid_message_geometry)
+            })
+            .transpose()?;
+        strokes::arrowhead(x, glyph.tip, stem, |position, glyph| {
+            line.try_set_role(position, glyph, AsciiColorRole::EdgeArrow)
+        })?;
     }
     Ok(())
 }

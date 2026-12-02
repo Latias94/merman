@@ -298,6 +298,7 @@ fn er_color_truecolor_emits_semantic_roles_without_changing_plain_text() {
             "| CUSTOMER |\n",
             "+----------+\n",
             "     ||\n",
+            "      |\n",
             "   places\n",
             "      |\n",
             "     o{\n",
@@ -348,7 +349,7 @@ fn er_color_html_wraps_layered_relation_roles_without_changing_plain_text() {
         "<span style=\"color:#303030\">",
         "<span style=\"color:#404040\">||</span>",
         "<span style=\"color:#505050\">owns</span>",
-        "<span style=\"color:#303030\">+-+</span>",
+        "<span style=\"color:#303030\">-+</span>",
     ] {
         assert!(
             rendered.contains(expected_fragment),
@@ -537,7 +538,11 @@ fn er_group_only_models_keep_empty_frames_and_group_self_relationships() {
     assert_eq!(rendered.matches("Empty Domain").count(), 1, "{rendered}");
     assert!(rendered.contains(r#"group(bytes=5)="Empty""#), "{rendered}");
     assert!(rendered.contains("recursive"), "{rendered}");
-    assert!(rendered.contains("o{"), "{rendered}");
+    assert!(rendered.contains("||"), "{rendered}");
+    assert!(
+        rendered.contains("o{") || rendered.contains("}o"),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -898,6 +903,7 @@ fn er_parser_identifying_relationship_renders_cardinality_markers_and_label() {
             "| CUSTOMER |\n",
             "+----------+\n",
             "     ||\n",
+            "      |\n",
             "   places\n",
             "      |\n",
             "     o{\n",
@@ -938,8 +944,8 @@ fn er_parser_non_identifying_relationship_renders_dotted_line() {
     assert_eq!(
         rendered,
         concat!(
-            "+---+\n", "| A |\n", "+---+\n", " ||\n", "refs\n", "  :\n", " |{\n", "+---+\n",
-            "| B |\n", "+---+\n",
+            "+---+\n", "| A |\n", "+---+\n", " ||\n", "  :\n", "refs\n", "  :\n", " |{\n",
+            "+---+\n", "| B |\n", "+---+\n",
         )
     );
 }
@@ -956,10 +962,12 @@ fn er_parser_self_relationship_renders_single_box_with_loop() {
         rendered,
         concat!(
             "+------+\n",
-            "| NODE |---||\n",
-            "+------+   |\n",
-            " leads to  |\n",
-            "    o{-----+\n",
+            "|      |\n",
+            "| NODE |\n",
+            "|      |||---+\n",
+            "+------+     |\n",
+            "   o{        |\n",
+            "    +leads to+\n",
         )
     );
 }
@@ -975,13 +983,19 @@ fn er_parser_parallel_self_relationships_share_single_box_loop() {
     assert_eq!(
         rendered,
         concat!(
-            "+------+\n",
-            "| NODE |----||\n",
-            "+------+    |\n",
-            " leads to   |\n",
-            "    o{------+\n",
-            "o| mirrors  |\n",
-            "    ||------+\n",
+            "+-------+\n",
+            "|       |\n",
+            "|       |\n",
+            "|       ||o----+\n",
+            "|  NODE |||--+ |\n",
+            "|       |    | |\n",
+            "|       |    | |\n",
+            "|       |    | |\n",
+            "+-------+    | |\n",
+            " ||o{        | |\n",
+            "  | +leads to+ |\n",
+            "  |            |\n",
+            "  +--mirrors---+\n",
         )
     );
 }
@@ -997,8 +1011,8 @@ fn er_parser_zero_or_one_cardinality_renders_marker() {
     assert_eq!(
         rendered,
         concat!(
-            "+---+\n", "| A |\n", "+---+\n", " ||\n", "maybe\n", "  |\n", " o|\n", "+---+\n",
-            "| B |\n", "+---+\n",
+            " +---+\n", " | A |\n", " +---+\n", "  ||\n", "   |\n", " maybe\n", "   |\n", "  o|\n",
+            " +---+\n", " | B |\n", " +---+\n",
         )
     );
 }
@@ -1011,8 +1025,8 @@ fn er_parser_reversed_one_or_more_cardinality_renders_normalized_marker() {
     assert_eq!(
         rendered,
         concat!(
-            "+---+\n", "| A |\n", "+---+\n", " |{\n", " has\n", "  |\n", " ||\n", "+---+\n",
-            "| B |\n", "+---+\n",
+            "+---+\n", "| A |\n", "+---+\n", " |{\n", "  |\n", " has\n", "  |\n", " ||\n",
+            "+---+\n", "| B |\n", "+---+\n",
         )
     );
 }
@@ -1025,8 +1039,8 @@ fn er_parser_reversed_zero_or_more_cardinality_renders_normalized_marker() {
     assert_eq!(
         rendered,
         concat!(
-            "+---+\n", "| A |\n", "+---+\n", " o{\n", " has\n", "  |\n", " ||\n", "+---+\n",
-            "| B |\n", "+---+\n",
+            "+---+\n", "| A |\n", "+---+\n", " o{\n", "  |\n", " has\n", "  |\n", " ||\n",
+            "+---+\n", "| B |\n", "+---+\n",
         )
     );
 }
@@ -1117,11 +1131,15 @@ fn er_bottom_up_summary_preserves_semantic_endpoint_roles() {
             "erDiagram\n",
             "direction BT\n",
             "A ||--o{ B : first\n",
-            "A ||--o{ B : second",
+            "B ||--|| A : second\n",
+            "A ||--|| C : ac\n",
+            "C ||--|| A : ca\n",
+            "B ||--|| C : bc\n",
+            "C ||--|| B : cb",
         ),
         &AsciiRenderOptions::ascii(),
     )
-    .expect("bottom-up parallel ER relationships should preserve semantic roles");
+    .expect("bottom-up dense ER relationships should preserve semantic roles");
 
     let b_line = rendered
         .lines()
@@ -1135,17 +1153,31 @@ fn er_bottom_up_summary_preserves_semantic_endpoint_roles() {
 
     let summary = rendered
         .split_once("relations:\n")
-        .expect("parallel relationships should use structured fallback")
+        .expect("dense bottom-up relationships should use structured fallback")
         .1;
-    for label in ["first", "second"] {
-        let line = summary
-            .lines()
-            .find(|line| line.ends_with(label))
-            .unwrap_or_else(|| panic!("missing {label:?} summary row:\n{rendered}"));
-        assert!(line.starts_with(&framed_er_summary_endpoint("A")), "{line}");
-        assert!(line.contains("||--o{"), "{line}");
-        assert!(line.contains(&framed_er_summary_endpoint("B")), "{line}");
-    }
+    let first = summary
+        .lines()
+        .find(|line| line.ends_with("first"))
+        .unwrap_or_else(|| panic!("missing \"first\" summary row:\n{rendered}"));
+    assert!(
+        first.starts_with(&framed_er_summary_endpoint("A")),
+        "{first}"
+    );
+    assert!(first.contains("||--o{"), "{first}");
+    assert!(first.contains(&framed_er_summary_endpoint("B")), "{first}");
+    let second = summary
+        .lines()
+        .find(|line| line.ends_with("second"))
+        .unwrap_or_else(|| panic!("missing \"second\" summary row:\n{rendered}"));
+    assert!(
+        second.starts_with(&framed_er_summary_endpoint("B")),
+        "{second}"
+    );
+    assert!(second.contains("||--||"), "{second}");
+    assert!(
+        second.contains(&framed_er_summary_endpoint("A")),
+        "{second}"
+    );
 }
 
 #[test]
@@ -1359,14 +1391,16 @@ fn er_parser_horizontal_cardinalities_mirror_at_physical_ports() {
             .unwrap_or_else(|| {
                 panic!("ER cardinalities must mirror at physical ports:\n{rendered}")
             });
+        let label = "relationship label that forces a wide lane";
         let between_boxes = &connector[left_column + left_title.len()..right_column];
+        let connector_without_label = between_boxes.replace(label, "");
 
         assert!(
-            !between_boxes.contains(' '),
+            !connector_without_label.contains(' '),
             "the ER connector must span the complete port-to-port gap:\n{rendered}"
         );
         assert!(
-            rendered.contains("relationship label that forces a wide lane"),
+            rendered.contains(label),
             "the ER relationship label must remain attached to its routed lane:\n{rendered}"
         );
     }
@@ -1386,7 +1420,7 @@ fn er_parser_horizontal_parallel_self_relations_share_one_box() {
     .expect("horizontal parallel ER self relations should render");
 
     assert_eq!(
-        rendered.matches("| NODE |").count(),
+        rendered.matches("NODE").count(),
         1,
         "parallel ER self relations must share one entity box:\n{rendered}"
     );
@@ -1414,29 +1448,36 @@ fn er_parser_horizontal_self_relation_mirrors_source_cardinality() {
 
 #[test]
 fn er_parser_horizontal_mixed_self_and_normal_relations_use_lossless_summary() {
-    let rendered = render_er(
-        concat!(
-            "erDiagram\n",
-            "direction LR\n",
-            "A ||--o{ A : self\n",
-            "A }o--|| B : next",
-        ),
-        &AsciiRenderOptions::ascii(),
-    )
-    .expect("mixed horizontal ER relations should remain recoverable");
+    let input = concat!(
+        "erDiagram\n",
+        "direction LR\n",
+        "A ||--o{ A : self\n",
+        "A }o--|| B : next",
+    );
+    let options = AsciiRenderOptions::ascii();
+    let rendered = render_er(input, &options)
+        .expect("mixed horizontal ER relations should remain recoverable");
 
     assert_eq!(rendered.matches("| A |").count(), 1, "{rendered}");
     assert_eq!(rendered.matches("| B |").count(), 1, "{rendered}");
-    for expected in [
-        "relations:".to_string(),
-        framed_er_summary_relation("A", "||--o{", "A", "self"),
-        framed_er_summary_relation("A", "}o--||", "B", "next"),
-    ] {
-        assert!(
-            rendered.contains(&expected),
+    assert!(
+        !rendered.contains("relations:"),
+        "unified graph routing handles mixed horizontal self and normal relations:\n{rendered}"
+    );
+    for expected in ["self", "next"] {
+        assert_eq!(
+            rendered.matches(expected).count(),
+            1,
             "missing {expected:?}:\n{rendered}"
         );
     }
+    let markers = er_arrow_markers(input, &options, &rendered);
+    assert_eq!(markers.matches("||").count(), 2, "{rendered}");
+    assert_eq!(
+        markers.matches("o{").count() + markers.matches("}o").count(),
+        2,
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -1520,9 +1561,9 @@ fn er_parser_relationship_chain_renders_each_cardinality_and_label() {
     assert_eq!(
         rendered,
         concat!(
-            "+---+\n", "| A |\n", "+---+\n", " ||\n", "owns\n", "  |\n", " ||\n", "+---+\n",
-            "| B |\n", "+---+\n", " ||\n", "owns\n", "  |\n", " ||\n", "+---+\n", "| C |\n",
-            "+---+\n",
+            "+---+\n", "| A |\n", "+---+\n", " ||\n", "  |\n", "owns\n", "  |\n", " ||\n",
+            "+---+\n", "| B |\n", "+---+\n", " ||\n", "  |\n", "owns\n", "  |\n", " ||\n",
+            "+---+\n", "| C |\n", "+---+\n",
         )
     );
 }
@@ -1559,16 +1600,9 @@ fn er_parser_crossing_relationship_layout_reorders_layer_to_render_each_edge() {
     assert_eq!(
         rendered,
         concat!(
-            "+---+    +---+\n",
-            "| A |    | B |\n",
-            "+---+    +---+\n",
-            " ||       ||\n",
-            "owns     owns\n",
-            "  |        |\n",
-            " ||       ||\n",
-            "+---+    +---+\n",
-            "| D |    | C |\n",
-            "+---+    +---+\n",
+            "+---+\n", "| A |\n", "+---+\n", " ||\n", "  |\n", "owns\n", "  |\n", " ||\n",
+            "+---+\n", "| D |\n", "+---+\n", "\n", "+---+\n", "| B |\n", "+---+\n", " ||\n",
+            "  |\n", "owns\n", "  |\n", " ||\n", "+---+\n", "| C |\n", "+---+\n",
         )
     );
 }
@@ -1661,25 +1695,41 @@ fn er_parser_relationship_layouts_render_unrelated_entities_as_components() {
     assert_eq!(
         rendered,
         concat!(
-            "+---+\n", "| A |\n", "+---+\n", " ||\n", "owns\n", "  |\n", " ||\n", "+---+\n",
-            "| B |\n", "+---+\n", "\n", "+---+\n", "| C |\n", "+---+\n",
+            "+---+\n", "| A |\n", "+---+\n", " ||\n", "  |\n", "owns\n", "  |\n", " ||\n",
+            "+---+\n", "| B |\n", "+---+\n", "\n", "+---+\n", "| C |\n", "+---+\n",
         )
     );
 }
 
 #[test]
 fn er_parser_parallel_relationship_layout_uses_lossless_summary_when_ports_do_not_fit() {
-    let rendered = render_er(
-        "erDiagram\nA ||--|| B : owns\nA ||..o{ B : contains",
-        &AsciiRenderOptions::ascii(),
-    )
-    .expect("parallel ER relationships should preserve every relationship");
+    let input = "erDiagram\nA ||--|| B : owns\nA ||..o{ B : contains";
+    let options = AsciiRenderOptions::ascii();
+    let rendered = render_er(input, &options)
+        .expect("parallel ER relationships should preserve every relationship");
 
-    let owns = framed_er_summary_relation("A", "||--||", "B", "owns");
-    let contains = framed_er_summary_relation("A", "||..o{", "B", "contains");
+    assert!(!rendered.contains("relations:"), "{rendered}");
+    assert!(
+        rendered.contains(':'),
+        "non-identifying parallel ER relationship must retain its dotted stroke:\n{rendered}"
+    );
+    for text in ["| A |", "| B |", "owns", "contains"] {
+        assert_eq!(
+            rendered.matches(text).count(),
+            1,
+            "parallel ER relationships must preserve {text:?} once:\n{rendered}"
+        );
+    }
+    let markers = er_arrow_markers(input, &options, &rendered);
     assert_eq!(
-        rendered,
-        format!("+---+\n| A |\n+---+\n\n+---+\n| B |\n+---+\n\nrelations:\n{owns}\n{contains}\n")
+        markers.matches("||").count(),
+        3,
+        "parallel ER relationships must retain three exactly-one markers:\n{rendered}"
+    );
+    assert_eq!(
+        markers.matches("o{").count(),
+        1,
+        "parallel ER relationships must retain one zero-or-more marker:\n{rendered}"
     );
 }
 
@@ -1707,7 +1757,7 @@ fn er_parser_mixed_parallel_relationship_layout_preserves_all_cardinalities() {
     let options = AsciiRenderOptions::ascii();
     let rendered = render_er(input, &options).expect("mixed parallel relationships should render");
     assert!(!rendered.contains("relations:"), "{rendered}");
-    for text in ["| A |", "| B |", "| C |", "first", "second", "third"] {
+    for text in [" A ", "| B |", "| C |", "first", "second", "third"] {
         assert_eq!(rendered.matches(text).count(), 1, "{rendered}");
     }
     let markers = er_arrow_markers(input, &options, &rendered);
@@ -2050,28 +2100,33 @@ fn er_parser_dense_crossing_relationships_fall_back_to_relation_summary() {
 
 #[test]
 fn er_parser_k2_2_relationships_use_a_bounded_planar_layout() {
-    let rendered = render_er(
-        concat!(
-            "erDiagram\n",
-            "A ||--o{ C : ac\n",
-            "A |{--|| D : ad\n",
-            "B o|..|{ C : bc\n",
-            "B ||--|| D : bd",
-        ),
-        &AsciiRenderOptions::ascii(),
-    )
-    .expect("bounded K2,2 ER relationships should render diagrammatically");
+    let input = concat!(
+        "erDiagram\n",
+        "A ||--o{ C : ac\n",
+        "A |{--|| D : ad\n",
+        "B o|..|{ C : bc\n",
+        "B ||--|| D : bd",
+    );
+    let options = AsciiRenderOptions::ascii();
+    let rendered = render_er(input, &options)
+        .expect("bounded K2,2 ER relationships should render diagrammatically");
 
     assert!(
         !rendered.contains("relations:"),
         "a strict K2,2 component should use the bounded planar layout:\n{rendered}"
     );
-    for expected in ["A", "B", "C", "D", "ac", "ad", "bc", "bd", "||", "o{", "|{"] {
+    for expected in ["A", "B", "C", "D", "ac", "ad", "bc", "bd", "||", "o{"] {
         assert!(
             rendered.contains(expected),
             "bounded K2,2 output should retain {expected:?}:\n{rendered}"
         );
     }
+    let markers = er_arrow_markers(input, &options, &rendered);
+    assert_eq!(
+        markers.matches("|{").count() + markers.matches("}|").count(),
+        2,
+        "bounded K2,2 output should retain both one-or-more markers:\n{rendered}"
+    );
 }
 
 #[test]
@@ -2098,7 +2153,7 @@ fn er_parser_relation_summary_can_show_collision_diagnostic() {
     let options = AsciiRenderOptions::ascii().with_relation_summary_diagnostics(true);
 
     let rendered = render_er(
-        "erDiagram\nA ||--|| B : ab\nB ||--|| A : ba\nA ||--|| C : ac\nC ||--|| A : ca\nB ||--|| C : bc\nC ||--|| B : cb\nA ||--|| A : self",
+        "erDiagram\nA ||--|| B : ab\nB ||--|| A : ba\nA ||--|| C : ac\nC ||--|| A : ca\nB ||--|| C : bc\nC ||--|| B : cb",
         &options,
     )
     .expect("ER crossing summary diagnostic should render");
@@ -2406,11 +2461,13 @@ fn er_directed_cycles_share_topology_across_directions_and_declaration_order() {
                     );
                     for node in 0..size {
                         assert_eq!(
-                            rendered
-                                .matches(&format!("{vertical} Node{node} {vertical}"))
-                                .count(),
+                            rendered.matches(&format!(" Node{node} ")).count(),
                             1,
                             "{rendered}"
+                        );
+                        assert!(
+                            rendered.contains(vertical),
+                            "cycle boxes must retain {vertical:?} borders:\n{rendered}"
                         );
                         assert_eq!(
                             rendered.matches(&format!("rel_{node}")).count(),

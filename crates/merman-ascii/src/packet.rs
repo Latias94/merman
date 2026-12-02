@@ -212,7 +212,7 @@ mod tests {
             let RenderSemanticModel::Packet(full) = full.model() else {
                 panic!("Packet model")
             };
-            assert!(std::ptr::eq(full.packet.as_ptr(), full.packet.as_ptr()));
+            assert_eq!(model.packet.len(), full.packet.len(), "{source}");
             let actual =
                 render_packet_diagram(model, &options, None, AsciiExecution::for_test(&policy))
                     .unwrap();
@@ -221,5 +221,58 @@ mod tests {
                     .unwrap();
             assert_eq!(actual, expected, "{source}");
         }
+    }
+
+    #[test]
+    fn literal_asterisk_label_does_not_emit_false_fallback_legend() {
+        use merman_model::families::packet::PacketBlock;
+
+        let literal_star = PacketDiagramModel {
+            packet: vec![vec![PacketBlock {
+                start: 0.0,
+                end: 7.0,
+                bits: 8.0,
+                label: "*".into(),
+            }]],
+            ..Default::default()
+        };
+        let options = AsciiRenderOptions::ascii();
+        let policy = AsciiResourcePolicy::default();
+        let rendered = render_packet_diagram(
+            &literal_star,
+            &options,
+            None,
+            AsciiExecution::for_test(&policy),
+        )
+        .unwrap();
+        assert!(
+            !rendered.text.contains("* label/range in field records."),
+            "literal '*' label that fits inline must not trigger fallback legend:\n{}",
+            rendered.text
+        );
+
+        let overflowing = PacketDiagramModel {
+            packet: vec![vec![PacketBlock {
+                start: 0.0,
+                end: 0.0,
+                bits: 1.0,
+                label: "TooLongForOneBit".into(),
+            }]],
+            ..Default::default()
+        };
+        let rendered_overflow = render_packet_diagram(
+            &overflowing,
+            &options,
+            None,
+            AsciiExecution::for_test(&policy),
+        )
+        .unwrap();
+        assert!(
+            rendered_overflow
+                .text
+                .contains("* label/range in field records."),
+            "substituted label must still emit fallback legend:\n{}",
+            rendered_overflow.text
+        );
     }
 }

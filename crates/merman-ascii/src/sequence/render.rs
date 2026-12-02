@@ -158,15 +158,15 @@ fn render_sequence_diagram_transactional(
     )?;
     let mut row_materialization_resources =
         layout_resources.scoped_after_document_admission(row_materialized_cells)?;
-    let row_document = row_plan.materialize(
+    let lines = row_plan.materialize(
         diagram,
         &layout,
         &chars,
         &mut row_materialization_resources,
         &mut layout_checkpoints,
     )?;
-    row_document.render(
-        document,
+    document.encode(
+        lines,
         &layout,
         &chars,
         options,

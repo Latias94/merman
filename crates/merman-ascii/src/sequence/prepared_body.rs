@@ -5,6 +5,7 @@ use super::event_plan::{
     prepare_message_rows, prepare_self_message_rows,
 };
 use super::layout::{SequenceLayout, participant_left};
+use super::lifecycle::SequenceActorReplay;
 use super::lifeline::{build_lifeline_line, retained_lifeline_width};
 use super::model::{
     AsciiSequenceDiagram, MaterializedSequenceParticipantLabel, PreparedSequenceParticipantLabel,
@@ -14,9 +15,10 @@ use super::notes::{PreparedNoteRows, ensure_note_actors_known, prepare_note_rows
 use super::text::{
     SequenceBatchExtent, SequenceDocumentPlan, SequenceExtentLedger, SequenceFootprintRun,
     SequenceLine, SequenceRetainedRows, SequenceRowFootprint, blank_line_with_checkpoints,
-    padded_line_with_checkpoints, trim_right, validate_batch_lines_with_checkpoints,
+    padded_line_with_checkpoints, trim_right,
 };
 use super::{SequenceActorRenderState, SequenceCheckpointCursor};
+use crate::canvas::strokes;
 use crate::color::AsciiColorRole;
 use crate::error::{AsciiError, Result};
 use crate::resource::{AsciiResourceLimitPhase, ResourceContext};
@@ -52,89 +54,36 @@ pub(super) struct SequencePreparedBody<'diagram> {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SequenceRowStep<'event, 'state> {
     pub(super) event: &'event SequenceEvent,
-    pub(super) active_counts: &'state [usize],
+    pub(super) state_cursor: usize,
     pub(super) visible_actors: &'state [bool],
     pub(super) created_actors: &'state [usize],
-    pub(super) destroyed_actors: &'state [usize],
 }
 
 #[derive(Debug)]
 struct SequencePreparedBatch<'diagram> {
-    extent: SequenceBatchExtent,
-    kind: SequencePreparedBatchKind<'diagram>,
+    row_count: usize,
+    state_cursor: usize,
+    kind: SequenceBatchKind<'diagram>,
 }
 
 #[derive(Debug)]
-enum SequencePreparedBatchKind<'diagram> {
-    ParticipantBoxes {
-        visible_actors: Vec<bool>,
-        frame: ParticipantBoxFrame,
-    },
-    Lifeline {
-        active_counts: Vec<usize>,
-        visible_actors: Vec<bool>,
-    },
+enum SequenceBatchKind<'diagram> {
+    ParticipantBoxes(ParticipantBoxFrame),
+    Lifeline,
     LifecycleParticipants {
-        active_counts: Vec<usize>,
-        visible_actors: Vec<bool>,
-        actor_indices: Vec<usize>,
-    },
-    Message {
-        message: &'diagram super::model::SequenceMessage,
-        active_counts: Vec<usize>,
-        visible_actors: Vec<bool>,
-        destroyed_actors: Vec<usize>,
-        prepared: PreparedMessageRows,
-    },
-    SelfMessage {
-        message: &'diagram super::model::SequenceMessage,
-        active_counts: Vec<usize>,
-        visible_actors: Vec<bool>,
-        destroyed_actors: Vec<usize>,
-        prepared: PreparedSelfMessageRows,
-    },
-    Note {
-        note: &'diagram super::model::SequenceNote,
-        active_counts: Vec<usize>,
-        visible_actors: Vec<bool>,
-        prepared: PreparedNoteRows,
-    },
-}
-
-#[derive(Debug)]
-enum SequencePendingBatchKind<'diagram, 'state> {
-    ParticipantBoxes {
-        visible_actors: &'state [bool],
-        frame: ParticipantBoxFrame,
-    },
-    Lifeline {
-        active_counts: &'state [usize],
-        visible_actors: &'state [bool],
-    },
-    LifecycleParticipants {
-        active_counts: &'state [usize],
-        visible_actors: &'state [bool],
-        actor_indices: &'state [usize],
+        model_index: usize,
         footprint: SequenceRowFootprint,
     },
     Message {
         message: &'diagram super::model::SequenceMessage,
-        active_counts: &'state [usize],
-        visible_actors: &'state [bool],
-        destroyed_actors: &'state [usize],
         prepared: PreparedMessageRows,
     },
     SelfMessage {
         message: &'diagram super::model::SequenceMessage,
-        active_counts: &'state [usize],
-        visible_actors: &'state [bool],
-        destroyed_actors: &'state [usize],
         prepared: PreparedSelfMessageRows,
     },
     Note {
         note: &'diagram super::model::SequenceNote,
-        active_counts: &'state [usize],
-        visible_actors: &'state [bool],
         prepared: PreparedNoteRows,
     },
 }
@@ -184,10 +133,8 @@ impl<'diagram> SequencePreparedBody<'diagram> {
             participant_box_batch_extent(diagram, layout, visible_actors, resources, checkpoints)?;
         prepared.push_batch(
             extent,
-            SequencePendingBatchKind::ParticipantBoxes {
-                visible_actors,
-                frame: ParticipantBoxFrame::Header,
-            },
+            0,
+            SequenceBatchKind::ParticipantBoxes(ParticipantBoxFrame::Header),
             resources,
             checkpoints,
         )?;
@@ -245,7 +192,7 @@ impl<'diagram> SequencePreparedBody<'diagram> {
         for _ in 0..layout.policy.message_spacing {
             checkpoints.tick()?;
             self.push_lifeline(
-                step.active_counts,
+                step.state_cursor,
                 step.visible_actors,
                 layout,
                 resources,
@@ -271,10 +218,9 @@ impl<'diagram> SequencePreparedBody<'diagram> {
             )?;
             self.push_batch(
                 extent,
-                SequencePendingBatchKind::LifecycleParticipants {
-                    active_counts: step.active_counts,
-                    visible_actors: step.visible_actors,
-                    actor_indices: step.created_actors,
+                step.state_cursor,
+                SequenceBatchKind::LifecycleParticipants {
+                    model_index: step.event.model_index(),
                     footprint,
                 },
                 resources,
@@ -297,13 +243,8 @@ impl<'diagram> SequencePreparedBody<'diagram> {
                     let extent = prepared.extent();
                     self.push_batch(
                         extent,
-                        SequencePendingBatchKind::SelfMessage {
-                            message,
-                            active_counts: step.active_counts,
-                            visible_actors: step.visible_actors,
-                            destroyed_actors: step.destroyed_actors,
-                            prepared,
-                        },
+                        step.state_cursor,
+                        SequenceBatchKind::SelfMessage { message, prepared },
                         resources,
                         checkpoints,
                     )?;
@@ -318,13 +259,8 @@ impl<'diagram> SequencePreparedBody<'diagram> {
                     let extent = prepared.extent();
                     self.push_batch(
                         extent,
-                        SequencePendingBatchKind::Message {
-                            message,
-                            active_counts: step.active_counts,
-                            visible_actors: step.visible_actors,
-                            destroyed_actors: step.destroyed_actors,
-                            prepared,
-                        },
+                        step.state_cursor,
+                        SequenceBatchKind::Message { message, prepared },
                         resources,
                         checkpoints,
                     )?;
@@ -337,12 +273,8 @@ impl<'diagram> SequencePreparedBody<'diagram> {
                 let extent = prepared.extent();
                 self.push_batch(
                     extent,
-                    SequencePendingBatchKind::Note {
-                        note,
-                        active_counts: step.active_counts,
-                        visible_actors: step.visible_actors,
-                        prepared,
-                    },
+                    step.state_cursor,
+                    SequenceBatchKind::Note { note, prepared },
                     resources,
                     checkpoints,
                 )?;
@@ -354,7 +286,8 @@ impl<'diagram> SequencePreparedBody<'diagram> {
 
     pub(super) fn finish(
         &mut self,
-        actor_state: SequenceActorRenderState<'_>,
+        state_cursor: usize,
+        visible_actors: &[bool],
         diagram: &'diagram AsciiSequenceDiagram,
         layout: &SequenceLayout,
         resources: &mut ResourceContext,
@@ -365,7 +298,14 @@ impl<'diagram> SequencePreparedBody<'diagram> {
         let extent = self.extent;
         let transaction = resources.clone();
         let result = transaction.transaction(|_| {
-            self.finish_transactional(actor_state, diagram, layout, resources, checkpoints)
+            self.finish_transactional(
+                state_cursor,
+                visible_actors,
+                diagram,
+                layout,
+                resources,
+                checkpoints,
+            )
         });
         if result.is_err() {
             self.batches.truncate(batch_count);
@@ -377,33 +317,26 @@ impl<'diagram> SequencePreparedBody<'diagram> {
 
     fn finish_transactional(
         &mut self,
-        actor_state: SequenceActorRenderState<'_>,
+        state_cursor: usize,
+        visible_actors: &[bool],
         diagram: &'diagram AsciiSequenceDiagram,
         layout: &SequenceLayout,
         resources: &mut ResourceContext,
         checkpoints: &mut SequenceCheckpointCursor<'_>,
     ) -> Result<()> {
-        self.push_lifeline(
-            actor_state.active_counts,
-            actor_state.visible_actors,
-            layout,
-            resources,
-            checkpoints,
-        )?;
+        self.push_lifeline(state_cursor, visible_actors, layout, resources, checkpoints)?;
         if layout.policy.mirror_actors {
             let extent = participant_box_batch_extent(
                 diagram,
                 layout,
-                actor_state.visible_actors,
+                visible_actors,
                 resources,
                 checkpoints,
             )?;
             self.push_batch(
                 extent,
-                SequencePendingBatchKind::ParticipantBoxes {
-                    visible_actors: actor_state.visible_actors,
-                    frame: ParticipantBoxFrame::Mirror,
-                },
+                state_cursor,
+                SequenceBatchKind::ParticipantBoxes(ParticipantBoxFrame::Mirror),
                 resources,
                 checkpoints,
             )?;
@@ -413,7 +346,7 @@ impl<'diagram> SequencePreparedBody<'diagram> {
 
     pub(super) fn push_lifeline(
         &mut self,
-        active_counts: &[usize],
+        state_cursor: usize,
         visible_actors: &[bool],
         layout: &SequenceLayout,
         resources: &mut ResourceContext,
@@ -422,19 +355,18 @@ impl<'diagram> SequencePreparedBody<'diagram> {
         let extent = lifeline_batch_extent(layout, visible_actors, resources, checkpoints)?;
         self.push_batch(
             extent,
-            SequencePendingBatchKind::Lifeline {
-                active_counts,
-                visible_actors,
-            },
+            state_cursor,
+            SequenceBatchKind::Lifeline,
             resources,
             checkpoints,
         )
     }
 
-    fn push_batch<'state>(
+    fn push_batch(
         &mut self,
         extent: SequenceBatchExtent,
-        pending: SequencePendingBatchKind<'diagram, 'state>,
+        state_cursor: usize,
+        kind: SequenceBatchKind<'diagram>,
         resources: &mut ResourceContext,
         checkpoints: &mut SequenceCheckpointCursor<'_>,
     ) -> Result<()> {
@@ -443,20 +375,23 @@ impl<'diagram> SequencePreparedBody<'diagram> {
         let transaction = resources.clone();
         let result = transaction.transaction(|_| {
             let extent =
-                pending.with_materialization_work(extent, self.participant_count, resources)?;
+                kind.with_materialization_work(extent, self.participant_count, resources)?;
             let reservation = self.extent.reserve(extent, resources, checkpoints)?;
             self.batches
                 .try_reserve(1)
                 .map_err(|_| allocation_failed())?;
-            pending.append_footprints(extent, &mut self.footprints, resources, checkpoints)?;
+            kind.append_footprints(extent, &mut self.footprints, resources, checkpoints)?;
             reservation.commit_footprints_with_checkpoints(
                 &mut self.extent,
                 &self.footprints[footprint_count..],
                 resources,
                 checkpoints,
             )?;
-            let kind = pending.materialize(resources, checkpoints)?;
-            self.batches.push(SequencePreparedBatch { extent, kind });
+            self.batches.push(SequencePreparedBatch {
+                row_count: extent.height(),
+                state_cursor,
+                kind,
+            });
             Ok(())
         });
         if result.is_err() {
@@ -478,7 +413,7 @@ impl<'diagram> SequencePreparedBody<'diagram> {
         }
         for batch in &self.batches {
             checkpoints.tick()?;
-            total = resources.checked_work_add(total, batch.materialization_work_units())?;
+            total = resources.checked_work_add(total, batch.kind.materialization_work_units())?;
         }
         Ok(total)
     }
@@ -486,6 +421,7 @@ impl<'diagram> SequencePreparedBody<'diagram> {
     pub(super) fn materialize(
         self,
         diagram: &AsciiSequenceDiagram,
+        mut actors: SequenceActorReplay,
         layout: &SequenceLayout,
         chars: &SequenceChars,
         resources: &mut ResourceContext,
@@ -507,16 +443,21 @@ impl<'diagram> SequencePreparedBody<'diagram> {
         let mut expected_row: usize = 0;
         for batch in self.batches {
             checkpoints.tick()?;
-            let batch_height = batch.extent.height();
+            actors.advance_to(batch.state_cursor, resources, checkpoints)?;
             let expected_end = expected_row
-                .checked_add(batch_height)
+                .checked_add(batch.row_count)
                 .ok_or_else(|| unsupported("row extent planning"))?;
             let rendered =
-                batch.materialize(participants, layout, chars, resources, checkpoints)?;
+                batch
+                    .kind
+                    .render(participants, &actors, layout, chars, resources, checkpoints)?;
             let expected = self
                 .footprints
                 .get(expected_row..expected_end)
                 .ok_or_else(|| unsupported("row extent planning"))?;
+            if rendered.len() != expected.len() {
+                return Err(unsupported("row extent planning"));
+            }
             for (line, footprint) in rendered.iter().zip(expected) {
                 checkpoints.tick()?;
                 if line.len() != footprint.retained_width() {
@@ -533,7 +474,7 @@ impl<'diagram> SequencePreparedBody<'diagram> {
     }
 }
 
-impl<'diagram, 'state> SequencePendingBatchKind<'diagram, 'state> {
+impl SequenceBatchKind<'_> {
     fn with_materialization_work(
         &self,
         extent: SequenceBatchExtent,
@@ -541,8 +482,8 @@ impl<'diagram, 'state> SequencePendingBatchKind<'diagram, 'state> {
         resources: &ResourceContext,
     ) -> Result<SequenceBatchExtent> {
         match self {
-            Self::ParticipantBoxes { .. } => Ok(extent),
-            Self::Lifeline { .. }
+            Self::ParticipantBoxes(_) => Ok(extent),
+            Self::Lifeline
             | Self::LifecycleParticipants { .. }
             | Self::Message { .. }
             | Self::SelfMessage { .. }
@@ -560,7 +501,7 @@ impl<'diagram, 'state> SequencePendingBatchKind<'diagram, 'state> {
         checkpoints: &mut SequenceCheckpointCursor<'_>,
     ) -> Result<()> {
         match self {
-            Self::ParticipantBoxes { .. } | Self::Lifeline { .. } => SequenceFootprintRun::new(
+            Self::ParticipantBoxes(_) | Self::Lifeline => SequenceFootprintRun::new(
                 SequenceRowFootprint::lifeline(extent.retained_width()),
                 extent.height(),
             )
@@ -579,225 +520,89 @@ impl<'diagram, 'state> SequencePendingBatchKind<'diagram, 'state> {
         }
     }
 
-    fn materialize(
-        self,
-        resources: &ResourceContext,
-        checkpoints: &mut SequenceCheckpointCursor<'_>,
-    ) -> Result<SequencePreparedBatchKind<'diagram>> {
-        let clone_work = match &self {
-            Self::ParticipantBoxes { visible_actors, .. } => visible_actors.len(),
-            Self::Lifeline {
-                active_counts,
-                visible_actors,
-            }
-            | Self::Note {
-                active_counts,
-                visible_actors,
-                ..
-            } => resources.checked_work_add(active_counts.len(), visible_actors.len())?,
-            Self::LifecycleParticipants {
-                active_counts,
-                visible_actors,
-                actor_indices,
-                ..
-            } => resources.checked_work_add(
-                resources.checked_work_add(active_counts.len(), visible_actors.len())?,
-                actor_indices.len(),
-            )?,
-            Self::Message {
-                active_counts,
-                visible_actors,
-                destroyed_actors,
-                ..
-            }
-            | Self::SelfMessage {
-                active_counts,
-                visible_actors,
-                destroyed_actors,
-                ..
-            } => resources.checked_work_add(
-                resources.checked_work_add(active_counts.len(), visible_actors.len())?,
-                destroyed_actors.len(),
-            )?,
-        };
-        checkpoints.before_charge()?;
-        resources.charge_layout_work(clone_work)?;
-        Ok(match self {
-            Self::ParticipantBoxes {
-                visible_actors,
-                frame,
-            } => SequencePreparedBatchKind::ParticipantBoxes {
-                visible_actors: try_clone_slice(visible_actors, checkpoints)?,
-                frame,
-            },
-            Self::Lifeline {
-                active_counts,
-                visible_actors,
-            } => SequencePreparedBatchKind::Lifeline {
-                active_counts: try_clone_slice(active_counts, checkpoints)?,
-                visible_actors: try_clone_slice(visible_actors, checkpoints)?,
-            },
-            Self::LifecycleParticipants {
-                active_counts,
-                visible_actors,
-                actor_indices,
-                ..
-            } => SequencePreparedBatchKind::LifecycleParticipants {
-                active_counts: try_clone_slice(active_counts, checkpoints)?,
-                visible_actors: try_clone_slice(visible_actors, checkpoints)?,
-                actor_indices: try_clone_slice(actor_indices, checkpoints)?,
-            },
-            Self::Message {
-                message,
-                active_counts,
-                visible_actors,
-                destroyed_actors,
-                prepared,
-            } => SequencePreparedBatchKind::Message {
-                message,
-                active_counts: try_clone_slice(active_counts, checkpoints)?,
-                visible_actors: try_clone_slice(visible_actors, checkpoints)?,
-                destroyed_actors: try_clone_slice(destroyed_actors, checkpoints)?,
-                prepared,
-            },
-            Self::SelfMessage {
-                message,
-                active_counts,
-                visible_actors,
-                destroyed_actors,
-                prepared,
-            } => SequencePreparedBatchKind::SelfMessage {
-                message,
-                active_counts: try_clone_slice(active_counts, checkpoints)?,
-                visible_actors: try_clone_slice(visible_actors, checkpoints)?,
-                destroyed_actors: try_clone_slice(destroyed_actors, checkpoints)?,
-                prepared,
-            },
-            Self::Note {
-                note,
-                active_counts,
-                visible_actors,
-                prepared,
-            } => SequencePreparedBatchKind::Note {
-                note,
-                active_counts: try_clone_slice(active_counts, checkpoints)?,
-                visible_actors: try_clone_slice(visible_actors, checkpoints)?,
-                prepared,
-            },
-        })
-    }
-}
-
-impl SequencePreparedBatch<'_> {
     fn materialization_work_units(&self) -> usize {
-        match &self.kind {
-            SequencePreparedBatchKind::Message { prepared, .. } => {
-                prepared.materialization_work_units()
-            }
-            SequencePreparedBatchKind::SelfMessage { prepared, .. } => {
-                prepared.materialization_work_units()
-            }
-            SequencePreparedBatchKind::Note { prepared, .. } => {
-                prepared.materialization_work_units()
-            }
-            SequencePreparedBatchKind::ParticipantBoxes { .. }
-            | SequencePreparedBatchKind::Lifeline { .. }
-            | SequencePreparedBatchKind::LifecycleParticipants { .. } => 0,
+        match self {
+            Self::Message { prepared, .. } => prepared.materialization_work_units(),
+            Self::SelfMessage { prepared, .. } => prepared.materialization_work_units(),
+            Self::Note { prepared, .. } => prepared.materialization_work_units(),
+            Self::ParticipantBoxes(_) | Self::Lifeline | Self::LifecycleParticipants { .. } => 0,
         }
     }
 
-    fn materialize(
+    fn render(
         self,
         participants: SequenceParticipantRenderModel<'_>,
+        actors: &SequenceActorReplay,
         layout: &SequenceLayout,
         chars: &SequenceChars,
         resources: &mut ResourceContext,
         checkpoints: &mut SequenceCheckpointCursor<'_>,
     ) -> Result<Vec<SequenceLine>> {
-        let lines = match self.kind {
-            SequencePreparedBatchKind::ParticipantBoxes {
-                visible_actors,
-                frame,
-            } => render_participant_box_rows(
+        let state = actors.state();
+        match self {
+            Self::ParticipantBoxes(frame) => render_participant_box_rows(
                 participants,
                 layout,
                 chars,
-                &visible_actors,
+                state.visible_actors,
                 frame,
                 resources,
                 checkpoints,
-            )?,
-            SequencePreparedBatchKind::Lifeline {
-                active_counts,
-                visible_actors,
-            } => vec![build_lifeline_line(
-                layout,
-                chars,
-                &active_counts,
-                &visible_actors,
-                resources,
-                checkpoints,
-            )?],
-            SequencePreparedBatchKind::LifecycleParticipants {
-                active_counts,
-                visible_actors,
-                actor_indices,
-            } => render_lifecycle_participants(
+            ),
+            Self::Lifeline => {
+                let mut lines = Vec::new();
+                lines
+                    .try_reserve_exact(1)
+                    .map_err(|_| allocation_failed())?;
+                lines.push(build_lifeline_line(
+                    layout,
+                    chars,
+                    state.active_counts,
+                    state.visible_actors,
+                    resources,
+                    checkpoints,
+                )?);
+                Ok(lines)
+            }
+            Self::LifecycleParticipants { model_index, .. } => render_lifecycle_participants(
                 participants,
                 layout,
                 chars,
-                SequenceActorRenderState::new(&active_counts, &visible_actors),
-                &actor_indices,
+                state,
+                actors.lifecycles.at(model_index).0,
                 resources,
                 checkpoints,
-            )?,
-            SequencePreparedBatchKind::Message {
-                message,
-                active_counts,
-                visible_actors,
-                destroyed_actors,
-                prepared,
-            } => render_message(
+            ),
+            Self::Message { message, prepared } => render_message(
                 prepared,
                 message,
                 layout,
                 chars,
-                MessageActorState::new(&active_counts, &visible_actors, &destroyed_actors),
+                MessageActorState::new(
+                    state.active_counts,
+                    state.visible_actors,
+                    actors.lifecycles.at(message.model_index).1,
+                ),
                 resources,
                 checkpoints,
-            )?,
-            SequencePreparedBatchKind::SelfMessage {
-                message,
-                active_counts,
-                visible_actors,
-                destroyed_actors,
-                prepared,
-            } => render_self_message(
+            ),
+            Self::SelfMessage { message, prepared } => render_self_message(
                 prepared,
                 message,
                 layout,
                 chars,
-                MessageActorState::new(&active_counts, &visible_actors, &destroyed_actors),
+                MessageActorState::new(
+                    state.active_counts,
+                    state.visible_actors,
+                    actors.lifecycles.at(message.model_index).1,
+                ),
                 resources,
                 checkpoints,
-            )?,
-            SequencePreparedBatchKind::Note {
-                note,
-                active_counts,
-                visible_actors,
-                prepared,
-            } => render_note(
-                prepared,
-                note,
-                layout,
-                chars,
-                SequenceActorRenderState::new(&active_counts, &visible_actors),
-                resources,
-                checkpoints,
-            )?,
-        };
-        validate_batch_lines_with_checkpoints(self.extent, &lines, resources, checkpoints)?;
-        Ok(lines)
+            ),
+            Self::Note { note, prepared } => {
+                render_note(prepared, note, layout, chars, state, resources, checkpoints)
+            }
+        }
     }
 }
 
@@ -1047,15 +852,15 @@ fn build_participant_box_row(
     match row {
         ParticipantBoxRow::Top | ParticipantBoxRow::MirrorTop => {
             line.try_set_role(0, chars.top_left, AsciiColorRole::SequenceFrame)?;
-            for x in 1..=width {
+            strokes::run(1..=width, chars.horizontal, |x, glyph| {
                 checkpoints.tick()?;
                 let ch = if row == ParticipantBoxRow::MirrorTop && x == center_offset {
                     chars.tee_up
                 } else {
-                    chars.horizontal
+                    glyph
                 };
-                line.try_set_role(x, ch, AsciiColorRole::SequenceFrame)?;
-            }
+                line.try_set_role(x, ch, AsciiColorRole::SequenceFrame)
+            })?;
             line.try_set_role(right, chars.top_right, AsciiColorRole::SequenceFrame)?;
         }
         ParticipantBoxRow::Label(label_row) => {
@@ -1091,15 +896,15 @@ fn build_participant_box_row(
         }
         ParticipantBoxRow::Bottom | ParticipantBoxRow::MirrorBottom => {
             line.try_set_role(0, chars.bottom_left, AsciiColorRole::SequenceFrame)?;
-            for x in 1..=width {
+            strokes::run(1..=width, chars.horizontal, |x, glyph| {
                 checkpoints.tick()?;
                 let ch = if row == ParticipantBoxRow::Bottom && x == center_offset {
                     chars.tee_down
                 } else {
-                    chars.horizontal
+                    glyph
                 };
-                line.try_set_role(x, ch, AsciiColorRole::SequenceFrame)?;
-            }
+                line.try_set_role(x, ch, AsciiColorRole::SequenceFrame)
+            })?;
             line.try_set_role(right, chars.bottom_right, AsciiColorRole::SequenceFrame)?;
         }
     }
@@ -1200,21 +1005,6 @@ fn unsupported(feature: &'static str) -> AsciiError {
 
 fn charge_work_product(resources: &mut ResourceContext, left: usize, right: usize) -> Result<()> {
     resources.charge_layout_work_product(left, right)
-}
-
-fn try_clone_slice<T: Copy>(
-    source: &[T],
-    checkpoints: &mut SequenceCheckpointCursor<'_>,
-) -> Result<Vec<T>> {
-    let mut cloned = Vec::new();
-    cloned
-        .try_reserve_exact(source.len())
-        .map_err(|_| allocation_failed())?;
-    for value in source {
-        checkpoints.tick()?;
-        cloned.push(*value);
-    }
-    Ok(cloned)
 }
 
 fn allocation_failed() -> AsciiError {

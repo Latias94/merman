@@ -3,6 +3,7 @@ use crate::operation::AsciiExecution;
 use crate::options::AsciiRenderOptions;
 use crate::resource::ResourceContext;
 use crate::safe_text::{BudgetedTextDocument, charge_text_layout};
+use crate::sectioned_text::{DeclaredSectionMatch, build_declared_section_lookup};
 use crate::{AsciiColorMode, AsciiDiagram, AsciiProjection, AsciiSourceContext};
 #[cfg(test)]
 use merman_model::families::gantt::GanttTask;
@@ -63,7 +64,6 @@ pub(super) fn render_gantt_diagram(
 #[derive(Debug, Clone, Copy)]
 struct GanttStructureAdmission {
     task_capacity: usize,
-    section_lookup_capacity: usize,
     grouped: bool,
 }
 
@@ -112,7 +112,6 @@ impl GanttStructureAdmission {
 
         Ok(Self {
             task_capacity,
-            section_lookup_capacity,
             grouped,
         })
     }
@@ -122,12 +121,6 @@ impl GanttStructureAdmission {
 enum GanttSectionKey<'model> {
     Declared(usize),
     Orphan(&'model str),
-}
-
-#[derive(Debug, Clone, Copy)]
-enum DeclaredSectionMatch {
-    Unique(usize),
-    Ambiguous,
 }
 
 struct GanttTaskIndex<'model> {
@@ -166,24 +159,11 @@ impl<'model> GanttTaskIndex<'model> {
             None
         };
 
-        let mut declared_sections = HashMap::new();
-        if admission.grouped {
-            resources.checkpoint()?;
-            declared_sections
-                .try_reserve(admission.section_lookup_capacity)
-                .map_err(|_| layout_allocation_error())?;
-            for (section_index, section) in metadata.sections.iter().enumerate() {
-                resources.checkpoint()?;
-                match declared_sections.entry(section.as_str()) {
-                    Entry::Occupied(mut entry) => {
-                        *entry.get_mut() = DeclaredSectionMatch::Ambiguous;
-                    }
-                    Entry::Vacant(entry) => {
-                        entry.insert(DeclaredSectionMatch::Unique(section_index));
-                    }
-                }
-            }
-        }
+        let declared_sections = if admission.grouped {
+            build_declared_section_lookup(metadata.sections, resources)?
+        } else {
+            HashMap::new()
+        };
 
         for (task_index, task) in model.tasks().enumerate() {
             let semantic = task.semantic;

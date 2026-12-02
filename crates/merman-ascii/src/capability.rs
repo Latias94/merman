@@ -461,13 +461,13 @@ const ASCII_CAPABILITY_DEFINITIONS: &[AsciiCapabilityDefinition] = &[
             },
             AsciiCapabilityEvidence {
                 kind: AsciiEvidenceKind::LocalSemanticProbe,
-                source: "crates/merman-ascii/src/relation_graph/tests/",
-                note: "shared topology and private-channel tests retain declaration-order stability, disjoint routes, exact/N-1 work admission, and fallback ledger ownership",
+                source: "crates/merman-ascii/src/graph/routing/tests/",
+                note: "shared scene tests cover disjoint routes, exact/N-1 work admission, and cancellation",
             },
             AsciiCapabilityEvidence {
                 kind: AsciiEvidenceKind::GapRegistry,
                 source: "docs/rendering/ascii/ASCII_GAP_REGISTRY.md#a-classer-010",
-                note: "shared relation_graph gap owner records routed and summary boundaries",
+                note: "unified graph gap entry records routed and summary boundaries",
             },
         ],
     },
@@ -522,13 +522,13 @@ const ASCII_CAPABILITY_DEFINITIONS: &[AsciiCapabilityDefinition] = &[
             },
             AsciiCapabilityEvidence {
                 kind: AsciiEvidenceKind::LocalSemanticProbe,
-                source: "crates/merman-ascii/src/relation_graph/tests/",
-                note: "shared topology and private-channel tests retain declaration-order stability, disjoint routes, exact/N-1 work admission, and fallback ledger ownership",
+                source: "crates/merman-ascii/src/graph/routing/tests/",
+                note: "shared scene tests cover disjoint routes, exact/N-1 work admission, and cancellation",
             },
             AsciiCapabilityEvidence {
                 kind: AsciiEvidenceKind::GapRegistry,
                 source: "docs/rendering/ascii/ASCII_GAP_REGISTRY.md#a-classer-010",
-                note: "shared relation_graph gap owner records routed and summary boundaries",
+                note: "unified graph gap entry records routed and summary boundaries",
             },
         ],
     },
@@ -1664,7 +1664,7 @@ mod tests {
                 "{diagram_type} should cite its parser-backed cycle and direction tests",
             );
             assert!(capability.evidence.iter().any(|evidence| {
-                evidence.source.ends_with("relation_graph/tests/")
+                evidence.source.ends_with("graph/routing/tests/")
                     && evidence.note.contains("disjoint routes")
                     && evidence.note.contains("exact/N-1")
             }));

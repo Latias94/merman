@@ -1242,9 +1242,16 @@ fn render_ascii_relation_resource_limit_never_falls_back_to_summary() {
 
 #[test]
 fn render_ascii_accepts_relation_summary_diagnostics_option() {
+    let mut source = String::from(
+        "classDiagram\nclass A\nclass B\nclass C\nA --> B : ab\nB --> A : ba\nA --> C : ac\nC --> A : ca\nB --> C : bc\nC --> B : cb\nA --> A : self",
+    );
+    for lane in 0..24 {
+        use std::fmt::Write as _;
+        writeln!(source, "\nA --> B : extra{lane:02}").unwrap();
+    }
     let text = String::from_utf8(
         render_ascii(
-            b"classDiagram\nclass A\nclass B\nclass C\nA --> B : ab\nB --> A : ba\nA --> C : ac\nC --> A : ca\nB --> C : bc\nC --> B : cb\nA --> A : self",
+            source.as_bytes(),
             br#"{ "resources": { "limits": { "max_ascii_grid_cells": 10000 } }, "ascii": { "charset": "ascii", "relationSummaryDiagnostics": true } }"#,
         )
         .unwrap(),

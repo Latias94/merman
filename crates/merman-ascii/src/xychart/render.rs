@@ -1,161 +1,104 @@
-use crate::xychart::XyChartView;
 mod disclosure;
 mod empty;
 
+use super::XyChartView;
 use super::plot::{
-    ChartChars, HorizontalAxisLabelPlan, HorizontalPlotAdmissionPlan, SeriesPlan,
-    TerminalChartCardinality, TerminalChartPlan, ValueRange, VerticalPlotAdmissionPlan,
-    XyChartCheckpointCursor, XyChartPlotArea, apply_vertical_bar_data_labels,
-    build_horizontal_plot_rows, build_vertical_plot, checked_grid_sub, format_data_number,
-    format_tick_number, horizontal_bar_span, plan_horizontal_plot_admission,
-    plan_vertical_plot_admission,
+    ChartChars, HorizontalAxisLabelPlan, PlotGeometry, TerminalChartCardinality, TerminalChartPlan,
+    ValueRange, XyChartCheckpointCursor, XyChartPlotArea, apply_vertical_bar_data_labels,
+    checked_grid_sub, format_data_number, format_tick_number, horizontal_bar_span, paint_plot,
 };
-use crate::canvas::finish_styled_lines_with_resources_with_execution;
+use crate::canvas::{Canvas, finish_styled_lines_with_resources_with_execution};
 use crate::color::{AsciiColorMode, AsciiColorRole};
 use crate::error::AsciiError;
 use crate::operation::AsciiExecution;
-use crate::options::TerminalWidthProfile;
-use crate::options::XyChartLayoutPolicy;
+use crate::options::{TerminalWidthProfile, XyChartLayoutPolicy};
 #[cfg(test)]
 use crate::resource::AsciiResourcePolicy;
-use crate::resource::{AsciiResourceLimitPhase, LogicalExtent, ResourceContext};
+use crate::resource::{AsciiResourceLimitId, AsciiResourceLimitPhase, ResourceContext};
 use crate::safe_text::{
     LabelBreakPolicy, charge_text_layout, try_plan_normalized_label_lines_with_policy,
 };
 use crate::text::{StyledLine, display_width_with_profile, truncate_display_width_with_profile};
 use crate::{AsciiRenderOptions, Result};
 use disclosure::{
-    TitleOwner, band_domain_disclosure_line_width, linear_domain_disclosure_line_widths,
-    measure_value_disclosure, push_title_display_line, push_value_disclosure_lines,
-    title_display_line_width,
+    TitleOwner, disclosure_row_count, push_title_display_line, push_value_disclosure_lines,
 };
+use merman_model::OperationPhase;
 #[cfg(test)]
 use merman_model::families::xy_chart::XyChartDiagramRenderModel;
 use merman_model::families::xy_chart::{
     XyChartAxisDisplayPolicy, XyChartAxisModel, XyChartPlotType,
 };
 type ChartLine = StyledLine;
-type CategoryLabel = String;
 const SHARED_SAMPLE_LEGEND: &str = "  X shared samples";
 
-#[derive(Debug, Default)]
-struct ChartDocument {
+struct ChartDocument<'a> {
     lines: Vec<ChartLine>,
     width: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PlotDocumentMetrics {
-    width: usize,
-    materialized_width: usize,
-    document_cells: usize,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct HorizontalPlotMetricsContext<'plan, 'model> {
-    plan: &'plan TerminalChartPlan<'model>,
-    plot_prefix_width: usize,
-    plot_area: XyChartPlotArea,
-    show_axis_labels: bool,
-    gutter: usize,
-    axis_mark: Option<char>,
-    preserve_color: bool,
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct ChartDocumentPlan {
-    width: usize,
-    materialized_width: usize,
     height: usize,
-    document_cells: usize,
-    transient_grid_cells: usize,
+    plot_cells: usize,
+    padded_cells: usize,
+    options: &'a AsciiRenderOptions,
+    layout: &'a ResourceContext,
+    emit: ResourceContext,
+    storage: ResourceContext,
 }
 
-impl ChartDocumentPlan {
-    fn include_line(&mut self, width: usize, resources: &ResourceContext) -> Result<()> {
-        self.include_materialized_line(width, width, resources)
-    }
-
-    fn include_materialized_block(
-        &mut self,
-        width: usize,
-        materialized_width: usize,
+impl<'a> ChartDocument<'a> {
+    fn new(
         height: usize,
-        document_cells: usize,
-        resources: &ResourceContext,
-    ) -> Result<()> {
-        if height == 0 {
-            return Ok(());
+        plot_cells: usize,
+        options: &'a AsciiRenderOptions,
+        layout: &'a ResourceContext,
+        execution: AsciiExecution<'_>,
+    ) -> Self {
+        let emit = execution.resource_context(layout, OperationPhase::Emit);
+        Self {
+            lines: Vec::new(),
+            width: 0,
+            height,
+            plot_cells,
+            padded_cells: 0,
+            options,
+            layout,
+            storage: emit.scoped_for_grid_row(),
+            emit,
         }
-        self.width = self.width.max(width);
-        self.materialized_width = self.materialized_width.max(materialized_width);
-        self.height = resources.checked_grid_add(self.height, height)?;
-        self.document_cells =
-            checked_document_cells_add(self.document_cells, document_cells, resources)?;
+    }
+
+    fn check_width(&self, width: usize) -> Result<()> {
+        // Keep the public grid budget for the padded document and its source plot.
+        let extent = self.layout.grid_extent(width, self.height)?;
+        let concurrent = self
+            .layout
+            .checked_grid_add(self.plot_cells, extent.cells())?;
+        self.layout.grid_extent(concurrent, 1)?;
         Ok(())
     }
 
-    fn include_materialized_line(
-        &mut self,
-        width: usize,
-        materialized_width: usize,
-        resources: &ResourceContext,
-    ) -> Result<()> {
-        self.include_materialized_block(width, materialized_width, 1, width, resources)
+    fn line(&self) -> ChartLine {
+        ChartLine::with_resources(self.options.terminal_width_profile, &self.storage.scoped())
     }
 
-    fn include_transient_grid(&mut self, cells: usize, resources: &ResourceContext) -> Result<()> {
-        self.transient_grid_cells = resources.checked_grid_add(self.transient_grid_cells, cells)?;
-        Ok(())
-    }
-
-    fn admit_grid(&self, resources: &ResourceContext) -> Result<LogicalExtent> {
-        resources.grid_extent(self.width, self.height)?;
-        let materialized_extent = resources.grid_extent(self.materialized_width, self.height)?;
-        let concurrent_cells =
-            resources.checked_grid_add(self.transient_grid_cells, materialized_extent.cells())?;
-        resources.grid_extent(concurrent_cells, 1)?;
-        Ok(materialized_extent)
-    }
-
-    fn materialize(
-        self,
-        materialized_extent: LogicalExtent,
-        resources: &mut ResourceContext,
-        materialize: impl FnOnce(&mut ResourceContext) -> Result<ChartDocument>,
-    ) -> Result<ChartDocument> {
-        let plan = self;
-        resources.transaction(|resources| {
-            resources.charge_usage(0, plan.document_cells)?;
-            // Materialization builds complete StyledLine values and therefore performs its own
-            // document-cell charges. Keep those charges in a disposable document scope: the
-            // plan's exact aggregate was admitted above and is committed only once.
-            let mut materialize_resources =
-                resources.scoped_after_document_admission(materialized_extent.cells())?;
-            let document = materialize(&mut materialize_resources)?;
-            if document.width != plan.materialized_width || document.lines.len() != plan.height {
-                return Err(invalid_chart_document_extent_plan());
+    fn write_text(&self, line: &mut ChartLine, text: &str, role: AsciiColorRole) -> Result<()> {
+        line.try_push_role_text_with_admission(text, role, |len, width| {
+            let end = self.layout.checked_grid_add(len, width)?;
+            if end > self.width {
+                self.check_width(end)?;
             }
-            Ok(document)
+            Ok(())
         })
     }
-}
 
-fn checked_document_cells_add(
-    current: usize,
-    delta: usize,
-    resources: &ResourceContext,
-) -> Result<usize> {
-    current
-        .checked_add(delta)
-        .ok_or_else(|| resources.overflow(crate::resource::AsciiResourceLimitId::MaxDocumentCells))
-}
-
-impl ChartDocument {
-    fn push(&mut self, line: ChartLine, resources: &ResourceContext) -> Result<()> {
-        let height = resources.checked_grid_add(self.lines.len(), 1)?;
+    fn push(&mut self, mut line: ChartLine) -> Result<()> {
         let width = self.width.max(line.len());
-        resources.grid_extent(width, height)?;
+        self.check_width(width)?;
+        self.padded_cells = self
+            .layout
+            .checked_grid_add(self.padded_cells, line.len())?;
+        let preserve_color = self.options.color_mode != AsciiColorMode::Plain;
+        line.try_trim_for_encoding(preserve_color, || self.emit.charge_layout_work(1))?;
+        self.emit.charge_document_cells(line.len())?;
         self.lines
             .try_reserve(1)
             .map_err(|_| allocation_failed(AsciiResourceLimitPhase::LayoutWork))?;
@@ -163,15 +106,48 @@ impl ChartDocument {
         self.width = width;
         Ok(())
     }
-}
 
-#[derive(Debug, Clone, Copy)]
-struct ChartRenderContext<'a> {
-    y_range: ValueRange,
-    chars: ChartChars,
-    plot_area: XyChartPlotArea,
-    plot_extent: LogicalExtent,
-    options: &'a AsciiRenderOptions,
+    fn append_plot_row(
+        &self,
+        line: &mut ChartLine,
+        canvas: &Canvas,
+        row: usize,
+        checkpoints: &mut XyChartCheckpointCursor<'_>,
+    ) -> Result<()> {
+        let (cells, arena) = canvas
+            .surface_row(row)
+            .ok_or_else(|| self.layout.grid_overflow())?;
+        line.try_push_surface_cells_with_checkpoint(cells, arena, &self.storage, || {
+            checkpoints.tick(OperationPhase::Emit)
+        })
+    }
+
+    fn finish(mut self, tick_cells: usize, execution: AsciiExecution<'_>) -> Result<String> {
+        // Horizontal tick labels originally occupied a scratch row as well as their final
+        // row. Keep its document limit when that peak exceeds the padded document rectangle.
+        let padded_rectangle = self.layout.checked_grid_mul(self.width, self.height)?;
+        let tick_peak = self
+            .padded_cells
+            .checked_add(tick_cells)
+            .ok_or_else(|| self.emit.overflow(AsciiResourceLimitId::MaxDocumentCells))?;
+        if tick_peak > padded_rectangle {
+            self.emit
+                .check(AsciiResourceLimitId::MaxDocumentCells, tick_peak)?;
+        }
+        debug_assert_eq!(self.lines.len(), self.height);
+        execution.admit_primary_extent(
+            self.width,
+            self.height,
+            self.options.terminal_width_profile,
+        )?;
+        finish_styled_lines_with_resources_with_execution(
+            &self.lines,
+            self.options,
+            false,
+            &mut self.emit,
+            execution,
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,35 +268,15 @@ fn render_xychart_diagram_controlled_with_base(
     // needed to decide whether the plot itself fits the configured grid.
     execution.checkpoint(merman_model::OperationPhase::Layout)?;
     let plan = TerminalChartPlan::build(model, cardinality, horizontal, &mut resources)?;
-    let context = ChartRenderContext {
-        y_range: plan.y_range,
-        chars,
-        plot_area,
-        plot_extent,
-        options,
+    let geometry = PlotGeometry {
+        area: plot_area,
+        extent: plot_extent,
+        horizontal,
     };
-
-    if horizontal {
-        let mut checkpoints = XyChartCheckpointCursor::new(execution);
-        return render_horizontal(
-            model,
-            &plan,
-            context,
-            &mut resources,
-            execution,
-            &mut checkpoints,
-        );
-    }
-
-    let mut checkpoints = XyChartCheckpointCursor::new(execution);
-    render_vertical(
-        model,
-        &plan,
-        context,
-        &mut resources,
-        execution,
-        &mut checkpoints,
-    )
+    let resources = resources.scoped();
+    resources.transaction(|resources| {
+        render_chart(model, &plan, geometry, chars, options, resources, execution)
+    })
 }
 
 fn validate_xychart_model(model: &XyChartView<'_>) -> Result<ChartOrientation> {
@@ -345,1140 +301,347 @@ fn validate_xychart_model(model: &XyChartView<'_>) -> Result<ChartOrientation> {
     Ok(orientation)
 }
 
-fn render_vertical(
+fn render_chart(
     model: &XyChartView<'_>,
     plan: &TerminalChartPlan<'_>,
-    context: ChartRenderContext<'_>,
-    resources: &mut ResourceContext,
+    geometry: PlotGeometry,
+    chars: ChartChars,
+    options: &AsciiRenderOptions,
+    resources: &ResourceContext,
     execution: AsciiExecution<'_>,
-    checkpoints: &mut XyChartCheckpointCursor<'_>,
 ) -> Result<String> {
-    let ChartRenderContext {
-        y_range,
-        chars,
-        plot_area,
-        plot_extent,
-        options,
-    } = context;
-    let width_profile = options.terminal_width_profile;
-    let categories = &plan.category_labels;
-    let mut document_resources = resources.scoped();
-    let resources = &mut document_resources;
-    let show_y_labels = axis_labels_visible(model.display.y_axis);
+    let PlotGeometry {
+        area,
+        extent,
+        horizontal,
+    } = geometry;
+    let (side, bottom) = if horizontal {
+        (model.display.x_axis, model.display.y_axis)
+    } else {
+        (model.display.y_axis, model.display.x_axis)
+    };
+    let mut layout = resources.clone();
     let mut disclosure = plan.disclosure_plan(
-        plot_area,
-        false,
-        axis_labels_visible(model.display.x_axis),
-        show_y_labels,
-        resources,
+        area,
+        horizontal,
+        model.display.x_axis.show_label,
+        model.display.y_axis.show_label,
+        &mut layout,
     )?;
-    disclosure.values |= model.display.show_data_label && !uses_compact_bar_data_labels(model);
-    let requires_disclosure = disclosure.is_required();
-    let (tick_labels, min_label, gutter) = if show_y_labels {
-        let tick_labels = vertical_tick_labels(y_range, plot_area, resources)?;
-        let min_label = Some(format_tick_number(
-            y_range.min,
-            y_range.step_for(plot_area.vertical_height),
-        ));
-        let gutter = label_gutter(
-            min_label
-                .iter()
-                .map(String::as_str)
-                .chain(tick_labels.iter().map(String::as_str)),
-            width_profile,
-            resources,
-        )?;
-        (tick_labels, min_label, gutter)
-    } else {
-        (empty_labels(plot_area.vertical_height)?, None, 0)
-    };
-    let y_axis_mark = vertical_axis_mark(model.display.y_axis, chars);
-    let baseline_mark = if model.display.x_axis.show_axis_line || model.display.x_axis.show_tick {
+    let compact_labels = model.display.show_data_label && uses_compact_bar_data_labels(model);
+    disclosure.values |= model.display.show_data_label && !compact_labels;
+    let outside_labels = compact_labels && model.display.show_data_label_outside_bar;
+    let outside_vertical = outside_labels && !horizontal;
+    let axis_mark = vertical_axis_mark(side, chars);
+    let baseline_mark = if bottom.show_axis_line || bottom.show_tick {
         Some(chars.origin)
     } else {
-        y_axis_mark
+        axis_mark
     };
-    let reserve_axis_slot = show_y_labels || y_axis_mark.is_some() || baseline_mark.is_some();
-    let plot_prefix_width = plot_prefix_width(show_y_labels, reserve_axis_slot, gutter, resources)?;
-    let compact_inside_labels = model.display.show_data_label
-        && uses_compact_bar_data_labels(model)
-        && !model.display.show_data_label_outside_bar;
-    let outside_data_labels = if model.display.show_data_label
-        && uses_compact_bar_data_labels(model)
-        && model.display.show_data_label_outside_bar
-    {
-        compact_bar_value_labels(model, plan, resources)?
+    let reserve_axis_slot = side.show_label || baseline_mark.is_some();
+    let baseline = if horizontal {
+        bottom.show_label
     } else {
-        None
-    };
-    let vertical_plan = plan_vertical_plot_admission(
-        plan,
-        plot_area,
-        plot_extent,
-        compact_inside_labels,
-        options.color_mode != AsciiColorMode::Plain,
-        resources,
-        checkpoints,
+        side.show_label
+    } || baseline_mark.is_some();
+    let x_title = model
+        .display
+        .x_axis
+        .show_title
+        .then(|| nonempty_axis_title(&model.x_axis))
+        .flatten();
+    let y_title = model
+        .display
+        .y_axis
+        .show_title
+        .then(|| nonempty_axis_title(&model.y_axis))
+        .flatten();
+    let title = model.title.as_deref().filter(|_| model.display.show_title);
+    let legend = plan.series.len() > 1;
+    let extra_rows = [
+        title.is_some(),
+        y_title.is_some(),
+        legend,
+        outside_vertical,
+        baseline,
+        bottom.show_label,
+        x_title.is_some(),
+    ]
+    .into_iter()
+    .filter(|visible| *visible)
+    .count();
+    let height = resources.checked_grid_add(extent.height(), extra_rows)?;
+    let height = resources.checked_grid_add(
+        height,
+        disclosure_row_count(model, plan, chars, disclosure, resources)?,
     )?;
-    let mut document_plan = measure_vertical_document(
-        model,
-        plan,
-        chars,
-        &vertical_plan,
-        plot_extent,
-        plot_prefix_width,
-        &tick_labels,
-        gutter,
-        show_y_labels,
-        y_axis_mark,
-        baseline_mark,
-        outside_data_labels.as_deref(),
-        disclosure,
-        options,
-        resources,
-    )?;
-    document_plan.include_transient_grid(plot_extent.cells(), resources)?;
-    let materialized_extent = document_plan.admit_grid(resources)?;
-    execution.checkpoint(merman_model::OperationPhase::Emit)?;
-    let mut emit_resources =
-        execution.resource_context(resources, merman_model::OperationPhase::Emit);
-    let out = document_plan.materialize(materialized_extent, &mut emit_resources, |resources| {
-        let mut plot_resources = resources
-            .with_operation_phase(merman_model::OperationPhase::Layout)
-            .scoped();
-        let mut plot = build_vertical_plot(
-            plan,
-            chars,
-            plot_area,
-            plot_extent,
-            &mut plot_resources,
-            checkpoints,
-        )?;
-        let mut out = ChartDocument::default();
-        push_title_lines(&mut out, model, options, resources)?;
-        push_legend_line(&mut out, plan, chars, options, resources)?;
-        if model.display.show_data_label && uses_compact_bar_data_labels(model) {
-            if model.display.show_data_label_outside_bar {
-                if let Some(labels) = outside_data_labels.as_deref()
-                    && let Some(line) = vertical_data_label_line(
-                        labels,
-                        plot_prefix_width,
-                        plot_area,
-                        resources,
-                        checkpoints,
-                    )?
-                {
-                    out.push(line, resources)?;
-                }
-            } else {
-                apply_vertical_bar_data_labels(
-                    &mut plot,
-                    plan,
-                    plot_area,
-                    &mut plot_resources,
-                    checkpoints,
-                )?;
-            }
-        }
+    let mut out = ChartDocument::new(height, extent.cells(), options, resources, execution);
 
-        for (idx, row) in plot.rows.into_iter().enumerate() {
-            checkpoints.tick(merman_model::OperationPhase::Emit)?;
-            let label = &tick_labels[idx];
-            let mut line = new_chart_line(options, resources);
-            push_axis_prefix(
-                &mut line,
-                label,
-                gutter,
-                show_y_labels,
-                y_axis_mark,
-                reserve_axis_slot,
-                resources,
-            )?;
-            let mut checkpoint = || checkpoints.tick(merman_model::OperationPhase::Emit);
-            line.try_push_line_with_checkpoint(&row, &plot_resources, &mut checkpoint)?;
-            out.push(line, resources)?;
-        }
-
-        if show_y_labels || baseline_mark.is_some() {
-            let mut axis_line = new_chart_line(options, resources);
-            push_axis_baseline_prefix(
-                &mut axis_line,
-                min_label.as_deref().unwrap_or_default(),
-                gutter,
-                show_y_labels,
-                baseline_mark,
-                reserve_axis_slot,
-                resources,
-            )?;
-            if model.display.x_axis.show_axis_line {
-                resources.charge_layout_work(plot.width)?;
-                axis_line.try_push_role_repeat(
-                    chars.horizontal_axis,
-                    plot.width,
-                    AsciiColorRole::ChartAxis,
-                )?;
-            } else if model.display.x_axis.show_tick {
-                resources.charge_layout_work(plot.width)?;
-                axis_line.try_push_spaces(plot.width)?;
-            }
-            if model.display.x_axis.show_tick {
-                overlay_vertical_category_ticks(
-                    &mut axis_line,
-                    plot_prefix_width,
-                    categories.len(),
-                    plot_area,
-                    chars.horizontal_tick,
-                    resources,
-                    checkpoints,
-                )?;
-            }
-            out.push(axis_line, resources)?;
-        }
-
-        if axis_labels_visible(model.display.x_axis) {
-            charge_category_text(categories, resources)?;
-            let labels = plot_area.category_axis_labels(categories, resources, checkpoints)?;
-            let mut category_line = new_chart_line(options, resources);
-            resources.charge_layout_work(plot_prefix_width)?;
-            category_line.try_push_spaces(plot_prefix_width)?;
-            category_line
-                .try_push_role_text_with_unstyled_trailing_spaces(&labels, AsciiColorRole::Text)?;
-            out.push(category_line, resources)?;
-        }
-
-        if model.display.x_axis.show_title
-            && let Some(title) = nonempty_axis_title(&model.x_axis)
-        {
-            push_title_display_line(&mut out, TitleOwner::XAxis, title, options, resources)?;
-        }
-        if requires_disclosure {
-            push_value_disclosure_lines(
-                &mut out, model, plan, chars, disclosure, options, resources,
-            )?;
-        }
-        Ok(out)
-    })?;
-
-    finish_chart_lines_controlled(out, options, &mut emit_resources, execution)
-}
-
-fn render_horizontal(
-    model: &XyChartView<'_>,
-    plan: &TerminalChartPlan<'_>,
-    context: ChartRenderContext<'_>,
-    resources: &mut ResourceContext,
-    execution: AsciiExecution<'_>,
-    checkpoints: &mut XyChartCheckpointCursor<'_>,
-) -> Result<String> {
-    let ChartRenderContext {
-        y_range,
-        chars,
-        plot_area,
-        plot_extent,
-        options,
-    } = context;
-    let width_profile = options.terminal_width_profile;
-    let mut document_resources = resources.scoped();
-    let resources = &mut document_resources;
-    let show_x_labels = axis_labels_visible(model.display.x_axis);
-    let show_y_labels = axis_labels_visible(model.display.y_axis);
-    let mut disclosure =
-        plan.disclosure_plan(plot_area, true, show_x_labels, show_y_labels, resources)?;
-    disclosure.values |= model.display.show_data_label && !uses_compact_bar_data_labels(model);
-    let requires_disclosure = disclosure.is_required();
-    let gutter = if show_x_labels {
-        horizontal_label_gutter(&plan.horizontal_axis_labels, width_profile, resources)?
-    } else {
-        0
-    };
-    let x_axis_mark = vertical_axis_mark(model.display.x_axis, chars);
-    let baseline_mark = if model.display.y_axis.show_axis_line || model.display.y_axis.show_tick {
-        Some(chars.origin)
-    } else {
-        x_axis_mark
-    };
-    let reserve_axis_slot = show_x_labels || x_axis_mark.is_some() || baseline_mark.is_some();
-    let plot_prefix_width = plot_prefix_width(show_x_labels, reserve_axis_slot, gutter, resources)?;
-    let horizontal_plan = plan_horizontal_plot_admission(
-        plan,
-        plot_area,
-        plot_extent.height(),
-        resources,
-        checkpoints,
-    )?;
-    let metrics_context = HorizontalPlotMetricsContext {
-        plan,
-        plot_prefix_width,
-        plot_area,
-        show_axis_labels: show_x_labels,
-        gutter,
-        axis_mark: x_axis_mark,
-        preserve_color: options.color_mode != AsciiColorMode::Plain,
-    };
-    let mut document_plan = measure_horizontal_document(
-        model,
-        context,
-        metrics_context,
-        &horizontal_plan,
-        baseline_mark,
-        disclosure,
-        resources,
-    )?;
-    document_plan.include_transient_grid(plot_extent.cells(), resources)?;
-    let compact_bar_values = horizontal_plan.into_compact_bar_values();
-    let materialized_extent = document_plan.admit_grid(resources)?;
-    execution.checkpoint(merman_model::OperationPhase::Emit)?;
-    let mut emit_resources =
-        execution.resource_context(resources, merman_model::OperationPhase::Emit);
-    let out = document_plan.materialize(materialized_extent, &mut emit_resources, |resources| {
-        let categories = if show_x_labels {
-            plan.materialize_horizontal_axis_labels(resources)?
-        } else {
-            Vec::new()
-        };
-        let mut plot_resources = resources
-            .with_operation_phase(merman_model::OperationPhase::Layout)
-            .scoped();
-        let plot_rows = build_horizontal_plot_rows(
-            plan,
-            chars,
-            plot_area,
-            plot_extent,
-            compact_bar_values.as_ref(),
-            &mut plot_resources,
-            checkpoints,
-        )?;
-        let mut out = ChartDocument::default();
-        push_title_lines(&mut out, model, options, resources)?;
-        push_legend_line(&mut out, plan, chars, options, resources)?;
-        for plot_row in &plot_rows {
-            checkpoints.tick(merman_model::OperationPhase::Emit)?;
-            resources.charge_layout_work(1)?;
-            let category = plot_row
-                .show_category_label
-                .then(|| categories.get(plot_row.category_index))
-                .flatten()
-                .map(|label| label.as_ref())
-                .unwrap_or_default();
-            let mut line = new_chart_line(options, resources);
-            push_axis_prefix(
-                &mut line,
-                category,
-                gutter,
-                show_x_labels,
-                x_axis_mark,
-                reserve_axis_slot,
-                resources,
-            )?;
-            let mut checkpoint = || checkpoints.tick(merman_model::OperationPhase::Emit);
-            line.try_push_line_with_checkpoint(&plot_row.line, &plot_resources, &mut checkpoint)?;
-            if model.display.show_data_label
-                && uses_compact_bar_data_labels(model)
-                && let (Some(value), Some(label)) =
-                    (plot_row.bar_value, plot_row.bar_label.as_deref())
-            {
-                let written_inside = if model.display.show_data_label_outside_bar {
-                    false
-                } else {
-                    write_horizontal_inside_data_label(
-                        &mut line,
-                        plot_prefix_width,
-                        label,
-                        value,
-                        y_range,
-                        plot_area,
-                        resources,
-                    )?
-                };
-                if !written_inside {
-                    push_horizontal_outside_data_label(&mut line, label, resources)?;
-                }
-            }
-            out.push(line, resources)?;
-        }
-
-        if axis_labels_visible(model.display.y_axis) || baseline_mark.is_some() {
-            let mut axis_line = new_chart_line(options, resources);
-            push_axis_baseline_prefix(
-                &mut axis_line,
-                "",
-                gutter,
-                show_x_labels,
-                baseline_mark,
-                reserve_axis_slot,
-                resources,
-            )?;
-            if model.display.y_axis.show_axis_line {
-                resources.charge_layout_work(plot_area.horizontal_width)?;
-                axis_line.try_push_role_repeat(
-                    chars.horizontal_axis,
-                    plot_area.horizontal_width,
-                    AsciiColorRole::ChartAxis,
-                )?;
-            } else if model.display.y_axis.show_tick {
-                resources.charge_layout_work(plot_area.horizontal_width)?;
-                axis_line.try_push_spaces(plot_area.horizontal_width)?;
-            }
-            if model.display.y_axis.show_tick {
-                overlay_horizontal_value_ticks(
-                    &mut axis_line,
-                    plot_prefix_width,
-                    plot_area,
-                    chars.horizontal_tick,
-                    resources,
-                    checkpoints,
-                )?;
-            }
-            out.push(axis_line, resources)?;
-        }
-
-        if axis_labels_visible(model.display.y_axis) {
-            let tick_labels = horizontal_tick_label_line(y_range, plot_area, resources)?;
-            let mut tick_line = new_chart_line(options, resources);
-            resources.charge_layout_work(plot_prefix_width)?;
-            tick_line.try_push_spaces(plot_prefix_width)?;
-            let mut checkpoint = || checkpoints.tick(merman_model::OperationPhase::Emit);
-            tick_line.try_push_line_with_checkpoint(
-                &tick_labels,
-                &plot_resources,
-                &mut checkpoint,
-            )?;
-            out.push(tick_line, resources)?;
-        }
-
-        if model.display.x_axis.show_title
-            && let Some(title) = nonempty_axis_title(&model.x_axis)
-        {
-            push_title_display_line(&mut out, TitleOwner::XAxis, title, options, resources)?;
-        }
-        if requires_disclosure {
-            push_value_disclosure_lines(
-                &mut out, model, plan, chars, disclosure, options, resources,
-            )?;
-        }
-        Ok(out)
-    })?;
-
-    finish_chart_lines_controlled(out, options, &mut emit_resources, execution)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn measure_vertical_document(
-    model: &XyChartView<'_>,
-    plan: &TerminalChartPlan<'_>,
-    chars: ChartChars,
-    vertical_plan: &VerticalPlotAdmissionPlan,
-    plot_extent: LogicalExtent,
-    plot_prefix_width: usize,
-    tick_labels: &[String],
-    gutter: usize,
-    show_y_labels: bool,
-    y_axis_mark: Option<char>,
-    baseline_mark: Option<char>,
-    outside_data_labels: Option<&[String]>,
-    disclosure: super::plot::TerminalDisclosurePlan,
-    options: &AsciiRenderOptions,
-    resources: &mut ResourceContext,
-) -> Result<ChartDocumentPlan> {
-    let mut document = ChartDocumentPlan::default();
-    let plot_area = XyChartPlotArea::from_options(options);
-    measure_chart_header(&mut document, model, plan, chars, options, resources)?;
-    if disclosure.is_required() {
-        measure_value_disclosure_lines(
-            &mut document,
-            model,
-            plan,
-            chars,
-            disclosure,
-            options,
-            resources,
-        )?;
-    }
-
-    let plot_row_width = resources.checked_grid_add(plot_prefix_width, plot_extent.width())?;
-    if let Some(labels) = outside_data_labels
-        && let Some(retained_width) = vertical_data_label_line_retained_width(
-            labels,
-            plot_prefix_width,
-            plot_area,
-            resources,
-        )?
-    {
-        document.include_materialized_line(retained_width, plot_row_width, resources)?;
-    }
-    let plot_metrics = vertical_plot_document_metrics(
-        vertical_plan,
-        tick_labels,
-        plot_prefix_width,
-        gutter,
-        show_y_labels,
-        y_axis_mark,
-        options.color_mode != AsciiColorMode::Plain,
-        options.terminal_width_profile,
-        plot_extent,
-        resources,
-    )?;
-    document.include_materialized_block(
-        plot_metrics.width,
-        plot_metrics.materialized_width,
-        plot_extent.height(),
-        plot_metrics.document_cells,
-        resources,
-    )?;
-
-    if show_y_labels || baseline_mark.is_some() {
-        let retained_prefix_width = if baseline_mark.is_some() {
-            plot_prefix_width
-        } else if show_y_labels {
-            gutter
-        } else {
-            0
-        };
-        let baseline_width = vertical_axis_baseline_retained_width(
-            model.display.x_axis,
-            plan.category_labels.len(),
-            plot_prefix_width,
-            plot_row_width,
-            plot_area,
-            retained_prefix_width,
-            resources,
-        )?;
-        document.include_line(baseline_width, resources)?;
-    }
-    if axis_labels_visible(model.display.x_axis) {
-        let labels_width =
-            plot_area.band_labels_retained_width(&plan.category_labels, resources)?;
-        let retained_width = if labels_width == 0 {
-            0
-        } else {
-            resources.checked_grid_add(plot_prefix_width, labels_width)?
-        };
-        document.include_materialized_line(retained_width, plot_row_width, resources)?;
-    }
-    if model.display.x_axis.show_title
-        && let Some(title) = nonempty_axis_title(&model.x_axis)
-    {
-        let width = title_display_line_width(TitleOwner::XAxis, title, options, resources)?;
-        document.include_line(width, resources)?;
-    }
-    Ok(document)
-}
-
-fn vertical_axis_baseline_retained_width(
-    x_axis: XyChartAxisDisplayPolicy,
-    category_count: usize,
-    plot_prefix_width: usize,
-    plot_row_width: usize,
-    plot_area: XyChartPlotArea,
-    retained_prefix_width: usize,
-    resources: &ResourceContext,
-) -> Result<usize> {
-    if x_axis.show_axis_line {
-        return Ok(plot_row_width);
-    }
-    if !x_axis.show_tick || category_count == 0 {
-        return Ok(retained_prefix_width);
-    }
-
-    let last_center = plot_area.vertical_band_center(category_count - 1, resources)?;
-    let retained_plot_width = resources.checked_grid_add(last_center, 1)?;
-    resources.checked_grid_add(plot_prefix_width, retained_plot_width)
-}
-
-fn measure_horizontal_document(
-    model: &XyChartView<'_>,
-    chart: ChartRenderContext<'_>,
-    metrics: HorizontalPlotMetricsContext<'_, '_>,
-    horizontal_plan: &HorizontalPlotAdmissionPlan,
-    baseline_mark: Option<char>,
-    disclosure: super::plot::TerminalDisclosurePlan,
-    resources: &mut ResourceContext,
-) -> Result<ChartDocumentPlan> {
-    let ChartRenderContext {
-        chars,
-        plot_area,
-        plot_extent,
-        options,
-        ..
-    } = chart;
-    let HorizontalPlotMetricsContext {
-        plan,
-        plot_prefix_width,
-        ..
-    } = metrics;
-    let mut document = ChartDocumentPlan::default();
-    measure_chart_header(&mut document, model, plan, chars, options, resources)?;
-    if disclosure.is_required() {
-        measure_value_disclosure_lines(
-            &mut document,
-            model,
-            plan,
-            chars,
-            disclosure,
-            options,
-            resources,
-        )?;
-    }
-
-    let plot_metrics =
-        horizontal_plot_document_metrics(model, metrics, horizontal_plan, resources)?;
-    document.include_materialized_block(
-        plot_metrics.width,
-        plot_metrics.materialized_width,
-        plot_extent.height(),
-        plot_metrics.document_cells,
-        resources,
-    )?;
-
-    if axis_labels_visible(model.display.y_axis) || baseline_mark.is_some() {
-        let (retained_width, materialized_width) = horizontal_axis_baseline_widths(
-            model.display.y_axis,
-            plot_prefix_width,
-            plot_area.horizontal_width,
-            baseline_mark,
-            resources,
-        )?;
-        document.include_materialized_line(retained_width, materialized_width, resources)?;
-    }
-    if axis_labels_visible(model.display.y_axis) {
-        document.include_line(
-            resources.checked_grid_add(plot_prefix_width, plot_area.horizontal_width)?,
-            resources,
-        )?;
-    }
-    if model.display.x_axis.show_title
-        && let Some(title) = nonempty_axis_title(&model.x_axis)
-    {
-        let width = title_display_line_width(TitleOwner::XAxis, title, options, resources)?;
-        document.include_line(width, resources)?;
-    }
-    Ok(document)
-}
-
-fn horizontal_axis_baseline_widths(
-    y_axis: XyChartAxisDisplayPolicy,
-    plot_prefix_width: usize,
-    plot_width: usize,
-    baseline_mark: Option<char>,
-    resources: &ResourceContext,
-) -> Result<(usize, usize)> {
-    if y_axis.show_axis_line || y_axis.show_tick {
-        let width = resources.checked_grid_add(plot_prefix_width, plot_width)?;
-        return Ok((width, width));
-    }
-    let retained_width = if baseline_mark.is_some() {
-        plot_prefix_width
-    } else {
-        0
-    };
-    Ok((retained_width, plot_prefix_width))
-}
-
-fn measure_chart_header(
-    document: &mut ChartDocumentPlan,
-    model: &XyChartView<'_>,
-    plan: &TerminalChartPlan<'_>,
-    chars: ChartChars,
-    options: &AsciiRenderOptions,
-    resources: &mut ResourceContext,
-) -> Result<()> {
-    if model.display.show_title
-        && let Some(title) = model.title.as_deref()
-    {
-        let width = title_display_line_width(TitleOwner::Chart, title, options, resources)?;
-        document.include_line(width, resources)?;
-    }
-    if model.display.y_axis.show_title
-        && let Some(title) = nonempty_axis_title(&model.y_axis)
-    {
-        let width = title_display_line_width(TitleOwner::YAxis, title, options, resources)?;
-        document.include_line(width, resources)?;
-    }
-    if let Some(width) = legend_line_width(plan, chars, options, resources)? {
-        document.include_line(width, resources)?;
-    }
-    Ok(())
-}
-
-fn legend_line_width(
-    plan: &TerminalChartPlan<'_>,
-    _chars: ChartChars,
-    options: &AsciiRenderOptions,
-    resources: &mut ResourceContext,
-) -> Result<Option<usize>> {
-    if plan.series.len() <= 1 {
-        return Ok(None);
-    }
-
-    let mut width = 0usize;
-    let mut state = SeriesLabelState::default();
-    for series in &plan.series {
-        resources.charge_layout_work(1)?;
-        if series.series_index > 0 {
-            width = resources.checked_grid_add(width, 2)?;
-        }
-        width = resources.checked_grid_add(width, 2)?;
-        let label_width = match normalized_optional_text_width(
-            series.title,
+    let y_ticks = (side.show_label && !horizontal)
+        .then(|| vertical_tick_labels(plan.y_range, area, resources))
+        .transpose()?;
+    let min_label = y_ticks.as_ref().map(|_| {
+        format_tick_number(
+            plan.y_range.min,
+            plan.y_range.step_for(area.vertical_height),
+        )
+    });
+    let gutter = if horizontal && side.show_label {
+        horizontal_label_gutter(
+            &plan.horizontal_axis_labels,
             options.terminal_width_profile,
             resources,
-        )? {
-            Some(width) => {
-                match series.plot_type {
-                    XyChartPlotType::Bar => state.bar_index += 1,
-                    XyChartPlotType::Line => state.line_index += 1,
-                }
-                width
-            }
-            None => {
-                let label = match series.plot_type {
-                    XyChartPlotType::Bar => {
-                        state.bar_index += 1;
-                        format!("Bar {}", state.bar_index)
-                    }
-                    XyChartPlotType::Line => {
-                        state.line_index += 1;
-                        format!("Line {}", state.line_index)
-                    }
-                };
-                charge_text_layout(resources, &label)?;
-                display_width_with_profile(&label, options.terminal_width_profile)
-            }
-        };
-        width = resources.checked_grid_add(width, label_width)?;
-    }
-    if plan.line_series_count > 1 {
-        width = resources.checked_grid_add(width, SHARED_SAMPLE_LEGEND.len())?;
-    }
-    Ok(Some(width))
-}
-
-fn measure_value_disclosure_lines(
-    document: &mut ChartDocumentPlan,
-    model: &XyChartView<'_>,
-    plan: &TerminalChartPlan<'_>,
-    chars: ChartChars,
-    disclosure: super::plot::TerminalDisclosurePlan,
-    options: &AsciiRenderOptions,
-    resources: &mut ResourceContext,
-) -> Result<()> {
-    if let Some(width) =
-        band_domain_disclosure_line_width(model, plan, disclosure, options, resources)?
-    {
-        document.include_line(width, resources)?;
-    }
-    let (x_domain_width, y_domain_width) =
-        linear_domain_disclosure_line_widths(plan, disclosure, options, resources)?;
-    if let Some(width) = x_domain_width {
-        document.include_line(width, resources)?;
-    }
-    if let Some(width) = y_domain_width {
-        document.include_line(width, resources)?;
-    }
-    if !disclosure.values {
-        return Ok(());
-    }
-    for series in &plan.series {
-        measure_value_disclosure(document, model, series, plan, chars, options, resources)?;
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn vertical_plot_document_metrics(
-    vertical_plan: &VerticalPlotAdmissionPlan,
-    tick_labels: &[String],
-    plot_prefix_width: usize,
-    gutter: usize,
-    show_axis_labels: bool,
-    axis_mark: Option<char>,
-    preserve_color: bool,
-    width_profile: TerminalWidthProfile,
-    plot_extent: LogicalExtent,
-    resources: &mut ResourceContext,
-) -> Result<PlotDocumentMetrics> {
-    let row_widths = vertical_plan.row_widths();
-    if row_widths.len() != plot_extent.height() || tick_labels.len() != plot_extent.height() {
-        return Err(invalid_chart_document_extent_plan());
-    }
-
-    let materialized_width = resources.checked_grid_add(plot_prefix_width, plot_extent.width())?;
-    let mut width = 0usize;
-    let mut document_cells = 0usize;
-    for (label, plot_width) in tick_labels.iter().zip(row_widths.iter().copied()) {
-        resources.charge_layout_work(1)?;
-        let row_width = if plot_width > 0 {
-            resources.checked_grid_add(plot_prefix_width, plot_width)?
-        } else {
-            axis_prefix_retained_width(
-                label,
-                gutter,
-                plot_prefix_width,
-                show_axis_labels,
-                axis_mark,
-                preserve_color,
-                width_profile,
-                resources,
-            )?
-        };
-        width = width.max(row_width);
-        document_cells = checked_document_cells_add(document_cells, row_width, resources)?;
-    }
-    Ok(PlotDocumentMetrics {
-        width,
-        materialized_width,
-        document_cells,
-    })
-}
-
-fn horizontal_plot_document_metrics(
-    model: &XyChartView<'_>,
-    context: HorizontalPlotMetricsContext<'_, '_>,
-    horizontal_plan: &HorizontalPlotAdmissionPlan,
-    resources: &mut ResourceContext,
-) -> Result<PlotDocumentMetrics> {
-    let HorizontalPlotMetricsContext {
-        plan,
-        plot_prefix_width,
-        plot_area,
-        ..
-    } = context;
-    let plot_row_widths = horizontal_plan.row_widths();
-    if plot_row_widths.len() != plan.horizontal_row_count(resources)? {
-        return Err(invalid_chart_document_extent_plan());
-    }
-
-    let mut width = 0usize;
-    let mut document_cells = 0usize;
-    for (row, plot_width) in plot_row_widths.iter().copied().enumerate() {
-        resources.charge_layout_work(1)?;
-        let row_width = horizontal_plot_row_document_width(context, row, plot_width, resources)?;
-        width = width.max(row_width);
-        document_cells = checked_document_cells_add(document_cells, row_width, resources)?;
-    }
-    let mut materialized_width = if plot_row_widths.is_empty() {
-        0
+        )?
+    } else if let Some(ticks) = &y_ticks {
+        ticks
+            .iter()
+            .map(String::len)
+            .chain(min_label.iter().map(String::len))
+            .max()
+            .unwrap_or(0)
     } else {
-        resources.checked_grid_add(plot_prefix_width, plot_area.horizontal_width)?
+        0
     };
+    let prefix_width = plot_prefix_width(side.show_label, reserve_axis_slot, gutter, resources)?;
+    let plot_row_width = resources.checked_grid_add(prefix_width, extent.width())?;
+    out.check_width(plot_row_width)?;
 
-    if !model.display.show_data_label || !uses_compact_bar_data_labels(model) {
-        return Ok(PlotDocumentMetrics {
-            width,
-            materialized_width,
-            document_cells,
-        });
+    let mut checkpoints = XyChartCheckpointCursor::new(execution);
+    let mut emit = out.emit.clone();
+    execution.checkpoint(OperationPhase::Emit)?;
+    if let Some(title) = title {
+        push_title_display_line(&mut out, TitleOwner::Chart, title)?;
     }
-    if plan.bar_series_count == 0 {
-        return Ok(PlotDocumentMetrics {
-            width,
-            materialized_width,
-            document_cells,
-        });
+    if let Some(title) = y_title {
+        push_title_display_line(&mut out, TitleOwner::YAxis, title)?;
+    }
+    if legend {
+        let line = legend_line(plan, chars, &out, &emit)?;
+        out.push(line)?;
+    }
+    if outside_vertical {
+        let labels = compact_bar_value_labels(plan, &emit)?;
+        push_bands(
+            &mut out,
+            &labels,
+            prefix_width,
+            area,
+            &mut emit,
+            &mut checkpoints,
+        )?;
     }
 
-    let materialized_plot_width =
-        resources.checked_grid_add(plot_prefix_width, plot_area.horizontal_width)?;
+    // The topology buffer coexists with the plot while line series are composed.
+    if plan.line_series_count > 0 {
+        resources.grid_extent(extent.cells(), 2)?;
+    }
+    resources.charge_layout_work(extent.cells())?;
+    let mut canvas = Canvas::try_with_controlled_resources(
+        extent.width(),
+        extent.height(),
+        area.width_profile,
+        resources,
+    )?;
+    let bar_values = paint_plot(
+        &mut canvas,
+        plan,
+        chars,
+        geometry,
+        horizontal && compact_labels,
+        &mut layout,
+        &mut checkpoints,
+    )?;
+    if compact_labels && !horizontal && !outside_labels {
+        apply_vertical_bar_data_labels(&mut canvas, plan, geometry, &mut layout, &mut checkpoints)?;
+    }
+
+    let categories = if horizontal && side.show_label {
+        plan.materialize_horizontal_axis_labels(&emit)?
+    } else {
+        Vec::new()
+    };
     let rows_per_slot = plan.horizontal_rows_per_slot();
-    for slot in 0..plan.slot_count {
-        resources.charge_layout_work(1)?;
-        let Some(value) = horizontal_plan.compact_bar_value(slot) else {
-            continue;
+    for row in 0..extent.height() {
+        checkpoints.tick(OperationPhase::Emit)?;
+        let label = if let Some(ticks) = &y_ticks {
+            ticks[row].as_str()
+        } else if horizontal && row.is_multiple_of(rows_per_slot) {
+            categories
+                .get(row / rows_per_slot)
+                .map_or("", |label| label.as_ref())
+        } else {
+            ""
         };
-        let label = format_data_number(value);
-        let label_width = display_width_with_profile(&label, plot_area.width_profile);
-        let bar_width = horizontal_bar_span(value, plan.y_range, plot_area).len();
-        let fits_inside = !model.display.show_data_label_outside_bar
-            && bar_width > 0
-            && label_width > 0
-            && label_width <= bar_width;
-        if !fits_inside && !label.is_empty() {
-            let row = resources.checked_grid_mul(slot, rows_per_slot)?;
-            let plot_width = plot_row_widths
-                .get(row)
-                .copied()
-                .ok_or_else(|| resources.grid_overflow())?;
-            let planned = horizontal_plot_row_document_width(context, row, plot_width, resources)?;
-            let outside = resources.checked_grid_add(
-                materialized_plot_width,
-                resources.checked_grid_add(1, label_width)?,
+        let mut line = out.line();
+        push_axis_prefix(
+            &mut line,
+            label,
+            gutter,
+            side.show_label,
+            axis_mark,
+            reserve_axis_slot,
+            &mut emit,
+        )?;
+        out.append_plot_row(&mut line, &canvas, row, &mut checkpoints)?;
+        if let Some(value) = bar_values
+            .as_ref()
+            .and_then(|values| values.value(row / rows_per_slot))
+        {
+            let label = format_data_number(value);
+            if outside_labels
+                || !write_horizontal_inside_data_label(
+                    &mut line,
+                    prefix_width,
+                    &label,
+                    value,
+                    plan.y_range,
+                    area,
+                    &mut emit,
+                )?
+            {
+                emit.charge_layout_work(1)?;
+                line.try_push_plain_char(' ')?;
+                out.write_text(&mut line, &label, AsciiColorRole::Text)?;
+            }
+        }
+        out.push(line)?;
+    }
+    drop(canvas);
+
+    if baseline {
+        let mut line = out.line();
+        push_axis_prefix(
+            &mut line,
+            min_label.as_deref().unwrap_or_default(),
+            gutter,
+            side.show_label,
+            baseline_mark,
+            reserve_axis_slot,
+            &mut emit,
+        )?;
+        if bottom.show_axis_line {
+            emit.charge_layout_work(extent.width())?;
+            line.try_push_role_repeat(
+                chars.horizontal_axis,
+                extent.width(),
+                AsciiColorRole::ChartAxis,
             )?;
-            width = width.max(outside);
-            materialized_width = materialized_width.max(outside);
-            document_cells = checked_document_cells_add(
-                document_cells,
-                checked_grid_sub(resources, outside, planned)?,
-                resources,
+        } else if bottom.show_tick {
+            emit.charge_layout_work(extent.width())?;
+            line.try_push_spaces(extent.width())?;
+        }
+        if bottom.show_tick {
+            if horizontal {
+                overlay_horizontal_value_ticks(
+                    &mut line,
+                    prefix_width,
+                    area,
+                    chars.horizontal_tick,
+                    &mut emit,
+                    &mut checkpoints,
+                )?;
+            } else {
+                overlay_vertical_category_ticks(
+                    &mut line,
+                    prefix_width,
+                    plan.category_labels.len(),
+                    area,
+                    chars.horizontal_tick,
+                    &mut emit,
+                    &mut checkpoints,
+                )?;
+            }
+        }
+        out.push(line)?;
+    }
+    if bottom.show_label {
+        if horizontal {
+            let mut line = out.line();
+            emit.charge_layout_work(prefix_width)?;
+            line.try_push_spaces(prefix_width)?;
+            let step = plan.y_range.step_for(1);
+            paint_horizontal_tick_labels(
+                &mut line,
+                &format_tick_number(plan.y_range.min, step),
+                &format_tick_number(plan.y_range.max, step),
+                prefix_width,
+                extent.width(),
+                &emit,
+            )?;
+            out.push(line)?;
+        } else {
+            push_bands(
+                &mut out,
+                &plan.category_labels,
+                prefix_width,
+                area,
+                &mut emit,
+                &mut checkpoints,
             )?;
         }
     }
-    Ok(PlotDocumentMetrics {
-        width,
-        materialized_width,
-        document_cells,
-    })
-}
-
-fn horizontal_plot_row_document_width(
-    context: HorizontalPlotMetricsContext<'_, '_>,
-    row: usize,
-    plot_width: usize,
-    resources: &mut ResourceContext,
-) -> Result<usize> {
-    if plot_width > 0 {
-        return resources.checked_grid_add(context.plot_prefix_width, plot_width);
+    if let Some(title) = x_title {
+        push_title_display_line(&mut out, TitleOwner::XAxis, title)?;
     }
-    horizontal_prefix_retained_width(context, row, resources)
-}
-
-fn horizontal_prefix_retained_width(
-    context: HorizontalPlotMetricsContext<'_, '_>,
-    row: usize,
-    resources: &mut ResourceContext,
-) -> Result<usize> {
-    let show_label =
-        context.show_axis_labels && row.is_multiple_of(context.plan.horizontal_rows_per_slot());
-    let label_metrics = if show_label {
-        let category_index = row / context.plan.horizontal_rows_per_slot();
-        let label = context
-            .plan
-            .horizontal_axis_labels
-            .get(category_index)
-            .ok_or_else(|| resources.grid_overflow())?;
-        horizontal_label_visible_metrics(label, context.plot_area.width_profile, resources)?
+    push_value_disclosure_lines(&mut out, model, plan, chars, disclosure)?;
+    let tick_cells = if horizontal && bottom.show_label {
+        extent.width()
     } else {
-        None
+        0
     };
-    axis_prefix_retained_width_from_metrics(
-        label_metrics,
-        context.gutter,
-        context.plot_prefix_width,
-        show_label,
-        context.axis_mark,
-        context.preserve_color,
-        resources,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn axis_prefix_retained_width(
-    label: &str,
-    gutter: usize,
-    plot_prefix_width: usize,
-    show_axis_labels: bool,
-    axis_mark: Option<char>,
-    preserve_color: bool,
-    width_profile: TerminalWidthProfile,
-    resources: &ResourceContext,
-) -> Result<usize> {
-    let metrics = normalized_visible_line_metrics(label, width_profile, resources)?;
-    axis_prefix_retained_width_from_metrics(
-        metrics,
-        gutter,
-        plot_prefix_width,
-        show_axis_labels,
-        axis_mark,
-        preserve_color,
-        resources,
-    )
-}
-
-fn axis_prefix_retained_width_from_metrics(
-    metrics: Option<(usize, usize)>,
-    gutter: usize,
-    plot_prefix_width: usize,
-    show_axis_labels: bool,
-    axis_mark: Option<char>,
-    preserve_color: bool,
-    resources: &ResourceContext,
-) -> Result<usize> {
-    if axis_mark.is_some() {
-        return Ok(plot_prefix_width);
-    }
-    if !show_axis_labels {
-        return Ok(0);
-    }
-
-    let Some((label_width, retained_width)) = metrics else {
-        return Ok(0);
-    };
-    let retained_width = if preserve_color {
-        label_width
-    } else {
-        retained_width
-    };
-    if retained_width == 0 {
-        return Ok(0);
-    }
-    let padding = checked_grid_sub(resources, gutter, label_width)?;
-    resources.checked_grid_add(padding, retained_width)
-}
-
-fn normalized_optional_text_width(
-    value: Option<&str>,
-    width_profile: TerminalWidthProfile,
-    resources: &ResourceContext,
-) -> Result<Option<usize>> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    let Some(plan) = try_plan_normalized_label_lines_with_policy(
-        value,
-        width_profile,
-        true,
-        None,
-        LabelBreakPolicy::VisibleLine,
-        resources,
-    )?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(plan.metrics().max_width))
-}
-
-fn normalized_visible_line_metrics(
-    value: &str,
-    width_profile: TerminalWidthProfile,
-    resources: &ResourceContext,
-) -> Result<Option<(usize, usize)>> {
-    let Some(plan) = try_plan_normalized_label_lines_with_policy(
-        value,
-        width_profile,
-        false,
-        None,
-        LabelBreakPolicy::VisibleLine,
-        resources,
-    )?
-    else {
-        return Ok(None);
-    };
-    let width = plan.metrics().max_width;
-    let mut retained_width = 0usize;
-    plan.try_visit_row_metrics_with_checkpoint(
-        value,
-        resources,
-        || resources.check_usage(0, 0),
-        |row| {
-            retained_width = retained_width.max(row.retained_width);
-            Ok(())
-        },
-    )?;
-    Ok(Some((width, retained_width)))
-}
-
-fn push_title_lines(
-    out: &mut ChartDocument,
-    model: &XyChartView<'_>,
-    options: &AsciiRenderOptions,
-    resources: &mut ResourceContext,
-) -> Result<()> {
-    if model.display.show_title
-        && let Some(title) = model.title.as_deref()
-    {
-        push_title_display_line(out, TitleOwner::Chart, title, options, resources)?;
-    }
-
-    if model.display.y_axis.show_title
-        && let Some(title) = nonempty_axis_title(&model.y_axis)
-    {
-        push_title_display_line(out, TitleOwner::YAxis, title, options, resources)?;
-    }
-    Ok(())
-}
-
-fn push_legend_line(
-    out: &mut ChartDocument,
-    plan: &TerminalChartPlan<'_>,
-    chars: ChartChars,
-    options: &AsciiRenderOptions,
-    resources: &mut ResourceContext,
-) -> Result<()> {
-    if plan.series.len() <= 1 {
-        return Ok(());
-    }
-
-    let line = legend_line(&plan.series, chars, options, resources)?;
-    out.push(line, resources)
+    out.finish(tick_cells, execution)
 }
 
 fn legend_line(
-    series: &[SeriesPlan<'_>],
+    plan: &TerminalChartPlan<'_>,
     chars: ChartChars,
-    options: &AsciiRenderOptions,
-    resources: &mut ResourceContext,
+    out: &ChartDocument<'_>,
+    resources: &ResourceContext,
 ) -> Result<ChartLine> {
-    let mut line = new_chart_line(options, resources);
-    let mut label_state = SeriesLabelState::default();
-
-    for series in series {
+    let mut line = out.line();
+    let profile = line.width_profile();
+    for series in &plan.series {
         resources.charge_layout_work(1)?;
-        if series.series_index > 0 {
-            resources.charge_layout_work(2)?;
-            line.try_push_spaces(2)?;
-        }
-
-        resources.charge_layout_work(2)?;
+        let separator = if series.series_index > 0 { 2 } else { 0 };
+        let prefix_end = resources.checked_grid_add(line.len(), separator + 2)?;
+        out.check_width(prefix_end)?;
+        line.try_push_spaces(separator)?;
         line.try_push_role_char(
             chars.series_symbol(series),
             AsciiColorRole::ChartSeries(series.series_index),
         )?;
         line.try_push_plain_char(' ')?;
-        let label = series_label(
-            series,
-            &mut label_state,
-            options.terminal_width_profile,
-            resources,
-        )?;
-        line.try_push_role_text(&label, AsciiColorRole::Text)?;
-    }
 
-    if series
-        .iter()
-        .filter(|series| series.plot_type == XyChartPlotType::Line)
-        .count()
-        > 1
-    {
-        line.try_push_role_text(SHARED_SAMPLE_LEGEND, AsciiColorRole::ChartAxis)?;
+        if let Some(title) = series.title
+            && let Some(title_plan) = try_plan_normalized_label_lines_with_policy(
+                title,
+                profile,
+                true,
+                None,
+                LabelBreakPolicy::VisibleLine,
+                resources,
+            )?
+        {
+            out.check_width(
+                resources.checked_grid_add(prefix_end, title_plan.metrics().max_width)?,
+            )?;
+            let (lines, _) = title_plan.materialize(title, &out.storage)?.into_parts();
+            if let [label] = lines.as_slice() {
+                out.write_text(&mut line, label, AsciiColorRole::Text)?;
+                continue;
+            }
+        }
+        let kind = match series.plot_type {
+            XyChartPlotType::Bar => "Bar",
+            XyChartPlotType::Line => "Line",
+        };
+        let label = format!("{kind} {}", series.kind_index + 1);
+        out.write_text(&mut line, &label, AsciiColorRole::Text)?;
     }
-
+    if plan.line_series_count > 1 {
+        out.write_text(&mut line, SHARED_SAMPLE_LEGEND, AsciiColorRole::ChartAxis)?;
+    }
     Ok(line)
-}
-
-#[derive(Debug, Default)]
-struct SeriesLabelState {
-    bar_index: usize,
-    line_index: usize,
-}
-
-fn series_label(
-    series: &SeriesPlan<'_>,
-    state: &mut SeriesLabelState,
-    width_profile: TerminalWidthProfile,
-    resources: &mut ResourceContext,
-) -> Result<String> {
-    let default_label = match series.plot_type {
-        XyChartPlotType::Bar => {
-            state.bar_index += 1;
-            format!("Bar {}", state.bar_index)
-        }
-        XyChartPlotType::Line => {
-            state.line_index += 1;
-            format!("Line {}", state.line_index)
-        }
-    };
-
-    if let Some(title) = series.title
-        && let Some(title) = normalized_optional_text(Some(title), width_profile, resources)?
-    {
-        return Ok(title);
-    }
-
-    charge_text_layout(resources, &default_label)?;
-    Ok(default_label)
-}
-
-fn axis_labels_visible(axis: XyChartAxisDisplayPolicy) -> bool {
-    axis.show_label
 }
 
 fn plot_prefix_width(
@@ -1540,40 +703,6 @@ fn push_axis_prefix(
     Ok(())
 }
 
-fn push_axis_baseline_prefix(
-    line: &mut ChartLine,
-    label: &str,
-    gutter: usize,
-    show_axis_labels: bool,
-    origin: Option<char>,
-    reserve_axis_slot: bool,
-    resources: &mut ResourceContext,
-) -> Result<()> {
-    if show_axis_labels {
-        charge_text_layout(resources, label)?;
-        let label_width = display_width_with_profile(label, line.width_profile());
-        let padding = checked_grid_sub(resources, gutter, label_width)?;
-        resources.charge_layout_work(gutter)?;
-        line.try_push_spaces(padding)?;
-        line.try_push_role_text(label, AsciiColorRole::Text)?;
-        resources.charge_layout_work(1)?;
-        line.try_push_plain_char(' ')?;
-    }
-
-    match origin {
-        Some(origin) => {
-            resources.charge_layout_work(1)?;
-            line.try_push_role_char(origin, AsciiColorRole::ChartAxis)?;
-        }
-        None if reserve_axis_slot => {
-            resources.charge_layout_work(1)?;
-            line.try_push_plain_char(' ')?;
-        }
-        None => {}
-    }
-    Ok(())
-}
-
 fn overlay_vertical_category_ticks(
     line: &mut ChartLine,
     plot_start: usize,
@@ -1617,42 +746,23 @@ fn overlay_horizontal_value_ticks(
     Ok(())
 }
 
-fn vertical_data_label_line(
+fn push_bands(
+    out: &mut ChartDocument<'_>,
     labels: &[String],
-    plot_prefix_width: usize,
-    plot_area: XyChartPlotArea,
+    prefix_width: usize,
+    area: XyChartPlotArea,
     resources: &mut ResourceContext,
     checkpoints: &mut XyChartCheckpointCursor<'_>,
-) -> Result<Option<ChartLine>> {
-    if labels.is_empty() {
-        return Ok(None);
+) -> Result<()> {
+    for label in labels {
+        charge_text_layout(resources, label)?;
     }
-
-    let band_labels = plot_area.band_labels(labels, resources, checkpoints)?;
-    let mut line = ChartLine::with_resources(plot_area.width_profile, resources);
-    resources.charge_layout_work(plot_prefix_width)?;
-    line.try_push_spaces(plot_prefix_width)?;
-    line.try_push_role_text_with_unstyled_trailing_spaces(&band_labels, AsciiColorRole::Text)?;
-    Ok(Some(line))
-}
-
-fn vertical_data_label_line_retained_width(
-    labels: &[String],
-    plot_prefix_width: usize,
-    plot_area: XyChartPlotArea,
-    resources: &mut ResourceContext,
-) -> Result<Option<usize>> {
-    if labels.is_empty() {
-        return Ok(None);
-    }
-    let labels_width = plot_area.band_labels_retained_width(labels, resources)?;
-    if labels_width == 0 {
-        Ok(Some(0))
-    } else {
-        Ok(Some(
-            resources.checked_grid_add(plot_prefix_width, labels_width)?,
-        ))
-    }
+    let bands = area.band_labels(labels, resources, checkpoints)?;
+    let mut line = out.line();
+    resources.charge_layout_work(prefix_width)?;
+    line.try_push_spaces(prefix_width)?;
+    line.try_push_role_text_with_unstyled_trailing_spaces(&bands, AsciiColorRole::Text)?;
+    out.push(line)
 }
 
 fn write_horizontal_inside_data_label(
@@ -1679,51 +789,24 @@ fn write_horizontal_inside_data_label(
     Ok(true)
 }
 
-fn push_horizontal_outside_data_label(
-    line: &mut ChartLine,
-    label: &str,
-    resources: &mut ResourceContext,
-) -> Result<()> {
-    if label.is_empty() {
-        return Ok(());
-    }
-
-    charge_text_layout(resources, label)?;
-    resources.charge_layout_work(1)?;
-    line.try_push_plain_char(' ')?;
-    line.try_push_role_text(label, AsciiColorRole::Text)?;
-    Ok(())
-}
-
 fn uses_compact_bar_data_labels(model: &XyChartView<'_>) -> bool {
     model.plots.len() == 1 && model.plots[0].plot_type == XyChartPlotType::Bar
 }
 
 fn compact_bar_value_labels(
-    model: &XyChartView<'_>,
     plan: &TerminalChartPlan<'_>,
-    resources: &mut ResourceContext,
-) -> Result<Option<Vec<String>>> {
-    if !uses_compact_bar_data_labels(model) {
-        return Ok(None);
-    }
-
-    let Some(series) = plan
-        .series
-        .iter()
-        .find(|series| series.plot_type == XyChartPlotType::Bar)
-    else {
-        return Ok(None);
-    };
+    resources: &ResourceContext,
+) -> Result<Vec<String>> {
     let mut labels = Vec::new();
+    resources.charge_layout_work(plan.slot_count)?;
     labels
         .try_reserve_exact(plan.slot_count)
         .map_err(|_| allocation_failed(AsciiResourceLimitPhase::LayoutWork))?;
     for _ in 0..plan.slot_count {
-        resources.charge_layout_work(1)?;
+        resources.checkpoint()?;
         labels.push(String::new());
     }
-    for datum in &series.data {
+    for datum in &plan.series[0].data {
         resources.charge_layout_work(1)?;
         if let Some(value) = datum.value
             && let Some(label) = labels.get_mut(plan.sample_slot(datum))
@@ -1731,7 +814,7 @@ fn compact_bar_value_labels(
             *label = format_data_number(value);
         }
     }
-    Ok(Some(labels))
+    Ok(labels)
 }
 
 pub(super) fn axis_title(axis: &XyChartAxisModel) -> &str {
@@ -1745,36 +828,10 @@ fn nonempty_axis_title(axis: &XyChartAxisModel) -> Option<&str> {
     (!title.is_empty()).then_some(title)
 }
 
-fn normalized_optional_text(
-    value: Option<&str>,
-    width_profile: TerminalWidthProfile,
-    resources: &ResourceContext,
-) -> Result<Option<String>> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    let Some(plan) = try_plan_normalized_label_lines_with_policy(
-        value,
-        width_profile,
-        true,
-        None,
-        LabelBreakPolicy::VisibleLine,
-        resources,
-    )?
-    else {
-        return Ok(None);
-    };
-    let (mut lines, _) = plan.materialize(value, resources)?.into_parts();
-    if lines.len() != 1 {
-        return Err(invalid_chart_document_extent_plan());
-    }
-    Ok(lines.pop())
-}
-
 fn vertical_tick_labels(
     y_range: ValueRange,
     plot_area: XyChartPlotArea,
-    resources: &mut ResourceContext,
+    resources: &ResourceContext,
 ) -> Result<Vec<String>> {
     let mut labels = Vec::new();
     labels
@@ -1789,82 +846,39 @@ fn vertical_tick_labels(
     Ok(labels)
 }
 
-fn horizontal_tick_label_line(
-    y_range: ValueRange,
-    plot_area: XyChartPlotArea,
-    resources: &mut ResourceContext,
-) -> Result<ChartLine> {
-    let step = y_range.step_for(1);
-    let min = format_tick_number(y_range.min, step);
-    let max = format_tick_number(y_range.max, step);
-    horizontal_tick_label_line_for_labels(
-        &min,
-        &max,
-        plot_area.horizontal_width,
-        plot_area.width_profile,
-        resources,
-    )
-}
-
+#[cfg(test)]
 fn horizontal_tick_label_line_for_labels(
     min: &str,
     max: &str,
     width: usize,
     width_profile: TerminalWidthProfile,
-    resources: &mut ResourceContext,
+    resources: &ResourceContext,
 ) -> Result<ChartLine> {
-    let mut line = ChartLine::try_blank_with_resources(width, width_profile, resources)?;
-    write_horizontal_tick_label(&mut line, 0, min, width, resources)?;
-
-    let fitted_max = truncate_display_width_with_profile(max, width, width_profile)?;
-    let fitted_width = display_width_with_profile(&fitted_max, width_profile);
-    let max_start = checked_grid_sub(resources, width, fitted_width)?;
-    let remaining = checked_grid_sub(resources, width, max_start)?;
-    write_horizontal_tick_label(&mut line, max_start, &fitted_max, remaining, resources)?;
-
+    let mut line = ChartLine::with_resources(width_profile, resources);
+    paint_horizontal_tick_labels(&mut line, min, max, 0, width, resources)?;
     Ok(line)
 }
 
-fn write_horizontal_tick_label(
+fn paint_horizontal_tick_labels(
     line: &mut ChartLine,
+    min: &str,
+    max: &str,
     start: usize,
-    label: &str,
     width: usize,
-    resources: &mut ResourceContext,
+    resources: &ResourceContext,
 ) -> Result<()> {
-    charge_text_layout(resources, label)?;
-    let fitted = truncate_display_width_with_profile(label, width, line.width_profile())?;
-    resources.charge_layout_work(display_width_with_profile(&fitted, line.width_profile()))?;
-    line.try_write_text_role(start, &fitted, AsciiColorRole::Text)?;
-    Ok(())
-}
-
-fn new_chart_line(options: &AsciiRenderOptions, resources: &ResourceContext) -> ChartLine {
-    ChartLine::with_resources(options.terminal_width_profile, resources)
-}
-
-fn finish_chart_lines_controlled(
-    document: ChartDocument,
-    options: &AsciiRenderOptions,
-    resources: &mut ResourceContext,
-    execution: AsciiExecution<'_>,
-) -> Result<String> {
-    if document.lines.is_empty() {
-        return Ok(String::new());
-    }
-
-    execution.admit_primary_extent(
-        document.width,
-        document.lines.len(),
-        options.terminal_width_profile,
-    )?;
-    finish_styled_lines_with_resources_with_execution(
-        &document.lines,
-        options,
-        true,
-        resources,
-        execution,
-    )
+    let profile = line.width_profile();
+    resources.charge_layout_work(width)?;
+    line.try_push_spaces(width)?;
+    charge_text_layout(resources, min)?;
+    let min = truncate_display_width_with_profile(min, width, profile)?;
+    line.try_write_text_role(start, &min, AsciiColorRole::Text)?;
+    charge_text_layout(resources, max)?;
+    let max = truncate_display_width_with_profile(max, width, profile)?;
+    let right_padding =
+        checked_grid_sub(resources, width, display_width_with_profile(&max, profile))?;
+    let max_start = resources.checked_grid_add(start, right_padding)?;
+    line.try_write_text_role(max_start, &max, AsciiColorRole::Text)
 }
 
 fn checkpoint_emitted_lines(rendered: &str, execution: AsciiExecution<'_>) -> Result<()> {
@@ -1878,130 +892,42 @@ fn allocation_failed(phase: AsciiResourceLimitPhase) -> AsciiError {
     AsciiError::allocation_failed(phase.as_str())
 }
 
-fn invalid_chart_document_extent_plan() -> AsciiError {
-    AsciiError::UnsupportedFeature {
-        diagram_type: "xychart",
-        feature: "chart document extent planning",
-    }
-}
-
-fn empty_labels(count: usize) -> Result<Vec<String>> {
-    let mut labels = Vec::new();
-    labels
-        .try_reserve_exact(count)
-        .map_err(|_| allocation_failed(AsciiResourceLimitPhase::LayoutWork))?;
-    labels.resize_with(count, String::new);
-    Ok(labels)
-}
-
-fn label_gutter<'a>(
-    labels: impl IntoIterator<Item = &'a str>,
-    width_profile: TerminalWidthProfile,
-    resources: &mut ResourceContext,
-) -> Result<usize> {
-    let mut gutter = 0;
-    for label in labels {
-        if let Some((width, _)) = normalized_visible_line_metrics(label, width_profile, resources)?
-        {
-            gutter = gutter.max(width);
-        }
-    }
-    Ok(gutter)
-}
-
 fn horizontal_label_gutter(
     labels: &[HorizontalAxisLabelPlan<'_>],
     width_profile: TerminalWidthProfile,
-    resources: &mut ResourceContext,
+    resources: &ResourceContext,
 ) -> Result<usize> {
     let mut gutter = 0;
     for label in labels {
-        if let Some((width, _)) = horizontal_label_visible_metrics(label, width_profile, resources)?
-        {
-            gutter = gutter.max(width);
-        }
+        let mut width = 0;
+        label.try_visit_fragments(|fragment| {
+            if let Some(plan) = try_plan_normalized_label_lines_with_policy(
+                fragment,
+                width_profile,
+                false,
+                None,
+                LabelBreakPolicy::VisibleLine,
+                resources,
+            )? {
+                width = resources.checked_grid_add(width, plan.metrics().max_width)?;
+            }
+            Ok(())
+        })?;
+        gutter = gutter.max(width);
     }
     Ok(gutter)
-}
-
-fn horizontal_label_visible_metrics(
-    label: &HorizontalAxisLabelPlan<'_>,
-    width_profile: TerminalWidthProfile,
-    resources: &mut ResourceContext,
-) -> Result<Option<(usize, usize)>> {
-    if let Some(label) = label.single_text() {
-        return normalized_visible_line_metrics(label, width_profile, resources);
-    }
-
-    let mut current_width = 0usize;
-    let mut current_retained_width = 0usize;
-    let mut max_width = 0usize;
-    let mut max_retained_width = 0usize;
-    let mut saw_row = false;
-    label.try_visit_fragments(|fragment| {
-        let Some(plan) = try_plan_normalized_label_lines_with_policy(
-            fragment,
-            width_profile,
-            false,
-            None,
-            LabelBreakPolicy::VisibleLine,
-            resources,
-        )?
-        else {
-            return Ok(());
-        };
-        let mut first_fragment_row = true;
-        plan.try_visit_row_metrics_with_checkpoint(
-            fragment,
-            resources,
-            || resources.check_usage(0, 0),
-            |row| {
-                if !first_fragment_row {
-                    max_width = max_width.max(current_width);
-                    max_retained_width = max_retained_width.max(current_retained_width);
-                    current_width = 0;
-                    current_retained_width = 0;
-                }
-                let row_start = current_width;
-                current_width = resources.checked_grid_add(current_width, row.width)?;
-                if row.retained_width > 0 {
-                    current_retained_width =
-                        resources.checked_grid_add(row_start, row.retained_width)?;
-                }
-                first_fragment_row = false;
-                saw_row = true;
-                Ok(())
-            },
-        )
-    })?;
-    if !saw_row {
-        return Ok(None);
-    }
-    Ok(Some((
-        max_width.max(current_width),
-        max_retained_width.max(current_retained_width),
-    )))
-}
-
-fn charge_category_text(
-    categories: &[CategoryLabel],
-    resources: &mut ResourceContext,
-) -> Result<()> {
-    for category in categories {
-        charge_text_layout(resources, category.as_str())?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ChartDocument, finish_chart_lines_controlled, horizontal_tick_label_line_for_labels,
+        ChartDocument, horizontal_tick_label_line_for_labels,
         render_xychart_diagram_with_resources, render_xychart_diagram_with_resources_and_work,
     };
+    use crate::canvas::Canvas;
     use crate::operation::AsciiExecution;
     use crate::resource::ResourceContext;
-    use crate::text::{StyledLine, display_width_with_profile};
+    use crate::text::display_width_with_profile;
     use crate::xychart::plot::{
         HorizontalAxisLabelPlan, TerminalChartCardinality, TerminalChartPlan,
         XyChartCheckpointCursor,
@@ -2123,8 +1049,8 @@ mod tests {
         width: usize,
         width_profile: TerminalWidthProfile,
     ) -> super::ChartLine {
-        let mut resources = ResourceContext::new(AsciiResourcePolicy::default());
-        horizontal_tick_label_line_for_labels(min, max, width, width_profile, &mut resources)
+        let resources = ResourceContext::new(AsciiResourcePolicy::default());
+        horizontal_tick_label_line_for_labels(min, max, width, width_profile, &resources)
             .expect("tick labels should fit the default resource policy")
     }
 
@@ -2612,27 +1538,23 @@ mod tests {
     #[test]
     fn xychart_emit_surface_copy_observes_mid_row_cancellation() {
         let policy = AsciiResourcePolicy::default();
-        let setup_resources = ResourceContext::new(policy);
-        let mut source =
-            StyledLine::with_resources(TerminalWidthProfile::Unicode, &setup_resources);
-        source
-            .try_push_role_repeat('#', 65, AsciiColorRole::ChartSeries(0))
-            .expect("the source plot row should fit the default policy");
+        let mut source = Canvas::new(65, 1);
+        for col in 0..65 {
+            source.set_role(col, 0, '#', AsciiColorRole::ChartSeries(0));
+        }
 
         let control = OperationControl::new();
         control.cancel_after_checkpoints(1);
         let execution = AsciiExecution::new(&control, &policy);
         let base_resources = ResourceContext::new(policy);
-        let emit_resources = execution.resource_context(&base_resources, OperationPhase::Emit);
-        let mut target = StyledLine::with_resources(TerminalWidthProfile::Unicode, &emit_resources);
+        let options = compact_options(AsciiColorMode::Plain);
+        let document = ChartDocument::new(1, 65, &options, &base_resources, execution);
+        let mut target = document.line();
         let mut checkpoints = XyChartCheckpointCursor::new(execution);
 
-        let error = target
-            .try_push_line_with_checkpoint(&source, &emit_resources, || {
-                checkpoints.tick(OperationPhase::Emit)
-            })
+        let error = document
+            .append_plot_row(&mut target, &source, 0, &mut checkpoints)
             .expect_err("the second cadence checkpoint should stop plot-row emission");
-
         assert!(matches!(
             error,
             AsciiError::Cancelled(cancelled)
@@ -2658,29 +1580,23 @@ mod tests {
     #[test]
     fn chart_document_materialization_error_rolls_back_shared_ledgers() {
         let policy = AsciiResourcePolicy::default();
-        let mut resources = ResourceContext::new(policy);
-        resources
-            .charge_layout_work(7)
-            .expect("the fixture work debit should fit");
-        let mut plan = super::ChartDocumentPlan::default();
-        plan.include_line(3, &resources)
-            .expect("the fixture document plan should fit");
-        let materialized_extent = plan
-            .admit_grid(&resources)
-            .expect("the fixture grid should fit");
+        let resources = ResourceContext::new(policy);
+        let options = compact_options(AsciiColorMode::Plain);
+        let execution = AsciiExecution::for_test(&policy);
+        resources.charge_layout_work(7).unwrap();
 
-        let error = plan
-            .materialize(materialized_extent, &mut resources, |resources| {
-                resources.charge_layout_work(5)?;
-                resources.charge_document_cells(3)?;
-                Err(AsciiError::UnsupportedFeature {
-                    diagram_type: "xychart",
-                    feature: "test materialization failure",
-                })
+        let result: Result<()> = resources.transaction(|resources| {
+            let mut document = ChartDocument::new(1, 0, &options, resources, execution);
+            let mut line = document.line();
+            document.write_text(&mut line, "abc", AsciiColorRole::Text)?;
+            document.push(line)?;
+            assert_eq!(resources.document_cells_used(), 3);
+            Err(AsciiError::UnsupportedFeature {
+                diagram_type: "xychart",
+                feature: "test materialization failure",
             })
-            .expect_err("the injected materialization failure should escape");
-
-        assert!(matches!(error, AsciiError::UnsupportedFeature { .. }));
+        });
+        assert!(matches!(result, Err(AsciiError::UnsupportedFeature { .. })));
         assert_eq!(resources.layout_work_used(), 7);
         assert_eq!(resources.document_cells_used(), 0);
     }
@@ -2689,20 +1605,15 @@ mod tests {
     fn chart_document_concurrent_grid_admission_prefers_layout_cancellation() {
         let policy = resources_with_limit(AsciiResourceLimitId::MaxGridCells, 5);
         let setup_resources = ResourceContext::new(policy);
-        let mut plan = super::ChartDocumentPlan::default();
-        plan.include_line(3, &setup_resources)
-            .expect("the visible fixture row should fit");
-        plan.include_transient_grid(3, &setup_resources)
-            .expect("the transient fixture grid should fit arithmetically");
-
         let control = OperationControl::new();
         control.cancel();
         let execution = AsciiExecution::new(&control, &policy);
+        let options = compact_options(AsciiColorMode::Plain);
         let resources = execution.resource_context(&setup_resources, OperationPhase::Layout);
-        let error = plan
-            .admit_grid(&resources)
+        let document = ChartDocument::new(1, 3, &options, &resources, execution);
+        let error = document
+            .check_width(3)
             .expect_err("cancellation must win over the simultaneous grid overflow");
-
         assert!(matches!(
             error,
             AsciiError::Cancelled(cancelled)
@@ -2712,8 +1623,15 @@ mod tests {
         assert_eq!(resources.layout_work_used(), 0);
         assert_eq!(resources.document_cells_used(), 0);
 
-        let error = plan
-            .admit_grid(&setup_resources)
+        let document = ChartDocument::new(
+            1,
+            3,
+            &options,
+            &setup_resources,
+            AsciiExecution::for_test(&policy),
+        );
+        let error = document
+            .check_width(3)
             .expect_err("without cancellation the concurrent grid must exceed the limit");
         assert_resource_error(error, AsciiResourceLimitId::MaxGridCells, 6, 5);
     }
@@ -2784,6 +1702,38 @@ mod tests {
                 .expect_err("the owned title, domains, and plot rows should exceed 123 cells");
             assert_resource_error(error, AsciiResourceLimitId::MaxDocumentCells, 124, 123);
         }
+    }
+
+    #[test]
+    fn xychart_horizontal_tick_storage_keeps_its_exact_document_limit() {
+        let mut model = compact_vertical_model(None);
+        model.orientation = "horizontal".to_owned();
+        model.display = XyChartDisplayPolicy::default();
+        let options = compact_options(AsciiColorMode::Plain).with_xychart_horizontal_plot_width(2);
+        let exact = resources_with_limit(AsciiResourceLimitId::MaxDocumentCells, 17);
+        assert_eq!(
+            render_xychart_diagram_with_resources(&model, &options, exact).unwrap(),
+            "A +##\n  +++\n   01\n"
+        );
+        let below = resources_with_limit(AsciiResourceLimitId::MaxDocumentCells, 16);
+        let error = render_xychart_diagram_with_resources(&model, &options, below).unwrap_err();
+        assert_resource_error(error, AsciiResourceLimitId::MaxDocumentCells, 17, 16);
+    }
+
+    #[test]
+    fn xychart_grapheme_budget_covers_bars_overwritten_by_labels() {
+        let mut model = compact_vertical_model(None);
+        model.display.show_data_label = true;
+        model.plots[0].values[0] = 0.5;
+        let options = AsciiRenderOptions::unicode()
+            .with_xychart_vertical_plot_height(2)
+            .with_xychart_category_band_width(1);
+        let exact = resources_with_limit(AsciiResourceLimitId::MaxGraphemeBytes, 3);
+        let rendered = render_xychart_diagram_with_resources(&model, &options, exact).unwrap();
+        assert!(!rendered.contains('█'));
+        let below = resources_with_limit(AsciiResourceLimitId::MaxGraphemeBytes, 2);
+        let error = render_xychart_diagram_with_resources(&model, &options, below).unwrap_err();
+        assert_resource_error(error, AsciiResourceLimitId::MaxGraphemeBytes, 3, 2);
     }
 
     #[test]
@@ -3121,37 +2071,25 @@ mod tests {
     }
 
     #[test]
-    fn horizontal_prefix_metrics_preserve_styled_trailing_spaces() {
-        let resources = ResourceContext::new(AsciiResourcePolicy::default());
-
-        assert_eq!(
-            super::axis_prefix_retained_width(
-                "A ",
-                2,
-                4,
-                true,
-                None,
-                false,
-                TerminalWidthProfile::Unicode,
+    fn horizontal_prefix_preserves_styled_trailing_spaces() {
+        let policy = AsciiResourcePolicy::default();
+        for (mode, retained_width) in [(AsciiColorMode::Plain, 1), (AsciiColorMode::Html, 2)] {
+            let options = compact_options(mode);
+            let resources = ResourceContext::new(policy);
+            let mut document = ChartDocument::new(
+                1,
+                0,
+                &options,
                 &resources,
-            )
-            .expect("plain prefix metrics should fit"),
-            1
-        );
-        assert_eq!(
-            super::axis_prefix_retained_width(
-                "A ",
-                2,
-                4,
-                true,
-                None,
-                true,
-                TerminalWidthProfile::Unicode,
-                &resources,
-            )
-            .expect("styled prefix metrics should fit"),
-            2
-        );
+                AsciiExecution::for_test(&policy),
+            );
+            let mut line = document.line();
+            super::push_axis_prefix(&mut line, "A ", 2, true, None, true, &mut resources.clone())
+                .unwrap();
+            document.push(line).unwrap();
+            assert_eq!(document.lines[0].len(), retained_width);
+            assert_eq!(resources.document_cells_used(), retained_width);
+        }
     }
 
     #[test]
@@ -3181,25 +2119,28 @@ mod tests {
     fn xychart_final_styled_line_count_prefers_cancellation_to_output_ceiling() {
         let options = compact_options(AsciiColorMode::Plain);
         let policy = resources_with_limit(AsciiResourceLimitId::MaxOutputBytes, 1);
-        let line_resources = ResourceContext::new(AsciiResourcePolicy::default());
-        let mut line = StyledLine::with_resources(options.terminal_width_profile, &line_resources);
-        line.try_push_role_text("AB", AsciiColorRole::Text)
-            .expect("the fixture chart line should fit");
-        let document = ChartDocument {
-            width: line.len(),
-            lines: vec![line],
-        };
-        let mut resources = ResourceContext::new(policy);
-        resources
-            .charge_layout_work(7)
-            .expect("the existing ledger debit should fit");
+        let resources = ResourceContext::new(policy);
+        resources.charge_layout_work(7).unwrap();
+        let mut document = ChartDocument::new(
+            1,
+            0,
+            &options,
+            &resources,
+            AsciiExecution::for_test(&policy),
+        );
+        let mut line = document.line();
+        document
+            .write_text(&mut line, "AB", AsciiColorRole::Text)
+            .unwrap();
+        document.push(line).unwrap();
         let work_before = resources.layout_work_used();
         let document_before = resources.document_cells_used();
         let control = OperationControl::new();
         control.cancel_after_checkpoints(0);
         let execution = AsciiExecution::new(&control, &policy);
 
-        let error = finish_chart_lines_controlled(document, &options, &mut resources, execution)
+        let error = document
+            .finish(0, execution)
             .expect_err("the XYChart finalizer must keep execution through line counting");
 
         assert!(matches!(

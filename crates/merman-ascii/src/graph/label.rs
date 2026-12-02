@@ -50,9 +50,9 @@ pub(super) struct GraphLabelMetrics {
 pub(super) struct GraphNodeLabelPlan {
     kind: GraphNodeLabelPlanKind,
     tabular: bool,
+    left_align_header: bool,
     primary: GraphLabelSectionPlan,
-    secondary: Option<GraphLabelSectionPlan>,
-    title_line_count: usize,
+    sections: Vec<GraphLabelSectionPlan>,
     metrics: GraphLabelMetrics,
     document_cells: usize,
     materialized_bytes: usize,
@@ -99,8 +99,9 @@ struct GraphLabelPartPlan {
 pub(crate) struct DeferredGraphNodeLabelPlan<'a> {
     kind: GraphNodeLabelPlanKind,
     tabular: bool,
+    left_align_header: bool,
     primary: DeferredGraphLabelSectionPlan<'a>,
-    secondary: Option<DeferredGraphLabelSectionPlan<'a>>,
+    sections: Vec<DeferredGraphLabelSectionPlan<'a>>,
     metrics: GraphLabelMetrics,
     document_cells: usize,
     materialized_bytes: usize,
@@ -155,8 +156,9 @@ pub(super) struct GraphLabel {
     lines: Vec<String>,
     width: usize,
     width_profile: TerminalWidthProfile,
-    compartment_break_after: Option<usize>,
+    compartment_breaks: Vec<usize>,
     tabular: bool,
+    left_align_header: bool,
 }
 
 impl GraphLabel {
@@ -185,8 +187,9 @@ impl GraphLabel {
             lines: Vec::new(),
             width: 0,
             width_profile,
-            compartment_break_after: None,
+            compartment_breaks: Vec::new(),
             tabular: false,
+            left_align_header: false,
         }
     }
 
@@ -256,25 +259,30 @@ impl GraphLabel {
 
     pub(super) fn line_y_offset(&self, index: usize) -> usize {
         if self.tabular {
-            index + usize::from(self.is_tabular_body(index))
+            index
+                + self
+                    .compartment_breaks
+                    .partition_point(|&start| start <= index)
         } else {
             index * (GRAPH_LABEL_LINE_GAP + 1)
         }
-    }
-
-    pub(super) fn is_tabular_body(&self, index: usize) -> bool {
-        self.tabular
-            && self
-                .compartment_break_after
-                .is_some_and(|title| index >= title)
     }
 
     pub(super) const fn is_tabular(&self) -> bool {
         self.tabular
     }
 
-    pub(super) fn compartment_break_after(&self) -> Option<usize> {
-        self.compartment_break_after
+    pub(super) fn uses_tabular_block_width(&self, line_index: usize) -> bool {
+        self.tabular
+            && (self.left_align_header
+                || self
+                    .compartment_breaks
+                    .first()
+                    .is_some_and(|&start| line_index >= start))
+    }
+
+    pub(super) fn compartment_breaks(&self) -> &[usize] {
+        &self.compartment_breaks
     }
 
     pub(super) fn try_measure_with_profile(
@@ -324,8 +332,9 @@ impl GraphLabel {
             lines,
             width,
             width_profile,
-            compartment_break_after,
+            compartment_breaks: compartment_break_after.into_iter().collect(),
             tabular: false,
+            left_align_header: false,
         }
     }
 
@@ -386,8 +395,9 @@ impl GraphLabel {
             lines,
             width,
             width_profile,
-            compartment_break_after: None,
+            compartment_breaks: Vec::new(),
             tabular: false,
+            left_align_header: false,
         })
     }
 
@@ -742,7 +752,8 @@ impl<'a> DeferredGraphNodeLabelPlan<'a> {
         Ok(Self {
             kind: GraphNodeLabelPlanKind::Single,
             tabular: false,
-            secondary: None,
+            left_align_header: false,
+            sections: Vec::new(),
             metrics: graph_label_metrics(metrics.max_width, metrics.line_count, resources)?,
             document_cells: metrics.document_cells,
             materialized_bytes: metrics.materialized_bytes,
@@ -762,52 +773,70 @@ impl<'a> DeferredGraphNodeLabelPlan<'a> {
         width_profile: TerminalWidthProfile,
         resources: &ResourceContext,
     ) -> crate::Result<Self> {
-        let line_count = checked_label_metric_add(
-            resources,
-            AsciiResourceLimitId::MaxDocumentCells,
-            primary.metrics.line_count,
-            secondary.metrics.line_count,
-        )?;
-        let document_cells = checked_label_metric_add(
-            resources,
-            AsciiResourceLimitId::MaxDocumentCells,
-            primary.metrics.document_cells,
-            secondary.metrics.document_cells,
-        )?;
-        let materialized_bytes = checked_label_metric_add(
-            resources,
-            AsciiResourceLimitId::MaxOutputBytes,
-            primary.metrics.materialized_bytes,
-            secondary.metrics.materialized_bytes,
-        )?;
-        let source_materialization_work_units = resources.checked_work_add(
-            primary.source_materialization_work_units(),
-            secondary.source_materialization_work_units(),
-        )?;
-        Ok(Self {
-            kind: GraphNodeLabelPlanKind::Compartmented,
-            tabular: false,
-            metrics: graph_label_metrics(
-                primary.metrics.max_width.max(secondary.metrics.max_width),
-                line_count,
-                resources,
-            )?,
-            document_cells,
-            materialized_bytes,
-            source_materialization_work_units,
+        let mut sections = Vec::new();
+        sections
+            .try_reserve_exact(1)
+            .map_err(|_| label_allocation_failed())?;
+        sections.push(secondary);
+        Self::compartment_sections(
             primary,
-            secondary: Some(secondary),
-            width_profile,
-            diagram_type,
+            sections,
             wrap_width,
-        })
+            diagram_type,
+            width_profile,
+            resources,
+        )
+    }
+
+    pub(crate) fn compartment_sections(
+        title: DeferredGraphLabelSectionPlan<'a>,
+        sections: Vec<DeferredGraphLabelSectionPlan<'a>>,
+        wrap_width: Option<usize>,
+        diagram_type: &'static str,
+        width_profile: TerminalWidthProfile,
+        resources: &ResourceContext,
+    ) -> crate::Result<Self> {
+        let mut plan = Self::single(title, wrap_width, diagram_type, width_profile, resources)?;
+        plan.add_sections(sections, resources)?;
+        Ok(plan)
+    }
+
+    fn add_sections(
+        &mut self,
+        sections: Vec<DeferredGraphLabelSectionPlan<'a>>,
+        resources: &ResourceContext,
+    ) -> crate::Result<()> {
+        let mut metrics = self.primary.metrics;
+        for section in &sections {
+            resources.checkpoint()?;
+            append_section_metrics(&mut metrics, section.metrics, resources)?;
+            self.source_materialization_work_units = resources.checked_work_add(
+                self.source_materialization_work_units,
+                section.source_materialization_work_units(),
+            )?;
+        }
+        if !sections.is_empty() {
+            self.kind = GraphNodeLabelPlanKind::Compartmented;
+        }
+        self.metrics = if self.tabular {
+            GraphLabelMetrics {
+                width: metrics.max_width,
+                content_height: resources.checked_grid_add(metrics.line_count, sections.len())?,
+            }
+        } else {
+            graph_label_metrics(metrics.max_width, metrics.line_count, resources)?
+        };
+        self.document_cells = metrics.document_cells;
+        self.materialized_bytes = metrics.materialized_bytes;
+        self.sections = sections;
+        Ok(())
     }
 
     pub(crate) const fn document_cells(&self) -> usize {
         self.document_cells
     }
 
-    /// Dense body rows share one text-block origin; the title retains its own divider.
+    /// Dense body rows share one text-block origin; the title remains centered above its divider.
     #[cfg(feature = "diagram-usecase")]
     pub(crate) fn table(
         primary: DeferredGraphLabelSectionPlan<'a>,
@@ -816,18 +845,28 @@ impl<'a> DeferredGraphNodeLabelPlan<'a> {
         width_profile: TerminalWidthProfile,
         resources: &ResourceContext,
     ) -> crate::Result<Self> {
-        let line_count =
-            resources.checked_grid_add(primary.metrics.line_count, secondary.metrics.line_count)?;
-        let mut plan = Self::compartmented(
-            primary,
-            secondary,
-            None,
-            diagram_type,
-            width_profile,
-            resources,
-        )?;
+        let mut sections = Vec::new();
+        sections
+            .try_reserve_exact(1)
+            .map_err(|_| label_allocation_failed())?;
+        sections.push(secondary);
+        let mut plan =
+            Self::table_sections(primary, sections, diagram_type, width_profile, resources)?;
+        plan.left_align_header = false;
+        Ok(plan)
+    }
+
+    pub(crate) fn table_sections(
+        title: DeferredGraphLabelSectionPlan<'a>,
+        sections: Vec<DeferredGraphLabelSectionPlan<'a>>,
+        diagram_type: &'static str,
+        width_profile: TerminalWidthProfile,
+        resources: &ResourceContext,
+    ) -> crate::Result<Self> {
+        let mut plan = Self::single(title, None, diagram_type, width_profile, resources)?;
         plan.tabular = true;
-        plan.metrics.content_height = resources.checked_grid_add(line_count, 1)?;
+        plan.left_align_header = true;
+        plan.add_sections(sections, resources)?;
         Ok(plan)
     }
 
@@ -843,22 +882,28 @@ impl<'a> DeferredGraphNodeLabelPlan<'a> {
         self,
         resources: &ResourceContext,
     ) -> crate::Result<PreparedGraphNodeText> {
-        let title_line_count = if self.kind == GraphNodeLabelPlanKind::Compartmented {
-            self.primary.metrics.line_count
-        } else {
-            0
-        };
         let (primary_source, primary) = self.primary.materialize_source(resources)?;
-        let (label, compartments, secondary) = match self.secondary {
-            Some(secondary) => {
-                let (body, secondary) = secondary.materialize_source(resources)?;
-                (
-                    String::new(),
-                    Some(GraphNodeCompartments::new(primary_source, body)),
-                    Some(secondary),
-                )
+        let mut sections = Vec::new();
+        let (label, compartments) = if self.sections.is_empty() {
+            (primary_source, None)
+        } else {
+            let mut sources = Vec::new();
+            sources
+                .try_reserve_exact(self.sections.len())
+                .map_err(|_| label_allocation_failed())?;
+            sections
+                .try_reserve_exact(self.sections.len())
+                .map_err(|_| label_allocation_failed())?;
+            for section in self.sections {
+                resources.checkpoint()?;
+                let (source, plan) = section.materialize_source(resources)?;
+                sources.push(source);
+                sections.push(plan);
             }
-            None => (primary_source, None, None),
+            (
+                String::new(),
+                Some(GraphNodeCompartments::new(primary_source, sources)),
+            )
         };
         let mut plans = Vec::new();
         plans
@@ -867,9 +912,9 @@ impl<'a> DeferredGraphNodeLabelPlan<'a> {
         plans.push(GraphNodeLabelPlan {
             kind: self.kind,
             tabular: self.tabular,
+            left_align_header: self.left_align_header,
             primary,
-            secondary,
-            title_line_count,
+            sections,
             metrics: self.metrics,
             document_cells: self.document_cells,
             materialized_bytes: self.materialized_bytes,
@@ -952,16 +997,7 @@ impl GraphNodeLabelPlan {
             }
             return Err(invalid_graph_label_plan(diagram_type));
         }
-        let (
-            kind,
-            primary,
-            secondary,
-            title_line_count,
-            width,
-            line_count,
-            document_cells,
-            materialized_bytes,
-        ) = match node.compartments() {
+        let (kind, primary, sections, metrics) = match node.compartments() {
             Some(compartments) => {
                 let title = required_label_plan(
                     &compartments.title,
@@ -970,36 +1006,23 @@ impl GraphNodeLabelPlan {
                     width_profile,
                     resources,
                 )?;
-                let body = required_label_plan(
-                    &compartments.body,
-                    None,
-                    diagram_type,
-                    width_profile,
-                    resources,
-                )?;
-                let title_metrics = title.metrics();
-                let body_metrics = body.metrics();
-                let line_count = title_metrics
-                    .line_count
-                    .checked_add(body_metrics.line_count)
-                    .ok_or_else(|| resources.overflow(AsciiResourceLimitId::MaxDocumentCells))?;
-                let materialized_bytes = title_metrics
-                    .materialized_bytes
-                    .checked_add(body_metrics.materialized_bytes)
-                    .ok_or_else(|| resources.overflow(AsciiResourceLimitId::MaxOutputBytes))?;
-                let document_cells = title_metrics
-                    .document_cells
-                    .checked_add(body_metrics.document_cells)
-                    .ok_or_else(|| resources.overflow(AsciiResourceLimitId::MaxDocumentCells))?;
+                let mut metrics = title.metrics();
+                let mut sections = Vec::new();
+                sections
+                    .try_reserve_exact(compartments.sections.len())
+                    .map_err(|_| label_allocation_failed())?;
+                for source in &compartments.sections {
+                    resources.checkpoint()?;
+                    let section =
+                        required_label_plan(source, None, diagram_type, width_profile, resources)?;
+                    append_section_metrics(&mut metrics, section.metrics(), resources)?;
+                    sections.push(GraphLabelSectionPlan::single(section));
+                }
                 (
                     GraphNodeLabelPlanKind::Compartmented,
                     GraphLabelSectionPlan::single(title),
-                    Some(GraphLabelSectionPlan::single(body)),
-                    title_metrics.line_count,
-                    title_metrics.max_width.max(body_metrics.max_width),
-                    line_count,
-                    document_cells,
-                    materialized_bytes,
+                    sections,
+                    metrics,
                 )
             }
             None => {
@@ -1014,24 +1037,20 @@ impl GraphNodeLabelPlan {
                 (
                     GraphNodeLabelPlanKind::Single,
                     GraphLabelSectionPlan::single(plan),
-                    None,
-                    0,
-                    metrics.max_width,
-                    metrics.line_count,
-                    metrics.document_cells,
-                    metrics.materialized_bytes,
+                    Vec::new(),
+                    metrics,
                 )
             }
         };
         Ok(GraphNodeLabelPlanHandle::Owned(Self {
             kind,
             tabular: false,
+            left_align_header: false,
             primary,
-            secondary,
-            title_line_count,
-            metrics: graph_label_metrics(width, line_count, resources)?,
-            document_cells,
-            materialized_bytes,
+            sections,
+            metrics: graph_label_metrics(metrics.max_width, metrics.line_count, resources)?,
+            document_cells: metrics.document_cells,
+            materialized_bytes: metrics.materialized_bytes,
             width_profile,
             diagram_type,
             wrap_width,
@@ -1069,27 +1088,37 @@ impl GraphNodeLabelPlan {
                 self.materialize_single_after_admission(node.label(), resources)
             }
             (GraphNodeLabelPlanKind::Compartmented, Some(compartments)) => {
-                let Some(body) = self.secondary.as_ref() else {
+                if self.sections.len() != compartments.sections.len() {
                     return Err(invalid_graph_label_plan(self.diagram_type));
-                };
-                let (mut lines, title_width) = self
+                }
+                let (mut lines, mut width) = self
                     .primary
                     .materialize_after_admission(&compartments.title, resources)?;
-                lines
-                    .try_reserve_exact(body.metrics.line_count)
+                let mut breaks = Vec::new();
+                breaks
+                    .try_reserve_exact(self.sections.len())
                     .map_err(|_| label_allocation_failed())?;
-                let (body_lines, body_width) =
-                    body.materialize_after_admission(&compartments.body, resources)?;
-                for (line_index, line) in body_lines.into_iter().enumerate() {
-                    checkpoint_label_loop(resources, line_index)?;
-                    lines.push(line);
+                for (section, source) in self.sections.iter().zip(&compartments.sections) {
+                    resources.checkpoint()?;
+                    breaks.push(lines.len());
+                    lines
+                        .try_reserve(section.metrics.line_count)
+                        .map_err(|_| label_allocation_failed())?;
+                    let (section_lines, section_width) =
+                        section.materialize_after_admission(source, resources)?;
+                    width = width.max(section_width);
+                    for (index, line) in section_lines.into_iter().enumerate() {
+                        checkpoint_label_loop(resources, index)?;
+                        lines.push(line);
+                    }
                 }
                 Ok(GraphLabel {
                     lines,
-                    width: title_width.max(body_width),
+                    width,
                     width_profile: self.width_profile,
-                    compartment_break_after: Some(self.title_line_count.max(1)),
+                    compartment_breaks: breaks,
                     tabular: self.tabular,
+                    left_align_header: self.left_align_header,
                 })
             }
             _ => Err(invalid_graph_label_plan(self.diagram_type)),
@@ -1128,16 +1157,17 @@ impl GraphNodeLabelPlan {
             lines,
             width,
             width_profile: self.width_profile,
-            compartment_break_after: None,
-            tabular: false,
+            compartment_breaks: Vec::new(),
+            tabular: self.tabular,
+            left_align_header: self.left_align_header,
         })
     }
 
     fn admit_materialization(&self, resources: &ResourceContext) -> crate::Result<()> {
         let mut work_units = self.primary.replay_work_units(resources)?;
-        if let Some(body) = self.secondary.as_ref() {
+        for section in &self.sections {
             work_units =
-                resources.checked_work_add(work_units, body.replay_work_units(resources)?)?;
+                resources.checked_work_add(work_units, section.replay_work_units(resources)?)?;
         }
         // The final canvas owns document accounting. This phase only checks the planned label
         // bound and commits replay work after every dimension has passed.
@@ -1165,6 +1195,33 @@ impl GraphNodeLabelPlan {
                     | (GraphNodeLabelPlanKind::Compartmented, Some(_))
             )
     }
+}
+
+fn append_section_metrics(
+    total: &mut NormalizedLabelMetrics,
+    section: NormalizedLabelMetrics,
+    resources: &ResourceContext,
+) -> crate::Result<()> {
+    total.max_width = total.max_width.max(section.max_width);
+    total.line_count = checked_label_metric_add(
+        resources,
+        AsciiResourceLimitId::MaxDocumentCells,
+        total.line_count,
+        section.line_count,
+    )?;
+    total.document_cells = checked_label_metric_add(
+        resources,
+        AsciiResourceLimitId::MaxDocumentCells,
+        total.document_cells,
+        section.document_cells,
+    )?;
+    total.materialized_bytes = checked_label_metric_add(
+        resources,
+        AsciiResourceLimitId::MaxOutputBytes,
+        total.materialized_bytes,
+        section.materialized_bytes,
+    )?;
+    Ok(())
 }
 
 fn empty_normalized_label_metrics() -> NormalizedLabelMetrics {
@@ -1566,14 +1623,17 @@ mod tests {
         );
 
         assert_eq!(label.lines(), ["Title", "continued", "Body", "detail"]);
-        assert_eq!(label.compartment_break_after(), Some(2));
+        assert_eq!(label.compartment_breaks(), &[2]);
     }
 
     fn compartmented_node(title: &str, body: &str) -> AsciiGraphNode {
         AsciiGraphNode::new_with_compartments(
             "node".to_string(),
             title.to_string(),
-            Some(GraphNodeCompartments::new(title, body)),
+            Some(GraphNodeCompartments::new(
+                title.to_owned(),
+                vec![body.to_owned()],
+            )),
             GraphNodeShape::StateWithTitle,
             GraphNodeStyle::default(),
             GraphNodeSemantics::default(),

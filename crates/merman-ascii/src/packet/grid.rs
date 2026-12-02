@@ -160,7 +160,7 @@ pub(super) fn write_grid(
             .try_reserve_exact(row.len())
             .map_err(|_| AsciiError::allocation_failed("ascii_packet_labels"))?;
         for span in row {
-            let label = match span.block {
+            let (label, marker) = match span.block {
                 Some(block) => inline_label(
                     &block.label,
                     span.interior_width(),
@@ -169,10 +169,10 @@ pub(super) fn write_grid(
                 )?,
                 None => {
                     has_gap = true;
-                    "."
+                    (".", false)
                 }
             };
-            has_marker |= span.block.is_some() && label == "*";
+            has_marker |= marker;
             labels.push((
                 label,
                 display_width_with_profile(label, options.terminal_width_profile),
@@ -214,14 +214,14 @@ fn inline_label<'a>(
     available: usize,
     options: &AsciiRenderOptions,
     resources: &ResourceContext,
-) -> Result<&'a str> {
+) -> Result<(&'a str, bool)> {
     if terminal_single_line_text_requires_normalization(label, resources)?
         || label.contains(['|', '│', '┌', '┬', '┐', '└', '┴', '┘', '├', '┼', '┤'])
         || display_width_with_profile(label, options.terminal_width_profile) > available
     {
-        Ok("*")
+        Ok(("*", true))
     } else {
-        Ok(label)
+        Ok((label, false))
     }
 }
 

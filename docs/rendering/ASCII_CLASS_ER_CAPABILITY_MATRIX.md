@@ -11,23 +11,17 @@ Use `mermaid-ascii` as a historical baseline for graph/sequence output only. Use
 
 ## Architecture Note
 
-Class and ER ASCII rendering share the `relation_graph` seam for relation routing, lane placement,
-layered drawing, and structured summary fallback. The family adapters should keep only
+Class and ER ASCII rendering project onto the unified `graph` engine (with shared relation helper
+primitives in `graph::relation`) for layout, private-channel routing, multi-compartment tabular
+boxes, endpoint labels, multi-character markers, and component planning. Family adapters keep
 Mermaid-specific semantics at their edges: Class markers, notes, lollipop/interface handling,
-endpoint labels, ER cardinality, relationship identification, entity labels, and explicit
-unsupported diagnostics. Dense crossings and route/overlay collisions may use the shared
-`relations:` summary rather than renderer-local fallback branches. Resource limits are never
-readability fallbacks: exceeding `max_ascii_grid_cells` or another ASCII limit returns a structured
-resource error. Summary fallback reasons are preserved at the `relation_graph` seam so tests can
-assert the topology policy directly instead of inferring it only from rendered text. Iterative
-strongly connected components and the condensation DAG determine directed ranks. Bounded private
-channels keep box contacts, exterior returns, and label reading areas distinct. Rings and DAG
-diamonds use these shared rules in all four directions, replacing the earlier strict K2×2
-exception. After route validation, shared axis compaction removes redundant straight-channel
-rows and columns. It preserves box and text footprints, distinct terminals and bends, and at
-least one cell between separated features; the compacted scene is validated again before paint.
-This improves canonical geometry without admitting a separate Compact layout profile or changing
-the authored direction. Dense topology can still select a complete summary.
+endpoint labels, ER cardinality, relationship identification, entity labels, family-owned
+`relations:` summaries, and explicit unsupported diagnostics. Dense crossings, port-capacity limits,
+or component planning-allowance exhaustion fall back to the lossless `relations:` summary rather
+than dropping relationships. Resource limits are never readability fallbacks: exceeding
+`max_ascii_grid_cells` or another ASCII limit returns a structured resource error. Both adapters
+admit the combined multi-component document extent against the viewport policy before painting any
+component canvas, and preserve exact/N-minus-one resource and cancellation guarantees.
 
 Private-channel endpoints keep markers adjacent to their frames and place cardinality text beside
 continuous vertical stems. Multiline endpoint text uses one left edge; measurement, collision

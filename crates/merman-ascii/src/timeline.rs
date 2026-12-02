@@ -1,11 +1,8 @@
 use crate::Result;
 use crate::operation::AsciiExecution;
 use crate::options::AsciiRenderOptions;
-use crate::safe_text::{
-    BudgetedTextDocument, push_document_field, push_line_field, push_optional_document_field,
-    push_wrapped_field,
-};
-use crate::sectioned_text::{SectionedTextPlan, SectionedTextTask, plan_sectioned_text};
+use crate::safe_text::{BudgetedTextDocument, push_optional_document_field, push_wrapped_field};
+use crate::sectioned_text::{SectionedTextTask, emit_sectioned_tasks, plan_sectioned_text};
 use merman_model::families::timeline::{TimelineDiagramModel, TimelineDirection, TimelineTask};
 
 const SUMMARY_WRAP_WIDTH: usize = 80;
@@ -36,16 +33,14 @@ pub(super) fn render_timeline_diagram(
         })
     })?;
 
-    if !model.sections.is_empty() {
-        for (section_index, section) in model.sections.iter().enumerate() {
-            execution.checkpoint(merman_model::OperationPhase::Emit)?;
-            push_document_field(&mut document, "section", section)?;
-            for task_index in section_plan.tasks_for_section(section_index) {
-                push_task(&mut document, &model.tasks[*task_index], execution)?;
-            }
-        }
-    }
-    push_orphan_tasks(&mut document, model, &section_plan, execution)?;
+    emit_sectioned_tasks(
+        &mut document,
+        &model.sections,
+        &model.tasks,
+        &section_plan,
+        execution,
+        push_task,
+    )?;
 
     document.finish_with_execution(execution)
 }
@@ -58,41 +53,6 @@ impl SectionedTextTask for TimelineTask {
     fn section_index(&self) -> Option<usize> {
         self.section_index
     }
-}
-
-fn push_orphan_tasks(
-    document: &mut BudgetedTextDocument,
-    model: &TimelineDiagramModel,
-    section_plan: &SectionedTextPlan,
-    execution: AsciiExecution<'_>,
-) -> Result<()> {
-    let mut previous_section = None;
-    for task_index in section_plan.orphan_task_indices() {
-        let task = &model.tasks[*task_index];
-        if task.section.is_empty() && model.sections.is_empty() {
-            // A section-less Mermaid timeline is a valid flat list; keep its established
-            // projection while still disclosing empty ownership once sections are declared.
-            push_task(document, task, execution)?;
-            continue;
-        }
-        if previous_section != Some(task.section.as_str()) {
-            push_orphan_section(document, &task.section)?;
-            previous_section = Some(task.section.as_str());
-        }
-        push_task(document, task, execution)?;
-    }
-    Ok(())
-}
-
-fn push_orphan_section(document: &mut BudgetedTextDocument, section: &str) -> Result<()> {
-    document.push_line_with(|line| {
-        push_line_field(line, "", "section", section)?;
-        line.push_str(if section.is_empty() {
-            " status=unsectioned"
-        } else {
-            " status=undeclared"
-        })
-    })
 }
 
 fn push_task(
@@ -147,7 +107,9 @@ mod tests {
             let RenderSemanticModel::Timeline(full) = full.model() else {
                 panic!("Timeline model")
             };
-            assert!(std::ptr::eq(full.tasks.as_ptr(), full.tasks.as_ptr()));
+            assert_eq!(model.direction, full.direction);
+            assert_eq!(model.sections, full.sections);
+            assert_eq!(model.tasks.len(), full.tasks.len());
             let actual =
                 render_timeline_diagram(model, &options, AsciiExecution::for_test(&policy))
                     .unwrap();

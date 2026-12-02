@@ -33,8 +33,6 @@ pub(crate) use render::render_sequence_diagram_with_resolved_policy;
 struct SequenceCheckpointCursor<'a> {
     execution: AsciiExecution<'a>,
     phase: OperationPhase,
-    /// The counter is carried into the next phase so a pass cannot reset its cooperative cadence
-    /// when it moves from layout planning to output emission.
     iteration: usize,
 }
 
@@ -62,6 +60,7 @@ impl<'a> SequenceCheckpointCursor<'a> {
         }
     }
 
+    #[cfg(test)]
     fn next_phase(&self, phase: OperationPhase) -> Self {
         Self {
             execution: self.execution,

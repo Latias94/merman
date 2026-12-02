@@ -1,4 +1,4 @@
-use super::{MindmapView, NodeId, NodeView, layout_allocation_error, push_wrapped_label};
+use super::{MindmapView, NodeId, NodeView, layout_allocation_error};
 use crate::Result;
 use crate::operation::AsciiExecution;
 use crate::options::AsciiRenderOptions;
@@ -8,6 +8,7 @@ use crate::safe_text::{
     terminal_single_line_text_requires_normalization,
 };
 use crate::text::display_width_with_profile;
+use crate::tree_outline::push_wrapped_prefixed_line;
 use merman_model::families::mindmap::MindmapDisplayPolicy;
 use std::collections::HashMap;
 
@@ -210,7 +211,7 @@ pub(super) fn push_details(
             document.push_line("Details:")?;
             started = true;
         }
-        push_wrapped_label(document, "  ", options, |line, _| {
+        push_wrapped_prefixed_line(document, "  ", options, |line, _| {
             line.write_fmt(format_args!("[{}]", index + 1))?;
             if node.node_id != node.label {
                 push_wrapped_field(line, " ", "id", node.node_id)?;

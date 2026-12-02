@@ -686,6 +686,7 @@ impl AsciiRenderOptions {
         self.resolve_policies().layout.sequence
     }
 
+    #[cfg(test)]
     pub(crate) fn xychart_layout(self) -> XyChartLayoutPolicy {
         self.resolve_policies().layout.xychart
     }

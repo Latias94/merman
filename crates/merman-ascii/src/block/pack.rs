@@ -2,9 +2,9 @@
 
 use super::validate::{self, Columns, Hierarchy};
 use crate::error::Result;
-use crate::graph::positioned::{
-    PositionedBounds, PositionedElement, PositionedGraph, PositionedSize,
-};
+use crate::graph::positioned::PositionedGraph;
+pub(super) use crate::graph::positioned::hierarchy::HierarchyPackItem as Item;
+use crate::graph::positioned::hierarchy::{finish_container_size, place_hierarchy};
 use crate::operation::AsciiExecution;
 use crate::resource::ResourceContext;
 use merman_model::OperationPhase;
@@ -12,18 +12,6 @@ use merman_model::families::block::BlockDiagramModel;
 
 pub(super) const COLUMN_GAP: usize = 5;
 pub(super) const ROW_GAP: usize = 3;
-
-#[derive(Clone, Default)]
-pub(super) struct Item {
-    pub(super) element: Option<PositionedElement>,
-    pub(super) minimum: PositionedSize,
-    pub(super) inset: PositionedSize,
-    pub(super) span: usize,
-    size: PositionedSize,
-    local: PositionedBounds,
-    row: usize,
-    origin: PositionedSize,
-}
 
 #[derive(Default)]
 struct Row {
@@ -121,23 +109,7 @@ pub(super) fn pack(
             item.local.y = row.y;
             item.local.height = row.height;
         }
-        let item = &mut items[index];
-        item.size = PositionedSize {
-            width: item.minimum.width.max(resources.checked_grid_add(
-                content_width,
-                resources.checked_grid_mul(item.inset.width, 2)?,
-            )?),
-            height: item.minimum.height.max(resources.checked_grid_add(
-                content_height,
-                if item.element.is_some() {
-                    resources.checked_grid_add(item.inset.height, 2)?
-                } else {
-                    0
-                },
-            )?),
-        };
-        // Reject oversized arithmetic geometry before any route or canvas allocation.
-        resources.grid_extent(item.size.width, item.size.height)?;
+        finish_container_size(&mut items[index], content_width, content_height, resources)?;
     }
     Ok(())
 }
@@ -149,37 +121,11 @@ pub(super) fn place(
     graph: &mut PositionedGraph,
     resources: &ResourceContext,
 ) -> Result<()> {
-    for &index in &hierarchy.preorder {
-        resources.charge_layout_work(1)?;
-        let item = &items[index];
-        let origin = item.origin;
-        let inset = item.inset;
-        if let Some(element) = item.element {
-            graph.set_bounds(
-                element,
-                PositionedBounds {
-                    x: origin.width,
-                    y: origin.height,
-                    width: item.local.width.max(item.size.width),
-                    height: item.local.height.max(item.size.height),
-                },
-                resources,
-            )?;
-        }
-        for &child in &model.blocks_flat[index].children {
-            resources.charge_layout_work(1)?;
-            let item = &mut items[child];
-            item.origin = PositionedSize {
-                width: resources.checked_grid_add(
-                    resources.checked_grid_add(origin.width, inset.width)?,
-                    item.local.x,
-                )?,
-                height: resources.checked_grid_add(
-                    resources.checked_grid_add(origin.height, inset.height)?,
-                    item.local.y,
-                )?,
-            };
-        }
-    }
-    Ok(())
+    place_hierarchy(
+        &hierarchy.preorder,
+        |index| &model.blocks_flat[index].children,
+        items,
+        graph,
+        resources,
+    )
 }

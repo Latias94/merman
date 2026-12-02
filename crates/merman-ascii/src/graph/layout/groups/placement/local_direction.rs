@@ -179,6 +179,8 @@ fn build_group_override_graph(
             from,
             to,
             label: None,
+            start_label: None,
+            end_label: None,
             label_break_policy: edge.label_break_policy,
             stroke: GraphEdgeStroke::Normal,
             start_marker: GraphEdgeMarker::Open,

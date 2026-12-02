@@ -1,34 +1,35 @@
+use super::SequenceCheckpointCursor;
 use super::chars::SequenceChars;
 use super::control::{
     PreparedSequenceControlFrames, SequenceControlBoundary, SequenceControlFrame,
     SequenceControlFrameForest, SequenceControlFrameNode, SequenceControlFrameSeparator,
     SequenceControlFrameTree, prepare_sequence_control_frames,
 };
-use super::layout::{LifecycleEdge, SequenceLayout, initial_visible_actors, lifecycle_actors_at};
+use super::layout::SequenceLayout;
+use super::lifecycle::{
+    SequenceActorChange, SequenceActorReplay, SequenceActorState, SequenceLifecycleEvents,
+};
 use super::lifeline::retained_lifeline_width;
 use super::model::{AsciiSequenceDiagram, SequenceEvent};
 use super::prepared_body::{SequencePreparedBody, SequenceRowStep};
-use super::row_document::SequenceRowDocument;
-use super::text::SequenceDocumentPlan;
+use super::text::{SequenceDocumentPlan, SequenceLine};
 use super::tree::{SequenceControl, SequenceVisit};
-use super::{SequenceActorRenderState, SequenceCheckpointCursor};
 use crate::error::{AsciiError, Result};
 use crate::resource::{AsciiResourceLimitPhase, ResourceContext};
 
 #[derive(Debug)]
 struct SequenceRowPlanner<'diagram> {
-    active_counts: Vec<usize>,
-    visible_actors: Vec<bool>,
+    actor_state: SequenceActorState,
+    actor_changes: Vec<SequenceActorChange>,
     control_frames: Vec<SequenceControlFrame<'diagram>>,
     control_forest: SequenceControlFrameForest,
     active_control_nodes: Vec<usize>,
 }
 
 #[derive(Debug)]
-struct SequenceRowTransition<'diagram> {
-    event: &'diagram SequenceEvent,
-    created_actors: Vec<usize>,
-    destroyed_actors: Vec<usize>,
+struct SequenceRowTransition<'events> {
+    created_actors: &'events [usize],
+    destroyed_actors: &'events [usize],
 }
 
 impl<'diagram> SequenceRowPlanner<'diagram> {
@@ -37,23 +38,9 @@ impl<'diagram> SequenceRowPlanner<'diagram> {
         resources: &mut ResourceContext,
         checkpoints: &mut SequenceCheckpointCursor<'_>,
     ) -> Result<Self> {
-        checkpoints.before_charge()?;
-        resources.charge_layout_work(diagram.participants.len())?;
-        checkpoints.before_charge()?;
-        resources.charge_layout_work(diagram.lifecycles.len())?;
-        resources.grid_extent(diagram.participants.len().max(diagram.lifecycles.len()), 1)?;
-
-        let mut active_counts = Vec::new();
-        active_counts
-            .try_reserve_exact(diagram.participants.len())
-            .map_err(|_| allocation_failed())?;
-        active_counts.resize(diagram.participants.len(), 0);
-
-        let visible_actors = initial_visible_actors(diagram, resources, checkpoints)?;
-
         Ok(Self {
-            active_counts,
-            visible_actors,
+            actor_state: SequenceActorState::new(diagram, resources, checkpoints)?,
+            actor_changes: Vec::new(),
             control_frames: Vec::new(),
             control_forest: SequenceControlFrameForest {
                 nodes: Vec::new(),
@@ -64,65 +51,35 @@ impl<'diagram> SequenceRowPlanner<'diagram> {
     }
 
     fn active_counts(&self) -> &[usize] {
-        &self.active_counts
+        self.actor_state.as_render_state().active_counts
     }
 
     fn visible_actors(&self) -> &[bool] {
-        &self.visible_actors
+        self.actor_state.as_render_state().visible_actors
     }
 
-    fn advance(
+    fn advance<'events>(
         &mut self,
-        diagram: &'diagram AsciiSequenceDiagram,
-        event: &'diagram SequenceEvent,
+        lifecycles: &'events SequenceLifecycleEvents,
+        event: &SequenceEvent,
         resources: &mut ResourceContext,
         checkpoints: &mut SequenceCheckpointCursor<'_>,
-    ) -> Result<Option<SequenceRowTransition<'diagram>>> {
+    ) -> Result<Option<SequenceRowTransition<'events>>> {
         checkpoints.before_charge()?;
         resources.charge_layout_work(1)?;
         match event {
             SequenceEvent::ActivationStart { actor, .. } => {
-                let Some(count) = self.active_counts.get_mut(*actor) else {
-                    return Err(unsupported("activation actor state"));
-                };
-                *count = count
-                    .checked_add(1)
-                    .ok_or_else(|| work_overflow(resources))?;
+                self.record_actor_change(SequenceActorChange::Activate(*actor), resources)?;
                 Ok(None)
             }
             SequenceEvent::ActivationEnd { actor, .. } => {
-                let Some(count) = self.active_counts.get_mut(*actor) else {
-                    return Err(unsupported("activation actor state"));
-                };
-                if *count == 0 {
-                    return Err(unsupported("activation underflow"));
-                }
-                *count -= 1;
+                self.record_actor_change(SequenceActorChange::Deactivate(*actor), resources)?;
                 Ok(None)
             }
             SequenceEvent::Message(_) | SequenceEvent::Note(_) => {
-                let model_index = event.model_index();
-                checkpoints.before_charge()?;
-                charge_work_product(resources, diagram.lifecycles.len(), 2)?;
-                let created_actors = lifecycle_actors_at(
-                    diagram,
-                    model_index,
-                    LifecycleEdge::Created,
-                    resources,
-                    checkpoints,
-                )?;
-                if !created_actors.is_empty() {
-                    self.record_created_actors(&created_actors, checkpoints)?;
-                }
-                let destroyed_actors = lifecycle_actors_at(
-                    diagram,
-                    model_index,
-                    LifecycleEdge::Destroyed,
-                    resources,
-                    checkpoints,
-                )?;
+                let (created_actors, destroyed_actors) = lifecycles.at(event.model_index());
+                self.record_actor_visibility(created_actors, true, resources, checkpoints)?;
                 Ok(Some(SequenceRowTransition {
-                    event,
                     created_actors,
                     destroyed_actors,
                 }))
@@ -130,30 +87,33 @@ impl<'diagram> SequenceRowPlanner<'diagram> {
         }
     }
 
-    fn record_created_actors(
+    fn record_actor_change(
         &mut self,
-        actor_indices: &[usize],
-        checkpoints: &mut SequenceCheckpointCursor<'_>,
+        change: SequenceActorChange,
+        resources: &ResourceContext,
     ) -> Result<()> {
-        for actor in actor_indices {
-            checkpoints.tick()?;
-            if let Some(visible) = self.visible_actors.get_mut(*actor) {
-                *visible = true;
-            }
-        }
+        resources.charge_layout_work(2)?;
+        self.actor_changes
+            .try_reserve(1)
+            .map_err(|_| allocation_failed())?;
+        self.actor_state.apply(change, resources)?;
+        self.actor_changes.push(change);
         Ok(())
     }
 
-    fn record_destroyed_actor_visibility(
+    fn record_actor_visibility(
         &mut self,
         actor_indices: &[usize],
+        visible: bool,
+        resources: &ResourceContext,
         checkpoints: &mut SequenceCheckpointCursor<'_>,
     ) -> Result<()> {
-        for actor in actor_indices {
+        for &actor in actor_indices {
             checkpoints.tick()?;
-            if let Some(visible) = self.visible_actors.get_mut(*actor) {
-                *visible = false;
-            }
+            self.record_actor_change(
+                SequenceActorChange::Visibility { actor, visible },
+                resources,
+            )?;
         }
         Ok(())
     }
@@ -254,8 +214,8 @@ impl<'diagram> SequenceRowPlanner<'diagram> {
             .and_then(|section| section.separator.as_ref())
             .ok_or_else(|| unsupported("control tree"))?;
         let boundary = SequenceControlBoundary::try_capture(
-            &self.active_counts,
-            &self.visible_actors,
+            self.actor_state.as_render_state().active_counts,
+            self.actor_state.as_render_state().visible_actors,
             boundary_width,
             resources,
             checkpoints,
@@ -319,28 +279,33 @@ impl<'diagram> SequenceRowPlanner<'diagram> {
         checkpoints: &SequenceCheckpointCursor<'_>,
     ) -> Result<SequenceControlBoundary> {
         SequenceControlBoundary::try_capture(
-            &self.active_counts,
-            &self.visible_actors,
+            self.active_counts(),
+            self.visible_actors(),
             retained_width,
             resources,
             checkpoints,
         )
     }
 
-    fn finish(self) -> Result<SequenceControlFrameTree<'diagram>> {
+    fn finish(self) -> Result<(SequenceControlFrameTree<'diagram>, Vec<SequenceActorChange>)> {
         if !self.active_control_nodes.is_empty() {
             return Err(unsupported("control tree"));
         }
-        Ok(SequenceControlFrameTree {
-            forest: self.control_forest,
-            frames: self.control_frames,
-        })
+        Ok((
+            SequenceControlFrameTree {
+                forest: self.control_forest,
+                frames: self.control_frames,
+            },
+            self.actor_changes,
+        ))
     }
 }
 
 pub(super) struct PreparedSequenceRowPlan<'diagram> {
     body: SequencePreparedBody<'diagram>,
     controls: Option<PreparedSequenceControlFrames<'diagram>>,
+    actor_changes: Vec<SequenceActorChange>,
+    lifecycles: SequenceLifecycleEvents,
 }
 
 impl PreparedSequenceRowPlan<'_> {
@@ -358,7 +323,7 @@ impl PreparedSequenceRowPlan<'_> {
         chars: &SequenceChars,
         resources: &mut ResourceContext,
         checkpoints: &mut SequenceCheckpointCursor<'_>,
-    ) -> Result<SequenceRowDocument> {
+    ) -> Result<Vec<SequenceLine>> {
         materialize_sequence_row_plan(self, diagram, layout, chars, resources, checkpoints)
     }
 }
@@ -382,6 +347,7 @@ fn prepare_sequence_row_plan<'diagram>(
 ) -> Result<PreparedSequenceRowPlan<'diagram>> {
     checkpoints.before_charge()?;
     let mut planner = SequenceRowPlanner::new(diagram, resources, checkpoints)?;
+    let lifecycles = SequenceLifecycleEvents::new(&diagram.lifecycles, resources, checkpoints)?;
     let mut prepared = SequencePreparedBody::new(
         diagram,
         layout,
@@ -397,24 +363,25 @@ fn prepare_sequence_row_plan<'diagram>(
             match visit {
                 SequenceVisit::Event(event) => {
                     if let Some(transition) =
-                        planner.advance(diagram, event, resources, checkpoints)?
+                        planner.advance(&lifecycles, event, resources, checkpoints)?
                     {
                         prepared.prepare_step(
                             diagram,
                             SequenceRowStep {
-                                event: transition.event,
-                                active_counts: planner.active_counts(),
+                                event,
+                                state_cursor: planner.actor_changes.len(),
                                 visible_actors: planner.visible_actors(),
-                                created_actors: &transition.created_actors,
-                                destroyed_actors: &transition.destroyed_actors,
+                                created_actors: transition.created_actors,
                             },
                             layout,
                             chars,
                             resources,
                             checkpoints,
                         )?;
-                        planner.record_destroyed_actor_visibility(
-                            &transition.destroyed_actors,
+                        planner.record_actor_visibility(
+                            transition.destroyed_actors,
+                            false,
+                            resources,
                             checkpoints,
                         )?;
                     }
@@ -441,7 +408,7 @@ fn prepare_sequence_row_plan<'diagram>(
                 } => {
                     if section_index > 0 && planner.section_is_empty(prepared.current_row())? {
                         prepared.push_lifeline(
-                            planner.active_counts(),
+                            planner.actor_changes.len(),
                             planner.visible_actors(),
                             layout,
                             resources,
@@ -470,7 +437,7 @@ fn prepare_sequence_row_plan<'diagram>(
                 SequenceVisit::ExitControl => {
                     if planner.section_is_empty(prepared.current_row())? {
                         prepared.push_lifeline(
-                            planner.active_counts(),
+                            planner.actor_changes.len(),
                             planner.visible_actors(),
                             layout,
                             resources,
@@ -494,14 +461,15 @@ fn prepare_sequence_row_plan<'diagram>(
             Ok(())
         })?;
     prepared.finish(
-        SequenceActorRenderState::new(planner.active_counts(), planner.visible_actors()),
+        planner.actor_changes.len(),
+        planner.visible_actors(),
         diagram,
         layout,
         resources,
         checkpoints,
     )?;
 
-    let control_tree = planner.finish()?;
+    let (control_tree, actor_changes) = planner.finish()?;
     let prepared_controls = prepare_sequence_control_frames(
         control_tree,
         prepared.footprints(),
@@ -524,6 +492,8 @@ fn prepare_sequence_row_plan<'diagram>(
     Ok(PreparedSequenceRowPlan {
         body: prepared,
         controls: prepared_controls,
+        actor_changes,
+        lifecycles,
     })
 }
 
@@ -534,16 +504,24 @@ fn materialize_sequence_row_plan(
     chars: &SequenceChars,
     resources: &mut ResourceContext,
     checkpoints: &mut SequenceCheckpointCursor<'_>,
-) -> Result<SequenceRowDocument> {
-    let mut lines = prepared
-        .body
-        .materialize(diagram, layout, chars, resources, checkpoints)?;
+) -> Result<Vec<SequenceLine>> {
+    let actors = SequenceActorReplay::new(
+        diagram,
+        prepared.actor_changes,
+        prepared.lifecycles,
+        resources,
+        checkpoints,
+    )?;
+    let mut lines =
+        prepared
+            .body
+            .materialize(diagram, actors, layout, chars, resources, checkpoints)?;
     if let Some(control) = prepared.controls {
         checkpoints.tick()?;
         lines = control.materialize(lines, layout, chars, resources, checkpoints)?;
     }
 
-    Ok(SequenceRowDocument::new(lines))
+    Ok(lines)
 }
 
 fn unsupported(feature: &'static str) -> AsciiError {
@@ -553,10 +531,6 @@ fn unsupported(feature: &'static str) -> AsciiError {
     }
 }
 
-fn charge_work_product(resources: &mut ResourceContext, left: usize, right: usize) -> Result<()> {
-    resources.charge_layout_work_product(left, right)
-}
-
 fn charge_materialization_work(
     work: usize,
     resources: &mut ResourceContext,
@@ -564,10 +538,6 @@ fn charge_materialization_work(
 ) -> Result<()> {
     checkpoints.before_charge()?;
     resources.charge_layout_work(work)
-}
-
-fn work_overflow(resources: &ResourceContext) -> AsciiError {
-    resources.work_overflow()
 }
 
 fn allocation_failed() -> AsciiError {
@@ -580,7 +550,9 @@ mod tests {
     use crate::operation::AsciiExecution;
     use crate::options::{AsciiRenderOptions, TerminalWidthProfile};
     use crate::resource::{AsciiResourceLimitId, AsciiResourcePolicy};
-    use crate::sequence::layout::{calculate_layout, calculate_layout_with_resources};
+    use crate::sequence::layout::{
+        calculate_layout, calculate_layout_with_resources, initial_visible_actors,
+    };
     use crate::sequence::model::{
         SequenceActorLifecycle, SequenceArrowHead, SequenceCentralDecoration, SequenceControlKind,
         SequenceEvent, SequenceGroupBox, SequenceLineStyle, SequenceMessage,
@@ -605,7 +577,7 @@ mod tests {
         chars: &SequenceChars,
         resources: &mut ResourceContext,
         checkpoints: &mut SequenceCheckpointCursor<'_>,
-    ) -> Result<(SequenceRowDocument, PreparedSequenceDocument<'diagram>)> {
+    ) -> Result<(Vec<SequenceLine>, PreparedSequenceDocument<'diagram>)> {
         let prepared =
             prepare_sequence_row_document(diagram, layout, chars, resources, checkpoints)?;
         let document = prepare_sequence_document(
@@ -627,10 +599,11 @@ mod tests {
         let policy = resources.policy();
         let mut checkpoints = layout_checkpoints(&policy);
         let mut plan = SequenceRowPlanner::new(&diagram, &mut resources, &mut checkpoints).unwrap();
+        let lifecycles = SequenceLifecycleEvents::default();
 
         assert!(
             plan.advance(
-                &diagram,
+                &lifecycles,
                 &SequenceEvent::ActivationStart {
                     actor: 0,
                     model_index: 0,
@@ -645,7 +618,7 @@ mod tests {
 
         assert!(
             plan.advance(
-                &diagram,
+                &lifecycles,
                 &SequenceEvent::ActivationEnd {
                     actor: 0,
                     model_index: 1,
@@ -668,11 +641,14 @@ mod tests {
         let policy = resources.policy();
         let mut checkpoints = layout_checkpoints(&policy);
         let mut plan = SequenceRowPlanner::new(&diagram, &mut resources, &mut checkpoints).unwrap();
+        let lifecycles =
+            SequenceLifecycleEvents::new(&diagram.lifecycles, &resources, &mut checkpoints)
+                .unwrap();
         assert_eq!(plan.visible_actors(), &[false]);
 
         assert!(
             plan.advance(
-                &diagram,
+                &lifecycles,
                 &SequenceEvent::ActivationStart {
                     actor: 0,
                     model_index: 0,
@@ -697,7 +673,7 @@ mod tests {
             central_decoration: SequenceCentralDecoration::None,
         });
         let transition = plan
-            .advance(&diagram, &message, &mut resources, &mut checkpoints)
+            .advance(&lifecycles, &message, &mut resources, &mut checkpoints)
             .unwrap()
             .expect("message should produce a row step");
 
@@ -705,13 +681,18 @@ mod tests {
         assert_eq!(transition.destroyed_actors, &[0]);
         assert_eq!(plan.visible_actors(), &[true]);
         assert_eq!(plan.active_counts(), &[1]);
-        plan.record_destroyed_actor_visibility(&transition.destroyed_actors, &mut checkpoints)
-            .unwrap();
+        plan.record_actor_visibility(
+            transition.destroyed_actors,
+            false,
+            &resources,
+            &mut checkpoints,
+        )
+        .unwrap();
         assert_eq!(plan.visible_actors(), &[false]);
 
         assert!(
             plan.advance(
-                &diagram,
+                &lifecycles,
                 &SequenceEvent::ActivationEnd {
                     actor: 0,
                     model_index: 2,
@@ -857,7 +838,6 @@ mod tests {
         diagram.body = tree.finish().unwrap();
         let mut layout = calculate_layout(&diagram, &options, &base_policy).unwrap();
         layout.policy.message_spacing = 0;
-        let active_counts = [0, 0];
         let visible_actors = [true, true];
 
         let prepares_with_limit = |maximum| {
@@ -878,10 +858,9 @@ mod tests {
                 &diagram,
                 SequenceRowStep {
                     event: &event,
-                    active_counts: &active_counts,
+                    state_cursor: 0,
                     visible_actors: &visible_actors,
                     created_actors: &[],
-                    destroyed_actors: &[],
                 },
                 &layout,
                 &ascii_chars(),
@@ -932,10 +911,9 @@ mod tests {
                 &diagram,
                 SequenceRowStep {
                     event: &event,
-                    active_counts: &active_counts,
+                    state_cursor: 0,
                     visible_actors: &visible_actors,
                     created_actors: &[],
-                    destroyed_actors: &[],
                 },
                 &layout,
                 &ascii_chars(),
@@ -943,9 +921,18 @@ mod tests {
                 &mut exact_checkpoints,
             )
             .expect("the exact message batch should prepare");
+        let actors = SequenceActorReplay::new(
+            &diagram,
+            Vec::new(),
+            SequenceLifecycleEvents::default(),
+            &exact_resources,
+            &mut exact_checkpoints,
+        )
+        .unwrap();
         let exact_lines = exact_body
             .materialize(
                 &diagram,
+                actors,
                 &layout,
                 &ascii_chars(),
                 &mut exact_resources,
@@ -981,10 +968,9 @@ mod tests {
                 &diagram,
                 SequenceRowStep {
                     event: &event,
-                    active_counts: &active_counts,
+                    state_cursor: 0,
                     visible_actors: &visible_actors,
                     created_actors: &[],
-                    destroyed_actors: &[],
                 },
                 &layout,
                 &ascii_chars(),
@@ -1389,9 +1375,9 @@ mod tests {
             &mut layout_cursor,
         )
         .unwrap();
-        let rendered = plan
-            .render(
-                document,
+        let rendered = document
+            .encode(
+                plan,
                 &layout,
                 &chars,
                 &options,
@@ -1437,9 +1423,9 @@ mod tests {
         )
         .unwrap();
 
-        let rendered = plan
-            .render(
-                document,
+        let rendered = document
+            .encode(
+                plan,
                 &layout,
                 &chars,
                 &options,
@@ -1474,15 +1460,16 @@ mod tests {
         .unwrap();
         let before_finalization = resources.layout_work_used();
 
-        plan.render(
-            document,
-            &layout,
-            &chars,
-            &options,
-            &mut resources,
-            &mut layout_cursor,
-        )
-        .unwrap();
+        document
+            .encode(
+                plan,
+                &layout,
+                &chars,
+                &options,
+                &mut resources,
+                &mut layout_cursor,
+            )
+            .unwrap();
 
         let total_work = resources.layout_work_used();
         assert!(total_work > before_finalization);
@@ -1503,9 +1490,9 @@ mod tests {
             &mut exact_layout_checkpoints,
         )
         .unwrap();
-        exact_plan
-            .render(
-                exact_document,
+        exact_document
+            .encode(
+                exact_plan,
                 &exact_layout,
                 &exact_chars,
                 &options,
@@ -1534,9 +1521,9 @@ mod tests {
             &mut below_layout_checkpoints,
         )
         .unwrap();
-        let error = below_plan
-            .render(
-                below_document,
+        let error = below_document
+            .encode(
+                below_plan,
                 &below_layout,
                 &below_chars,
                 &options,

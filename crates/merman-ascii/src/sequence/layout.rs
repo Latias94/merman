@@ -268,39 +268,6 @@ pub(super) fn initial_visible_actors(
     Ok(visible)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LifecycleEdge {
-    Created,
-    Destroyed,
-}
-
-pub(super) fn lifecycle_actors_at(
-    diagram: &AsciiSequenceDiagram,
-    model_index: usize,
-    edge: LifecycleEdge,
-    resources: &ResourceContext,
-    checkpoints: &mut SequenceCheckpointCursor<'_>,
-) -> Result<Vec<usize>> {
-    resources.grid_extent(diagram.lifecycles.len(), 1)?;
-    let mut actors = Vec::new();
-    actors
-        .try_reserve_exact(diagram.lifecycles.len())
-        .map_err(|_| AsciiError::AllocationFailed {
-            phase: AsciiResourceLimitPhase::LayoutWork.as_str(),
-        })?;
-    for (actor, lifecycle) in diagram.lifecycles.iter().enumerate() {
-        checkpoints.tick()?;
-        let target = match edge {
-            LifecycleEdge::Created => lifecycle.created_at,
-            LifecycleEdge::Destroyed => lifecycle.destroyed_at,
-        };
-        if target == Some(model_index) {
-            actors.push(actor);
-        }
-    }
-    Ok(actors)
-}
-
 pub(super) fn participant_left(
     layout: &SequenceLayout,
     index: usize,
