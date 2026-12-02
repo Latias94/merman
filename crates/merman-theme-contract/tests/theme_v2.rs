@@ -1,8 +1,315 @@
 use merman_theme_contract::v2::{
     Appearance, BuiltinPreset, Color, ContrastGrade, Elevation, MAX_FAMILIES_PER_OVERRIDE,
-    MAX_FAMILY_OVERRIDES, Paint, ResolvedThemeV2, ThemeCompiler, ThemeNotice,
+    MAX_FAMILY_OVERRIDES, Paint, ResolvedThemeV2, THEME_FAMILY_IDS, ThemeCompiler, ThemeNotice,
 };
 use serde_json::{Value, json};
+
+#[test]
+fn graphics_contrast_checks_and_fixes_roles_in_the_selected_appearance() {
+    let input = br##"{
+        "schema_version":2,"extends":"studio",
+        "roles":{
+            "stroke.connector":"#DDDDDD","stroke.border":"#DDDDDD",
+            "status.info":"#DDDDDD","status.success":"#DDDDDD",
+            "status.warn":"#DDDDDD","status.danger":"#DDDDDD"
+        },
+        "overrides":[{"families":["gantt"],"appearance":"light","roles":{"stroke.connector":"#EEEEEE"}}]
+    }"##;
+    let compiler = ThemeCompiler::new();
+    let document = compiler.parse_json(input).unwrap();
+    let appearance = Some(Appearance::Light);
+    let before = compiler.compile(&document, appearance).unwrap();
+    let sibling = compiler.compile(&document, Some(Appearance::Dark)).unwrap();
+    let rows = before.detailed_contrast_rows();
+    assert!(before.contrast_rows().iter().all(|row| rows.contains(row)));
+    let roles = [
+        "stroke.connector",
+        "stroke.border",
+        "status.info",
+        "status.success",
+        "status.warn",
+        "status.danger",
+    ];
+    for role in roles {
+        for target in ["canvas", "surface.node", "surface.container"] {
+            let row = rows
+                .iter()
+                .find(|row| row.foreground == role && row.background == target)
+                .unwrap();
+            assert!(row.ratio < 3.0, "{role} on {target}: {}", row.ratio);
+            assert!(before.notices().iter().any(|notice| matches!(
+                notice,
+                ThemeNotice::LowContrast { foreground, background, ratio, minimum }
+                    if foreground == role && *background == target && *ratio == row.ratio && *minimum == 3.0
+            )));
+        }
+    }
+    let family_connector = r#"family_overrides["gantt"].stroke.connector"#;
+    assert!(before.notices().iter().any(|notice| matches!(
+        notice, ThemeNotice::LowContrast { foreground, .. } if foreground == family_connector
+    )));
+
+    let strict = compiler.clone().with_strict_contrast(true);
+    assert!(strict.compile(&document, appearance).is_err());
+    let after = strict
+        .clone()
+        .with_auto_fix_contrast(true)
+        .compile(&document, appearance)
+        .unwrap();
+    let fixed = document
+        .apply_contrast_fix(&before, &after)
+        .unwrap()
+        .unwrap();
+    let reopened = strict.compile(&fixed, appearance).unwrap();
+    assert_eq!(reopened.roles(), after.roles());
+    assert_eq!(reopened.family("gantt").roles, after.family("gantt").roles);
+    let reopened_sibling = compiler.compile(&fixed, Some(Appearance::Dark)).unwrap();
+    assert_eq!(reopened_sibling.roles(), sibling.roles());
+}
+
+#[test]
+fn auto_fix_finds_connector_ink_between_light_and_dark_backgrounds() {
+    let compiler = ThemeCompiler::new().with_strict_contrast(true);
+    let document = compiler
+        .parse_json(
+            br##"{
+                "schema_version":2,
+                "seed":{"canvas":"#fff","ink":"#757575","accent":"#757575"},
+                "appearances":{"light":{}},
+                "roles":{
+                    "surface.node":"#000","surface.container":"#fff",
+                    "text.muted":"#757575",
+                    "stroke.connector":"#ddd","stroke.border":"#757575",
+                    "status.info":"#757575","status.success":"#757575",
+                    "status.warn":"#757575","status.danger":"#757575"
+                }
+            }"##,
+        )
+        .unwrap();
+    let failure = compiler.compile(&document, None).unwrap_err();
+    assert_eq!(failure.path(), Some("stroke.connector"));
+
+    let fixed = compiler
+        .with_auto_fix_contrast(true)
+        .compile(&document, None)
+        .unwrap();
+    let detailed = fixed.detailed_contrast_rows();
+    for background in ["canvas", "surface.node", "surface.container"] {
+        let row = detailed
+            .iter()
+            .find(|row| row.foreground == "stroke.connector" && row.background == background)
+            .unwrap();
+        assert!(row.ratio >= 3.0, "{background}: {}", row.ratio);
+    }
+}
+
+#[test]
+fn apply_contrast_fix_preserves_passing_family_ink_when_shared_ink_changes() {
+    let compiler = ThemeCompiler::new();
+    let document = compiler
+        .parse_json(
+            br##"{
+                "schema_version":2,
+                "seed":{"canvas":"#fff","ink":"#111","accent":"#333"},
+                "appearances":{"light":{},"dark":{"seed":{"canvas":"#111","ink":"#eee","accent":"#bbb"}}},
+                "roles":{
+                    "canvas":"#fff","surface.node":"#fff","surface.container":"#fff",
+                    "stroke.connector":"#ddd"
+                },
+                "overrides":[{"families":["gantt"],"roles":{
+                    "canvas":"#666","surface.node":"#666","surface.container":"#666"
+                }}]
+            }"##,
+        )
+        .unwrap();
+    let appearance = Some(Appearance::Light);
+    let before = compiler.compile(&document, appearance).unwrap();
+    let authored = Color::parse("#ddd").unwrap();
+    assert_eq!(before.roles().stroke_connector, authored);
+    assert_eq!(before.family("gantt").roles.stroke_connector, authored);
+    let strict = compiler.clone().with_strict_contrast(true);
+    let after = strict
+        .clone()
+        .with_auto_fix_contrast(true)
+        .compile(&document, appearance)
+        .unwrap();
+    assert_ne!(after.roles().stroke_connector, authored);
+    assert_eq!(after.family("gantt").roles.stroke_connector, authored);
+
+    let fixed = document
+        .apply_contrast_fix(&before, &after)
+        .unwrap()
+        .unwrap();
+    let reopened = strict.compile(&fixed, appearance).unwrap();
+    assert_eq!(
+        reopened.roles().stroke_connector,
+        after.roles().stroke_connector
+    );
+    assert_eq!(reopened.family("gantt").roles.stroke_connector, authored);
+    for roles in [reopened.roles(), &reopened.family("gantt").roles] {
+        for background in [
+            roles.canvas.first_color(),
+            roles.surface_node,
+            roles.surface_container,
+        ] {
+            assert!(roles.stroke_connector.contrast(background) >= 3.0);
+        }
+    }
+    let dark = Some(Appearance::Dark);
+    let sibling = compiler.compile(&document, dark).unwrap();
+    let reopened_sibling = compiler.compile(&fixed, dark).unwrap();
+    assert_eq!(sibling.roles(), reopened_sibling.roles());
+    assert_eq!(
+        sibling.family("gantt").roles,
+        reopened_sibling.family("gantt").roles
+    );
+}
+
+#[test]
+fn apply_contrast_fix_omits_document_when_family_data_ink_cannot_be_represented() {
+    let compiler = ThemeCompiler::new();
+    let document = compiler
+        .parse_json(
+            br##"{
+                "schema_version":2,
+                "seed":{"canvas":"#fff","ink":"#111","accent":"#333"},
+                "appearances":{"light":{"data":{"ink":["#ddd","#ddd","#ddd","#ddd"]}}},
+                "roles":{
+                    "canvas":{
+                        "kind":"linear_gradient",
+                        "angle_deg":0,
+                        "stops":[
+                            {"offset":0.0,"color":"#000"},
+                            {"offset":0.5,"color":"#000"},
+                            {"offset":0.5,"color":"#fff"},
+                            {"offset":1.0,"color":"#fff"}
+                        ]
+                    }
+                },
+                "overrides":[{"families":["xychart"],"roles":{"canvas":"#666"}}]
+            }"##,
+        )
+        .unwrap();
+    let before = compiler
+        .compile(&document, Some(Appearance::Light))
+        .unwrap();
+    let after = compiler
+        .clone()
+        .with_auto_fix_contrast(true)
+        .compile(&document, Some(Appearance::Light))
+        .unwrap();
+    let authored_ink = Color::parse("#ddd").unwrap();
+    assert_ne!(after.data().ink[0], authored_ink);
+    assert_eq!(after.family("xychart").data.ink[0], authored_ink);
+    assert!(
+        document
+            .apply_contrast_fix(&before, &after)
+            .unwrap()
+            .is_none(),
+        "must omit fixed_document rather than regressing xychart data.ink on reopen"
+    );
+}
+
+#[test]
+fn apply_contrast_fix_writes_explicit_fill_ink_when_uniform_preview_differs_from_auto() {
+    let compiler = ThemeCompiler::new();
+    let document = compiler
+        .parse_json(
+            br##"{
+                "schema_version":2,
+                "extends":"studio",
+                "form":{"chart":{"pie_opacity":1}},
+                "appearances":{
+                    "light":{
+                        "data":{
+                            "fill":["#eeb9b1","#a4d53b","#91cee8","#d5bbf0"],
+                            "fill_ink":"#fff"
+                        }
+                    }
+                }
+            }"##,
+        )
+        .unwrap();
+    let before = compiler
+        .compile(&document, Some(Appearance::Light))
+        .unwrap();
+    let after = compiler
+        .clone()
+        .with_auto_fix_contrast(true)
+        .compile(&document, Some(Appearance::Light))
+        .unwrap();
+    let expected_ink = after.data().fill_ink(0);
+    assert!(after.data().fill_ink.iter().all(|&c| c == expected_ink));
+    assert_ne!(expected_ink, Color::parse("#FFFFFF").unwrap());
+    let fixed = document
+        .apply_contrast_fix(&before, &after)
+        .unwrap()
+        .expect("uniform fill_ink fix must be representable with explicit FillInk::Color");
+    let reopened = compiler
+        .clone()
+        .with_strict_contrast(true)
+        .compile(&fixed, Some(Appearance::Light))
+        .unwrap();
+    assert_eq!(reopened.data().fill_ink, after.data().fill_ink);
+    assert_eq!(
+        reopened.family("pie").data.fill_ink,
+        after.family("pie").data.fill_ink
+    );
+    assert_eq!(
+        compiler
+            .compile(&document, Some(Appearance::Dark))
+            .unwrap()
+            .data()
+            .fill_ink,
+        compiler
+            .compile(&fixed, Some(Appearance::Dark))
+            .unwrap()
+            .data()
+            .fill_ink
+    );
+}
+
+#[test]
+fn canvas_polarity_notices_use_the_resolved_canvas_and_appearance() {
+    let compiler = ThemeCompiler::new();
+    let document = compiler
+        .parse_json(
+            br##"{
+        "schema_version":2,
+        "seed":{"ink":"#777","accent":"#777"},
+        "appearances":{
+            "light":{"seed":{"canvas":"#151A24"}},
+            "dark":{"seed":{"canvas":"#FAFBFC"}}
+        },
+        "overrides":[
+            {"families":["gantt"],"appearance":"light","roles":{"canvas":"transparent"}},
+            {"families":["requirement"],"appearance":"dark","roles":{"canvas":"#FFF"}}
+        ]
+    }"##,
+        )
+        .unwrap();
+    for (appearance, family) in [
+        (Appearance::Light, None),
+        (Appearance::Dark, Some("requirement")),
+    ] {
+        let theme = compiler.compile(&document, Some(appearance)).unwrap();
+        let notices = theme
+            .notices()
+            .iter()
+            .filter_map(|notice| match notice {
+                ThemeNotice::AppearancePolarityMismatch { appearance, family } => {
+                    Some((*appearance, family.as_deref()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let mut expected = vec![(appearance, None)];
+        if let Some(family) = family {
+            expected.push((appearance, Some(family)));
+        }
+        assert_eq!(notices, expected);
+    }
+}
 
 #[test]
 fn builtin_presets_match_reference_colors_in_every_appearance() {
@@ -81,7 +388,9 @@ fn minimal_templates_expand_to_the_same_theme_in_every_preset_appearance() {
         {
             let expected = compiler.compile(&template, appearance).unwrap();
             let actual = compiler.compile(&decoded, appearance).unwrap();
-            assert_eq!(actual, expected, "{preset}: {appearance:?}");
+            assert_eq!(json!(actual), json!(expected), "{preset}: {appearance:?}");
+            assert_eq!(actual.notices(), expected.notices());
+            assert_eq!(expected.family("flowchart").authored_features().bits(), 0);
             let builtin = compiler.compile_preset(preset, appearance).unwrap();
             assert_eq!(actual.contrast_rows(), builtin.contrast_rows(), "{preset}");
         }
@@ -122,12 +431,17 @@ fn expansion_keeps_layer_precedence_and_ordered_family_overrides() {
         .unwrap();
     let dark = compiler.compile_json(&encoded, None).unwrap();
     assert_eq!(
-        light,
-        compiler
-            .compile(&document, Some(Appearance::Light))
-            .unwrap()
+        json!(light),
+        json!(
+            compiler
+                .compile(&document, Some(Appearance::Light))
+                .unwrap()
+        )
     );
-    assert_eq!(dark, compiler.compile(&document, None).unwrap());
+    assert_eq!(
+        json!(dark),
+        json!(compiler.compile(&document, None).unwrap())
+    );
 
     assert_eq!(dark.id(), Some("custom-paper"));
     assert_eq!(dark.appearance(), Appearance::Dark);
@@ -244,7 +558,7 @@ fn json_errors_keep_paths_and_source_locations() {
     assert!(error.line().is_some_and(|line| line == 3));
     assert!(error.path().is_some_and(|path| path.contains("form")));
 
-    let invalid = b"{\n  \"schema_version\": 2,\n  \"extends\": \"studio\",\n  \"seed\": { \"accent\": \"#ABC\" }\n}";
+    let invalid = b"{\n  \"schema_version\": 2,\n  \"extends\": \"studio\",\n  \"seed\": { \"accent\": \"#ABCDE\" }\n}";
     let error = compiler.compile_json(invalid, None).unwrap_err();
     assert_eq!(error.line(), Some(4));
     assert!(error.column().is_some_and(|column| column > 0));
@@ -529,7 +843,11 @@ fn contrast_checks_between_canvas_stops_and_through_translucent_surfaces() {
     let rows = theme.contrast_rows();
     assert_eq!(rows[0].ratio, ratio);
     assert_eq!(rows[1].ratio, shaded_ratio);
-    assert_eq!(rows[12].ratio, shaded_ratio);
+    let pie_row = rows
+        .iter()
+        .find(|row| row.background == "pie.data.fill")
+        .unwrap();
+    assert_eq!(pie_row.ratio, shaded_ratio);
     assert_eq!(
         low_contrast(
             &theme,
@@ -622,7 +940,7 @@ fn a_transparent_seed_accent_falls_back_to_readable_title_ink() {
     let theme = ThemeCompiler::new()
         .with_strict_contrast(true)
         .compile_json(
-            br##"{"schema_version":2,"extends":"studio","seed":{"accent":"#00000000"}}"##,
+            br##"{"schema_version":2,"extends":"studio","seed":{"accent":"#0000","info":"#2563EB"}}"##,
             None,
         )
         .unwrap();
@@ -641,7 +959,7 @@ fn derived_title_accent_requires_contrast_on_the_container() {
             br##"{
                 "schema_version":2,"extends":"studio",
                 "seed":{"accent":"#767676"},
-                "roles":{"canvas":"#FFFFFF","surface.container":"#D6D6D6"},
+                "roles":{"canvas":"#FFFFFF","surface.container":"#D6D6D6","stroke.border":"#555555"},
                 "overrides":[{"families":["flowchart"],"roles":{"surface.container":"#FFFFFF"}}]
             }"##,
             Some(Appearance::Light),
@@ -960,13 +1278,13 @@ fn apply_contrast_fix_scopes_changes_and_respects_override_capacity() {
     );
 
     // All 34 families share one appearance-scoped override in the last slot.
-    let all_families: Vec<String> = (0..MAX_FAMILIES_PER_OVERRIDE)
-        .map(|i| format!("family-{i}"))
-        .collect();
+    let all_families = THEME_FAMILY_IDS;
+    assert_eq!(all_families.len(), MAX_FAMILIES_PER_OVERRIDE);
     let mut near_full: Vec<Value> = (0..(MAX_FAMILY_OVERRIDES - 2))
         .map(|_| json!({"families": ["flowchart"], "appearance": "dark", "form": {"radius": 5}}))
         .collect();
-    near_full.push(json!({"families": all_families, "roles": {"text.primary": "#FFFFFF"}}));
+    near_full
+        .push(json!({"families": all_families.as_slice(), "roles": {"text.primary": "#FFFFFF"}}));
     let near_raw = serde_json::to_vec(&json!({
         "schema_version": 2,
         "extends": "studio",

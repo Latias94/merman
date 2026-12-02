@@ -21,7 +21,7 @@ pub struct Color([u8; 4]);
 
 /// A color string outside the supported hexadecimal formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("expected a color in #RRGGBB or #RRGGBBAA format")]
+#[error("expected a hexadecimal color (#RGB, #RGBA, #RRGGBB, or #RRGGBBAA)")]
 pub struct InvalidColor;
 
 impl Color {
@@ -43,26 +43,27 @@ impl Color {
         self.0
     }
 
-    /// Parses `#RRGGBB` or `#RRGGBBAA` with case-insensitive ASCII hex digits.
+    /// Parses `#RGB`, `#RGBA`, `#RRGGBB`, or `#RRGGBBAA` with ASCII hex digits.
     ///
     /// # Errors
     ///
     /// Returns [`InvalidColor`] for any other input.
     pub fn parse(input: &str) -> Result<Self, InvalidColor> {
         let hex = input.strip_prefix('#').ok_or(InvalidColor)?;
-        if !matches!(hex.len(), 6 | 8) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if !matches!(hex.len(), 3 | 4 | 6 | 8) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
             return Err(InvalidColor);
         }
 
-        let bytes = u32::from_str_radix(hex, 16)
-            .map_err(|_| InvalidColor)?
-            .to_be_bytes();
-        Ok(if hex.len() == 6 {
-            let [_, r, g, b] = bytes;
-            Self::rgb(r, g, b)
-        } else {
-            Self(bytes)
-        })
+        let short = hex.len() <= 4;
+        let width = if short { 1 } else { 2 };
+        let mut channels = [u8::MAX; 4];
+        for (channel, offset) in channels.iter_mut().zip((0..hex.len()).step_by(width)) {
+            let value =
+                u8::from_str_radix(&hex[offset..offset + width], 16).map_err(|_| InvalidColor)?;
+            *channel = if short { value * 17 } else { value };
+        }
+        Ok(Self(channels))
     }
 
     /// Returns the WCAG 2.1 contrast ratio between opaque colors.
@@ -219,7 +220,7 @@ impl<'de> Deserialize<'de> for Color {
             type Value = Color;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a #RRGGBB or #RRGGBBAA color string")
+                f.write_str("a hexadecimal color string")
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<Color, E> {
@@ -303,6 +304,13 @@ mod tests {
         for input in ["#+12345", "#12é45", "#12345 ", "1234567"] {
             assert_eq!(Color::parse(input), Err(InvalidColor));
         }
+    }
+
+    #[test]
+    fn shorthand_hex_expands_each_channel() {
+        assert_eq!(Color::parse("#aB3"), Ok(Color::rgb(170, 187, 51)));
+        assert_eq!(Color::parse("#aB30"), Ok(Color::rgba(170, 187, 51, 0)));
+        assert_eq!(Color::parse("#12e4").unwrap().to_string(), "#1122EE44");
     }
 
     #[test]

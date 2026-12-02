@@ -18,6 +18,7 @@ import { parseThemeDocument } from "@/src/themes/v2";
 import { ThemeAppearanceControl } from "./ThemeAppearanceControl";
 import { ThemeNotices } from "./ThemeNotices";
 import { ThemeWorkshop } from "./ThemeWorkshop";
+import { usesClassicDiagramFont } from "./authoring";
 
 const ThemeGallery = lazy(() => import("./ThemeGallery"));
 const TABS = ["customize", "gallery", "json"] as const;
@@ -101,7 +102,7 @@ export function ThemePanel({ className, onClose }: { className?: string; onClose
           <ThemeWorkshop catalog={catalog} facade={facade} workspace={workspace} hostAppearance={hostAppearance}
             view={view} showJson={() => setView("json")} />
         </Tabs>}
-      <label className="grid gap-1.5 border-t pt-3 text-xs">
+      {usesClassicDiagramFont(workspace) && <label className="grid gap-1.5 border-t pt-3 text-xs">
         {t("themePanel.diagramFont")}
         <select className="h-8 w-full min-w-0 rounded-md border bg-background px-2 text-xs"
           value={workspace.diagramFont} onChange={(event) => {
@@ -109,7 +110,7 @@ export function ThemePanel({ className, onClose }: { className?: string; onClose
           }}>
           {DIAGRAM_FONT_VALUES.map((font) => <option key={font} value={font}>{t(`diagramFonts.${font}`)}</option>)}
         </select>
-      </label>
+      </label>}
     </div>
   </aside>;
 }

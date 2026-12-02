@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import types
 import unittest
+from typing import Literal, get_args, get_type_hints
 from unittest.mock import Mock, patch
 
 
@@ -94,6 +95,22 @@ class EngineShimTests(unittest.TestCase):
             / "crates/merman-uniffi/python/package_init.py"
         )
         self.assertEqual(self.shipped_shim.read_bytes(), template.read_bytes())
+
+    def test_theme_notice_types_include_appearance_polarity_with_optional_family(self):
+        namespace = vars(self.theme)
+        with patch.dict(sys.modules, {self.theme.__name__: self.theme}):
+            (notice,) = [
+                variant
+                for variant in get_args(self.theme.ThemeNotice)
+                if get_type_hints(variant, namespace, namespace)["kind"]
+                == Literal["appearance_polarity_mismatch"]
+            ]
+            self.assertEqual(
+                get_type_hints(notice, namespace, namespace)["appearance"],
+                Literal["light", "dark"],
+            )
+        self.assertEqual(notice.__required_keys__, {"kind", "appearance"})
+        self.assertEqual(notice.__optional_keys__, {"family"})
 
     def test_context_manager_returns_generated_engine_and_closes_on_exit(self):
         self.assertIs(self.sdk.MermanEngine, self.bindings.MermanEngine)

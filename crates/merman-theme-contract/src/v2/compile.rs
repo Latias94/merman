@@ -4,20 +4,22 @@ use std::sync::Arc;
 #[cfg(feature = "presets")]
 use super::BuiltinPreset;
 use super::contrast::{
-    BLACK, DARK_INK, TEXT_CONTRAST, automatic_fill_ink_over, backdrop, is_opaque, surface_ink,
+    BLACK, ContrastBackground, ContrastRole, ContrastSurface, ContrastSurfaces, DARK_INK,
+    GRAPHIC_CONTRAST, TEXT_CONTRAST, automatic_fill_ink_over, backdrop, canvas_polarity_mismatch,
+    contrast_ratio, is_opaque, surface_ink,
 };
 use super::document::{
     CanvasPatch, DataPatch, ElevationEffect, ElevationPreset, ElevationSpec, FamilyOverride,
-    FillInk, RoleOverrides, SeedPatch, ThemeDocumentFields,
+    FillInk, FormPatch, RoleOverrides, SeedPatch, ThemeDocumentFields,
 };
 use super::{
     Appearance, Canvas, Color, DataPalette, Elevation, FamilyTheme, Form, Paint, ResolvedThemeV2,
-    Roles, ShadowLayer, ThemeDocumentV2, ThemeNotice, Typography, json, validate,
+    Roles, ShadowLayer, ThemeCapabilityFlags as Cap, ThemeDocumentV2, ThemeNotice, Typography,
+    json, validate,
 };
 
 const DEFAULT_MAX_BYTES: usize = 256 * 1024;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
-const SERIES_CONTRAST: f64 = 3.0;
 const DERIVED_SERIES_CONTRAST: f64 = 3.5;
 
 /// An invalid theme document, unavailable appearance, or failed contrast check.
@@ -56,8 +58,21 @@ impl ThemeError {
     }
 
     pub(super) fn json(path: String, error: serde_json::Error) -> Self {
+        let mut message = error.to_string();
+        if let Some((role, _)) = message
+            .strip_prefix("unknown field `")
+            .and_then(|rest| rest.split_once('`'))
+            && let Some(parent) = path
+                .strip_suffix(role)
+                .and_then(|path| path.strip_suffix('.'))
+            && (parent == "roles" || parent.ends_with(".roles"))
+            && let Some(suggestion) =
+                validate::closest_id(role, RoleOverrides::KEYS.iter().copied())
+        {
+            message.push_str(&format!(". Did you mean `{suggestion}`?"));
+        }
         Self {
-            message: error.to_string(),
+            message,
             path: Some(path),
             line: Some(error.line()).filter(|line| *line > 0),
             column: Some(error.column()).filter(|column| *column > 0),
@@ -146,6 +161,29 @@ impl ThemeCompiler {
         )
     }
 
+    /// Returns concrete appearances declared by the document or inherited from its preset.
+    pub fn available_appearances(
+        &self,
+        document: &ThemeDocumentV2,
+    ) -> Result<Vec<Appearance>, ThemeError> {
+        validate::document(&document.fields)?;
+        let inherited = document.extends().map(load_base).transpose()?;
+        Ok(concrete_appearances(
+            inherited.into_iter().chain([&document.fields]),
+        ))
+    }
+
+    /// Returns the declared, inherited, or sole appearance, if there is a default.
+    pub fn default_appearance(
+        &self,
+        document: &ThemeDocumentV2,
+    ) -> Result<Option<Appearance>, ThemeError> {
+        validate::document(&document.fields)?;
+        let inherited = document.extends().map(load_base).transpose()?;
+        let available = concrete_appearances(inherited.into_iter().chain([&document.fields]));
+        default_appearance(inherited, &document.fields, &available)
+    }
+
     /// Compiles an embedded preset using its original colors and strict contrast checks.
     #[cfg(feature = "presets")]
     pub fn compile_preset(
@@ -172,8 +210,8 @@ impl ThemeCompiler {
         let document = &document.fields;
         validate::document(document)?;
         let inherited = document.extends.as_deref().map(load_base).transpose()?;
-        let documents: Vec<_> = inherited.into_iter().chain([document]).collect();
-        let appearance = select_appearance(&documents, requested)?;
+        let documents = inherited.into_iter().chain([document]);
+        let appearance = select_appearance(inherited, document, requested)?;
         let mut form = Form::default();
         let mut typography = Typography::default();
         let mut elevation = Elevation::Flat;
@@ -181,7 +219,7 @@ impl ThemeCompiler {
         let mut data = DataPatch::default();
         let mut canvas = Canvas::default();
 
-        for document in &documents {
+        for document in documents.clone() {
             if let Some(patch) = &document.form {
                 form.apply(patch);
                 if let Some(spec) = &patch.elevation {
@@ -219,23 +257,21 @@ impl ThemeCompiler {
             }
         }
 
-        let path = format!("appearances.{appearance}.seed");
-        let (Some(canvas_color), Some(ink), Some(accent)) = (seed.canvas, seed.ink, seed.accent)
-        else {
+        let Some((canvas_color, ink, accent)) = seed.required_colors() else {
             return Err(ThemeError::invalid(
-                path,
+                format!("appearances.{appearance}.seed"),
                 "appearance requires seed canvas, ink, and accent",
             ));
         };
         let mut roles = derive_roles(&seed, canvas_color, ink, accent, appearance);
-        let mut authored_text = AuthoredTextRoles::default();
-        for document in &documents {
+        let mut explicit_roles = ExplicitContrastRoles::default();
+        for document in documents {
             let layer_roles = document
                 .layer(appearance)
                 .and_then(|layer| layer.roles.as_ref());
             for roles_patch in document.roles.iter().chain(layer_roles) {
                 roles.apply(roles_patch);
-                authored_text.record(roles_patch);
+                explicit_roles.record(roles_patch);
             }
         }
 
@@ -247,22 +283,39 @@ impl ThemeCompiler {
             typography,
             elevation,
             node_ordinal_palette: false,
+            authored_features: authored_features(document, appearance),
         };
         let mut family_overrides = BTreeMap::<String, FamilyTheme>::new();
-        let mut family_authored_text = BTreeMap::new();
-        for patch in documents.iter().flat_map(|document| &document.overrides) {
-            if patch.appearance.is_none_or(|mode| mode == appearance) {
-                for family in &patch.families {
+        let mut family_explicit_roles = BTreeMap::new();
+        for (source, authored) in inherited
+            .map(|base| (base, false))
+            .into_iter()
+            .chain([(document, true)])
+        {
+            for patch in &source.overrides {
+                if patch.appearance.is_some_and(|mode| mode != appearance) {
+                    continue;
+                }
+                for id in &patch.families {
                     if let Some(roles) = &patch.roles {
-                        family_authored_text
-                            .entry(family.as_str())
-                            .or_insert(authored_text)
+                        family_explicit_roles
+                            .entry(id.as_str())
+                            .or_insert(explicit_roles)
                             .record(roles);
                     }
                     let family = family_overrides
-                        .entry(family.clone())
+                        .entry(id.clone())
                         .or_insert_with(|| base.clone());
                     apply_family_override(family, patch, appearance);
+                    if authored {
+                        family.authored_features = family
+                            .authored_features
+                            .union(form_features(patch.form.as_ref()));
+                        if patch.elevation.is_some() {
+                            family.authored_features =
+                                family.authored_features.union(Cap::ELEVATION);
+                        }
+                    }
                 }
             }
         }
@@ -276,7 +329,7 @@ impl ThemeCompiler {
             notices: &mut notices,
             scope: NoticeScope::Shared(&mut shared_inputs),
         }
-        .check_family(&mut base, 1.0, "data.fill", accent, authored_text);
+        .check_family(&mut base, 1.0, "data.fill", accent, explicit_roles);
         for (id, family) in &mut family_overrides {
             let mut contrast = ContrastChecks {
                 appearance,
@@ -284,10 +337,10 @@ impl ThemeCompiler {
                 notices: &mut notices,
                 scope: NoticeScope::Family(id, &shared_inputs),
             };
-            let authored_text = family_authored_text
+            let explicit_roles = family_explicit_roles
                 .get(id.as_str())
                 .copied()
-                .unwrap_or(authored_text);
+                .unwrap_or(explicit_roles);
             if family.roles.canvas != base.roles.canvas {
                 family.data = derive_palette(&data, accent, &family.roles.canvas, appearance);
             }
@@ -301,7 +354,7 @@ impl ThemeCompiler {
                     appearance,
                 );
             }
-            contrast.check_family(family, fill_opacity, fill_bg, accent, authored_text);
+            contrast.check_family(family, fill_opacity, fill_bg, accent, explicit_roles);
         }
         if base.form.chart.pie_opacity != 1.0
             && !family_overrides.contains_key(super::PIE_FAMILY_ID)
@@ -340,6 +393,23 @@ impl ThemeCompiler {
             ));
         }
 
+        if canvas_polarity_mismatch(&base.roles.canvas, appearance) {
+            notices.push(ThemeNotice::AppearancePolarityMismatch {
+                appearance,
+                family: None,
+            });
+        }
+        for (id, family) in &family_overrides {
+            if family.roles.canvas != base.roles.canvas
+                && canvas_polarity_mismatch(&family.roles.canvas, appearance)
+            {
+                notices.push(ThemeNotice::AppearancePolarityMismatch {
+                    appearance,
+                    family: Some(id.clone()),
+                });
+            }
+        }
+
         Ok(Arc::new(ResolvedThemeV2 {
             id: document.id.clone(),
             appearance,
@@ -351,10 +421,67 @@ impl ThemeCompiler {
     }
 }
 
+fn form_features(form: Option<&FormPatch>) -> Cap {
+    let Some(form) = form else {
+        return Cap::default();
+    };
+    [
+        (form.elevation.is_some(), Cap::ELEVATION),
+        (
+            form.radius.is_some() || form.container_radius.is_some(),
+            Cap::RADIUS,
+        ),
+        (form.edge_style.is_some(), Cap::EDGE_STYLE),
+        (form.marker_style.is_some(), Cap::MARKER_STYLE),
+        (
+            form.chart
+                .as_ref()
+                .is_some_and(|chart| *chart != Default::default()),
+            Cap::CHART_POLISH,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(authored, feature)| authored.then_some(feature))
+    .fold(Cap::default(), Cap::union)
+}
+
+fn authored_features(document: &ThemeDocumentFields, appearance: Appearance) -> Cap {
+    let mut features = form_features(document.form.as_ref());
+    if let Some(layer) = document.layer(appearance) {
+        for (authored, feature) in [
+            (layer.elevation.is_some(), Cap::ELEVATION),
+            (
+                layer
+                    .data
+                    .as_ref()
+                    .is_some_and(|data| data.pattern_encoding.is_some()),
+                Cap::PATTERN_ENCODING,
+            ),
+            (
+                layer
+                    .canvas
+                    .as_ref()
+                    .is_some_and(|canvas| canvas.textures.is_some()),
+                Cap::CANVAS,
+            ),
+        ] {
+            if authored {
+                features = features.union(feature);
+            }
+        }
+    }
+    features
+}
+
 #[cfg(feature = "presets")]
 pub(super) fn load_base(id: &str) -> Result<&'static ThemeDocumentFields, ThemeError> {
-    let preset = BuiltinPreset::from_id(id)
-        .ok_or_else(|| ThemeError::invalid("extends", format!("unknown built-in preset `{id}`")))?;
+    let preset = BuiltinPreset::from_id(id).ok_or_else(|| {
+        let mut message = format!("unknown built-in preset `{id}`");
+        if let Some(suggestion) = BuiltinPreset::suggest_id(id) {
+            message.push_str(&format!(". Did you mean `{suggestion}`?"));
+        }
+        ThemeError::invalid("extends", message)
+    })?;
     let document = &preset.document()?.fields;
     if document.extends.is_some() {
         return Err(ThemeError::invalid(
@@ -375,36 +502,65 @@ pub(super) fn load_base(id: &str) -> Result<&'static ThemeDocumentFields, ThemeE
 }
 
 fn select_appearance(
-    documents: &[&ThemeDocumentFields],
+    inherited: Option<&ThemeDocumentFields>,
+    document: &ThemeDocumentFields,
     requested: Option<Appearance>,
 ) -> Result<Appearance, ThemeError> {
-    let available = |appearance| documents.iter().any(|doc| doc.layer(appearance).is_some());
-    let default = documents
-        .iter()
-        .rev()
-        .find_map(|doc| doc.default_appearance);
-    if let Some(appearance) = default
-        && !available(appearance)
-    {
-        return Err(unavailable_appearance("default_appearance", appearance));
-    }
+    let available = concrete_appearances(inherited.into_iter().chain([document]));
+    let default = default_appearance(inherited, document, &available)?;
     if let Some(appearance) = requested.or(default) {
-        return available(appearance)
+        return available
+            .contains(&appearance)
             .then_some(appearance)
             .ok_or_else(|| unavailable_appearance("appearance", appearance));
     }
-    match (available(Appearance::Light), available(Appearance::Dark)) {
-        (true, false) => Ok(Appearance::Light),
-        (false, true) => Ok(Appearance::Dark),
-        (true, true) => Err(ThemeError::invalid(
-            "default_appearance",
-            "select an appearance or declare a default",
-        )),
-        (false, false) => Err(ThemeError::invalid(
+    if available.is_empty() {
+        Err(ThemeError::invalid(
             "appearances",
             "declare at least one appearance",
-        )),
+        ))
+    } else {
+        Err(ThemeError::invalid(
+            "default_appearance",
+            "select an appearance or declare a default",
+        ))
     }
+}
+
+fn default_appearance(
+    inherited: Option<&ThemeDocumentFields>,
+    document: &ThemeDocumentFields,
+    available: &[Appearance],
+) -> Result<Option<Appearance>, ThemeError> {
+    let default = document
+        .default_appearance
+        .or(inherited.and_then(|base| base.default_appearance));
+    if let Some(appearance) = default
+        && !available.contains(&appearance)
+    {
+        return Err(unavailable_appearance("default_appearance", appearance));
+    }
+    Ok(match available {
+        [appearance] => Some(*appearance),
+        _ => default,
+    })
+}
+
+pub(super) fn concrete_appearances<'a>(
+    documents: impl IntoIterator<Item = &'a ThemeDocumentFields>,
+) -> Vec<Appearance> {
+    let (mut light, mut dark) = (false, false);
+    for document in documents {
+        light |= document.layer(Appearance::Light).is_some();
+        dark |= document.layer(Appearance::Dark).is_some();
+    }
+    [
+        light.then_some(Appearance::Light),
+        dark.then_some(Appearance::Dark),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn unavailable_appearance(path: &str, appearance: Appearance) -> ThemeError {
@@ -471,21 +627,21 @@ fn derive_roles(
 }
 
 #[derive(Clone, Copy, Default)]
-struct AuthoredTextRoles {
-    title: bool,
-    callout: bool,
-    on_emphasis: bool,
-}
+struct ExplicitContrastRoles([bool; ContrastRole::ALL.len()]);
 
-impl AuthoredTextRoles {
+impl ExplicitContrastRoles {
     fn record(&mut self, patch: &RoleOverrides) {
-        self.title |= patch.text_title.is_some();
-        self.callout |= patch.text_callout.is_some();
-        self.on_emphasis |= patch.text_on_emphasis.is_some();
+        for &role in ContrastRole::ALL {
+            self.0[role as usize] |= role.get_override(patch).is_some();
+        }
+    }
+
+    const fn contains(self, role: ContrastRole) -> bool {
+        self.0[role as usize]
     }
 
     fn resolve_surface_ink(self, roles: &mut Roles, appearance: Appearance) {
-        if self.callout && self.on_emphasis {
+        if self.contains(ContrastRole::Callout) && self.contains(ContrastRole::OnEmphasis) {
             return;
         }
         let canvas = roles
@@ -497,11 +653,11 @@ impl AuthoredTextRoles {
             Appearance::Dark => [canvas, primary],
             Appearance::Light => [primary, roles.surface_node.composite(canvas, 1.0)],
         };
-        if !self.callout {
+        if !self.contains(ContrastRole::Callout) {
             roles.text_callout =
                 surface_ink(roles.surface_callout, &roles.canvas, candidates, appearance);
         }
-        if !self.on_emphasis {
+        if !self.contains(ContrastRole::OnEmphasis) {
             roles.text_on_emphasis = surface_ink(
                 roles.surface_emphasis,
                 &roles.canvas,
@@ -573,26 +729,45 @@ fn fit_contrast(color: Color, passes: impl Fn(Color) -> bool) -> Option<Color> {
     if passes(color) || color.channels()[3] != 255 {
         return None;
     }
-    let [l, c, h] = color.oklch();
-    [0.0, 1.0]
+    let [lightness, chroma, hue] = color.oklch();
+    let color_at = |value| Color::from_oklch(value, chroma, hue);
+    let refine = |mut passing: f64, mut failing: f64| {
+        for _ in 0..12 {
+            let middle = f64::midpoint(passing, failing);
+            if passes(color_at(middle)) {
+                passing = middle;
+            } else {
+                failing = middle;
+            }
+        }
+        ((passing - lightness).abs(), color_at(passing))
+    };
+    let nearest_endpoint = [0.0, 1.0]
         .into_iter()
-        .filter_map(|endpoint| {
-            let mut good = endpoint;
-            let mut bad = l;
-            if !passes(Color::from_oklch(good, c, h)) {
-                return None;
-            }
-            for _ in 0..12 {
-                let middle = (good + bad) * 0.5;
-                if passes(Color::from_oklch(middle, c, h)) {
-                    good = middle;
-                } else {
-                    bad = middle;
-                }
-            }
-            Some(((good - l).abs(), Color::from_oklch(good, c, h)))
+        .filter(|&endpoint| passes(color_at(endpoint)))
+        .map(|endpoint| refine(endpoint, lightness))
+        .min_by(|first, second| first.0.total_cmp(&second.0));
+    if let Some((_, color)) = nearest_endpoint {
+        return Some(color);
+    }
+
+    const LIGHTNESS_STEPS: u16 = 2 * (u8::MAX as u16 + 1);
+    let step = 1.0 / f64::from(LIGHTNESS_STEPS);
+    (1..LIGHTNESS_STEPS)
+        .find_map(|index| {
+            let distance = f64::from(index) * step;
+            [-1.0, 1.0]
+                .into_iter()
+                .filter_map(|direction| {
+                    let probe = lightness + direction * distance;
+                    if probe <= 0.0 || probe >= 1.0 || !passes(color_at(probe)) {
+                        return None;
+                    }
+                    let previous = lightness + direction * (distance - step);
+                    Some(refine(probe, previous))
+                })
+                .min_by(|first, second| first.0.total_cmp(&second.0))
         })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, color)| color)
 }
 
@@ -607,8 +782,6 @@ enum NoticeScope<'a> {
     Shared(&'a mut Vec<ContrastNoticeInput>),
     Family(&'a str, &'a [ContrastNoticeInput]),
 }
-
-type ContrastBackground<'a> = (&'static str, &'a Paint, Option<&'a Paint>);
 
 struct ContrastNoticeInput {
     color: Color,
@@ -637,23 +810,20 @@ fn same_notice(shared: &ThemeNotice, family: &ThemeNotice) -> bool {
 }
 
 impl ContrastChecks<'_> {
-    fn push_notice(
+    fn push_notice<'a>(
         &mut self,
         mut notice: ThemeNotice,
         color: Color,
-        backgrounds: &[ContrastBackground<'_>],
+        backgrounds: impl Iterator<Item = ContrastBackground<'a>> + Clone,
         opacity: f64,
     ) {
-        let paints = || {
-            backgrounds
-                .iter()
-                .map(|&(_, paint, canvas)| (paint, canvas.filter(|_| !is_opaque(paint, opacity))))
-        };
+        let paints = backgrounds
+            .map(|(_, paint, canvas)| (paint, canvas.filter(|_| !is_opaque(paint, opacity))));
         match &mut self.scope {
             NoticeScope::Shared(inputs) => inputs.push(ContrastNoticeInput {
                 color,
                 opacity,
-                paints: paints()
+                paints: paints
                     .map(|(paint, canvas)| (paint.clone(), canvas.cloned()))
                     .collect(),
             }),
@@ -668,13 +838,14 @@ impl ContrastChecks<'_> {
                             .paints
                             .iter()
                             .map(|(paint, canvas)| (paint, canvas.as_ref()))
-                            .eq(paints())
+                            .eq(paints.clone())
                 }) {
                     return;
                 }
                 let foreground = match &mut notice {
                     ThemeNotice::LowContrast { foreground, .. }
                     | ThemeNotice::ContrastAdjusted { foreground, .. } => foreground,
+                    ThemeNotice::AppearancePolarityMismatch { .. } => unreachable!(),
                 };
                 *foreground = format!("family_overrides[{id:?}].{foreground}");
             }
@@ -682,53 +853,76 @@ impl ContrastChecks<'_> {
         self.notices.push(notice);
     }
 
-    fn check(
+    fn check<'a>(
         &mut self,
         name: &str,
         color: &mut Color,
-        backgrounds: &[ContrastBackground<'_>],
+        backgrounds: impl Iterator<Item = ContrastBackground<'a>> + Clone,
         opacity: f64,
         minimum: f64,
+        derived: bool,
     ) {
         let appearance = self.appearance;
-        let ratio = |color, background: &Paint, canvas: Option<&Paint>| {
-            Paint::Solid(color).minimum_contrast_over(background, opacity, canvas, appearance)
-        };
-        if self.auto_fix
+        let ratio = |color, background| contrast_ratio(color, background, opacity, appearance);
+        if (self.auto_fix || derived)
             && let Some(adjusted) = fit_contrast(*color, |candidate| {
                 backgrounds
-                    .iter()
-                    .all(|&(_, background, canvas)| ratio(candidate, background, canvas) >= minimum)
+                    .clone()
+                    .all(|background| ratio(candidate, background) >= minimum)
             })
         {
             let original = *color;
             *color = adjusted;
-            self.push_notice(
-                ThemeNotice::ContrastAdjusted {
-                    foreground: name.to_owned(),
-                    color: adjusted,
-                },
-                original,
-                backgrounds,
-                opacity,
-            );
-        }
-        for &(background, paint, canvas) in backgrounds {
-            let ratio = ratio(*color, paint, canvas);
-            if ratio < minimum {
+            if !derived {
                 self.push_notice(
-                    ThemeNotice::LowContrast {
+                    ThemeNotice::ContrastAdjusted {
                         foreground: name.to_owned(),
-                        background,
-                        ratio,
-                        minimum,
+                        color: adjusted,
                     },
-                    *color,
-                    &[(background, paint, canvas)],
+                    original,
+                    backgrounds.clone(),
                     opacity,
                 );
             }
         }
+        for target in backgrounds {
+            let ratio = ratio(*color, target);
+            if ratio < minimum {
+                self.push_notice(
+                    ThemeNotice::LowContrast {
+                        foreground: name.to_owned(),
+                        background: target.0,
+                        ratio,
+                        minimum,
+                    },
+                    *color,
+                    std::iter::once(target),
+                    opacity,
+                );
+            }
+        }
+    }
+
+    fn check_role(
+        &mut self,
+        roles: &mut Roles,
+        role: ContrastRole,
+        explicit: ExplicitContrastRoles,
+    ) {
+        let surfaces = ContrastSurfaces::new(roles);
+        let backgrounds = role.surfaces().iter().map(|&surface| surfaces.get(surface));
+        let mut color = role.color(roles);
+        let fit_derived = matches!(role, ContrastRole::Border | ContrastRole::Connector)
+            && !explicit.contains(role);
+        self.check(
+            role.name(),
+            &mut color,
+            backgrounds,
+            1.0,
+            role.minimum(),
+            fit_derived,
+        );
+        *role.color_mut(roles) = color;
     }
 
     fn check_family(
@@ -737,100 +931,44 @@ impl ContrastChecks<'_> {
         fill_opacity: f64,
         fill_background: &'static str,
         accent: Color,
-        authored_text: AuthoredTextRoles,
+        explicit: ExplicitContrastRoles,
     ) {
         let roles = &mut family.roles;
-        {
-            let canvas = ("canvas", &roles.canvas, None);
-            let node = (
-                "surface.node",
-                &Paint::Solid(roles.surface_node),
-                Some(&roles.canvas),
-            );
-            let container = (
-                "surface.container",
-                &Paint::Solid(roles.surface_container),
-                Some(&roles.canvas),
-            );
-
-            self.check(
-                "text.primary",
-                &mut roles.text_primary,
-                &[canvas, node, container],
-                1.0,
-                TEXT_CONTRAST,
-            );
-            self.check(
-                "text.muted",
-                &mut roles.text_muted,
-                &[canvas, node],
-                1.0,
-                TEXT_CONTRAST,
-            );
-            let title_backgrounds = [canvas, container];
-            if !authored_text.title {
-                let readable = |color, (_, paint, canvas): ContrastBackground<'_>| {
-                    Paint::Solid(color).minimum_contrast_over(paint, 1.0, canvas, self.appearance)
-                        >= TEXT_CONTRAST
-                };
-                let accent_on_canvas = readable(accent, canvas);
-                let primary_on_both = || {
-                    title_backgrounds
-                        .into_iter()
-                        .all(|background| readable(roles.text_primary, background))
-                };
-                // If neither can satisfy both surfaces, keep the canvas preference and report the
-                // remaining contrast violation through the ordinary title check.
-                roles.text_title =
-                    if accent_on_canvas && (readable(accent, container) || !primary_on_both()) {
+        for &role in ContrastRole::ALL {
+            match role {
+                ContrastRole::Title if !explicit.contains(role) => {
+                    let surfaces = ContrastSurfaces::new(roles);
+                    let readable = |color, background| {
+                        contrast_ratio(color, background, 1.0, self.appearance) >= role.minimum()
+                    };
+                    let readable_on_all = |color| {
+                        role.surfaces()
+                            .iter()
+                            .all(|&surface| readable(color, surfaces.get(surface)))
+                    };
+                    roles.text_title = if readable(accent, surfaces.get(ContrastSurface::Canvas))
+                        && (readable_on_all(accent) || !readable_on_all(roles.text_primary))
+                    {
                         accent
                     } else {
                         roles.text_primary
                     };
+                }
+                ContrastRole::Callout => explicit.resolve_surface_ink(roles, self.appearance),
+                _ => {}
             }
-            self.check(
-                "text.title",
-                &mut roles.text_title,
-                &title_backgrounds,
-                1.0,
-                TEXT_CONTRAST,
-            );
+            self.check_role(roles, role, explicit);
         }
-        authored_text.resolve_surface_ink(roles, self.appearance);
         let canvas = ("canvas", &roles.canvas, None);
-        let callout = (
-            "surface.callout",
-            &Paint::Solid(roles.surface_callout),
-            Some(&roles.canvas),
-        );
-        let emphasis = (
-            "surface.emphasis",
-            &Paint::Solid(roles.surface_emphasis),
-            Some(&roles.canvas),
-        );
-        self.check(
-            "text.callout",
-            &mut roles.text_callout,
-            &[callout],
-            1.0,
-            TEXT_CONTRAST,
-        );
-        self.check(
-            "text.on_emphasis",
-            &mut roles.text_on_emphasis,
-            &[emphasis],
-            1.0,
-            TEXT_CONTRAST,
-        );
-
         let mut series = family.data.ink.to_vec();
         for (index, color) in series.iter_mut().enumerate() {
             self.check(
                 &format!("data.ink[{index}]"),
                 color,
-                &[canvas],
+                [canvas].into_iter(),
                 1.0,
-                SERIES_CONTRAST,
+                GRAPHIC_CONTRAST,
+                false,
             );
         }
         if self.auto_fix {
@@ -845,9 +983,10 @@ impl ContrastChecks<'_> {
             self.check(
                 &format!("data.fill_ink[{index}]"),
                 ink,
-                &[(background, &Paint::Solid(*fill), Some(&family.roles.canvas))],
+                [(background, &Paint::Solid(*fill), Some(&family.roles.canvas))].into_iter(),
                 opacity,
                 TEXT_CONTRAST,
+                false,
             );
         }
         if self.auto_fix {

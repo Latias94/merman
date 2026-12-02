@@ -184,17 +184,20 @@ impl GanttNativeStyle {
         let has = |value| class.split_ascii_whitespace().any(|token| token == value);
         let state = GanttTaskBarState::from_task(task);
         let paint = self.bar(state);
-        if has("clickable") {
-            return Cow::Borrowed(&self.clickable_text);
-        }
         if task.vert {
             return Cow::Borrowed(&self.vertical);
         }
         let outside = has("taskTextOutsideLeft") || has("taskTextOutsideRight");
         let preferred = if outside {
-            match state {
-                GanttTaskBarState::Done | GanttTaskBarState::DoneCrit => &self.outside_done_text,
-                _ => &self.outside_text,
+            if has("clickable") {
+                &self.clickable_text
+            } else {
+                match state {
+                    GanttTaskBarState::Done | GanttTaskBarState::DoneCrit => {
+                        &self.outside_done_text
+                    }
+                    _ => &self.outside_text,
+                }
             }
         } else if task.milestone {
             &self.milestone_ink
@@ -239,5 +242,87 @@ impl GanttNativeStyle {
             GanttTaskBarState::Done | GanttTaskBarState::DoneCrit => &self.done,
             GanttTaskBarState::Crit => &self.critical,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_model::families::gantt::GanttTask;
+    use merman_theme_contract::v2::{Appearance, BuiltinPreset, ThemeCompiler};
+
+    #[test]
+    fn clickable_tasks_have_aa_ink_on_every_preset_bar() {
+        let mut checked = 0;
+        for &preset in BuiltinPreset::ALL {
+            for &appearance in preset.supported_appearances() {
+                let theme = ThemeCompiler::new()
+                    .compile_preset(preset, Some(appearance))
+                    .unwrap();
+                let style = GanttNativeStyle::new(
+                    theme.family("gantt"),
+                    &PresentationConfig::default(),
+                    "sans-serif",
+                    14.0,
+                );
+                let host = match appearance {
+                    Appearance::Light => Color::rgb(255, 255, 255),
+                    Appearance::Dark => Color::rgb(0, 0, 0),
+                };
+                let canvas = theme
+                    .family("gantt")
+                    .roles
+                    .canvas
+                    .first_color()
+                    .composite(host, 1.0);
+                for (state, active, done, crit, milestone) in [
+                    ("default", false, false, false, false),
+                    ("active", true, false, false, false),
+                    ("done", false, true, false, false),
+                    ("crit", false, false, true, false),
+                    ("activeCrit", true, false, true, false),
+                    ("doneCrit", false, true, true, false),
+                    ("milestone", false, false, false, true),
+                ] {
+                    let task = GanttRenderTask {
+                        semantic: GanttTask {
+                            active,
+                            done,
+                            crit,
+                            milestone,
+                            ..GanttTask::default()
+                        },
+                        ..GanttRenderTask::default()
+                    };
+                    for row in [None, Some(style.row_fill("section section0"))] {
+                        let background = row
+                            .and_then(literal_color)
+                            .map_or(canvas, |row| row.composite(canvas, 1.0));
+                        let bar = literal_color(style.task_paint(&task).0)
+                            .unwrap()
+                            .composite(background, style.task_opacity(&task));
+                        let ink =
+                            style.task_ink(&task, "taskText clickable", row, None, Some(host));
+                        let ratio = literal_color(&ink)
+                            .unwrap()
+                            .composite(bar, 1.0)
+                            .contrast(bar);
+                        assert!(ratio >= 4.5, "{preset}/{appearance}/{state}: {ratio:.2}:1");
+                    }
+                    checked += 1;
+                }
+                assert_eq!(
+                    style.task_ink(
+                        &GanttRenderTask::default(),
+                        "taskTextOutsideRight clickable",
+                        None,
+                        None,
+                        Some(host)
+                    ),
+                    style.clickable_text
+                );
+            }
+        }
+        assert_eq!(checked, 19 * 7);
     }
 }

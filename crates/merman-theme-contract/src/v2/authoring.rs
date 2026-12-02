@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 
-use super::compile::load_base;
+use super::compile::{concrete_appearances, load_base};
+use super::contrast::ContrastRole;
 use super::document::{
     AppearanceLayer, Appearances, Auto, DataPatch, FamilyOverride, FillInk, FormPatch,
     RoleOverrides, SeedPatch, ThemeDocumentFields, TypographyPatch, merge_patch,
 };
 use super::{
     Appearance, Color, MAX_FAMILIES_PER_OVERRIDE, MAX_FAMILY_OVERRIDES, ResolvedThemeV2, Roles,
-    ThemeDocumentV2, ThemeError, validate,
+    ThemeCompiler, ThemeDocumentV2, ThemeError, validate,
 };
 #[cfg(feature = "presets")]
 use super::{BuiltinPreset, SCHEMA_VERSION};
@@ -50,8 +51,9 @@ impl ThemeDocumentV2 {
     /// cloned authoring document scoped to the resolved appearance, preserving any other
     /// appearance layer.
     ///
-    /// Returns `Ok(None)` if writing the required family overrides would exceed
-    /// [`MAX_FAMILY_OVERRIDES`].
+    /// Returns `Ok(None)` if the proposed adjustments cannot be faithfully represented within
+    /// the Theme v2 document schema (for example, exceeding [`MAX_FAMILY_OVERRIDES`] or
+    /// requiring per-family data color overrides).
     pub fn apply_contrast_fix(
         &self,
         before: &ResolvedThemeV2,
@@ -60,49 +62,34 @@ impl ThemeDocumentV2 {
         validate::document(&self.fields)?;
         let base = self.fields.extends.as_deref().map(load_base).transpose()?;
         let appearance = after.appearance();
-        let appearances: Vec<Appearance> = [Appearance::Light, Appearance::Dark]
-            .into_iter()
-            .filter(|mode| {
-                self.fields.layer(*mode).is_some()
-                    || base.is_some_and(|inherited| inherited.layer(*mode).is_some())
-            })
-            .collect();
+        let appearances = concrete_appearances(base.into_iter().chain([&self.fields]));
         let only_appearance = appearances.as_slice() == [appearance];
-        let Some(overrides) = fix_family_overrides(
-            &self.fields.overrides,
-            base.map_or(&[], |inherited| inherited.overrides.as_slice()),
-            before,
-            after,
-            only_appearance,
-        ) else {
-            return Ok(None);
-        };
 
-        let mut next = self.clone();
-        let changed_roles = changed_text_roles(before.roles(), after.roles());
+        let mut shared_base = self.clone();
+        let changed_roles = changed_contrast_roles(before.roles(), after.roles());
 
-        // Move any shared top-level text role that is being changed in `appearance` down into
+        // Move any shared top-level role that is being changed in `appearance` down into
         // the sibling appearance layer(s) so they stay untouched.
-        if let Some(mut shared_roles) = next.fields.roles.take() {
-            for role in TextRole::ALL {
+        if let Some(mut shared_roles) = shared_base.fields.roles.take() {
+            for &role in ContrastRole::ALL {
                 if role.get_override(&changed_roles).is_none() {
                     continue;
                 }
-                if let Some(existing) = role.take_override(&mut shared_roles) {
+                if let Some(existing) = role.override_mut(&mut shared_roles).take() {
                     for &other in &appearances {
                         if other == appearance {
                             continue;
                         }
-                        let layer = ensure_layer_mut(&mut next.fields, other);
+                        let layer = ensure_layer_mut(&mut shared_base.fields, other);
                         let target = layer.roles.get_or_insert_with(RoleOverrides::default);
                         if role.get_override(target).is_none() {
-                            role.set_override(target, existing);
+                            *role.override_mut(target) = Some(existing);
                         }
                     }
                 }
             }
             if shared_roles != RoleOverrides::default() {
-                next.fields.roles = Some(shared_roles);
+                shared_base.fields.roles = Some(shared_roles);
             }
         }
 
@@ -123,95 +110,108 @@ impl ThemeDocumentV2 {
         let fill_ink_changed =
             before.data().fill_ink != after.data().fill_ink || pie_fill_ink_changed;
         let has_role_changes = changed_roles != RoleOverrides::default();
-        if has_role_changes || ink_changed || fill_ink_changed {
-            let layer = ensure_layer_mut(&mut next.fields, appearance);
-            if has_role_changes {
-                merge_patch(&mut layer.roles, Some(&changed_roles), RoleOverrides::merge);
+
+        let mut fill_ink_candidates = Vec::new();
+        if fill_ink_changed {
+            fill_ink_candidates.push(Some(FillInk::Auto(Auto::Auto)));
+            if let Some(uniform) = uniform_color(after.data().fill_ink.as_ref()) {
+                fill_ink_candidates.push(Some(FillInk::Color(uniform)));
             }
-            if ink_changed || fill_ink_changed {
-                let data = layer.data.get_or_insert_with(DataPatch::default);
-                if ink_changed {
-                    data.ink = Some(after.data().ink.to_vec());
+        } else {
+            fill_ink_candidates.push(None);
+        }
+
+        for fill_ink_patch in fill_ink_candidates {
+            let mut next = shared_base.clone();
+            if has_role_changes || ink_changed || fill_ink_patch.is_some() {
+                let layer = ensure_layer_mut(&mut next.fields, appearance);
+                if has_role_changes {
+                    merge_patch(&mut layer.roles, Some(&changed_roles), RoleOverrides::merge);
                 }
-                if fill_ink_changed {
-                    data.fill_ink = Some(FillInk::Auto(Auto::Auto));
+                if ink_changed || fill_ink_patch.is_some() {
+                    let data = layer.data.get_or_insert_with(DataPatch::default);
+                    if ink_changed {
+                        data.ink = Some(after.data().ink.to_vec());
+                    }
+                    if let Some(fill_ink) = fill_ink_patch {
+                        data.fill_ink = Some(fill_ink);
+                    }
                 }
             }
+            let with_shared_fixes = ((has_role_changes || ink_changed || fill_ink_patch.is_some())
+                && !after.family_overrides.is_empty())
+            .then(|| ThemeCompiler::new().compile(&next, Some(appearance)))
+            .transpose()?;
+            let Some(overrides) = fix_family_overrides(
+                &next.fields.overrides,
+                base.map_or(&[], |inherited| inherited.overrides.as_slice()),
+                with_shared_fixes.as_deref().unwrap_or(before),
+                after,
+                only_appearance,
+            ) else {
+                continue;
+            };
+            next.fields.overrides = overrides;
+            if next == *self {
+                continue;
+            }
+            validate::document(&next.fields)?;
+            let recompiled = ThemeCompiler::new().compile(&next, Some(appearance))?;
+            if fixed_document_matches_preview(&recompiled, after) {
+                return Ok(Some(next));
+            }
         }
-        next.fields.overrides = overrides;
-        if next == *self {
-            return Ok(None);
-        }
-        validate::document(&next.fields)?;
-        Ok(Some(next))
+        Ok(None)
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TextRole {
-    Primary,
-    Muted,
-    Title,
-    Callout,
-    OnEmphasis,
+fn uniform_color(colors: &[Color]) -> Option<Color> {
+    let (&first, rest) = colors.split_first()?;
+    rest.iter().all(|&color| color == first).then_some(first)
 }
 
-impl TextRole {
-    const ALL: [Self; 5] = [
-        Self::Primary,
-        Self::Muted,
-        Self::Title,
-        Self::Callout,
-        Self::OnEmphasis,
-    ];
-
-    const fn get_resolved(self, roles: &Roles) -> Color {
-        match self {
-            Self::Primary => roles.text_primary,
-            Self::Muted => roles.text_muted,
-            Self::Title => roles.text_title,
-            Self::Callout => roles.text_callout,
-            Self::OnEmphasis => roles.text_on_emphasis,
+fn fixed_document_matches_preview(recompiled: &ResolvedThemeV2, preview: &ResolvedThemeV2) -> bool {
+    if recompiled.data().ink != preview.data().ink
+        || recompiled.data().fill_ink != preview.data().fill_ink
+    {
+        return false;
+    }
+    for &role in ContrastRole::ALL {
+        if role.color(recompiled.roles()) != role.color(preview.roles()) {
+            return false;
         }
     }
-
-    const fn get_override(self, roles: &RoleOverrides) -> Option<Color> {
-        match self {
-            Self::Primary => roles.text_primary,
-            Self::Muted => roles.text_muted,
-            Self::Title => roles.text_title,
-            Self::Callout => roles.text_callout,
-            Self::OnEmphasis => roles.text_on_emphasis,
+    for id in preview
+        .family_overrides
+        .keys()
+        .chain(recompiled.family_overrides.keys())
+    {
+        let recompiled_family = recompiled.family(id);
+        let preview_family = preview.family(id);
+        if recompiled_family.data.ink != preview_family.data.ink
+            || recompiled_family.data.fill_ink != preview_family.data.fill_ink
+        {
+            return false;
+        }
+        for &role in ContrastRole::ALL {
+            if role.color(&recompiled_family.roles) != role.color(&preview_family.roles) {
+                return false;
+            }
         }
     }
-
-    fn set_override(self, roles: &mut RoleOverrides, color: Color) {
-        match self {
-            Self::Primary => roles.text_primary = Some(color),
-            Self::Muted => roles.text_muted = Some(color),
-            Self::Title => roles.text_title = Some(color),
-            Self::Callout => roles.text_callout = Some(color),
-            Self::OnEmphasis => roles.text_on_emphasis = Some(color),
-        }
-    }
-
-    fn take_override(self, roles: &mut RoleOverrides) -> Option<Color> {
-        match self {
-            Self::Primary => roles.text_primary.take(),
-            Self::Muted => roles.text_muted.take(),
-            Self::Title => roles.text_title.take(),
-            Self::Callout => roles.text_callout.take(),
-            Self::OnEmphasis => roles.text_on_emphasis.take(),
-        }
-    }
+    let recompiled_has_new_low_contrast = recompiled.notices().iter().any(|notice| {
+        matches!(notice, super::ThemeNotice::LowContrast { .. })
+            && !preview.notices().contains(notice)
+    });
+    !recompiled_has_new_low_contrast
 }
 
-fn changed_text_roles(before: &Roles, after: &Roles) -> RoleOverrides {
+fn changed_contrast_roles(before: &Roles, after: &Roles) -> RoleOverrides {
     let mut patch = RoleOverrides::default();
-    for role in TextRole::ALL {
-        let updated = role.get_resolved(after);
-        if role.get_resolved(before) != updated {
-            role.set_override(&mut patch, updated);
+    for &role in ContrastRole::ALL {
+        let updated = role.color(after);
+        if role.color(before) != updated {
+            *role.override_mut(&mut patch) = Some(updated);
         }
     }
     patch
@@ -235,7 +235,7 @@ fn ensure_layer_mut(
 fn fix_family_overrides(
     authored: &[FamilyOverride],
     inherited: &[FamilyOverride],
-    before: &ResolvedThemeV2,
+    with_shared_fixes: &ResolvedThemeV2,
     after: &ResolvedThemeV2,
     only_appearance: bool,
 ) -> Option<Vec<FamilyOverride>> {
@@ -257,9 +257,10 @@ fn fix_family_overrides(
     let inherited_rules: Vec<&FamilyOverride> =
         inherited.iter().filter(|rule| applies(rule)).collect();
 
-    let mut pending: BTreeMap<String, [Option<Color>; 5]> = BTreeMap::new();
+    type Corrections = [Option<Color>; ContrastRole::ALL.len()];
+    let mut pending: BTreeMap<String, Corrections> = BTreeMap::new();
 
-    for (role_slot, role) in TextRole::ALL.into_iter().enumerate() {
+    for (role_slot, &role) in ContrastRole::ALL.iter().enumerate() {
         let mut last_writer: BTreeMap<&str, isize> = BTreeMap::new();
         for rule in &inherited_rules {
             if rule
@@ -288,19 +289,11 @@ fn fix_family_overrides(
 
         let mut corrections: BTreeMap<&str, Color> = BTreeMap::new();
         for (id, after_family) in &after.family_overrides {
-            let Some(before_family) = before.family_overrides.get(id) else {
-                continue;
-            };
-            let before_color = role.get_resolved(&before_family.roles);
-            let target = role.get_resolved(&after_family.roles);
-            if before_color == target {
-                continue;
+            let inherited_color = role.color(&with_shared_fixes.family(id).roles);
+            let target = role.color(&after_family.roles);
+            if inherited_color != target {
+                corrections.insert(id.as_str(), target);
             }
-            if !last_writer.contains_key(id.as_str()) && role.get_resolved(after.roles()) == target
-            {
-                continue;
-            }
-            corrections.insert(id.as_str(), target);
         }
         if corrections.is_empty() {
             continue;
@@ -340,7 +333,7 @@ fn fix_family_overrides(
                 let target_roles = overrides[index]
                     .roles
                     .get_or_insert_with(RoleOverrides::default);
-                role.set_override(target_roles, color);
+                *role.override_mut(target_roles) = Some(color);
                 for id in winners {
                     corrections.remove(id.as_str());
                     if let Some((stable_id, _)) = after.family_overrides.get_key_value(&id) {
@@ -356,7 +349,7 @@ fn fix_family_overrides(
     }
 
     // Group identical pending role patches so families share one appearance-scoped override.
-    let mut group_order: Vec<[Option<Color>; 5]> = Vec::new();
+    let mut group_order: Vec<Corrections> = Vec::new();
     let mut grouped_families: Vec<Vec<String>> = Vec::new();
     for (id, key) in pending {
         if let Some(pos) = group_order.iter().position(|existing| existing == &key) {
@@ -369,9 +362,9 @@ fn fix_family_overrides(
 
     for (key, families) in group_order.into_iter().zip(grouped_families) {
         let mut roles = RoleOverrides::default();
-        for (role, color) in TextRole::ALL.into_iter().zip(key) {
+        for (&role, color) in ContrastRole::ALL.iter().zip(key) {
             if let Some(color) = color {
-                role.set_override(&mut roles, color);
+                *role.override_mut(&mut roles) = Some(color);
             }
         }
         for chunk in families.chunks(MAX_FAMILIES_PER_OVERRIDE) {
