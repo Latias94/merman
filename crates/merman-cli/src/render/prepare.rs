@@ -670,7 +670,7 @@ pub(crate) fn prepare_graphical_output(
                 .environment
                 .clone()
                 .with_native_font_context(context.clone())
-                .map_err(|error| native_font_error(error, &[]))?;
+                .map_err(|error| native_font_error(error, &[], false))?;
             renderer.with_svg_environment(environment)
         } else {
             renderer

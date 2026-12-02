@@ -221,6 +221,17 @@ pub(crate) enum CliError {
     },
     #[cfg(feature = "native-fonts")]
     #[error(
+        "native font limit {resource} exceeded: {actual} > {limit}\nhelp: {hint}",
+        hint = font_discovery_limit_hint(resource, *platform_requested)
+    )]
+    NativeFontDiscoveryLimit {
+        resource: &'static str,
+        actual: usize,
+        limit: usize,
+        platform_requested: bool,
+    },
+    #[cfg(feature = "native-fonts")]
+    #[error(
         "native font measurement budget (`native_font_measurements`) exhausted: actual={actual} maximum={maximum}\nhelp: simplify the diagram or retry with --font-max-measurements {suggested}. Actual counts the first rejected probe. Render resource profiles do not change this limit.",
         actual = .0.actual,
         maximum = .0.maximum,
@@ -420,6 +431,61 @@ fn font_budget_hint(actual: u64, maximum: u64) -> String {
         suggested.to_string()
     };
     format!("retry with --font-max-bytes {size} or select fewer or smaller fonts")
+}
+
+#[cfg(feature = "native-fonts")]
+pub(crate) fn is_system_discovery_limit(resource: &str) -> bool {
+    matches!(
+        resource,
+        "system-cmap-bytes"
+            | "system-cmap-table-bytes"
+            | "system-cmap-subtables"
+            | "system-files"
+            | "system-scan-bytes"
+            | "system-font-faces"
+            | "system-directory-depth"
+            | "system-directory-entries"
+            | "system-font-table-bytes"
+    )
+}
+
+#[cfg(feature = "native-fonts")]
+fn font_discovery_limit_hint(resource: &'static str, platform_requested: bool) -> &'static str {
+    if platform_requested {
+        return match resource {
+            "system-cmap-table-bytes"
+            | "system-cmap-subtables"
+            | "system-font-table-bytes"
+            | "system-cmap-bytes" => {
+                "a system font table exceeded the discovery safety limit. Supply explicit fonts with --font-file or --font-dir (and --font-system off)."
+            }
+            _ => {
+                "system font discovery exceeded its safety limit. Supply explicit fonts with --font-file or --font-dir (and --font-system off)."
+            }
+        };
+    }
+    #[cfg(feature = "platform-system-font-query")]
+    {
+        match resource {
+            "system-cmap-bytes" => {
+                "bounded system font discovery exceeded its character-map scan budget. Retry with --font-system platform to query the OS font service on demand, or supply explicit fonts with --font-file or --font-dir (and --font-system off)."
+            }
+            _ => {
+                "bounded system font discovery exceeded its scan budget. Retry with --font-system platform to query the OS font service on demand, or supply explicit fonts with --font-file or --font-dir (and --font-system off)."
+            }
+        }
+    }
+    #[cfg(not(feature = "platform-system-font-query"))]
+    {
+        match resource {
+            "system-cmap-bytes" => {
+                "bounded system font discovery exceeded its character-map scan budget. Supply explicit fonts with --font-file or --font-dir (and --font-system off), or use a build with platform-system-font-query for --font-system platform."
+            }
+            _ => {
+                "bounded system font discovery exceeded its scan budget. Supply explicit fonts with --font-file or --font-dir (and --font-system off), or use a build with platform-system-font-query for --font-system platform."
+            }
+        }
+    }
 }
 
 #[cfg(feature = "svg")]
@@ -923,6 +989,8 @@ impl CliError {
             } => ErrorCategory::Operational,
             #[cfg(feature = "native-fonts")]
             Self::NativeFontByteLimit { .. } => ErrorCategory::Content,
+            #[cfg(feature = "native-fonts")]
+            Self::NativeFontDiscoveryLimit { .. } => ErrorCategory::Operational,
             #[cfg(feature = "native-fonts")]
             Self::NativeFontMeasurementLimit(_) => ErrorCategory::Content,
         }

@@ -275,8 +275,9 @@ painting.
 See [Optional CLI fonts](../../docs/FEATURES.md#optional-cli-fonts).
 
 If bounded discovery reports `native font limit system-cmap-bytes exceeded`, the installed fonts'
-combined character map tables exceeded the scan budget. Supply the diagram's fonts with
-`--font-file`, or select `--font-system platform` on a build that offers it.
+combined character map tables exceeded the bounded scan budget (64 MiB by default). Supply the
+diagram's fonts with `--font-file` / `--font-dir` (and `--font-system off`), or select
+`--font-system platform` on a build that offers it.
 
 The font data budget covers explicit font files (including files from `--font-dir`)
 and selected system font data combined. On macOS, `trusted-native` and
