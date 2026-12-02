@@ -199,6 +199,9 @@ pub struct MarkerMetrics {
 /// Minimum straight shaft beyond a marker's reference point, in drawing units.
 pub const MIN_MARKER_LEAD: f64 = 6.0;
 
+/// Clearance between neighboring ink footprints when a port face has room for them.
+pub const PORT_INK_GAP: f64 = 4.0;
+
 impl MarkerMetrics {
     pub(crate) fn runway_bound(self) -> f64 {
         self.length + self.length.max(MIN_MARKER_LEAD)
@@ -488,6 +491,8 @@ pub struct GroupSpec {
     #[doc(hidden)]
     pub flow_relative_children_follow_parent: bool,
     pub padding: Insets,
+    /// Keep this group's measured insets in compact FitWidth candidates.
+    pub preserve_padding_in_fit_width: bool,
     pub title: Option<Size>,
     pub title_position: TitlePosition,
     pub min_size: Size,
@@ -518,6 +523,8 @@ pub struct EdgeSpec {
     pub end_label: Option<Size>,
     pub start_marker: MarkerMetrics,
     pub end_marker: MarkerMetrics,
+    /// Lateral shaft footprint for port spacing. Zero uses the marker footprints alone.
+    pub shaft_width: f64,
     pub source_port: PortSideHint,
     pub target_port: PortSideHint,
     marker_runways: [f64; 2],
@@ -535,6 +542,7 @@ impl EdgeSpec {
             end_label: None,
             start_marker: MarkerMetrics::default(),
             end_marker: MarkerMetrics::default(),
+            shaft_width: 0.0,
             source_port: PortSideHint::Auto,
             target_port: PortSideHint::Auto,
             marker_runways: [0.0; 2],
@@ -550,6 +558,10 @@ impl EdgeSpec {
 
     pub(crate) fn raw_marker_runways(&self) -> [f64; 2] {
         self.marker_runways
+    }
+
+    pub(crate) fn port_widths(&self) -> [f64; 2] {
+        [self.start_marker.width, self.end_marker.width].map(|width| width.max(self.shaft_width))
     }
 
     pub(crate) fn marker_runways(&self) -> [f64; 2] {

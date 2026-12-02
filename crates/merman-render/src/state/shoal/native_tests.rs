@@ -219,6 +219,24 @@ fn native_composite_honors_eight_pixel_padding_from_a_direct_model() {
 }
 
 #[test]
+fn native_shoal_fit_width_preserves_authored_composite_padding() {
+    let fitted = LayoutOptions::headless_svg_defaults()
+        .with_container_size(150.0, 600.0)
+        .with_adaptation(LayoutAdaptation::FitWidth);
+    let body = "state Panel {\n  A --> B\n}\n";
+    let styled = parse("", &format!("{body}style Panel padding:50px\n"));
+    let configured = parse("  state: {padding: 50}\n", body);
+    for parsed in [styled, configured] {
+        let layout = geometry(&prepare(&parsed, &fitted, true));
+        let panel = layout.clusters.iter().find(|c| c.id == "Panel").unwrap();
+        for node in layout.nodes.iter().filter(|n| n.id == "A" || n.id == "B") {
+            let gap = (panel.width - node.width) / 2.0 - (node.x - panel.x).abs();
+            assert!(gap >= 50.0 - 1e-6, "{} has {gap}px of padding", node.id);
+        }
+    }
+}
+
+#[test]
 fn native_shoal_explicit_state_label_floor_sizes_rect_and_note() {
     for floor in [0, 64, 120] {
         let parsed = parse(

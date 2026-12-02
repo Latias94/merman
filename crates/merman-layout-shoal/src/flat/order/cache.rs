@@ -788,6 +788,7 @@ pub(in crate::flat) fn graph_hash(graph: &Graph, work: &mut Work<'_>) -> LayoutR
         h.f64(edge.start_marker.width);
         h.f64(edge.end_marker.length);
         h.f64(edge.end_marker.width);
+        h.f64(edge.shaft_width);
         h.port(edge.source_port);
         h.port(edge.target_port);
         let [r0, r1] = edge.raw_marker_runways();

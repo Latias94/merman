@@ -1148,7 +1148,7 @@ impl<'a> LaneScene<'a> {
         prefer_cross: Option<Axis>,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Point>> {
-        let mut cands = [(false, 0.0_f64, Point::default()); 6];
+        let mut cands = [(false, 0.0_f64, Point::default()); 7];
         let mut count = 0;
         for (i, leg) in points.windows(2).enumerate() {
             let [a, b] = [leg[0], leg[1]];
@@ -1374,7 +1374,8 @@ fn build_base_bvh(
     }
     for (id, w) in wires.iter().enumerate() {
         work.visit(1)?;
-        if deferred.get(id).copied().unwrap_or(false) {
+        // Compound boundary routes have already been solved around the foreign shells.
+        if deferred.get(id).copied().unwrap_or(false) && super::route::items(w, graph).is_some() {
             continue;
         }
         let route = w.route.as_ref().expect("resolved lane route");

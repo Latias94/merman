@@ -1239,6 +1239,9 @@ fn tighten_groups(graph: &mut Graph, work: &mut Work<'_>) -> LayoutResult<()> {
     let lanes = !graph.lane_order.is_empty();
     for group in &mut graph.groups {
         work.visit(1)?;
+        if group.preserve_padding_in_fit_width {
+            continue;
+        }
         if lanes && group.parent.is_none() {
             // Preserve the body gap after the lane header on the entry face.
             let Insets {

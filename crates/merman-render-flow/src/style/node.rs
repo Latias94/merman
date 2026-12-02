@@ -43,7 +43,8 @@ pub struct PreparedNodeTerminal {
 #[derive(Debug)]
 pub struct PreparedNodeSelection {
     pub junction_style: Option<String>,
-    native_paint: Option<PreparedNativeNodePaint>,
+    native_fill: Option<PreparedNativeNodeFill>,
+    agentflow_border: Option<String>,
     collapsed_agentflow: bool,
     pub stroke_width: f32,
     pub native_radius: Option<f32>,
@@ -52,29 +53,44 @@ pub struct PreparedNodeSelection {
     pub native_label_color: Option<String>,
 }
 
-/// Native fill shares the shape style buffer. Agentflow borders cascade from the stylesheet.
+/// Native fill shares the shape style buffer.
 #[derive(Debug)]
-struct PreparedNativeNodePaint {
+struct PreparedNativeNodeFill {
     inline_style: String,
     declaration_start: usize,
-    agentflow_border: Option<String>,
 }
 
-impl PreparedNativeNodePaint {
+const HEX_COLOR_MAX_BYTES: usize = "#RRGGBBAA".len();
+
+fn node_paint_buffer(capacity: usize) -> Result<String> {
+    let mut buffer = String::new();
+    buffer.try_reserve_exact(capacity).map_err(|_| {
+        merman_render_core::Error::LayoutAllocationFailed {
+            backend: "flowchart",
+        }
+    })?;
+    Ok(buffer)
+}
+
+fn node_paint_color(color: Color) -> Result<String> {
+    let mut buffer = node_paint_buffer(HEX_COLOR_MAX_BYTES)?;
+    let _ = write!(buffer, "{color}");
+    Ok(buffer)
+}
+
+impl PreparedNativeNodeFill {
     const FILL_PREFIX: &str = "fill:";
 
-    fn new(source_style: &str, fill: Color, stroke: Option<Color>) -> Self {
+    fn new(source_style: &str, fill: Color) -> Result<Self> {
         let separator = if source_style.is_empty() { "" } else { ";" };
-        let declaration_start = source_style.len() + separator.len();
         let fill_prefix = Self::FILL_PREFIX;
-        let mut inline_style =
-            String::with_capacity(declaration_start + fill_prefix.len() + "#RRGGBBAA".len());
+        let additional = separator.len() + fill_prefix.len() + HEX_COLOR_MAX_BYTES;
+        let mut inline_style = node_paint_buffer(source_style.len().saturating_add(additional))?;
         let _ = write!(inline_style, "{source_style}{separator}{fill_prefix}{fill}");
-        Self {
+        Ok(Self {
             inline_style,
-            declaration_start,
-            agentflow_border: stroke.map(|color| color.to_string()),
-        }
+            declaration_start: source_style.len() + separator.len(),
+        })
     }
 
     fn declaration(&self) -> &str {
@@ -216,6 +232,74 @@ fn native_rectangle_radius(
 
 #[cfg(feature = "layout-shoal")]
 #[derive(Default)]
+pub(crate) struct NodeStrokeSources {
+    width: Option<(Option<f64>, bool)>,
+    hidden: Option<(bool, bool)>,
+    join: Option<(kurbo::Join, bool)>,
+    miter_limit: Option<(f64, bool)>,
+}
+
+#[cfg(feature = "layout-shoal")]
+impl NodeStrokeSources {
+    pub(crate) fn observe(&mut self, declaration: &mermaid_style::ParsedStyleDeclaration<'_>) {
+        fn set<T>(slot: &mut Option<(T, bool)>, value: T, important: bool) {
+            if slot
+                .as_ref()
+                .is_none_or(|(_, previous)| style_priority_can_replace(*previous, || important))
+            {
+                *slot = Some((value, important));
+            }
+        }
+
+        let important = declaration.important();
+        let value = declaration.value();
+        match declaration.property() {
+            "stroke-width" => set(
+                &mut self.width,
+                declaration.analysis().absolute_length_or_number_px(),
+                important,
+            ),
+            "stroke" => set(
+                &mut self.hidden,
+                value.eq_ignore_ascii_case("none"),
+                important,
+            ),
+            "stroke-linejoin" => set(
+                &mut self.join,
+                match value {
+                    "round" => kurbo::Join::Round,
+                    "bevel" => kurbo::Join::Bevel,
+                    _ => kurbo::Join::Miter,
+                },
+                important,
+            ),
+            "stroke-miterlimit" => {
+                if let Some(limit) = declaration.svg_number_or_px().filter(|limit| *limit >= 1.0) {
+                    set(&mut self.miter_limit, limit, important);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn pen(self) -> Option<kurbo::Stroke> {
+        let width = self.width?.0?;
+        if width == 0.0
+            || width > f64::from(f32::MAX)
+            || self.hidden.is_some_and(|(hidden, _)| hidden)
+        {
+            return None;
+        }
+        Some(
+            kurbo::Stroke::new(width)
+                .with_join(self.join.map_or(kurbo::Join::Miter, |(join, _)| join))
+                .with_miter_limit(self.miter_limit.map_or(4.0, |(limit, _)| limit)),
+        )
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[derive(Default)]
 pub(crate) struct RectangleRadiusSources {
     axes: [Option<(Option<f64>, bool)>; 2],
     resets_geometry: bool,
@@ -331,7 +415,8 @@ impl PreparedNodeSelection {
         });
         Self {
             junction_style: None,
-            native_paint: None,
+            native_fill: None,
+            agentflow_border: None,
             collapsed_agentflow: ctx.collapsed_agentflow,
             stroke_width: width.unwrap_or(1.3),
             native_radius: None,
@@ -345,21 +430,19 @@ impl PreparedNodeSelection {
     }
 
     pub(crate) fn inline_style(&self) -> Option<&str> {
-        self.native_paint
+        self.native_fill
             .as_ref()
             .map(|fill| fill.inline_style.as_str())
     }
 
     pub(crate) fn theme_style(&self) -> &str {
-        self.native_paint
+        self.native_fill
             .as_ref()
-            .map_or("", PreparedNativeNodePaint::declaration)
+            .map_or("", PreparedNativeNodeFill::declaration)
     }
 
     pub(crate) fn agentflow_border(&self) -> Option<&str> {
-        self.native_paint
-            .as_ref()
-            .and_then(|paint| paint.agentflow_border.as_deref())
+        self.agentflow_border.as_deref()
     }
 
     fn default_stroke<'a>(&'a self, compatibility: &'a FlowchartCompatibilityBinding) -> &'a str {
@@ -442,24 +525,21 @@ impl PreparedNodeTerminal {
         let source = node_classes.compile(classes, inline_styles, include_default_class);
         let mut selection = PreparedNodeSelection::prepare(inputs, &source);
         if let Some(native) = inputs.native {
+            if inputs.agentflow_palette_border
+                && source.stroke.is_none()
+                && !terminal_sources.stroke
+                && !source.resets_paint
+                && let Some(stroke) = native.agentflow_node_stroke(classes)
+            {
+                selection.agentflow_border = Some(node_paint_color(stroke)?);
+            }
             if let Some((fill, text)) = native.node_colors(shape, ordinal, classes) {
                 if source.fill.is_none() && !terminal_sources.fill && !source.resets_paint {
-                    let stroke = if inputs.agentflow_palette_border
-                        && source.stroke.is_none()
-                        && !terminal_sources.stroke
-                    {
-                        native.agentflow_node_stroke(classes)
-                    } else {
-                        None
-                    };
-                    selection.native_paint = Some(PreparedNativeNodePaint::new(
-                        &source.node_style,
-                        fill,
-                        stroke,
-                    ));
+                    selection.native_fill =
+                        Some(PreparedNativeNodeFill::new(&source.node_style, fill)?);
                 }
                 if !source.has_source_label_foreground() && structural.foreground.is_none() {
-                    selection.native_label_color = Some(text.to_string());
+                    selection.native_label_color = Some(node_paint_color(text)?);
                 }
             }
             selection.native_radius = native_rectangle_radius(
@@ -475,7 +555,7 @@ impl PreparedNodeTerminal {
         if matches!(
             terminal_shape,
             Some("f-circ" | "junction" | "filled-circle")
-        ) && selection.native_paint.is_none()
+        ) && selection.native_fill.is_none()
             && source.node_style.trim().is_empty()
         {
             let border = selection.default_stroke(inputs.compatibility);
@@ -506,9 +586,9 @@ impl PreparedNodeTerminal {
     // The terminal owns the compiled declarations and shares the operation's compatibility paint.
     pub fn fill_color<'a>(&'a self, compatibility: &'a FlowchartCompatibilityBinding) -> &'a str {
         self.selection
-            .native_paint
+            .native_fill
             .as_ref()
-            .map(PreparedNativeNodePaint::fill)
+            .map(PreparedNativeNodeFill::fill)
             .or(self.source.fill.as_deref())
             .unwrap_or(&compatibility.main_bkg)
     }
@@ -696,28 +776,32 @@ mod native_paint_style_tests {
 
     #[test]
     fn plain_native_fill_needs_no_style_separator() {
-        let paint = PreparedNativeNodePaint::new("", Color::rgb(1, 42, 175), None);
+        let paint = PreparedNativeNodeFill::new("", Color::rgb(1, 42, 175)).unwrap();
         assert_eq!(paint.inline_style, "fill:#012AAF");
         assert_eq!(paint.declaration(), "fill:#012AAF");
         assert_eq!(paint.fill(), "#012AAF");
-        assert_eq!(paint.agentflow_border, None);
     }
 
     #[test]
     fn native_paint_views_skip_the_authored_utf8_style_prefix() {
         let source = "stroke-width:2px !important;--custom:é🙂 !important";
-        let paint = PreparedNativeNodePaint::new(
-            source,
-            Color::rgba(0, 16, 170, 64),
-            Some(Color::rgb(18, 52, 86)),
-        );
+        let paint = PreparedNativeNodeFill::new(source, Color::rgba(0, 16, 170, 64)).unwrap();
         assert_eq!(
             paint.inline_style,
             "stroke-width:2px !important;--custom:é🙂 !important;fill:#0010AA40"
         );
         assert_eq!(paint.declaration(), "fill:#0010AA40");
         assert_eq!(paint.fill(), "#0010AA40");
-        assert_eq!(paint.agentflow_border.as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn native_node_style_reports_capacity_overflow() {
+        assert!(matches!(
+            node_paint_buffer(usize::MAX),
+            Err(merman_render_core::Error::LayoutAllocationFailed {
+                backend: "flowchart"
+            })
+        ));
     }
 }
 

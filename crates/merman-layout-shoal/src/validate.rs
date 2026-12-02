@@ -131,9 +131,10 @@ pub(crate) fn edge(edge: &EdgeSpec) -> LayoutResult<()> {
             .into_iter()
             .all(|m| length(m.length) && length(m.width))
         || !edge.raw_marker_runways().into_iter().all(length)
+        || !length(edge.shaft_width)
     {
         return Err(LayoutError::InvalidInput(
-            "invalid edge label, marker or weight",
+            "invalid edge label, marker, shaft width or weight",
         ));
     }
     Ok(())

@@ -54,6 +54,7 @@ struct MeasuredState<'a> {
     flow_relative_nodes: Vec<(usize, Axis)>,
     width_turn_groups: Vec<GroupDirectionHint>,
     group_packing: Vec<GroupPackingHint>,
+    fixed_group_padding: Vec<u32>,
 }
 
 pub(super) fn layout_state_diagram_shoal(
@@ -151,6 +152,7 @@ fn measure<'a>(
     let mut endpoints: FxHashMap<_, _> = work.try_hash_map(model.nodes.len())?;
     let mut leaves = Vec::new();
     let mut groups = Vec::new();
+    let mut fixed_group_padding = Vec::new();
     for (sequence, node) in model.nodes.iter().enumerate() {
         if sequence.is_multiple_of(128) {
             work.charge_adapter(0)?;
@@ -160,9 +162,21 @@ fn measure<'a>(
         }
         let seq = index(sequence, work)?;
         let endpoint = if state_node_is_effective_group(node) {
-            let endpoint = Endpoint::Group(index(groups.len(), work)?);
+            let ordinal = index(groups.len(), work)?;
+            let endpoint = Endpoint::Group(ordinal);
             let style = style_plan.node(&node.id);
             let composite = !matches!(node.shape.as_str(), "divider" | "noteGroup");
+            let authored_padding = style.and_then(StateNodeStylePlan::padding_override);
+            if fit_width
+                && (authored_padding.is_some()
+                    || (node.padding.is_some() && !node.padding_is_parser_default))
+            {
+                work.charge_adapter(1)?;
+                fixed_group_padding.try_reserve(1).map_err(|_| {
+                    work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+                })?;
+                fixed_group_padding.push(ordinal);
+            }
             let node_padding = if native && composite {
                 node.padding
                     .filter(|_| !node.padding_is_parser_default)
@@ -170,10 +184,7 @@ fn measure<'a>(
             } else {
                 node.padding.unwrap_or(settings.state_padding)
             };
-            let padding = style
-                .and_then(StateNodeStylePlan::padding_override)
-                .unwrap_or(node_padding)
-                .max(0.0);
+            let padding = authored_padding.unwrap_or(node_padding).max(0.0);
             let title = node
                 .label
                 .as_ref()
@@ -470,6 +481,7 @@ fn measure<'a>(
         flow_relative_nodes,
         width_turn_groups,
         group_packing,
+        fixed_group_padding,
     })
 }
 

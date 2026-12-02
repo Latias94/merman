@@ -1,24 +1,24 @@
 use super::*;
 
 /// A parent's current shaft and corner bounds, with fixed slots for the guarded jogs
-/// that can replace existing routes. Refitting a slot updates its whole path to the root.
+/// that can replace existing routes. Refit touches each affected branch once per batch.
 pub(super) struct LegIndex {
     nodes: Vec<Node>,
     leaves: Vec<usize>,
     ends: Vec<usize>,
+    previous_bounds: Vec<(usize, Option<Bounds>)>,
 }
 
 struct Node {
     bounds: Option<Bounds>,
     end: usize,
     parent: Option<usize>,
-    wire: Option<usize>,
+    dirty: bool,
 }
 
 struct Entry {
     bounds: Bounds,
     slot: usize,
-    wire: usize,
     active: bool,
 }
 
@@ -47,7 +47,7 @@ impl LegIndex {
         }
         work.charge(slots)?;
         let mut entries = reserved(slots)?;
-        for (wire, (leg, &end)) in legs.iter().zip(&ends).enumerate() {
+        for (leg, &end) in legs.iter().zip(&ends) {
             work.visit(1)?;
             let points = &leg.points;
             let used = points.len().saturating_sub(1);
@@ -58,7 +58,6 @@ impl LegIndex {
                 entries.push(Entry {
                     bounds: shaft_hull(points, i.min(used - 1)),
                     slot: entries.len(),
-                    wire,
                     active: i < used,
                 });
             }
@@ -71,6 +70,7 @@ impl LegIndex {
             nodes: reserved(capacity)?,
             leaves: filled(slots, 0)?,
             ends,
+            previous_bounds: Vec::new(),
         };
         if slots != 0 {
             index.build(&mut entries, None, work)?;
@@ -90,12 +90,11 @@ impl LegIndex {
             bounds: None,
             end: at + 1,
             parent,
-            wire: None,
+            dirty: false,
         });
         if let [entry] = entries {
             self.leaves[entry.slot] = at;
             self.nodes[at].bounds = entry.active.then_some(entry.bounds);
-            self.nodes[at].wire = Some(entry.wire);
             return Ok(());
         }
 
@@ -130,24 +129,61 @@ impl LegIndex {
     pub(super) fn any_overlap(
         &self,
         area: Bounds,
+        envelope: Bounds,
         work: &mut Work<'_>,
-        mut hit: impl FnMut(usize, Bounds, &mut Work<'_>) -> LayoutResult<bool>,
     ) -> LayoutResult<bool> {
         let mut at = 0;
         while let Some(node) = self.nodes.get(at) {
             work.visit(1)?;
-            let Some(bounds) = node.bounds.filter(|b| area.overlaps(*b)) else {
+            if !node
+                .bounds
+                .is_some_and(|b| area.overlaps(b) && envelope.overlaps(b))
+            {
                 at = node.end;
                 continue;
-            };
-            if let Some(wire) = node.wire
-                && hit(wire, bounds, work)?
-            {
+            }
+            if node.end == at + 1 {
                 return Ok(true);
             }
             at += 1;
         }
         Ok(false)
+    }
+
+    pub(super) fn mask_bundle(
+        &mut self,
+        wires: impl IntoIterator<Item = usize>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<BundleUpdate<'_>> {
+        debug_assert!(self.previous_bounds.is_empty());
+        let mut update = BundleUpdate { index: self };
+        for wire in wires {
+            update.replace(wire, &[], work)?;
+        }
+        update.refit(0, work)?;
+        Ok(update)
+    }
+}
+
+/// Restore every changed bound on rejection, including when a charge or allocation fails.
+pub(super) struct BundleUpdate<'a> {
+    index: &'a mut LegIndex,
+}
+
+impl BundleUpdate<'_> {
+    pub(super) fn index(&self) -> &LegIndex {
+        debug_assert!(self.index.nodes.first().is_none_or(|node| !node.dirty));
+        self.index
+    }
+
+    fn set_bounds(&mut self, at: usize, bounds: Option<Bounds>) -> LayoutResult<bool> {
+        let node = &mut self.index.nodes[at];
+        if node.bounds == bounds {
+            return Ok(false);
+        }
+        push(&mut self.index.previous_bounds, (at, node.bounds))?;
+        node.bounds = bounds;
+        Ok(true)
     }
 
     pub(super) fn replace(
@@ -156,29 +192,74 @@ impl LegIndex {
         points: &[RoutePoint],
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
-        let start = wire.checked_sub(1).map_or(0, |i| self.ends[i]);
-        let slots = &self.leaves[start..self.ends[wire]];
+        let ends = &self.index.ends;
+        let start = wire.checked_sub(1).map_or(0, |i| ends[i]);
+        let slots = start..ends[wire];
         let used = points.len().saturating_sub(1);
         debug_assert!(used <= slots.len());
-        for (i, &leaf) in slots.iter().enumerate() {
+        for (i, slot) in slots.enumerate() {
             work.visit(1)?;
+            let leaf = self.index.leaves[slot];
             let bounds = (i < used).then(|| shaft_hull(points, i));
-            if self.nodes[leaf].bounds == bounds {
+            if !self.set_bounds(leaf, bounds)? {
                 continue;
             }
-            self.nodes[leaf].bounds = bounds;
-            let mut parent = self.nodes[leaf].parent;
+            let mut visited = 0;
+            let mut parent = self.index.nodes[leaf].parent;
             while let Some(at) = parent {
-                work.visit(1)?;
-                let bounds = self.branch_bounds(at);
-                if self.nodes[at].bounds == bounds {
+                visited += 1;
+                let branch = &mut self.index.nodes[at];
+                if branch.dirty {
                     break;
                 }
-                self.nodes[at].bounds = bounds;
-                parent = self.nodes[at].parent;
+                branch.dirty = true;
+                parent = branch.parent;
             }
+            // Finish marking the path before admitting work so rollback can always
+            // find every dirty branch from the root.
+            work.visit(visited)?;
         }
         Ok(())
+    }
+
+    fn refit(&mut self, at: usize, work: &mut Work<'_>) -> LayoutResult<()> {
+        if self.index.nodes.get(at).is_none_or(|node| !node.dirty) {
+            return Ok(());
+        }
+        work.visit(1)?;
+        let left = at + 1;
+        let right = self.index.nodes[left].end;
+        self.refit(left, work)?;
+        self.refit(right, work)?;
+        self.set_bounds(at, self.index.branch_bounds(at))?;
+        self.index.nodes[at].dirty = false;
+        Ok(())
+    }
+
+    pub(super) fn commit(mut self, work: &mut Work<'_>) -> LayoutResult<()> {
+        self.refit(0, work)?;
+        // Admit pending refit work while the old bounds can still be restored.
+        work.charge(0)?;
+        self.index.previous_bounds.clear();
+        Ok(())
+    }
+}
+
+impl Drop for BundleUpdate<'_> {
+    fn drop(&mut self) {
+        fn clear_dirty(nodes: &mut [Node], at: usize) {
+            if nodes.get(at).is_some_and(|node| node.dirty) {
+                nodes[at].dirty = false;
+                let left = at + 1;
+                let right = nodes[left].end;
+                clear_dirty(nodes, left);
+                clear_dirty(nodes, right);
+            }
+        }
+        clear_dirty(&mut self.index.nodes, 0);
+        while let Some((at, bounds)) = self.index.previous_bounds.pop() {
+            self.index.nodes[at].bounds = bounds;
+        }
     }
 }
 

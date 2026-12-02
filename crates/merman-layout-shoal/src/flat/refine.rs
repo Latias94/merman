@@ -262,19 +262,20 @@ impl<'a> Geometry<'a> {
             let last = start + chain.len() - 2;
             let reversed = orientation.reversed[i];
             let spec = &graph.edges[c.links[i].edge as usize];
-            let (src, dst, start_marker_w, end_marker_w) = if reversed {
+            let [source_width, target_width] = spec.port_widths();
+            let (src, dst, start_width, end_width) = if reversed {
                 (
                     spec.target_port,
                     spec.source_port,
-                    spec.end_marker.width,
-                    spec.start_marker.width,
+                    target_width,
+                    source_width,
                 )
             } else {
                 (
                     spec.source_port,
                     spec.target_port,
-                    spec.start_marker.width,
-                    spec.end_marker.width,
+                    source_width,
+                    target_width,
                 )
             };
             let [top_role, bottom_role] = if reversed {
@@ -285,8 +286,8 @@ impl<'a> Geometry<'a> {
             for e in start..=last {
                 s.data.role[TOP].push(top_role);
                 s.data.role[BOTTOM].push(bottom_role);
-                s.data.marker_width[TOP].push(if e == last { end_marker_w } else { 0.0 });
-                s.data.marker_width[BOTTOM].push(if e == start { start_marker_w } else { 0.0 });
+                s.data.marker_width[TOP].push(if e == last { end_width } else { 0.0 });
+                s.data.marker_width[BOTTOM].push(if e == start { start_width } else { 0.0 });
                 s.data.terminal[TOP].push(start);
                 s.data.terminal[BOTTOM].push(last);
                 let previous = if e > start && s.data.bare[g.rank[g.from[e] as usize] as usize] {

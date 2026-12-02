@@ -184,6 +184,52 @@ fn studio_agentflow_uses_semantic_borders_and_balanced_input_padding() {
 }
 
 #[test]
+fn studio_agentflow_resolves_tool_fill_and_semantic_border_independently() {
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    for look in ["classic", "neo"] {
+        let source = format!(
+            "---\nconfig: {{layout: shoal, look: {look}, htmlLabels: false}}\n---\n\
+             agentflow-beta TB\nT[Tool]@{{shape: tool}}\nU[Tool]@{{shape: tool}}\n\
+             style T fill:#ffcccc\nstyle U stroke:#123abc\n"
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(studio.clone()))
+            .unwrap();
+        let rendered = family::prepare(parsed.presentation(), &LayoutOptions::default(), session)
+            .unwrap()
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let doc = Document::parse(rendered.svg()).unwrap();
+        let authored_fill = node_shape(&doc, "T", "polygon");
+        assert!(
+            authored_fill
+                .attribute("style")
+                .unwrap()
+                .contains("fill:#ffcccc")
+        );
+        assert_palette_border(authored_fill, "#2563EB");
+
+        let authored_stroke = node_shape(&doc, "U", "polygon");
+        let style = authored_stroke.attribute("style").unwrap();
+        assert!(style.contains("stroke:#123abc"));
+        assert!(style.contains("fill:#BFDBFE"));
+        assert!(
+            authored_stroke
+                .parent_element()
+                .unwrap()
+                .attribute("data-merman-agentflow-border")
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn agentflow_keeps_a_separate_return_lane_at_the_verifier_title() {
     let source = include_str!(
         "../../../fixtures/_verification/shoal-stress/mmd/S63_agentflow_dense_parallel_tokyo.mmd"

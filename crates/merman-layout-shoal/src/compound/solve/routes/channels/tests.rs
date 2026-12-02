@@ -1,6 +1,19 @@
 use super::*;
 use crate::{NoopWorkControl, WorkControl};
 
+struct Budget(usize);
+
+impl WorkControl for Budget {
+    fn check(&mut self) -> Result<(), WorkError> {
+        Ok(())
+    }
+
+    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
+        Ok(())
+    }
+}
+
 fn add_leg(
     (wires, legs): (&mut Vec<Wire>, &mut Vec<EdgeGeometry>),
     face: Side,
@@ -74,18 +87,6 @@ fn add_leg(
 
 #[test]
 fn disjoint_bundles_with_long_aligned_shafts_nest_within_the_work_budget() {
-    struct Budget(usize);
-    impl WorkControl for Budget {
-        fn check(&mut self) -> Result<(), WorkError> {
-            Ok(())
-        }
-
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
-            self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
-            Ok(())
-        }
-    }
-
     const BUNDLES: usize = 512;
     for face in [Side::Top, Side::Left] {
         let mut wires = Vec::new();
@@ -120,6 +121,53 @@ fn disjoint_bundles_with_long_aligned_shafts_nest_within_the_work_budget() {
 }
 
 #[test]
+fn dense_staggered_bundle_nests_with_near_linear_work() {
+    const LIMIT: usize = 125_000;
+    let mut spent = [0; 2];
+    for (units, count) in spent.iter_mut().zip([64, 128]) {
+        let mut wires = Vec::new();
+        let mut legs = Vec::new();
+        for i in 0..count {
+            let offset = f64::from(i);
+            let from = offset * 4.0;
+            // Every old first corner overlaps every new turn's box, despite the stagger.
+            add_leg(
+                (&mut wires, &mut legs),
+                Side::Top,
+                from,
+                from + 1_024.0,
+                10_000.0 + offset * 2.0,
+            );
+        }
+        let mut budget = Budget(LIMIT);
+        let mut work = Work::new(&mut budget);
+        let mut walls = RouteWalls::new(&[], &wires, None, &mut work).unwrap();
+        coordinate(
+            &wires,
+            &mut legs,
+            &mut walls,
+            0.0,
+            &Options::default(),
+            &[],
+            &mut work,
+        )
+        .unwrap();
+        work.finish().unwrap();
+        *units = work.completed();
+        assert!(legs.iter().all(|leg| leg.points.len() == 6));
+        assert!(
+            legs.windows(2)
+                .all(|pair| pair[0].points[2].y > pair[1].points[2].y)
+        );
+    }
+    let [small, large] = spent;
+    assert!(
+        large * 2 <= small * 5,
+        "64 edges: {small}, 128 edges: {large}"
+    );
+}
+
+#[test]
 fn a_tied_inner_port_only_blocks_its_overlapping_partition() {
     let mut wires = Vec::new();
     let mut legs = Vec::new();
@@ -146,7 +194,7 @@ fn a_tied_inner_port_only_blocks_its_overlapping_partition() {
 }
 
 #[test]
-fn shifted_jog_replaces_its_old_shaft_and_corner_bounds() {
+fn masked_jog_restores_or_replaces_its_shaft_and_corner_bounds() {
     let mut wires = Vec::new();
     let mut legs = Vec::new();
     add_leg((&mut wires, &mut legs), Side::Top, 0.0, 16.0, 200.0);
@@ -164,7 +212,10 @@ fn shifted_jog_replaces_its_old_shaft_and_corner_bounds() {
         .unwrap();
     let old = Bounds::between(Point { x: 8.0, y: 100.0 }, Point { x: 8.0, y: 100.0 });
     let new = Bounds::between(Point { x: 8.0, y: 28.0 }, Point { x: 8.0, y: 28.0 });
-    let hit = |wire, _, _: &mut Work<'_>| Ok(wire == 0);
+    let foreign = Bounds::between(Point { x: 72.0, y: 100.0 }, Point { x: 72.0, y: 100.0 });
+    let hit = |index: &LegIndex, bounds, work: &mut Work<'_>| {
+        index.any_overlap(bounds, bounds, work).unwrap()
+    };
     let path = guarded_jog(transition.outer, transition.inner, Side::Top, [20.0, 40.0]);
     let knots: Vec<_> = jog_knots(path, Axis::Vertical, false).collect();
     // Other legs force the new corner's occupancy to propagate through internal nodes.
@@ -173,9 +224,30 @@ fn shifted_jog_replaces_its_old_shaft_and_corner_bounds() {
         add_leg((&mut wires, &mut legs), Side::Top, from, from + 16.0, 200.0);
     }
     let mut index = LegIndex::new(&legs, &[transition], &mut work).unwrap();
-    assert!(index.any_overlap(old, &mut work, hit).unwrap());
-    assert!(!index.any_overlap(new, &mut work, hit).unwrap());
-    index.replace(0, &knots, &mut work).unwrap();
-    assert!(!index.any_overlap(old, &mut work, hit).unwrap());
-    assert!(index.any_overlap(new, &mut work, hit).unwrap());
+    assert!(hit(&index, old, &mut work));
+    assert!(!hit(&index, new, &mut work));
+    {
+        let update = index.mask_bundle([0], &mut work).unwrap();
+        assert!(!hit(update.index(), old, &mut work));
+        assert!(hit(update.index(), foreign, &mut work));
+    }
+    assert!(hit(&index, old, &mut work));
+
+    let mut budget = Budget(0);
+    let mut denied = Work::new(&mut budget);
+    let mut update = index.mask_bundle([0], &mut denied).unwrap();
+    update.replace(0, &knots, &mut denied).unwrap();
+    assert_eq!(
+        update.commit(&mut denied),
+        Err(WorkError::Interrupted.into())
+    );
+    assert!(hit(&index, old, &mut work));
+    assert!(!hit(&index, new, &mut work));
+
+    let mut update = index.mask_bundle([0], &mut work).unwrap();
+    update.replace(0, &knots, &mut work).unwrap();
+    update.commit(&mut work).unwrap();
+    assert!(!hit(&index, old, &mut work));
+    assert!(hit(&index, new, &mut work));
+    assert!(hit(&index, foreign, &mut work));
 }

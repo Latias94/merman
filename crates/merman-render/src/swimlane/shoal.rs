@@ -23,11 +23,13 @@ use merman_layout_shoal::RankConstraint;
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::graph_layout::shoal::project_endpoint;
 use merman_render_core::route_types::Marker;
-use merman_render_core::theme_svg::edge_label_background::backplate_footprint;
+use merman_render_flow::edge_labels::SwimlaneLabelBacking;
+use merman_render_flow::layout_config::FlowchartConfigView;
 use merman_render_flow::node_geometry::contour as flow_contour;
 use merman_render_flow::projection::{FlowchartEdgeKey, ProjectedFlowchartEdge};
 use merman_render_flow::swimlane::CanonicalFlowSwimlaneInput;
-use merman_theme_contract::v2::{EdgeLabelBackground, MarkerStyle};
+use merman_render_flow::theme::FlowchartPreparedTheme;
+use merman_theme_contract::v2::MarkerStyle;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
 
@@ -51,11 +53,13 @@ struct Bindings {
 type PaintInputs<'a> = (
     Option<&'a FlowchartSvgLabelSidecarBuilder>,
     &'a crate::svg::FlowchartEdgeStylePlan,
+    &'a FlowchartPreparedTheme,
 );
 
+#[derive(Clone, Copy)]
 struct PaintMetrics {
     markers: MarkerStyle,
-    label_background: EdgeLabelBackground,
+    label_backing: SwimlaneLabelBacking,
 }
 
 fn direction(value: SwimlaneDirection) -> Direction {
@@ -103,19 +107,26 @@ fn solve_with_work(
     effective_config: &PresentationConfig,
     routing: RoutingStyle,
     execution: &LayoutExecution<'_>,
-    paint: PaintInputs<'_>,
+    (labels, edge_styles, theme): PaintInputs<'_>,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<SwimlaneShoal> {
-    let mut metrics = PaintMetrics {
-        markers: MarkerStyle::Classic,
-        label_background: EdgeLabelBackground::Transparent,
+    let native = theme.native.as_ref();
+    let metrics = PaintMetrics {
+        markers: native.map_or(MarkerStyle::Classic, |theme| theme.form.marker_style),
+        label_backing: SwimlaneLabelBacking::resolve(
+            native,
+            &theme.compatibility.edge_label_background,
+            FlowchartConfigView::new(effective_config).effective_html_labels(),
+        ),
     };
-    if let Some(theme) = execution.native_family_theme() {
-        metrics.markers = theme.form.marker_style;
-        metrics.label_background = theme.form.edge_label_bg;
-    }
-    let (graph, columns, bindings) =
-        measure(&input, effective_config, routing, paint, metrics, work)?;
+    let (graph, columns, bindings) = measure(
+        &input,
+        effective_config,
+        routing,
+        (labels, edge_styles),
+        metrics,
+        work,
+    )?;
     let CanonicalFlowSwimlaneInput {
         working,
         render_model: view,
@@ -175,7 +186,14 @@ fn solve_with_work(
             width,
         ));
     }
-    let routes = bindings.project(working, solved, view.edges.len(), visible_edges, work)?;
+    let routes = bindings.project(
+        working,
+        solved,
+        view.edges.len(),
+        visible_edges,
+        metrics.label_backing,
+        work,
+    )?;
     Ok(SwimlaneShoal { routes, placement })
 }
 
@@ -187,7 +205,10 @@ fn measure(
     input: &CanonicalFlowSwimlaneInput<'_, '_>,
     effective_config: &PresentationConfig,
     routing: RoutingStyle,
-    (labels, edge_styles): PaintInputs<'_>,
+    (labels, edge_styles): (
+        Option<&FlowchartSvgLabelSidecarBuilder>,
+        &crate::svg::FlowchartEdgeStylePlan,
+    ),
     metrics: PaintMetrics,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(MeasuredGraph, columns::Columns, Bindings)> {
@@ -427,13 +448,12 @@ fn measure(
             min_rank_span: index(edge.semantic.length.max(1), work)?,
             weight: 1.0,
             label: label.map(|label| {
-                let bounds = backplate_footprint(
-                    kurbo::Rect::from_origin_size(
+                let bounds = metrics
+                    .label_backing
+                    .footprint(kurbo::Rect::from_origin_size(
                         (0.0, 0.0),
                         (label.label_width, label.label_height),
-                    ),
-                    metrics.label_background,
-                );
+                    ));
                 Size {
                     width: bounds.width(),
                     height: bounds.height(),
@@ -516,6 +536,7 @@ impl Bindings {
         mut solved: SolvedGraph,
         semantic_edge_count: usize,
         visible_edges: &[(FlowchartEdgeKey, ProjectedFlowchartEdge<'_>)],
+        label_backing: SwimlaneLabelBacking,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<RouteContract> {
         let Self {
@@ -656,10 +677,10 @@ impl Bindings {
                 node.x = label.x;
                 node.y = label.y;
                 obstacles.push((
-                    kurbo::Rect::from_center_size(
+                    label_backing.footprint(kurbo::Rect::from_center_size(
                         (label.x, label.y),
                         (node.label_width, node.label_height),
-                    ),
+                    )),
                     ObstacleOwner::EdgeLabel(edge),
                 ));
             }

@@ -2,7 +2,7 @@
 
 use std::{borrow::Cow, fmt::Write as _};
 
-use kurbo::Size;
+use kurbo::{Rect, Size};
 use merman_render_core::{
     Error, LayoutPoint, Result,
     html::HTML_LABEL_FOREIGN_OBJECT_OVERFLOW_ATTR,
@@ -17,7 +17,7 @@ use merman_render_core::{
     theme_svg::edge_label_background,
     xml::escape_attr_display,
 };
-use merman_theme_contract::v2::Color;
+use merman_theme_contract::v2::{Color, EdgeLabelBackground};
 
 use super::FlowchartEdgeLabelText;
 use crate::{
@@ -31,7 +31,64 @@ use crate::{
         FlowchartSvgLabelOwner, FlowchartSvgLabelRenderPlan, OptionalStyleAttr,
         write_flowchart_svg_label_plan_with_style,
     },
+    theme::FlowchartNativeStyle,
 };
+
+/// The backing and paint envelope of a canonical Swimlane caption.
+#[derive(Clone, Copy)]
+pub enum SwimlaneLabelBacking {
+    Transparent,
+    Classic(Color),
+    Native(EdgeLabelBackground),
+}
+
+impl SwimlaneLabelBacking {
+    pub fn resolve(native: Option<&FlowchartNativeStyle>, classic_fill: &str, html: bool) -> Self {
+        if let Some(native) = native {
+            return match native.form.edge_label_bg {
+                EdgeLabelBackground::Transparent => Self::Transparent,
+                EdgeLabelBackground::Canvas if native.canvas.channels()[3] == 0 => {
+                    Self::Transparent
+                }
+                EdgeLabelBackground::Pill
+                    if native.node.channels()[3] == 0 && native.border.channels()[3] == 0 =>
+                {
+                    Self::Transparent
+                }
+                mode => Self::Native(mode),
+            };
+        }
+        if !html
+            && let Some(fill) = edge_label_background::literal_fill(classic_fill)
+            && fill.channels()[3] > 0
+        {
+            return Self::Classic(fill);
+        }
+        Self::Transparent
+    }
+
+    pub(crate) fn mode(self) -> EdgeLabelBackground {
+        match self {
+            Self::Transparent => EdgeLabelBackground::Transparent,
+            Self::Classic(_) => EdgeLabelBackground::Canvas,
+            Self::Native(mode) => mode,
+        }
+    }
+
+    pub fn footprint(self, text: Rect) -> Rect {
+        edge_label_background::backplate_footprint(text, self.mode())
+    }
+
+    pub(crate) fn classic_plate(
+        self,
+        text: Rect,
+    ) -> Option<edge_label_background::EdgeLabelBackplate> {
+        let Self::Classic(fill) = self else {
+            return None;
+        };
+        edge_label_background::prepare_backplate(text, EdgeLabelBackground::Canvas, fill, fill)
+    }
+}
 
 pub struct SwimlaneEdgeLabel<'a> {
     ctx: FlowchartEdgeLabelText<'a>,

@@ -18,11 +18,13 @@ use std::sync::{Arc, Mutex};
 pub(crate) struct Constraints<'a> {
     pub(crate) flow_relative_nodes: &'a [(usize, Axis)],
     pub(crate) width_turn_groups: &'a [GroupDirectionHint],
+    pub(crate) fixed_group_padding: &'a [u32],
     pub(crate) split_incoming_ports: &'a [usize],
     pub(crate) edge_ports: &'a [(
         merman_layout_shoal::PortSideHint,
         merman_layout_shoal::PortSideHint,
     )],
+    pub(crate) edge_shaft_widths: &'a [f64],
     pub(crate) rank_constraints: &'a [RankConstraint],
     pub(crate) lane_order: &'a [u32],
     pub(crate) lane_boundaries: &'a [u32],
@@ -137,7 +139,9 @@ pub(crate) fn solve<'id>(
     let projected = BridgeConstraints {
         flow_relative_nodes: constraints.flow_relative_nodes,
         edge_ports: constraints.edge_ports,
+        edge_shaft_widths: constraints.edge_shaft_widths,
         rank_constraints: constraints.rank_constraints,
+        fixed_group_padding: constraints.fixed_group_padding,
         lane_order: constraints.lane_order,
         lane_boundaries: constraints.lane_boundaries,
         capture_ranks: constraints.capture_ranks,

@@ -824,6 +824,86 @@ fn cross_lane_explicit_port_hints_are_not_retired_and_preserve_side_and_offset()
 }
 
 #[test]
+fn strict_lane_frame_endpoint_clears_the_intermediate_titled_lane() {
+    let mut graph = swimlane(&[0, 1, 2], &[]);
+    for group in &mut graph.groups {
+        group.title = Some(Size {
+            width: 43.0,
+            height: 18.0,
+        });
+    }
+    graph
+        .edges
+        .push(EdgeSpec::new(GroupId(0).into(), NodeId(2).into()));
+    let drawing = layout(
+        &graph,
+        &Options {
+            strict_lane_routing: true,
+            ..orthogonal()
+        },
+    )
+    .unwrap();
+    let route = &drawing.edges[0];
+    let frame = drawing.groups[0].rect;
+    let start = point(route.points[0]);
+    assert_eq!(
+        start,
+        face(frame, route.ports.0, cross(route.ports.0, start))
+    );
+    assert!(
+        route.points.windows(2).all(|pair| !fit::blocks(
+            drawing.groups[1].rect,
+            point(pair[0]),
+            point(pair[1]),
+        )),
+        "route from the lane frame pierced the middle lane: {route:?}"
+    );
+}
+
+#[test]
+fn strict_lane_apron_connects_fixed_ports_on_opposite_end_walls() {
+    let mut graph = swimlane(&[0, 1, 2], &[(0, 2)]);
+    let options = Options {
+        strict_lane_routing: true,
+        ..orthogonal()
+    };
+    for direction in DIRECTIONS {
+        graph.direction = direction;
+        let axes = Axes::new(direction);
+        graph.edges[0].source_port = PortSideHint::FixedOffset {
+            side: axes.finish,
+            offset: 6.0,
+        };
+        graph.edges[0].target_port = PortSideHint::FixedOffset {
+            side: axes.start,
+            offset: -6.0,
+        };
+        let drawing = layout(&graph, &options).unwrap();
+        let route = &drawing.edges[0];
+        assert_eq!(route.ports, (axes.finish, axes.start));
+        for (slot, knot, side, offset) in [
+            (0, route.points[0], axes.finish, 6.0),
+            (2, *route.points.last().unwrap(), axes.start, -6.0),
+        ] {
+            let rect = drawing.nodes[slot];
+            assert_eq!(
+                point(knot),
+                face(rect, side, cross(side, rect.center()) + offset)
+            );
+        }
+        assert!(
+            route.points.windows(2).all(|pair| !fit::blocks(
+                drawing.groups[1].rect,
+                point(pair[0]),
+                point(pair[1]),
+            )),
+            "{direction:?}: route pierced the middle lane: {route:?}"
+        );
+        clear_nodes(route, &drawing);
+    }
+}
+
+#[test]
 fn non_adjacent_cross_lane_explicit_side_hint_requests_margin_on_hinted_side() {
     // 3 vertical lanes: L0 (0 -> 1 -> 2), L1 (3 -> 4 -> 5), L2 (6 -> 7 -> 8).
     // Node 1 (middle of L0) connects to Node 7 (middle of L2), so both Top and Bottom

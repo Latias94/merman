@@ -1,13 +1,11 @@
 //! Keep Swimlane caption backplates clear of foreign painted routes.
 
-use crate::projection::FlowchartEdgeKey;
+use crate::{edge_labels::SwimlaneLabelBacking, projection::FlowchartEdgeKey};
 use kurbo::{BezPath, Line, ParamCurveExtrema, PathSeg, Point, Rect, Vec2};
 use merman_model::{OperationPhase, families::flowchart::FlowEdgeVisibility};
 use merman_render_core::LayoutPoint;
 use merman_render_core::graph_layout::spatial::{Bvh, BvhEntry};
 use merman_render_core::resources::OperationWorkMeter;
-use merman_render_core::theme_svg::edge_label_background::{backplate_footprint, literal_fill};
-use merman_theme_contract::v2::EdgeLabelBackground;
 use std::ops::ControlFlow::{Break, Continue};
 
 use crate::svg::edge_fill::{EdgeInk, segment_enters_surface, spatial_bounds};
@@ -40,6 +38,16 @@ enum Check {
     Shaft,
     ShaftAndLabel,
     All,
+}
+
+impl Check {
+    fn for_backing(backing: SwimlaneLabelBacking, native: bool) -> Self {
+        if native || !matches!(backing, SwimlaneLabelBacking::Transparent) {
+            Self::ShaftAndLabel
+        } else {
+            Self::Shaft
+        }
+    }
 }
 
 fn overlaps_ink(
@@ -172,22 +180,7 @@ pub(in crate::svg) fn reseat(
         return Ok(());
     };
     let work = ctx.work_meter;
-    let background = match ctx.native {
-        Some(theme)
-            if theme.form.edge_label_bg == EdgeLabelBackground::Canvas
-                && theme.canvas.channels()[3] == 0 =>
-        {
-            EdgeLabelBackground::Transparent
-        }
-        Some(theme) => theme.form.edge_label_bg,
-        None if !ctx.edge_html_labels
-            && literal_fill(&ctx.compatibility.edge_label_background)
-                .is_some_and(|color| color.channels()[3] > 0) =>
-        {
-            EdgeLabelBackground::Canvas
-        }
-        None => EdgeLabelBackground::Transparent,
-    };
+    let backing = super::label_backing(ctx);
     let mut inks = Vec::new();
     let mut labels = Vec::new();
     let mut shafts = FxHashMap::default();
@@ -201,10 +194,8 @@ pub(in crate::svg) fn reseat(
             && label.height > 0.0
         {
             let center = Point::new(position.x, position.y);
-            let rect = backplate_footprint(
-                Rect::from_center_size(center, (label.width, label.height)),
-                background,
-            );
+            let rect =
+                backing.footprint(Rect::from_center_size(center, (label.width, label.height)));
             labels.push((key, rect));
             inks.push(Ink {
                 bounds: rect,
@@ -307,17 +298,12 @@ pub(in crate::svg) fn reseat(
     })?;
     let mut moved: Vec<Rect> = Vec::new();
     let mut seats = Vec::new();
-    let native = ctx.native.is_some();
-    let trigger = if native {
-        Check::ShaftAndLabel
-    } else {
-        Check::Shaft
-    };
+    let trigger = Check::for_backing(backing, ctx.native.is_some());
     for (key, original) in labels {
         let Some(runs) = shafts.get(&key) else {
             continue;
         };
-        let positions_at_check = native.then_some(&*positions);
+        let positions_at_check = Some(&*positions);
         if !overlaps_ink(&scene, original, key, trigger, positions_at_check, work)? {
             continue;
         }
@@ -352,33 +338,96 @@ mod tests {
     use merman_render_core::resources::RenderResourcePolicy;
 
     #[test]
-    fn reseats_overlapping_backplates_even_when_no_foreign_shaft_hits() {
+    fn reseats_native_and_classic_backplates_using_their_painted_dimensions() {
+        use crate::theme::FlowchartPreparedTheme;
+        use merman_render_core::theme_svg::edge_label_background::{
+            TransparentCanvasCaption, prepare_backplate,
+        };
+        use merman_theme_contract::v2::{BuiltinPreset, Color, EdgeLabelBackground, ThemeCompiler};
+
         let work = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
         let owner = FlowchartEdgeKey::new(0);
-        let sibling = Rect::from_center_size((104.0, 30.0), (20.0, 14.0));
-        let scene = Bvh::build(
-            vec![Ink {
-                bounds: sibling,
-                kind: Obstacle::Label(FlowchartEdgeKey::new(1), sibling.center()),
-            }],
-            |ink| spatial_bounds(ink.bounds),
+        let text = Rect::from_center_size((76.0, 24.0), (40.0, 20.0));
+        let sibling_text = Rect::from_center_size((110.0, 30.0), (20.0, 14.0));
+        assert!(!text.overlaps(sibling_text));
+        let classic = SwimlaneLabelBacking::resolve(None, "#FFFFFF", false);
+        let resolved = ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Studio, None)
+            .unwrap();
+        let mut native = FlowchartPreparedTheme::resolve(
+            &serde_json::Value::Null,
+            Some(resolved.family("swimlane")),
+            Some(Color::TRANSPARENT),
         )
+        .native
         .unwrap();
-        let original = Rect::from_center_size((78.0, 24.0), (40.0, 20.0));
-        assert!(!overlaps_ink(&scene, original, owner, Check::Shaft, None, &work).unwrap());
-        assert!(overlaps_ink(&scene, original, owner, Check::ShaftAndLabel, None, &work).unwrap());
-        let (_, seat) = clear_seat(
-            (owner, original),
-            &[Line::new((0.0, 24.0), (160.0, 24.0))],
-            Rect::new(0.0, 0.0, 160.0, 60.0),
-            (&scene, None),
-            &[],
-            &mut Vec::new(),
-            &work,
+        native.form.edge_label_bg = EdgeLabelBackground::Pill;
+        let pill = SwimlaneLabelBacking::resolve(Some(&native), "", false);
+        let pill_paint = prepare_backplate(text, pill.mode(), native.node, native.border).unwrap();
+        native.form.edge_label_bg = EdgeLabelBackground::Auto;
+        let auto = SwimlaneLabelBacking::resolve(Some(&native), "", false);
+        let auto_paint = TransparentCanvasCaption::resolve(
+            auto.mode(),
+            native.canvas,
+            native.container,
+            native.caption_theme_surface,
         )
         .unwrap()
+        .prepare(text)
         .unwrap();
-        assert!(!seat.overlaps(sibling));
+        for (backing, is_native, paint, padding) in [
+            (classic, false, classic.classic_plate(text).unwrap(), 0.0),
+            (pill, true, pill_paint, 0.75),
+            (auto, true, auto_paint, 0.0),
+        ] {
+            let original = backing.footprint(text);
+            assert_eq!(
+                (original.width(), original.height()),
+                (48.0 + padding, 24.0 + padding)
+            );
+            assert_eq!(original, paint.paint_bounds());
+            let sibling = backing.footprint(sibling_text);
+            let scene = Bvh::build(
+                vec![Ink {
+                    bounds: sibling,
+                    kind: Obstacle::Label(FlowchartEdgeKey::new(1), sibling.center()),
+                }],
+                |ink| spatial_bounds(ink.bounds),
+            )
+            .unwrap();
+            assert!(!overlaps_ink(&scene, original, owner, Check::Shaft, None, &work).unwrap());
+            assert!(
+                overlaps_ink(
+                    &scene,
+                    original,
+                    owner,
+                    Check::for_backing(backing, is_native),
+                    None,
+                    &work
+                )
+                .unwrap()
+            );
+            let (_, seat) = clear_seat(
+                (owner, original),
+                &[Line::new((0.0, 24.0), (160.0, 24.0))],
+                Rect::new(0.0, 0.0, 160.0, 60.0),
+                (&scene, None),
+                &[],
+                &mut Vec::new(),
+                &work,
+            )
+            .unwrap()
+            .unwrap();
+            assert!(!seat.overlaps(sibling));
+        }
+        native.form.edge_label_bg = EdgeLabelBackground::Canvas;
+        for backing in [
+            SwimlaneLabelBacking::resolve(None, "#FFFFFF", true),
+            SwimlaneLabelBacking::resolve(None, "transparent", false),
+            SwimlaneLabelBacking::resolve(Some(&native), "", false),
+        ] {
+            assert_eq!(backing.footprint(text), text);
+        }
     }
 
     #[test]

@@ -282,14 +282,15 @@ fn spread(
         }
         let last = first + (chain.len() - 2);
         let spec = &graph.edges[c.links[i].edge as usize];
-        let (tail, head, tail_role, head_role, tail_marker_w, head_marker_w) = if o.reversed[i] {
+        let [source_width, target_width] = spec.port_widths();
+        let (tail, head, tail_role, head_role, tail_width, head_width) = if o.reversed[i] {
             (
                 spec.target_port,
                 spec.source_port,
                 End::Arrives,
                 End::Leaves,
-                spec.end_marker.width,
-                spec.start_marker.width,
+                target_width,
+                source_width,
             )
         } else {
             (
@@ -297,12 +298,12 @@ fn spread(
                 spec.target_port,
                 End::Leaves,
                 End::Arrives,
-                spec.start_marker.width,
-                spec.end_marker.width,
+                source_width,
+                target_width,
             )
         };
-        start_markers[first] = tail_marker_w;
-        end_markers[last] = head_marker_w;
+        start_markers[first] = tail_width;
+        end_markers[last] = head_width;
         for (v, side, hint, role, slot, offset) in [
             (
                 g.from[first],

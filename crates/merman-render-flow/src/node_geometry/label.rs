@@ -13,10 +13,20 @@ pub(crate) enum LabelMinimum {
 }
 
 impl LabelMinimum {
-    pub(crate) fn canonical(native: bool) -> Self {
-        Self::Canonical {
-            natural_decision: native,
-        }
+    pub(crate) fn canonical(natural_decision: bool) -> Self {
+        Self::Canonical { natural_decision }
+    }
+
+    pub(crate) fn shoal_flowchart(
+        config: &PresentationConfig,
+        native: bool,
+        agentflow: bool,
+    ) -> Self {
+        // Agentflow keeps its semantic decision sizing. Flowchart's natural decision is
+        // a theme default that yields to an authored label minimum, including zero.
+        Self::canonical(
+            native && (agentflow || !config.explicit_config_owns_path("flowchart.minNodeWidth")),
+        )
     }
 
     pub(crate) fn dimension_floor(
@@ -140,6 +150,15 @@ mod tests {
         let config = PresentationConfig::empty_object();
         assert_eq!(LabelMinimum::dimension_floor(&config, 120.0, true), 24.0);
         assert_eq!(LabelMinimum::dimension_floor(&config, 120.0, false), 120.0);
+        assert_eq!(
+            label_min_width_with_value(
+                "Ready?",
+                Some("diamond"),
+                120.0,
+                LabelMinimum::shoal_flowchart(&config, true, false),
+            ),
+            0.0
+        );
 
         for width in [0.0, 120.0, 144.0] {
             let config = PresentationConfig::from_config_controlled(
@@ -154,24 +173,21 @@ mod tests {
             let floor =
                 LabelMinimum::dimension_floor(&config, configured_min_node_width(&config), true);
             assert_eq!(floor, width);
-            assert_eq!(
-                label_min_width_with_value(
-                    "Ready?",
-                    Some("diamond"),
-                    floor,
-                    LabelMinimum::canonical(true)
-                ),
-                0.0
-            );
-            assert_eq!(
-                label_min_width_with_value(
-                    "Process",
-                    Some("squareRect"),
-                    floor,
-                    LabelMinimum::canonical(true)
-                ),
-                width,
-            );
+            for (shape, agentflow, expected) in [
+                ("diamond", false, width),
+                ("diamond", true, 0.0),
+                ("squareRect", false, width),
+            ] {
+                assert_eq!(
+                    label_min_width_with_value(
+                        "Q",
+                        Some(shape),
+                        floor,
+                        LabelMinimum::shoal_flowchart(&config, true, agentflow),
+                    ),
+                    expected,
+                );
+            }
         }
     }
 }

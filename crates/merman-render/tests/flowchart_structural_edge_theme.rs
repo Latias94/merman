@@ -114,3 +114,54 @@ fn studio_shoal_reserves_structural_edge_width_for_parallel_markers() {
         assert!(height(&structural) > height(&plain));
     }
 }
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn studio_shoal_separates_two_thick_arrowless_shafts() {
+    use kurbo::{BezPath, Shape};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+
+    let source = "---\nconfig: {layout: shoal, look: neo}\n---\n\
+                  flowchart TB\nA --- B\nA --- B\nclassDef edgePaths stroke-width:24px\n";
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let rendered = family::prepare(parsed.presentation(), &LayoutOptions::default(), session)
+        .unwrap()
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    let doc = roxmltree::Document::parse(rendered.svg()).unwrap();
+    let css = doc
+        .descendants()
+        .find(|node| node.has_tag_name("style"))
+        .and_then(|node| node.text())
+        .unwrap();
+    assert!(css.contains("stroke-width:24px!important"));
+    let mut shafts: Vec<_> = doc
+        .descendants()
+        .filter(|node| node.has_tag_name("path") && node.attribute("data-edge") == Some("true"))
+        .map(|path| {
+            assert_eq!(
+                path.parent_element().unwrap().attribute("class"),
+                Some("edgePaths")
+            );
+            assert!(path.attribute("marker-start").is_none());
+            assert!(path.attribute("marker-end").is_none());
+            BezPath::from_svg(path.attribute("d").unwrap())
+                .unwrap()
+                .bounding_box()
+        })
+        .collect();
+    assert_eq!(shafts.len(), 2);
+    shafts.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    assert!(shafts[0].y0 < shafts[1].y1 && shafts[1].y0 < shafts[0].y1);
+    assert!(shafts[1].x0 - shafts[0].x1 >= 28.0 - 1e-6, "{shafts:?}");
+}

@@ -288,7 +288,6 @@ fn nest(
         .min((room - turn_arm).max(0.0));
     let run = title_jog_depth(options).min(room - gap);
     let mut paths = reserved(group.len())?;
-    let mut members = reserved(group.len())?;
     for (i, t) in group.iter().enumerate() {
         work.visit(1)?;
         let depth = start + (run + gap) * i as f64;
@@ -316,21 +315,25 @@ fn nest(
             return Ok(());
         }
         paths.push(path);
-        members.push(t.wire);
     }
-    work.sort(&mut members, usize::cmp)?;
     let index = match &mut routes.index {
         Some(index) => index,
         slot @ None => slot.insert(LegIndex::new(routes.legs, routes.transitions, work)?),
     };
-    if !foreign_legs_clear(index, &members, &paths, work)? {
+    let mut update = index.mask_bundle(group.iter().map(|t| t.wire), work)?;
+    if !foreign_legs_clear(update.index(), &paths, work)? {
         return Ok(());
     }
+    let mut replacements = reserved(group.len())?;
     for (t, path) in group.iter().zip(paths) {
         work.charge(path.len())?;
         let mut knots = reserved(path.len())?;
         knots.extend(jog_knots(path, side.axis(), t.border == 1));
-        index.replace(t.wire, &knots, work)?;
+        update.replace(t.wire, &knots, work)?;
+        replacements.push(knots);
+    }
+    update.commit(work)?;
+    for (t, knots) in group.iter().zip(replacements) {
         routes.legs[t.wire].points = knots;
     }
     Ok(())
@@ -338,7 +341,6 @@ fn nest(
 
 fn foreign_legs_clear(
     index: &LegIndex,
-    members: &[usize],
     paths: &[[Point; 6]],
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
@@ -347,17 +349,13 @@ fn foreign_legs_clear(
         work.visit(1)?;
         envelope = envelope.union(Bounds::between(p[0], p[5]));
     }
-    let membership_work = members.len().ilog2() as usize + 1;
     for p in paths {
         for area in [
             Bounds::between(p[0], p[1]),
             Bounds::between(p[1], p[4]),
             Bounds::between(p[4], p[5]),
         ] {
-            if index.any_overlap(area, work, |wire, hull, work| {
-                work.visit(membership_work)?;
-                Ok(hull.overlaps(envelope) && members.binary_search(&wire).is_err())
-            })? {
+            if index.any_overlap(area, envelope, work)? {
                 return Ok(false);
             }
         }

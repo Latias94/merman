@@ -1,6 +1,6 @@
 //! Swimlane margin planning, cross-lane handoff routing, and same-lane alignment orchestrator.
 
-use super::apron::{ApronState, apron_padding, route_apron};
+use super::apron::{ApronState, ApronTracks, apron_padding, route_apron};
 use super::scene::{
     AlignmentConflictBuilder, Handoffs, LaneScene, OuterRail, Owner, Proposal, doubles_back,
     fits_runway, inflate, marker_fp,
@@ -48,7 +48,10 @@ pub(super) fn items(wire: &Wire, graph: &Graph) -> Option<[usize; 2]> {
 /// A crosswise segment can pass through an open cell, but a lane with a title or
 /// contents owns its full shell. Inside the bank its two end walls align with
 /// the other lanes, so any shortcut between lanes on either side would enter it.
-pub(super) struct ClosedLanes(Vec<usize>);
+pub(super) struct ClosedLanes {
+    prefix: Vec<usize>,
+    closed: Vec<usize>,
+}
 
 impl ClosedLanes {
     pub(super) fn new(ctx: &Pass<'_>, owners: &[usize], work: &mut Work<'_>) -> LayoutResult<Self> {
@@ -59,19 +62,62 @@ impl ClosedLanes {
             work.visit(1)?;
             prefix[lane] = 1;
         }
+        let mut closed = reserved(ids.len())?;
         let mut count = 0;
-        for (closed, &id) in prefix.iter_mut().zip(ids) {
+        for (index, (entry, &id)) in prefix.iter_mut().zip(ids).enumerate() {
             work.visit(1)?;
-            count += usize::from(*closed > 0 || ctx.graph.groups[id.0 as usize].title.is_some());
-            *closed = count;
+            if *entry > 0 || ctx.graph.groups[id.0 as usize].title.is_some() {
+                count += 1;
+                closed.push(index);
+            }
+            *entry = count;
         }
-        Ok(Self(prefix))
+        Ok(Self { prefix, closed })
     }
 
     pub(super) fn between(&self, a: usize, b: usize) -> bool {
         let (lo, hi) = (a.min(b), a.max(b));
-        lo < hi && self.0[lo] < self.0[hi - 1]
+        lo < hi && self.prefix[lo] < self.prefix[hi - 1]
     }
+
+    pub(super) fn for_wire(&self, wire: &Wire, owners: &[usize]) -> &[usize] {
+        let ends = wire.ends.map(|end| match end {
+            End::Lane { index, .. } => index,
+            End::Item { slot, .. } => owners[slot],
+            End::Border { .. } => unreachable!("the lane bank is the root scope"),
+        });
+        let (lo, hi) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
+        if lo < hi {
+            &self.closed[self.prefix[lo]..self.prefix[hi - 1]]
+        } else {
+            &[]
+        }
+    }
+}
+
+pub(super) fn clears_closed_lanes(
+    points: &[crate::RoutePoint],
+    foreign: &[usize],
+    lanes: &Lanes<'_>,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    let (Some(&first), Some(&last)) = (foreign.first(), foreign.last()) else {
+        return Ok(true);
+    };
+    let bank = Bounds::of(lanes.rects[first].0).union(Bounds::of(lanes.rects[last].0));
+    for pair in points.windows(2) {
+        work.visit(1)?;
+        let [a, b] = [point(pair[0]), point(pair[1])];
+        if Bounds::between(a, b).overlaps_strictly(bank) {
+            for &lane in foreign {
+                work.visit(1)?;
+                if fit_title::blocks(lanes.rects[lane].0, a, b) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Record the nearer wall for ranked feedback before coordinates are finalized. Routing
@@ -338,6 +384,7 @@ fn route_feedback(
 pub(super) struct RouteAttempt<'a> {
     pub(super) wires: &'a mut [Wire],
     pub(super) deferred: &'a [bool],
+    pub(super) required_exits: bool,
     pub(super) current_margins: &'a [[f64; 2]],
     pub(super) closed: &'a ClosedLanes,
     pub(super) allow_outer: bool,
@@ -358,6 +405,7 @@ pub(super) fn improve(
     let RouteAttempt {
         wires,
         deferred,
+        required_exits,
         current_margins,
         closed,
         allow_outer,
@@ -366,12 +414,6 @@ pub(super) fn improve(
     work.charge(lanes.rects.len())?;
     let mut used_margins = filled(lanes.rects.len(), [0.0_f64; 2])?;
     let mut next_margins = filled(lanes.rects.len(), [0.0_f64; 2])?;
-    let required_exits = if ctx.options.strict_lane_routing {
-        work.visit(deferred.len())?;
-        deferred.contains(&true)
-    } else {
-        false
-    };
     if required_exits {
         work.charge(current_margins.len())?;
         next_margins.copy_from_slice(current_margins);
@@ -424,7 +466,7 @@ pub(super) fn improve(
     });
 
     let mut scene = LaneScene::build(ctx, graph, nodes, lanes, frames, (wires, deferred), work)?;
-    let mut apron_tracks = [None; 2];
+    let mut apron_tracks = ApronTracks::default();
     work.charge(lanes.rects.len().saturating_mul(2))?;
     let mut side_used = filled(lanes.rects.len(), [0usize; 2])?;
     let mut pending_used = filled(lanes.rects.len(), [0usize; 2])?;

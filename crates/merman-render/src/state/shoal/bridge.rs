@@ -25,6 +25,7 @@ pub(super) fn solve(
                 split_incoming_ports: &input.terminal_nodes,
                 flow_relative_nodes: &input.flow_relative_nodes,
                 width_turn_groups: &input.width_turn_groups,
+                fixed_group_padding: &input.fixed_group_padding,
                 allow_turn: true,
                 viewport_x_outset,
                 ..Default::default()

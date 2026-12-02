@@ -33,7 +33,7 @@ mod swimlane;
 ))]
 pub(crate) use ordinary::adaptive_edge_label_ink;
 pub use ordinary::{FlowchartEdgeLabelPlacement, OrdinaryEdgeLabel, write_ordinary_edge_label};
-pub use swimlane::{SwimlaneEdgeLabel, SwimlaneEdgeLabelPaint};
+pub use swimlane::{SwimlaneEdgeLabel, SwimlaneEdgeLabelPaint, SwimlaneLabelBacking};
 
 pub const HTML_EDGE_LABEL_INSET_PX: f64 = 4.0;
 

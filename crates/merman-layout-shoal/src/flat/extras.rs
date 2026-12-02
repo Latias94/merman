@@ -5,7 +5,7 @@ mod tests;
 
 use super::corridor::{
     NO_CORRIDOR, Obstacles, Owner, PRECISION, RouteWalls, advance, centered_bounds, finite,
-    rect_bounds, redraw,
+    intersects_label, rect_bounds, redraw,
 };
 #[cfg(test)]
 use super::corridor::{bounds_to_rect, corridor_connect, route_point};
@@ -22,7 +22,6 @@ use super::ports::{Port, old_ports, ports_for, spread_side_ports};
 use super::route_scene::along_side;
 use super::route_scene::point;
 use super::{Component, Drawing, Expanded, canonical_size};
-#[cfg(test)]
 use crate::geom::Bounds;
 #[cfg(test)]
 use crate::ortho::DEFAULT_MAX_ORTHO_GRID_NODES;
@@ -538,17 +537,39 @@ impl BoundaryRoutes {
         id: u32,
         spec: &EdgeSpec,
         contacts: [(Point, Side); 2],
+        foreign_lanes: impl ExactSizeIterator<Item = Rect>,
         options: &Options,
         work: &mut Work<'_>,
     ) -> LayoutResult<EdgeGeometry> {
         let pair = contacts.map(|(at, side)| Port { at, side });
         let gap = options.spacing.edge.max(1.0);
-        let blockers = self.0.for_route(id, pair, work)?;
+        let mut blockers = self.0.for_route(id, pair, work)?;
+        let ordinary_walls = blockers.0.len();
+        work.charge(foreign_lanes.len())?;
+        for lane in foreign_lanes {
+            let margin = gap / 2.0;
+            let bounds = rect_bounds(Rect {
+                x: lane.x - margin,
+                y: lane.y - margin,
+                width: lane.width + gap,
+                height: lane.height + gap,
+            })?;
+            push(&mut blockers.0, bounds)?;
+        }
+        let foreign_walls = &blockers.0[ordinary_walls..];
         for (port, marker) in pair.into_iter().zip([spec.start_marker, spec.end_marker]) {
-            if marker.length > 0.0
-                && marker.width > 0.0
-                && !self.marker_clear(id, (port.at, port.side), marker, work)?
+            if marker.length <= 0.0 || marker.width <= 0.0 {
+                continue;
+            }
+            let ink = port.marker(marker)?;
+            work.visit(foreign_walls.len())?;
+            if foreign_walls
+                .iter()
+                .any(|&wall| intersects_label(wall, ink))
             {
+                return Err(NO_CORRIDOR);
+            }
+            if !self.0.clear_lane_marker(id, port.side, ink, work)? {
                 return Err(LayoutError::InvalidInput(
                     "swimlane marker overlaps an obstacle",
                 ));
@@ -557,7 +578,7 @@ impl BoundaryRoutes {
         let same_side_loop = spec.source == spec.target && pair[0].side == pair[1].side;
         let label_center = spec
             .label
-            .filter(|_| !same_side_loop)
+            .filter(|_| !same_side_loop && foreign_walls.is_empty())
             .map(|size| choose_direct_label(id, pair[0].at, pair[1].at, size, gap, &self.0, work))
             .transpose()?;
         let mut edge = EdgeGeometry {
@@ -596,6 +617,56 @@ impl BoundaryRoutes {
             options.caps.max_ortho_grid_nodes,
             work,
         )?;
+        if !foreign_walls.is_empty()
+            && let Some(size) = spec.label
+        {
+            // The geometric midpoint of the terminals may be inside a closed lane. Seat
+            // the caption on a clear leg of the actual bypass instead.
+            let mut seat: Option<(f64, Point)> = None;
+            for segment in edge.points.windows(2) {
+                work.visit(1)?;
+                let [a, b] = [point(segment[0]), point(segment[1])];
+                let length = (a.x - b.x).abs() + (a.y - b.y).abs();
+                if seat.is_some_and(|(best, _)| length <= best) {
+                    continue;
+                }
+                let at = Point {
+                    x: a.x.midpoint(b.x),
+                    y: a.y.midpoint(b.y),
+                };
+                let ink = centered_bounds(at, size)?;
+                work.visit(foreign_walls.len())?;
+                if foreign_walls
+                    .iter()
+                    .all(|&wall| !intersects_label(wall, ink))
+                    && self.0.fits(ink, Some(id), work)?
+                {
+                    seat = Some((length, at));
+                }
+            }
+            edge.label_center = if let Some((_, at)) = seat {
+                Some(at)
+            } else {
+                let mid = Point {
+                    x: pair[0].at.x.midpoint(pair[1].at.x),
+                    y: pair[0].at.y.midpoint(pair[1].at.y),
+                };
+                let mut at = self.0.exterior(mid, size, gap, work)?;
+                work.visit(foreign_walls.len())?;
+                let bank = foreign_walls
+                    .iter()
+                    .copied()
+                    .reduce(Bounds::union)
+                    .expect("foreign walls");
+                let room = size.width / 2.0 + gap;
+                at.x = if at.x < mid.x {
+                    at.x.min(finite(bank.x[0] - room)?.next_down())
+                } else {
+                    at.x.max(finite(bank.x[1] + room)?.next_up())
+                };
+                Some(at)
+            };
+        }
         if let (Some(center), Some(size)) = (edge.label_center, spec.label) {
             self.0
                 .add(Owner::End, centered_bounds(center, size)?, work)?;

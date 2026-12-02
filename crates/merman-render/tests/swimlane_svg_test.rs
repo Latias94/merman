@@ -424,6 +424,56 @@ fn swimlane_measurement_with_width(
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_studio_paints_the_outer_frame_bypass_clear_of_the_middle_lane() {
+    use kurbo::{BezPath, ParamCurveExtrema, Rect};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+
+    let source = "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n  flowchart: {curve: linear}\n---\n\
+        swimlane-beta TB\nsubgraph LaneA[First]\nA[Source]\nend\n\
+        subgraph LaneB[Middle]\nB[Unrelated]\nend\n\
+        subgraph LaneC[Last]\nC[Target]\nend\nLaneA --> C\n";
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let (svg, _, _, _) = render_swimlane_session(
+        source,
+        "frame-bypass",
+        &LayoutOptions::headless_svg_defaults(),
+        session,
+    )
+    .unwrap();
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let body = semantic_element(&doc, "LaneB", "cluster")
+        .children()
+        .find(|node| has_class(*node, "swimlane-body"))
+        .unwrap();
+    let attr = |name| body.attribute(name).unwrap().parse::<f64>().unwrap();
+    let interior = Rect::from_origin_size((attr("x"), attr("y")), (attr("width"), attr("height")))
+        .inflate(-1e-7, -1e-7);
+    let shaft = doc
+        .descendants()
+        .find(|node| node.has_tag_name("path") && has_class(*node, "flowchart-link"))
+        .unwrap();
+    let path = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
+    assert!(path.segments().count() >= 3);
+    for segment in path.segments() {
+        let bounds = segment.bounding_box();
+        assert!(
+            !(bounds.x0 < interior.x1
+                && interior.x0 < bounds.x1
+                && bounds.y0 < interior.y1
+                && interior.y0 < bounds.y1),
+            "{segment:?} enters {interior:?}",
+        );
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_studio_feedback_storm_routes_outside_foreign_lanes_within_the_work_ceiling() {
     use merman_theme_contract::v2::Appearance;
 
@@ -435,11 +485,25 @@ fn shoal_studio_feedback_storm_routes_outside_foreign_lanes_within_the_work_ceil
         None,
         Some(swimlane_measurement_with_width("precheck", 58.0)),
     ] {
-        let (_, layout, work) =
+        let default_measurement = measurement.is_none();
+        let (svg, layout, work) =
             render_studio_swimlane(source, 480.0, Appearance::Light, measurement);
         assert_eq!(layout.edges.len(), 15);
         assert_foreign_lanes_are_clear(&layout);
         assert!(work <= 125_000, "used {work} units");
+        if default_measurement {
+            let svg = roxmltree::Document::parse(&svg).unwrap();
+            let width = svg
+                .root_element()
+                .attribute("viewBox")
+                .unwrap()
+                .split_whitespace()
+                .nth(2)
+                .unwrap()
+                .parse::<f64>()
+                .unwrap();
+            assert!(width <= 557.02, "feedback storm widened to {width}px");
+        }
     }
 }
 

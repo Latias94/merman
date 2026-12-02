@@ -270,8 +270,23 @@ struct ValidatedGate {
 struct BestApron {
     score: ApronScore,
     proposal: Proposal,
-    wall: ApronWall,
-    end_pos: f64,
+    tracks: ApronTracks,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ApronTracks {
+    ends: [Option<f64>; 2],
+    sides: [Option<f64>; 2],
+}
+
+#[derive(Clone, Copy)]
+enum Connection {
+    SameWall(ApronWall),
+    Perimeter {
+        exit: ApronWall,
+        side: usize,
+        across: f64,
+    },
 }
 
 pub(super) fn apron_padding(lead: f64, inset: f64, spacing: &Spacing) -> LayoutResult<f64> {
@@ -557,7 +572,7 @@ struct Search<'a, 'scene> {
 
 fn try_pair(
     search: &Search<'_, '_>,
-    (wall, rail): (ApronWall, f64),
+    connection: Connection,
     (sg, tg): (ValidatedGate, ValidatedGate),
     best: &mut Option<(f64, BestApron)>,
     work: &mut Work<'_>,
@@ -573,18 +588,32 @@ fn try_pair(
         required,
     } = search;
     let (a, b) = (sg.rail_pt, tg.rail_pt);
+    let (end_walls, corners) = match connection {
+        Connection::SameWall(wall) => ([wall, wall], None),
+        Connection::Perimeter { exit, across, .. } => (
+            [exit, exit.opposite()],
+            Some([a, b].map(|p| axes.physical(across, axes.along(p)))),
+        ),
+    };
+    let perimeter = [
+        a,
+        corners.map_or(b, |pts| pts[0]),
+        corners.map_or(b, |pts| pts[1]),
+        b,
+    ];
+    let rail_points = &perimeter[..if corners.is_some() { 4 } else { 2 }];
     if a == b {
         return Ok(());
     }
     work.visit(1)?;
-    let rail_bounds = Bounds::between(a, b);
-    if rail_bounds.has_area() {
-        return Ok(());
-    }
     let lateral_sides = usize::from(sg.gate.is_lateral()) + usize::from(tg.gate.is_lateral());
     let inner_tracks =
         usize::from(sg.gate.uses_inner_track()) + usize::from(tg.gate.uses_inner_track());
-    let total_len = sg.length + tg.length + (b.x - a.x).abs() + (b.y - a.y).abs();
+    let rail_len: f64 = rail_points
+        .windows(2)
+        .map(|leg| (leg[1].x - leg[0].x).abs() + (leg[1].y - leg[0].y).abs())
+        .sum();
+    let total_len = sg.length + tg.length + rail_len;
     let manhattan =
         (sg.contact.at.x - tg.contact.at.x).abs() + (sg.contact.at.y - tg.contact.at.y).abs();
     let excessive_detour = total_len > manhattan * 3.0 && total_len - manhattan > 140.0;
@@ -602,13 +631,14 @@ fn try_pair(
     }) {
         return Ok(());
     }
-    let Some(c_rail) = scene.segment_clearance(a, b, id, slots, [None, None], work)? else {
-        return Ok(());
-    };
-    let crossings = sg
-        .crossings
-        .saturating_add(tg.crossings)
-        .saturating_add(c_rail);
+    let mut crossings = min_score.crossings;
+    for leg in rail_points.windows(2) {
+        let Some(c) = scene.segment_clearance(leg[0], leg[1], id, slots, [None, None], work)?
+        else {
+            return Ok(());
+        };
+        crossings = crossings.saturating_add(c);
+    }
     let score = ApronScore {
         excessive_detour,
         lateral_sides,
@@ -623,16 +653,15 @@ fn try_pair(
     }) {
         return Ok(());
     }
-    let mut raw = [tg.contact.at; 6];
+    let mut raw = [tg.contact.at; 8];
     raw[0] = sg.contact.at;
     let mut count = 1;
     if let Some(f) = sg.elbow {
         raw[count] = f;
         count += 1;
     }
-    raw[count] = a;
-    raw[count + 1] = b;
-    count += 2;
+    raw[count..count + rail_points.len()].copy_from_slice(rail_points);
+    count += rail_points.len();
     if let Some(l) = tg.elbow {
         raw[count] = l;
         count += 1;
@@ -666,25 +695,34 @@ fn try_pair(
         outer: None,
         side_margins: [sg.side_req, tg.side_req],
     };
-    let sign = wall_sign(wall.side(axes));
-    let mut extent = sign * rail + half_cap;
-    if required {
-        for bounds in ink.into_iter().flatten() {
-            let along = if axes.start.axis() == Axis::Vertical {
-                bounds.y
-            } else {
-                bounds.x
-            };
-            extent = extent.max(sign * along[usize::from(sign > 0.0)]);
+    let mut tracks = ApronTracks::default();
+    for (end, (wall, at)) in end_walls.into_iter().zip([a, b]).enumerate() {
+        if end == 1 && corners.is_none() {
+            break;
         }
+        let sign = wall_sign(wall.side(axes));
+        let mut extent = sign * axes.along(at) + half_cap;
+        if required {
+            for bounds in ink.into_iter().flatten() {
+                let along = if axes.start.axis() == Axis::Vertical {
+                    bounds.y
+                } else {
+                    bounds.x
+                };
+                extent = extent.max(sign * along[usize::from(sign > 0.0)]);
+            }
+        }
+        tracks.ends[wall.index()] = Some(finite(sign * extent)?);
+    }
+    if let Connection::Perimeter { side, across, .. } = connection {
+        tracks.sides[side] = Some(across);
     }
     *best = Some((
         total_len,
         BestApron {
             score,
             proposal,
-            wall,
-            end_pos: finite(sign * extent)?,
+            tracks,
         },
     ));
     Ok(())
@@ -866,13 +904,79 @@ fn search_outer_tracks(
             }
             for &a in &source {
                 for &b in &target {
-                    try_pair(search, (wall, rail), (a, b), best, work)?;
+                    try_pair(search, Connection::SameWall(wall), (a, b), best, work)?;
                 }
             }
             // Extending a reachable rail by one full pitch clears ink on the first span.
             if best.is_some() {
                 break;
             }
+        }
+    }
+    Ok(())
+}
+
+fn search_perimeter(
+    search: &Search<'_, '_>,
+    lanes: &Lanes<'_>,
+    options: &Options,
+    rails: [f64; 2],
+    tracks: ApronTracks,
+    best: &mut Option<(f64, BestApron)>,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    let axes = lanes.axes;
+    let spacing = search.scene.spacing;
+    let pitch = spacing.port_pitch.max(spacing.edge).max(1.0);
+    let bank_sides = [lanes.rects[0].0, lanes.rects[lanes.rects.len() - 1].0];
+    let sides = axes.cross.map(wall_sign);
+    let outer_track = |side: usize| {
+        let face = face(bank_sides[side], axes.cross[side], 0.0);
+        let wall = cross(axes.start, face);
+        let sign = sides[side];
+        finite(
+            sign * (sign * wall).max(tracks.sides[side].map_or(f64::NEG_INFINITY, |at| sign * at))
+                + sign * pitch,
+        )
+    };
+    let across = [outer_track(0)?, outer_track(1)?];
+    for extra in [0.0, pitch] {
+        for exit in ApronWall::ALL {
+            let entry = exit.opposite();
+            let [source_side, target_side] = [exit, entry].map(|wall| wall.side(axes));
+            let source_rail = finite(rails[exit.index()] + wall_sign(source_side) * extra)?;
+            let source = flexible_gates(
+                search,
+                (lanes, options),
+                (0, source_side, source_rail),
+                work,
+            )?;
+            if source.is_empty() {
+                continue;
+            }
+            let target_rail = finite(rails[entry.index()] + wall_sign(target_side) * extra)?;
+            let target = flexible_gates(
+                search,
+                (lanes, options),
+                (1, target_side, target_rail),
+                work,
+            )?;
+            for (side, &across) in across.iter().enumerate() {
+                for &a in &source {
+                    for &b in &target {
+                        try_pair(
+                            search,
+                            Connection::Perimeter { exit, side, across },
+                            (a, b),
+                            best,
+                            work,
+                        )?;
+                    }
+                }
+            }
+        }
+        if best.is_some() {
+            break;
         }
     }
     Ok(())
@@ -885,7 +989,7 @@ pub(super) fn route_apron(
     (id, wire): (usize, &Wire),
     slots: [usize; 2],
     (lanes, options): (&Lanes<'_>, &Options),
-    tracks: &mut [Option<f64>; 2],
+    tracks: &mut ApronTracks,
     state: ApronState<'_>,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<Proposal>> {
@@ -943,7 +1047,7 @@ pub(super) fn route_apron(
         let sign = wall_sign(apron_side);
         let wall_coord = axes.along(face(shells[0], apron_side, 0.0));
         let base = finite(wall_coord + sign * (edge_step + half_cap).max(lead + 1.0))?;
-        let rail = match tracks[wall_idx] {
+        let rail = match tracks.ends[wall_idx] {
             Some(prev) => {
                 let shifted = finite(prev + sign * (edge_step + half_cap))?;
                 if sign < 0.0 {
@@ -1028,13 +1132,60 @@ pub(super) fn route_apron(
                 let Some(tg) = cached_gates[wall_idx][1][ti] else {
                     continue;
                 };
-                try_pair(&search, (wall, rail), (sg, tg), &mut best, work)?;
+                try_pair(
+                    &search,
+                    Connection::SameWall(wall),
+                    (sg, tg),
+                    &mut best,
+                    work,
+                )?;
             }
         }
     }
 
     if required && best.is_none() {
         search_outer_tracks(&search, lanes, options, rail_coords, &mut best, work)?;
+        if best.is_none() {
+            let fixed_walls = wire
+                .ends
+                .map(|end| named(end.port()).filter(|side| side.axis() == axes.start.axis()));
+            let opposite_walls = matches!(fixed_walls, [Some(a), Some(b)] if a != b);
+            if can_retry && !opposite_walls {
+                // Try to keep both approaches inside the bank. A statically clear end
+                // face can still need a side rail when routed ink blocks its approach.
+                let pitch = scene.spacing.port_pitch.max(edge_step);
+                let mut grow = false;
+                for end in 0..2 {
+                    let lane = lanes.owners[slots[end]];
+                    for (index, side) in axes.cross.into_iter().enumerate() {
+                        work.visit(1)?;
+                        if named(wire.ends[end].port()).is_some_and(|hint| hint != side) {
+                            continue;
+                        }
+                        let inset =
+                            finite(edge_step * 0.5 + side_used[lane][index] as f64 * pitch)?;
+                        let pad = apron_padding(runways[end], inset, scene.spacing)?;
+                        let inner = apron_padding(runways[end], inset + pitch, scene.spacing)?;
+                        let existing = current_margins[lane][index];
+                        let need = if pad > existing { pad } else { inner };
+                        grow |= need > existing;
+                        needed_margins[lane][index] = needed_margins[lane][index].max(need);
+                    }
+                }
+                if grow {
+                    return Ok(None);
+                }
+            }
+            search_perimeter(
+                &search,
+                lanes,
+                options,
+                rail_coords,
+                *tracks,
+                &mut best,
+                work,
+            )?;
+        }
     }
 
     let planner = MarginPlanner {
@@ -1051,8 +1202,13 @@ pub(super) fn route_apron(
     };
 
     if let Some((_, best)) = best {
-        let other = best.wall.opposite();
-        let best_wall = axes.along(face(shells[0], best.wall.side(axes), 0.0));
+        let wall = if best.tracks.ends[0].is_some() {
+            ApronWall::Start
+        } else {
+            ApronWall::Finish
+        };
+        let other = wall.opposite();
+        let best_wall = axes.along(face(shells[0], wall.side(axes), 0.0));
         let other_wall = axes.along(face(shells[0], other.side(axes), 0.0));
         let along_sum = |wall: f64| {
             (axes.along(rects[0].center()) - wall).abs()
@@ -1067,33 +1223,14 @@ pub(super) fn route_apron(
             planner.request_wall(other, needed_margins)?;
             return Ok(None);
         }
-        tracks[best.wall.index()] = Some(best.end_pos);
+        for i in 0..2 {
+            tracks.ends[i] = best.tracks.ends[i].or(tracks.ends[i]);
+            tracks.sides[i] = best.tracks.sides[i].or(tracks.sides[i]);
+        }
         return Ok(Some(best.proposal));
     }
 
-    if can_retry {
-        if required {
-            // The full gate check includes previously routed ink. A statically clear end
-            // face can still need a side rail when another route occupies its approach.
-            // Reserve all viable sides in a single placement before reconsidering the bank.
-            let pitch = scene.spacing.port_pitch.max(edge_step);
-            for end in 0..2 {
-                let lane = lanes.owners[slots[end]];
-                for (index, side) in axes.cross.into_iter().enumerate() {
-                    work.visit(1)?;
-                    if named(wire.ends[end].port()).is_some_and(|hint| hint != side) {
-                        continue;
-                    }
-                    let inset = finite(edge_step * 0.5 + side_used[lane][index] as f64 * pitch)?;
-                    let pad = apron_padding(runways[end], inset, scene.spacing)?;
-                    let inner = apron_padding(runways[end], inset + pitch, scene.spacing)?;
-                    let existing = current_margins[lane][index];
-                    let need = if pad > existing { pad } else { inner };
-                    needed_margins[lane][index] = needed_margins[lane][index].max(need);
-                }
-            }
-            return Ok(None);
-        }
+    if can_retry && !required {
         let chosen_wall = if planner.assess_wall(ApronWall::Finish, needed_margins)
             < planner.assess_wall(ApronWall::Start, needed_margins)
         {

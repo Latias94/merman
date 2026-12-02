@@ -204,7 +204,7 @@ fn svg_literal_node_wrap_keeps_classic_backends_and_shoal_swimlane() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
-fn native_shoal_decisions_measure_and_paint_their_natural_label() {
+fn native_shoal_decisions_honor_explicit_flowchart_minimum_in_layout_and_svg() {
     use merman_render::theme::NativeTheme;
     use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
@@ -213,22 +213,21 @@ fn native_shoal_decisions_measure_and_paint_their_natural_label() {
         .unwrap();
     for (kind, body, layout_key) in [
         #[cfg(feature = "diagram-flowchart")]
-        (
-            "flowchart",
-            "flowchart LR\nA{OK?} --> B[Next]",
-            "FlowchartV2",
-        ),
+        ("flowchart", "flowchart LR\nA{Q} --> B[Next]", "FlowchartV2"),
         #[cfg(feature = "diagram-agentflow")]
         (
             "agentflow",
-            "agentflow LR\nA[OK?]@{ shape: decision } --> B[Next]",
+            "agentflow LR\nA[Q]@{ shape: decision } --> B[Next]",
             "AgentflowDiagram",
         ),
     ] {
         for html in [false, true] {
-            let render = |minimum| {
+            let render = |minimum: Option<u32>| {
+                let config = minimum.map_or_else(String::new, |minimum| {
+                    format!("  {kind}: {{ minNodeWidth: {minimum} }}\n")
+                });
                 let source = format!(
-                    "---\nconfig:\n  layout: shoal\n  htmlLabels: {html}\n  {kind}:\n    minNodeWidth: {minimum}\n---\n{body}"
+                    "---\nconfig:\n  layout: shoal\n  htmlLabels: {html}\n{config}---\n{body}"
                 );
                 let parsed = parse(&source);
                 let session = RenderEnvironment::deterministic()
@@ -253,25 +252,51 @@ fn native_shoal_decisions_measure_and_paint_their_natural_label() {
                     .descendants()
                     .find(|node| node.attribute("data-id") == Some("A"))
                     .unwrap();
-                assert!(
-                    decision
-                        .descendants()
-                        .any(|node| node.text() == Some("OK?"))
-                );
+                assert!(decision.descendants().any(|node| node.text() == Some("Q")));
+                let polygon = decision
+                    .children()
+                    .find(|node| node.has_tag_name("polygon"))
+                    .unwrap();
+                // The second vertex is the right tip and the left tip is at x=0.
+                let painted_width: f64 = polygon
+                    .attribute("points")
+                    .unwrap()
+                    .split_ascii_whitespace()
+                    .nth(1)
+                    .unwrap()
+                    .split_once(',')
+                    .unwrap()
+                    .0
+                    .parse()
+                    .unwrap();
+                let decision_size = size("A");
+                assert!((painted_width - decision_size[0]).abs() < 1e-6);
+                assert!((decision_size[0] / decision_size[1] - 1.6).abs() < 1e-6);
                 let label_width = decision
                     .descendants()
                     .find(|node| node.has_tag_name("foreignObject"))
                     .map(|label| label.attribute("width").unwrap().parse::<f64>().unwrap());
-                (size("A"), size("B"), label_width)
+                (decision_size, size("B"), label_width)
             };
-            let (small, box_without_minimum, label_without_minimum) = render(0);
-            let (decision, process, label) = render(120);
-            assert_eq!(decision, small, "{kind}, html={html}");
-            assert!((decision[0] / decision[1] - 1.6).abs() < 1e-6);
-            assert!(process[0] > box_without_minimum[0]);
-            assert_eq!(label, label_without_minimum, "{kind}, html={html}");
-            if html {
-                assert!(label.unwrap() < decision[0]);
+            let (natural, natural_process, natural_label) = render(Some(0));
+            let (default, _, default_label) = render(None);
+            assert_eq!(default, natural, "{kind}, html={html}");
+            assert_eq!(default_label, natural_label, "{kind}, html={html}");
+            let mut previous_width = natural[0];
+            for minimum in [120, 300] {
+                let (decision, process, label) = render(Some(minimum));
+                assert!(process[0] > natural_process[0]);
+                if kind == "flowchart" {
+                    assert!(decision[0] > f64::from(minimum));
+                    assert!(decision[0] > previous_width);
+                    previous_width = decision[0];
+                    if html {
+                        assert_eq!(label, Some(f64::from(minimum)));
+                    }
+                } else {
+                    assert_eq!(decision, natural, "html={html}");
+                    assert_eq!(label, natural_label, "html={html}");
+                }
             }
         }
     }
@@ -441,6 +466,58 @@ fn shoal_fit_width_reserves_paint_for_a_packed_disconnected_flowchart() {
         assert_eq!(hub_origins.len(), 4);
         assert!(hub_origins.windows(2).all(|pair| pair[0] == pair[1]));
     }
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
+fn shoal_fit_width_reserves_authored_node_strokes_at_381px() {
+    use merman_render::{LayoutAdaptation, theme::NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+
+    let parsed = parse(
+        "---\nconfig: {layout: shoal, look: neo}\n---\n\
+         flowchart TB\nA[Alpha]\nB[Beta]\nC[Gamma]\nclassDef default stroke-width:48px\n",
+    );
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(381.0, 600.0);
+    let artifact = family::prepare(&parsed, &options, session).unwrap();
+    let observation = artifact.layout_adaptation().unwrap();
+    let rendered = artifact
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    let doc = roxmltree::Document::parse(rendered.svg()).unwrap();
+    let viewport_width: f64 = doc
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .split_ascii_whitespace()
+        .nth(2)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let rectangles = doc
+        .descendants()
+        .filter(|node| node.attribute("data-et") == Some("node"))
+        .flat_map(|node| node.children().filter(|child| child.has_tag_name("rect")));
+    assert_eq!(
+        rectangles
+            .filter(|node| node
+                .attribute("style")
+                .unwrap_or("")
+                .contains("stroke-width:48px"))
+            .count(),
+        3
+    );
+    assert!(viewport_width <= 381.0, "{viewport_width}: {observation:?}");
+    assert!(!observation.overflowed(), "{observation:?}");
+    assert!(viewport_width <= observation.actual_width() + 1e-6);
 }
 
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]

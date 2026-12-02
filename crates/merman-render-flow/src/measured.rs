@@ -58,7 +58,7 @@ use crate::{
 #[cfg(feature = "layout-shoal")]
 use crate::{
     node_geometry::PreparedFlowchartNodeGeometry,
-    style::node::{RectangleRadiusSources, prepare_shoal_rectangle_radii},
+    style::node::{NodeStrokeSources, RectangleRadiusSources, prepare_shoal_rectangle_radii},
 };
 use crate::{
     node_inventory::flowchart_node_theme_ordinals,
@@ -83,6 +83,13 @@ pub struct MeasuredNode {
     pub label: MeasuredLabel,
     #[cfg(feature = "layout-shoal")]
     pub geometry: Option<PreparedFlowchartNodeGeometry>,
+}
+
+#[cfg(feature = "layout-shoal")]
+pub struct ShoalMeasuredNode {
+    pub node: MeasuredNode,
+    pub rectangle_radii: Option<(f64, f64)>,
+    pub authored_stroke: Option<kurbo::Stroke>,
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -402,68 +409,69 @@ impl<'a> FlowchartMeasurement<'a> {
     }
 
     #[cfg(feature = "layout-shoal")]
-    pub fn node_with_rectangle_radii(
+    pub fn shoal_node(
         &self,
         node: &FlowNode,
         owner: FlowchartSvgLabelOwner,
         direction: &str,
         shape: FlowchartShape,
-        theme: &FlowchartPreparedTheme,
+        (theme, fit_width): (&FlowchartPreparedTheme, bool),
         mut charge: impl FnMut(usize) -> Result<()>,
-    ) -> Result<(MeasuredNode, Option<(f64, f64)>)> {
-        if !matches!(
+    ) -> Result<ShoalMeasuredNode> {
+        let rectangle = matches!(
             shape,
             FlowchartShape::Process | FlowchartShape::RoundedRectangle
-        ) {
-            let decision = theme.native.is_some() && shape == FlowchartShape::Diamond;
-            let agentflow_input = theme.native.is_some()
-                && shape == FlowchartShape::LeanRight
-                && self.model.keyword == "agentflow-beta"
-                && node.classes.iter().any(|class| class == "af-kind-input")
-                && !self
-                    .effective_config
-                    .explicit_config_owns_path("flowchart.padding");
-            let mut node = self.node_with_style_observer(
-                node,
-                owner,
-                direction,
-                (LabelMinimum::canonical(theme.native.is_some()), Some(theme)),
-                charge,
-                |_| {},
-            )?;
-            if decision {
-                (node.width, node.height) = decision_dimensions(
-                    node.label.width,
-                    node.label.height,
-                    self.settings.node_padding,
-                );
-            } else if agentflow_input {
-                // The lean shape reserves one padding unit across both ends of the label.
-                // Give each end a full unit and preserve the horizontal room inside the slant.
-                let extra = self.settings.node_padding.max(0.0);
-                node.width += extra;
-                node.height += extra;
-            }
-            return Ok((node, None));
-        }
-        let mut sources = RectangleRadiusSources::default();
-        let measured = self.node_with_style_observer(
+        );
+        let native = theme.native.is_some();
+        let agentflow = self.model.keyword == "agentflow-beta";
+        let minimum = LabelMinimum::shoal_flowchart(self.effective_config, native, agentflow);
+        let mut radii = RectangleRadiusSources::default();
+        let mut stroke = NodeStrokeSources::default();
+        let mut measured = self.node_with_style_observer(
             node,
             owner,
             direction,
-            (LabelMinimum::Mermaid, Some(theme)),
+            (minimum, Some(theme)),
             &mut charge,
-            |declaration| sources.observe(declaration),
+            |declaration| {
+                if rectangle {
+                    radii.observe(declaration);
+                }
+                if native && fit_width {
+                    stroke.observe(declaration);
+                }
+            },
         )?;
-        let radii = prepare_shoal_rectangle_radii(
-            shape,
-            sources,
-            theme,
-            &self.root,
-            self.class_defs,
-            charge,
-        )?;
-        Ok((measured, radii))
+        let rectangle_radii = if rectangle {
+            prepare_shoal_rectangle_radii(shape, radii, theme, &self.root, self.class_defs, charge)?
+        } else {
+            None
+        };
+        if native && shape == FlowchartShape::Diamond {
+            (measured.width, measured.height) = decision_dimensions(
+                measured.label.width,
+                measured.label.height,
+                self.settings.node_padding,
+            );
+        } else if native
+            && agentflow
+            && shape == FlowchartShape::LeanRight
+            && node.classes.iter().any(|class| class == "af-kind-input")
+            && !self
+                .effective_config
+                .explicit_config_owns_path("flowchart.padding")
+        {
+            // The lean shape reserves one padding unit across both ends of the label.
+            // Give each end a full unit and preserve the horizontal room inside the slant.
+            let extra = self.settings.node_padding.max(0.0);
+            measured.width += extra;
+            measured.height += extra;
+        }
+        Ok(ShoalMeasuredNode {
+            node: measured,
+            rectangle_radii,
+            authored_stroke: stroke.pen(),
+        })
     }
 
     fn node_with_style_observer(

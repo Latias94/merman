@@ -38,6 +38,35 @@ pub fn decision(width: f64, height: f64) -> ShapePortProfile {
     )
 }
 
+#[cfg(feature = "layout-shoal")]
+pub fn horizontal_stroke_outset(
+    outline: &Outline,
+    pen: &kurbo::Stroke,
+    charge: &mut impl FnMut(usize) -> Result<()>,
+) -> Result<f64> {
+    use kurbo::{BezPath, Join, Shape, StrokeOpts};
+
+    let radius = pen.width / 2.0;
+    match outline {
+        Outline::Parts(parts) => parts.iter().try_fold(radius, |outset, part| {
+            Ok(outset.max(horizontal_stroke_outset(part, pen, charge)?))
+        }),
+        Outline::Polygon(points) if pen.join == Join::Miter && points.len() >= 3 => {
+            charge(points.len())?;
+            let mut path = BezPath::new();
+            path.move_to(points[0]);
+            for &point in &points[1..] {
+                path.line_to(point);
+            }
+            path.close_path();
+            let body = path.bounding_box();
+            let paint = kurbo::stroke(path, pen, &StrokeOpts::default(), 0.01).bounding_box();
+            Ok(radius.max(body.x0 - paint.x0).max(paint.x1 - body.x1))
+        }
+        _ => Ok(radius),
+    }
+}
+
 /// Construct ports from final paint dimensions and the retained label metrics.
 pub fn from_paint_metrics(
     node: &FlowNode,

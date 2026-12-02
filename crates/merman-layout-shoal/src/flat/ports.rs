@@ -12,8 +12,8 @@ use crate::scratch::{capacity_bytes, clear_reserve};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, MIN_MARKER_LEAD as LEAD,
-    MarkerMetrics, NodeSpec, Options, Point, PortSideHint, Rect, ShapeContourHint, Side, Spacing,
-    WorkError,
+    MarkerMetrics, NodeSpec, Options, PORT_INK_GAP, Point, PortSideHint, Rect, ShapeContourHint,
+    Side, Spacing, WorkError,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -146,7 +146,7 @@ pub(super) fn weighted_pava(
 #[inline]
 pub(super) fn marker_pair_clearance(a: f64, b: f64) -> f64 {
     if a > 0.0 || b > 0.0 {
-        0.5 * a + 0.5 * b + 4.0
+        0.5 * a + 0.5 * b + PORT_INK_GAP
     } else {
         0.0
     }
@@ -534,8 +534,8 @@ pub(super) fn prefer_spine(
         segments[first].short_forward = short;
         segments[last].short_forward = short;
         let spec = &graph.edges[component.links[edge].edge as usize];
-        let mut widths = [spec.end_marker.width, spec.start_marker.width];
-        if orientation.reversed[edge] {
+        let mut widths = spec.port_widths();
+        if !orientation.reversed[edge] {
             widths.swap(0, 1);
         }
         segments[first].marker_width[1] = widths[1];
@@ -1069,7 +1069,7 @@ pub(super) fn balance_parallel_ports(
         }
         let mut existing = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
         let mut previous = None::<[(f64, f64); 2]>;
-        let mut widths = None::<[f64; 2]>;
+        let mut widths = None::<([f64; 2], bool)>;
         let mut required: f64 = 0.0;
         for member in pair {
             work.visit(1)?;
@@ -1096,16 +1096,22 @@ pub(super) fn balance_parallel_ports(
                     range[1] = range[1].max(offset);
                 }
             }
-            let mut marker_width = [spec.start_marker.width, spec.end_marker.width];
+            let mut port_width = spec.port_widths();
             if link.from != a {
-                marker_width.swap(0, 1);
+                port_width.swap(0, 1);
             }
-            if let Some(prev_w) = widths {
-                for (before, after) in prev_w.into_iter().zip(marker_width) {
-                    required = required.max(before * 0.5 + after * 0.5);
+            let reserves_shaft = spec.shaft_width > 0.0;
+            if let Some((prev_w, prev_reserves_shaft)) = widths {
+                for (before, after) in prev_w.into_iter().zip(port_width) {
+                    let clearance = if reserves_shaft || prev_reserves_shaft {
+                        marker_pair_clearance(before, after)
+                    } else {
+                        before * 0.5 + after * 0.5
+                    };
+                    required = required.max(clearance);
                 }
             }
-            widths = Some(marker_width);
+            widths = Some((port_width, reserves_shaft));
         }
         let steps = (pair.len() - 1) as f64;
         let span = |node: u32| {
@@ -1680,10 +1686,11 @@ pub(super) fn spread_side_ports(
         let pair = ports[i].0;
         let same_side = pair[0].side == pair[1].side;
         let direct = g.direct.get(i).copied().unwrap_or(false);
-        for (end, hint, marker_width) in [
-            (0usize, spec.source_port, spec.start_marker.width),
-            (1usize, spec.target_port, spec.end_marker.width),
-        ] {
+        for (end, (hint, marker_width)) in [spec.source_port, spec.target_port]
+            .into_iter()
+            .zip(spec.port_widths())
+            .enumerate()
+        {
             let node = ends[end];
             if let PortSideHint::Side(side) = to_canonical_port(graph.direction, hint)
                 && face_anchor_offset(&c.nodes[node], side, graph.direction).is_none()

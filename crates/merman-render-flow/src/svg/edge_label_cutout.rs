@@ -24,12 +24,17 @@ pub(super) fn automatic_caption(
         return None;
     }
     let native = ctx.native?;
-    TransparentCanvasCaption::resolve(
-        native.form.edge_label_bg,
-        ctx.canvas?,
-        surface,
-        native.caption_theme_surface,
-    )
+    // Swimlane budgets an Auto backing before the caption has an anchor. For gradient
+    // canvases, use the same representative color that seeds container sampling.
+    let (mode, canvas) = if ctx.swimlane_layout.is_some() {
+        (
+            super::swimlane::label_backing(ctx).mode(),
+            ctx.canvas.unwrap_or(native.canvas),
+        )
+    } else {
+        (native.form.edge_label_bg, ctx.canvas?)
+    };
+    TransparentCanvasCaption::resolve(mode, canvas, surface, native.caption_theme_surface)
 }
 
 fn stroke_outset(ctx: &FlowchartRenderCtx<'_>, key: FlowchartEdgeKey) -> Result<Option<f64>> {

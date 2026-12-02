@@ -18,6 +18,16 @@ pub(super) use endpoint_clip::clip_swimlane_endpoints;
 
 pub(super) use cluster::render_swimlane_cluster;
 
+pub(super) fn label_backing(
+    ctx: &FlowchartRenderCtx<'_>,
+) -> crate::edge_labels::SwimlaneLabelBacking {
+    crate::edge_labels::SwimlaneLabelBacking::resolve(
+        ctx.native,
+        &ctx.compatibility.edge_label_background,
+        ctx.edge_html_labels,
+    )
+}
+
 fn is_pool_cluster(ctx: &FlowchartRenderCtx<'_>, id: &str) -> bool {
     ctx.subgraphs_by_id.get(id).is_some_and(|group| {
         group

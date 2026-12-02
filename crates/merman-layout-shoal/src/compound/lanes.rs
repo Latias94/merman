@@ -43,6 +43,7 @@ pub(super) struct PendingLanes {
     feedback: Vec<Option<usize>>,
     trial_wires: Vec<Wire>,
     deferred: Vec<bool>,
+    required_exits: bool,
     openings: Vec<compact::Gap>,
     pub(super) editor_choice: bool,
 }
@@ -208,7 +209,7 @@ impl Shell {
 fn choose_sides(
     wires: &mut [Wire],
     shells: &mut [Shell],
-    owners: &[usize],
+    (owners, closed): (&[usize], &route::ClosedLanes),
     order: &ColumnOrder,
     axes: Axes,
     options: &Options,
@@ -219,6 +220,9 @@ fn choose_sides(
         work.visit(1)?;
         let markers = [wire.spec.start_marker, wire.spec.end_marker];
         let ends = wire.ends;
+        let needs_apron = options.strict_lane_routing
+            && ends.iter().any(|end| matches!(end, End::Lane { .. }))
+            && !closed.for_wire(wire, owners).is_empty();
         for end in 0..2 {
             let End::Lane { index, hint, .. } = ends[end] else {
                 continue;
@@ -231,7 +235,9 @@ fn choose_sides(
                 End::Lane { .. } => (axes.finish, false),
                 End::Border { .. } => unreachable!("root has no compound boundary ports"),
             };
-            let side = named(hint).unwrap_or(side);
+            // A lateral face may directly abut the intervening lane. Free shell
+            // contacts can leave the bank directly from its untitled end wall.
+            let side = named(hint).unwrap_or(if needs_apron { axes.finish } else { side });
             if let PortSideHint::FixedOffset { offset, .. } = hint {
                 shells[index].keep_offset(side, offset)?;
             }
@@ -661,6 +667,7 @@ struct AttemptInputs<'a> {
     wires: Vec<Wire>,
     openings: Openings<'a>,
     deferred: &'a [bool],
+    required_exits: bool,
     current_margins: &'a [[f64; 2]],
     closed: &'a route::ClosedLanes,
     can_retry: bool,
@@ -678,6 +685,7 @@ fn finish_attempt(
         mut wires,
         openings,
         deferred,
+        required_exits,
         current_margins,
         closed,
         can_retry,
@@ -686,6 +694,7 @@ fn finish_attempt(
     let shells = &lane_geometry.rects;
     let mut local = std::mem::take(&mut drawing.edges).into_iter();
     let custom = wires.iter().any(|w| !w.flat());
+    let mut boundary_routing = custom;
     for (id, w) in wires.iter_mut().enumerate() {
         work.visit(1)?;
         if !w.flat() {
@@ -695,7 +704,10 @@ fn finish_attempt(
             .next()
             .expect("flat lane wires match flat::lanes drawing edges");
         if deferred.get(id).copied().unwrap_or(false) {
-            let [a, b] = route::items(w, graph).expect("deferred lane wires connect two items");
+            let [Some(a), Some(b)] = w.ends.map(End::node) else {
+                unreachable!("flat lane wires connect two items");
+            };
+            boundary_routing |= route::items(w, graph).is_none();
             let rev = edge.reversed_for_ranking;
             let (default_s, default_t) = if rev {
                 (lane_geometry.axes.start, lane_geometry.axes.finish)
@@ -729,8 +741,8 @@ fn finish_attempt(
                     side,
                 })
             };
-            let s = placeholder_contact(a, w.ends[0].port(), default_s)?;
-            let t = placeholder_contact(b, w.ends[1].port(), default_t)?;
+            let s = placeholder_contact(a.0 as usize, w.ends[0].port(), default_s)?;
+            let t = placeholder_contact(b.0 as usize, w.ends[1].port(), default_t)?;
             work.charge(2)?;
             let mut points = reserved(2)?;
             points.push(crate::RoutePoint::new(s.at.x, s.at.y, s.side.axis()));
@@ -751,7 +763,7 @@ fn finish_attempt(
     }
     fit_title::items(&mut wires, graph, &drawing.nodes, options, work)?;
     let mut router = BoundaryRoutes::new();
-    if custom {
+    if boundary_routing {
         for (&id, &(_, title)) in ctx.graph.lane_order.iter().zip(shells) {
             work.visit(1)?;
             if let (Some(c), Some(sz)) = (title, ctx.graph.groups[id.0 as usize].title) {
@@ -769,7 +781,7 @@ fn finish_attempt(
             for (end, c) in w.contacts.into_iter().enumerate() {
                 routes::snap(edge, end, c.expect("flat item contact"));
             }
-            if custom && !deferred.get(id).copied().unwrap_or(false) {
+            if boundary_routing && !deferred.get(id).copied().unwrap_or(false) {
                 router.record(id as u32, edge, &w.spec, work)?;
             }
         }
@@ -787,9 +799,31 @@ fn finish_attempt(
     }
     for (id, w) in wires.iter_mut().enumerate() {
         work.visit(1)?;
-        if w.route.is_none() {
+        let boundary_exit = required_exits && deferred[id] && route::items(w, graph).is_none();
+        if w.route.is_none() || boundary_exit {
             let contacts = [travel(w, 0), travel(w, 1)].map(|p| (p.at, p.side));
-            let mut edge = router.draw(id as u32, &w.spec, contacts, options, work)?;
+            let foreign = if boundary_exit {
+                closed.for_wire(w, lane_geometry.owners)
+            } else {
+                &[]
+            };
+            let mut edge = router
+                .draw(
+                    id as u32,
+                    &w.spec,
+                    contacts,
+                    foreign.iter().map(|&lane| shells[lane].0),
+                    options,
+                    work,
+                )
+                .map_err(|error| {
+                    if boundary_exit && error == flat::NO_CORRIDOR {
+                        NO_LANE_EXIT
+                    } else {
+                        error
+                    }
+                })?;
+            edge.reversed_for_ranking = w.route.as_ref().is_some_and(|r| r.reversed_for_ranking);
             let [s, t] = w.contacts.map(|c| c.expect("resolved root contact").side);
             edge.ports = (s, t);
             w.route = Some(edge);
@@ -805,6 +839,7 @@ fn finish_attempt(
         route::RouteAttempt {
             wires: &mut wires,
             deferred,
+            required_exits,
             current_margins,
             closed,
             allow_outer,
@@ -813,10 +848,10 @@ fn finish_attempt(
         work,
     )?;
     work.visit(deferred.len())?;
-    let all_deferred_kept = deferred
-        .iter()
-        .enumerate()
-        .all(|(id, &req)| !req || handoffs.accepted.get(id).copied().unwrap_or(false));
+    let all_deferred_kept = deferred.iter().enumerate().all(|(id, &req)| {
+        !req || handoffs.accepted.get(id).copied().unwrap_or(false)
+            || (required_exits && route::items(&wires[id], graph).is_none())
+    });
     if !all_deferred_kept {
         return Ok(Attempt {
             frame: Frame {
@@ -879,12 +914,23 @@ fn finish_attempt(
         }
     }
     let mut legs = reserved(wires.len())?;
-    for mut w in wires {
+    for (id, mut w) in wires.into_iter().enumerate() {
         work.visit(1)?;
         for r in w.label_rects().into_iter().flatten() {
             extent.include(r)?;
         }
         let edge = w.route.take().expect("resolved lane route");
+        if required_exits
+            && deferred[id]
+            && !route::clears_closed_lanes(
+                &edge.points,
+                closed.for_wire(&w, lane_geometry.owners),
+                &lane_geometry,
+                work,
+            )?
+        {
+            return Err(NO_LANE_EXIT);
+        }
         for &k in &edge.points {
             work.visit(1)?;
             extent.low.x = extent.low.x.min(finite(k.x)?);
@@ -935,6 +981,7 @@ struct LaneRun<'a> {
     rank_order: &'a ColumnOrder,
     rank_options: &'a Options,
     closed: &'a route::ClosedLanes,
+    required_exits: bool,
 }
 
 struct FlatStep {
@@ -959,9 +1006,12 @@ impl LaneRun<'_> {
             (self.graph, self.wires, self.shells, self.columns, self.axes);
         work.charge(wires.len() + shells.len() + columns.len() + graph.edges.len())?;
         let (mut trial_wires, mut flat) = (reserved(wires.len())?, reserved(graph.edges.len())?);
+        let mut has_deferred = false;
         for (id, w) in wires.iter().enumerate() {
             if w.flat() {
-                flat.push(deferred.get(id).copied().unwrap_or(false));
+                let defer = deferred[id];
+                has_deferred |= defer;
+                flat.push(defer);
             }
             trial_wires.push(Wire {
                 ends: w.ends,
@@ -988,7 +1038,6 @@ impl LaneRun<'_> {
             });
             cols_copy.push(Column { padding, ..column });
         }
-        let has_deferred = flat.contains(&true);
         let mut cache = self
             .ctx
             .lane_order_cache
@@ -1073,6 +1122,7 @@ impl LaneRun<'_> {
                 wires: step.trial_wires,
                 openings: Openings::Expanded(expanded),
                 deferred,
+                required_exits: self.required_exits,
                 current_margins: margins,
                 closed: self.closed,
                 can_retry,
@@ -1094,12 +1144,12 @@ impl LaneRun<'_> {
         expanded: &mut Expanded,
         work: &mut Work<'_>,
     ) -> LayoutResult<Frame> {
-        if self.ctx.options.strict_lane_routing && initial_deferred.contains(&true) {
+        if self.required_exits {
             // The ranked solve uses the exact oriented rank constraints of required
             // exits, but leaves their geometry to the apron. Rebuild the scene only
             // when room must actually be added to a lane column.
             let mut margins = self.initial_margins(work)?;
-            for _ in 1..MAX_CONVERGE_ROUNDS {
+            for round in 1..MAX_CONVERGE_ROUNDS {
                 if best.all_deferred_kept {
                     return Ok(best.frame);
                 }
@@ -1111,7 +1161,7 @@ impl LaneRun<'_> {
                 let Some(retried) = self.run_once(
                     frames,
                     expanded,
-                    (initial_deferred, &margins, true),
+                    (initial_deferred, &margins, round + 1 < MAX_CONVERGE_ROUNDS),
                     retained,
                     None,
                     work,
@@ -1703,6 +1753,7 @@ pub(super) fn finish_pending(
         feedback,
         trial_wires,
         deferred,
+        required_exits,
         openings,
         editor_choice: _,
     } = pending;
@@ -1710,11 +1761,7 @@ pub(super) fn finish_pending(
         options: &options,
         ..*ctx
     };
-    let margins = initial_margins(
-        &columns,
-        options.strict_lane_routing && deferred.contains(&true),
-        work,
-    )?;
+    let margins = initial_margins(&columns, required_exits, work)?;
     let closed = route::ClosedLanes::new(&root_ctx, &owners, work)?;
     let lane_geom = route::Lanes {
         axes,
@@ -1731,6 +1778,7 @@ pub(super) fn finish_pending(
             wires: trial_wires,
             openings: Openings::Saved(openings),
             deferred: &deferred,
+            required_exits,
             current_margins: &margins,
             closed: &closed,
             can_retry: options.strict_lane_routing || retained.is_some(),
@@ -1748,6 +1796,7 @@ pub(super) fn finish_pending(
         rank_order: &rank_order,
         rank_options: &rank_options,
         closed: &closed,
+        required_exits,
     };
     run.converge(best, &deferred, retained.as_ref(), frames, expanded, work)
 }
@@ -1780,10 +1829,11 @@ pub(super) fn root(
     let mut columns = reserved(shells.len())?;
     columns.extend(shells.iter().map(|s| s.column(axes)));
     let order = ColumnOrder::new(&columns, &owners, work)?;
+    let closed = route::ClosedLanes::new(ctx, &owners, work)?;
     choose_sides(
         &mut wires,
         &mut shells,
-        &owners,
+        (&owners, &closed),
         &order,
         axes,
         ctx.options,
@@ -1820,21 +1870,20 @@ pub(super) fn root(
     rank_options.capture_node_ranks |= rank_options.compact_ranks
         || matches!(rank_options.width_policy, WidthPolicy::FitWidth { .. });
 
-    let closed = route::ClosedLanes::new(ctx, &owners, work)?;
+    let mut required_exits = false;
     let deferred = if ctx.options.strict_lane_routing {
         let mut deferred = reserved(wires.len())?;
         for wire in &wires {
             work.visit(1)?;
-            deferred.push(
-                route::items(wire, &graph)
-                    .is_some_and(|[a, b]| closed.between(owners[a], owners[b])),
-            );
+            let requires_exit = !closed.for_wire(wire, &owners).is_empty();
+            required_exits |= requires_exit;
+            deferred.push(requires_exit);
         }
         deferred
     } else {
         filled(wires.len(), false)?
     };
-    let margins = initial_margins(&columns, deferred.contains(&true), work)?;
+    let margins = initial_margins(&columns, required_exits, work)?;
     let step = {
         let run = LaneRun {
             ctx,
@@ -1847,6 +1896,7 @@ pub(super) fn root(
             rank_order: &rank_order,
             rank_options: &rank_options,
             closed: &closed,
+            required_exits,
         };
         run.run_flat(expanded, &deferred, &margins, None, None, work)?
             .ok_or(LayoutError::InvalidInput("swimlane root did not resolve"))?
@@ -1917,6 +1967,7 @@ pub(super) fn root(
                     feedback: step.feedback,
                     trial_wires: step.trial_wires,
                     deferred,
+                    required_exits,
                     openings,
                     editor_choice: false,
                 })?));
@@ -1942,6 +1993,7 @@ pub(super) fn root(
                 None => Openings::Expanded(expanded),
             },
             deferred: &deferred,
+            required_exits,
             current_margins: &margins,
             closed: &closed,
             can_retry: ctx.options.strict_lane_routing || retained.is_some(),
@@ -1959,6 +2011,7 @@ pub(super) fn root(
         rank_order: &rank_order,
         rank_options: &rank_options,
         closed: &closed,
+        required_exits,
     };
     run.converge(best, &deferred, retained.as_ref(), frames, expanded, work)
         .map(LaneRoot::Completed)
