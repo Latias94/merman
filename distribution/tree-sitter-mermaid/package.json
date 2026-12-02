@@ -58,6 +58,7 @@
   ],
   "scripts": {
     "install": "node-gyp-build",
+    "prepare:node-gyp": "node-gyp install --ensure",
     "build:node": "node-gyp rebuild",
     "prebuild": "prebuildify --napi",
     "generate": "node scripts/run_python.js scripts/generate.py --write",
@@ -81,16 +82,10 @@
     "node-gyp-build": "4.8.4"
   },
   "devDependencies": {
-    "node-gyp": "13.1.0",
     "prebuildify": "6.0.1",
     "tree-sitter": "0.25.1",
     "tree-sitter-cli": "0.27.1",
     "web-tree-sitter": "0.27.1"
-  },
-  "overrides": {
-    "node-gyp": {
-      "tar": "7.5.21"
-    }
   },
   "allowScripts": {
     "tree-sitter@0.25.1": true,
