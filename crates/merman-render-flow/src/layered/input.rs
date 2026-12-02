@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use merman_model::families::flowchart::{FlowNode, FlowSubgraph};
+use merman_render_core::Error;
 use merman_render_core::graph_layout::{
     Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, Size,
     TitlePosition, direction_from_rank,
@@ -11,6 +12,7 @@ use super::{
     FlowLayeredError, FlowLayeredRouting, FlowchartMeasurement, FlowchartRenderModelRef,
     OperationWorkMeter, PresentationConfig, allocation_error, owned, reserve,
 };
+use crate::layout_config::{finite_title_margins, scale_density_dimension};
 use crate::measured::MeasuredLabel;
 use crate::node_geometry::{
     flowchart_node_render_dimensions, validate_flowchart_node_asset_dimensions,
@@ -171,12 +173,16 @@ impl<'a> FlowLayeredInput<'a> {
             .map_or(Direction::Down, direction_from_rank);
         let flow_config = config.get("flowchart");
         let spacing_scale = measure.layered_spacing_scale();
-        let spacing = |key| positive_config(flow_config, key).unwrap_or(50.0) * spacing_scale;
+        let spacing = |key| {
+            positive_config(flow_config, key)
+                .and_then(|value| scale_density_dimension(value, spacing_scale))
+                .unwrap_or(50.0 * spacing_scale)
+        };
         let margin = flow_config.and_then(|flow| flow.get("subGraphTitleMargin"));
-        let margins = [
+        let margins = finite_title_margins([
             positive_config(margin, "top").unwrap_or(0.0),
             positive_config(margin, "bottom").unwrap_or(0.0),
-        ];
+        ]);
         let mut graph = MeasuredGraph {
             direction,
             routing: routing.geometry(),
@@ -204,12 +210,18 @@ impl<'a> FlowLayeredInput<'a> {
                             validate_flowchart_node_asset_dimensions(node)?;
                             let node_dir =
                                 visible.measurement_direction(&node.id, direction, work)?;
-                            let measured = measure.check_measurement(measure.node(
+                            let result = measure.check_measurement(measure.node(
                                 node,
                                 FlowchartSvgLabelOwner::Node(index),
                                 rank(node_dir),
                                 charge,
-                            ))?;
+                            ));
+                            let measured = result.map_err(|error| match error {
+                                Error::InvalidModel { message } => Error::InvalidModel {
+                                    message: format!("Flowchart node `{}`: {message}", node.id),
+                                },
+                                other => other,
+                            })?;
                             (
                                 node.id.as_str(),
                                 node.layout_shape.as_deref(),

@@ -7,7 +7,8 @@ use merman_render_core::{
 };
 
 use super::{
-    FlowchartBaseTypographyPlan, FlowchartBaseTypographyStyles, FlowchartConfigView, density_scales,
+    FlowchartBaseTypographyPlan, FlowchartBaseTypographyStyles, FlowchartConfigView,
+    scale_node_padding,
 };
 use crate::theme::{
     FlowchartCompatibilityBinding, FlowchartNativeStyle, default_curve, default_curve_with_root,
@@ -48,7 +49,7 @@ impl FlowchartRenderConfig {
         config: &PresentationConfig,
         uses_elk: bool,
     ) {
-        self.node_padding *= density_scales(native.form.density).0;
+        self.node_padding = scale_node_padding(self.node_padding, native.form.density);
         self.cluster_fill_color = native.container.to_string();
         if !uses_elk && let Some(curve) = default_curve(native.form.edge_style, model, config) {
             self.default_edge_interpolate = curve.to_owned();
@@ -65,7 +66,7 @@ impl FlowchartRenderConfig {
         root: &ResolvedRootConfig,
         uses_elk: bool,
     ) {
-        self.node_padding *= density_scales(native.form.density).0;
+        self.node_padding = scale_node_padding(self.node_padding, native.form.density);
         self.cluster_fill_color = native.container.to_string();
         if !uses_elk
             && let Some(curve) = default_curve_with_root(native.form.edge_style, model, root)
@@ -188,5 +189,50 @@ pub(crate) fn prepare_flowchart_render_config_with_root(
         cluster_stroke_color,
         node_corner_radius_config_override,
         edge_corner_radius,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{layout_config::FlowchartLayoutSettings, theme::FlowchartPreparedTheme};
+    use merman_model::{
+        MermaidConfig, OperationControl,
+        resources::{InputResourcePolicy, ResourceProfile},
+    };
+    use merman_theme_contract::v2::{BuiltinPreset, Density, ThemeCompiler};
+    use serde_json::json;
+
+    #[test]
+    fn native_airy_padding_falls_back_to_the_layout_value() {
+        let config = PresentationConfig::from_config_controlled(
+            MermaidConfig::from_value(json!({"flowchart": {"padding": 1.5e308}})),
+            &InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput),
+            &OperationControl::default(),
+        )
+        .unwrap()
+        .unwrap();
+        let root = ResolvedRootConfig::from_presentation(&config);
+        let model = serde_json::from_value(json!({"nodes": [], "edges": []})).unwrap();
+        let theme = ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Studio, None)
+            .unwrap();
+        let prepared =
+            FlowchartPreparedTheme::resolve(&config, Some(theme.family("flowchart")), None);
+        let mut native = prepared.native.unwrap();
+        native.form.density = Density::Airy;
+        let layout_padding =
+            FlowchartLayoutSettings::resolve(&config, None, Some(Density::Airy)).node_padding;
+        let render = || {
+            prepare_flowchart_render_config(&model, &config, &prepared.compatibility, false, None)
+        };
+
+        let mut direct = render();
+        direct.apply_native(&native, &model, &config, false);
+        let mut with_root = render();
+        with_root.apply_native_with_root(&native, &model, &root, false);
+        assert_eq!(layout_padding, 18.75);
+        assert_eq!(direct.node_padding, layout_padding);
+        assert_eq!(with_root.node_padding, layout_padding);
     }
 }
