@@ -321,7 +321,8 @@ fn shoal_triangles_route_to_the_measured_paint_outline() {
             .unwrap();
         let artifact = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
         let layout = artifact.layout_json().unwrap();
-        let nodes = layout["layout"]["FlowchartV2"]["nodes"].as_array().unwrap();
+        let flowchart = &layout["layout"]["FlowchartV2"];
+        let nodes = flowchart["nodes"].as_array().unwrap();
         let size = |id| {
             nodes.iter().find(|node| node["id"] == id).unwrap()["width"]
                 .as_f64()
@@ -350,7 +351,87 @@ fn shoal_triangles_route_to_the_measured_paint_outline() {
                 (painted.width() - size(id)).abs() <= 1.0,
                 "{id}: {painted:?}"
             );
+            let geometry = flowchart["shapeGeometries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|geometry| geometry["id"] == id)
+                .unwrap();
+            let points = geometry["boundary"]["points"].as_array().unwrap();
+            let (left, right) = points
+                .iter()
+                .map(|point| point[0].as_f64().unwrap())
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(left, right), x| {
+                    (left.min(x), right.max(x))
+                });
+            assert!((right - left - size(id)).abs() <= 1.0, "{id}: {geometry}");
         }
+    }
+}
+
+#[cfg(all(
+    feature = "layout-shoal",
+    feature = "diagram-flowchart",
+    feature = "native-compact"
+))]
+#[test]
+fn shoal_compact_triangle_ports_follow_natural_outlines_despite_min_node_width() {
+    use kurbo::{BezPath, ParamCurve, ParamCurveNearest, Shape};
+    use merman_render::svg::{SvgGeneration, SvgOutputProfile};
+
+    let parsed = parse(
+        "---\nconfig:\n  layout: shoal\n  look: classic\n  htmlLabels: false\n  flowchart:\n    curve: linear\n    minNodeWidth: 120\n---\nflowchart LR\nA[Start] --- T[Tri] --- F[Flip]\nT@{shape: tri}\nF@{shape: flip-tri}",
+    );
+    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+    let artifact =
+        family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session).unwrap();
+    let svg = artifact
+        .render_svg_for_target(
+            &Default::default(),
+            &Default::default(),
+            None,
+            SvgGeneration::Full,
+            SvgOutputProfile::NativeCompact,
+        )
+        .unwrap();
+    let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+    let items = |role| {
+        doc.descendants()
+            .filter(move |node| node.attribute("data-scene-role") == Some(role))
+            .flat_map(|group| group.children().filter(roxmltree::Node::is_element))
+    };
+    let routes: Vec<_> = items("edge")
+        .map(|item| BezPath::from_svg(item.attribute("d").unwrap()).unwrap())
+        .collect();
+    assert_eq!(routes.len(), 2);
+    let outlines: Vec<_> = items("node")
+        .filter(|item| item.has_tag_name("polygon"))
+        .collect();
+    assert_eq!(outlines.len(), 2);
+    for (route, outline) in routes.iter().zip(outlines) {
+        let mut path = BezPath::new();
+        for (index, point) in outline
+            .attribute("points")
+            .unwrap()
+            .split_whitespace()
+            .enumerate()
+        {
+            let (x, y) = point.split_once(',').unwrap();
+            let point = kurbo::Point::new(x.parse().unwrap(), y.parse().unwrap());
+            if index == 0 {
+                path.move_to(point);
+            } else {
+                path.line_to(point);
+            }
+        }
+        path.close_path();
+        assert!(path.bounding_box().width() < 120.0);
+        let end = route.segments().last().unwrap().end();
+        assert!(
+            path.segments()
+                .any(|segment| segment.nearest(end, 1e-6).distance_sq < 1e-10),
+            "{end:?} misses {path:?}"
+        );
     }
 }
 

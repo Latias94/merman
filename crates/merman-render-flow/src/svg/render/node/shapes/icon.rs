@@ -1,5 +1,6 @@
 //! Flowchart v2 icon shape.
 
+use crate::shape_geometry::details::{asset_icon_size, asset_label_band};
 use crate::svg::escape_attr;
 use crate::svg::fmt;
 
@@ -12,37 +13,24 @@ pub(in crate::svg::render::node) fn render_icon(
 ) -> merman_render_core::Result<()> {
     // Port of Mermaid `icon.ts` (`icon-shape default`).
     let has_label = !label.text.is_empty();
-    let label_padding = if has_label { 8.0 } else { 0.0 };
     let top_label = common.node_pos == Some("t");
 
-    let asset_h = common.node_asset_height.unwrap_or(48.0);
-    let asset_w = common.node_asset_width.unwrap_or(48.0);
-    let icon_size = asset_h.max(asset_w);
+    let icon_size = asset_icon_size(common.node_asset_width, common.node_asset_height);
 
     let height = icon_size;
     let width = icon_size;
     let x = -width / 2.0;
     let y = -height / 2.0;
-    let mut metrics = common
+    let metrics = common
         .label_emission
         .metrics(ctx, Some(common.layout_node), label);
-    if !has_label {
-        metrics.width = 0.0;
-        metrics.height = 0.0;
-    }
-
-    // Mermaid's `labelHelper(...)` wraps icon labels in `.labelBkg` (2px padding).
-    let label_bbox_w = metrics.width + if has_label { 4.0 } else { 0.0 };
-    let label_bbox_h = metrics.height + if has_label { 4.0 } else { 0.0 };
+    let (label_box, label_padding, icon_dy) =
+        asset_label_band((metrics.width, metrics.height).into(), has_label, top_label);
+    let label_bbox_w = label_box.width;
+    let label_bbox_h = label_box.height;
 
     let outer_w = width.max(label_bbox_w);
     let outer_h = height + label_bbox_h + label_padding;
-
-    let icon_dy = if top_label {
-        label_bbox_h / 2.0 + label_padding / 2.0
-    } else {
-        -label_bbox_h / 2.0 - label_padding / 2.0
-    };
 
     // Icon border/background (Mermaid uses RoughJS `rc.rectangle(...)` with stroke/fill "none").
     let icon_path = format!(

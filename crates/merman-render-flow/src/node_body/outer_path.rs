@@ -79,6 +79,8 @@ pub struct OuterPathBody {
 }
 
 impl OuterPathBody {
+    pub(crate) const BOW_TIE_POINT_COUNT: usize = 3 + 2 * 20;
+
     pub fn from_points(points: &[(f64, f64)], translation: OuterPathTranslation) -> Self {
         Self {
             path: closed_path_d_from_points(points),
@@ -87,6 +89,16 @@ impl OuterPathBody {
     }
 
     pub fn bow_tie(label_width: f64, label_height: f64, padding: f64, neo: bool) -> Self {
+        let (points, offset) = Self::bow_tie_points(label_width, label_height, padding, neo);
+        Self::from_points(&points, OuterPathTranslation::X(offset))
+    }
+
+    pub(crate) fn bow_tie_points(
+        label_width: f64,
+        label_height: f64,
+        padding: f64,
+        neo: bool,
+    ) -> (Vec<(f64, f64)>, f64) {
         let padding_x = if neo { 16.0 } else { padding };
         let padding_y = if neo { 12.0 } else { padding };
         let w = label_width + 2.0 * padding_x;
@@ -116,23 +128,32 @@ impl OuterPathBody {
             ry,
             true,
         ));
-        Self::from_points(&points, OuterPathTranslation::X(rx / 2.0))
+        (points, rx / 2.0)
     }
 
     pub fn notched_pentagon(label_width: f64, label_height: f64, padding: f64, neo: bool) -> Self {
+        let points = Self::notched_pentagon_points(label_width, label_height, padding, neo);
+        Self::from_points(&points, OuterPathTranslation::None)
+    }
+
+    pub(crate) fn notched_pentagon_points(
+        label_width: f64,
+        label_height: f64,
+        padding: f64,
+        neo: bool,
+    ) -> [(f64, f64); 6] {
         let padding_x = if neo { 16.0 } else { padding };
         let padding_y = if neo { 12.0 } else { padding };
         let w = label_width + 2.0 * padding_x;
         let h = label_height + 2.0 * padding_y;
-        let points = vec![
+        [
             ((-w / 2.0) * 0.8, -h / 2.0),
             ((w / 2.0) * 0.8, -h / 2.0),
             (w / 2.0, (-h / 2.0) * 0.6),
             (w / 2.0, h / 2.0),
             (-w / 2.0, h / 2.0),
             (-w / 2.0, (-h / 2.0) * 0.6),
-        ];
-        Self::from_points(&points, OuterPathTranslation::None)
+        ]
     }
 
     pub fn write(self, out: &mut impl SvgOutput, mut body: NodeBodySvg<'_>) {

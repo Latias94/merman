@@ -197,6 +197,7 @@ fn with_render_fixture<T>(
         nodes.iter().map(|node| node.id.clone()).collect(),
     )]);
     let layout = FlowchartSvgLayout {
+        shape_geometries: &[],
         nodes: &nodes,
         edges: &edges,
         edge_owners: &owners,

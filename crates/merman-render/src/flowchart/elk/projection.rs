@@ -48,6 +48,7 @@ pub(super) fn assemble_layout(projection: FlowchartElkProjection) -> FlowchartLa
 
     FlowchartLayout {
         nodes,
+        shape_geometries: Vec::new(),
         edges,
         edge_owners: FlowchartEdgeOwners::new(edge_keys),
         clusters,

@@ -5,6 +5,7 @@ use super::{
     PreparedFlowchartNodeGeometry, resolve_flowchart_shape,
 };
 use crate::{
+    node_body::document_shapes::{SINE_WAVE_POINT_COUNT, SINE_WAVE_STEPS},
     shapes::{FlowchartShape, bang_geometry, cloud_geometry},
     svg_label::{FlowchartSvgLabelOwner, FlowchartSvgLabelSidecarBuilder},
 };
@@ -46,6 +47,11 @@ pub struct StackedDocumentGeometry {
     pub label_dy: f64,
 }
 
+impl StackedDocumentGeometry {
+    const OUTER_POINTS: usize = 2 + SINE_WAVE_POINT_COUNT + 9;
+    pub(crate) const TOTAL_POINTS: usize = Self::OUTER_POINTS + 6;
+}
+
 pub fn flowchart_stacked_document_geometry(
     label_width: f64,
     label_height: f64,
@@ -78,15 +84,15 @@ pub fn flowchart_stacked_document_geometry(
     } else {
         2.0 * std::f64::consts::PI / cycle_length
     };
-    let mut outer_points = Vec::with_capacity(62);
+    let mut outer_points = Vec::with_capacity(StackedDocumentGeometry::OUTER_POINTS);
     outer_points.push((x - offset, y + offset));
     outer_points.push((x - offset, y + final_h + offset));
-    for i in 0..=50 {
-        let px = wave_x + (i as f64 / 50.0) * delta_x;
+    for i in 0..SINE_WAVE_POINT_COUNT {
+        let px = wave_x + (i as f64 / SINE_WAVE_STEPS as f64) * delta_x;
         let py = wave_y + amplitude * (frequency * (px - wave_x)).sin();
         outer_points.push((px, py));
     }
-    let last_y = outer_points[52].1;
+    let last_y = outer_points[SINE_WAVE_POINT_COUNT + 1].1;
     outer_points.extend([
         (x + w - offset, last_y - offset),
         (x + w, last_y - offset),
@@ -341,12 +347,16 @@ impl StadiumGeometry {
     }
 }
 
+const HALF_CIRCLE_POINTS: usize = 50;
+
 pub struct DelayGeometry {
     pub width: f64,
     pub height: f64,
     pub points: Vec<(f64, f64)>,
 }
 impl DelayGeometry {
+    pub(crate) const OUTLINE_POINTS: usize = HALF_CIRCLE_POINTS + 4;
+
     pub fn from_label(label_width: f64, label_height: f64, padding: f64, neo: bool) -> Self {
         let padding = padding.max(0.0);
         let px = if neo { 16.0 } else { padding };
@@ -360,12 +370,13 @@ impl DelayGeometry {
                 .max(0.0)
                 .sqrt();
         let w = (label_width.max(min_width) + cap * 2.0) + px * 2.0;
-        let mut points = vec![(-w / 2.0, -h / 2.0), (w / 2.0 - radius, -h / 2.0)];
+        let mut points = Vec::with_capacity(Self::OUTLINE_POINTS);
+        points.extend([(-w / 2.0, -h / 2.0), (w / 2.0 - radius, -h / 2.0)]);
         points.extend(sampled_circle_points(
             -w / 2.0 + radius,
             0.0,
             radius,
-            50,
+            HALF_CIRCLE_POINTS,
             90.0,
             270.0,
             true,
@@ -387,6 +398,8 @@ pub struct DisplayGeometry {
     pub points: Vec<(f64, f64)>,
 }
 impl DisplayGeometry {
+    pub(crate) const OUTLINE_POINTS: usize = HALF_CIRCLE_POINTS + 5;
+
     pub fn from_label(label_width: f64, label_height: f64, padding: f64, neo: bool) -> Self {
         let padding = padding.max(0.0);
         let px = if neo { 16.0 } else { padding };
@@ -405,12 +418,13 @@ impl DisplayGeometry {
             .max(min_width);
         let rw = w - radius;
         let tw = h / 4.0;
-        let mut points = vec![(rw, 0.0), (tw, 0.0), (0.0, h / 2.0), (tw, h), (rw, h)];
+        let mut points = Vec::with_capacity(Self::OUTLINE_POINTS);
+        points.extend([(rw, 0.0), (tw, 0.0), (0.0, h / 2.0), (tw, h), (rw, h)]);
         points.extend(sampled_circle_points(
             -rw,
             -h / 2.0,
             radius,
-            50,
+            HALF_CIRCLE_POINTS,
             270.0,
             90.0,
             true,

@@ -16,7 +16,7 @@ use merman_render_core::{
 
 use super::{NodeBodyGeometry, NodeBodySvg, OptionalStyleAttr, escape_attr};
 
-const FRAME_WIDTH: f64 = 8.0;
+pub(crate) const FRAME_WIDTH: f64 = 8.0;
 const HAND_DRAWN_FILL_WEIGHT: f32 = 1.5;
 const HAND_DRAWN_HACHURE_GAP: f32 = 1.5;
 const HAND_DRAWN_ROUGHNESS: f32 = 0.7;
@@ -94,7 +94,7 @@ pub fn write_subroutine(out: &mut impl SvgOutput, mut body: NodeBodySvg<'_>) {
     );
 }
 
-fn inner_width(total: f64) -> f64 {
+pub(crate) fn inner_width(total: f64) -> f64 {
     (total - 2.0 * FRAME_WIDTH).max(1.0)
 }
 

@@ -81,6 +81,7 @@ pub(crate) fn layout(
     )?;
     Ok(FlowchartLayout {
         nodes: result.nodes,
+        shape_geometries: Vec::new(),
         edges: result.edges,
         edge_owners: result.edge_owners,
         clusters: result.clusters,

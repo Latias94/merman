@@ -161,14 +161,11 @@ impl RenderRequestPlan {
         let RenderOutput::LayoutJson(layout_json) = output else {
             return Err(unexpected_render_output("layout-json"));
         };
-        let layout_json = layout_json
-            .map(|output| output.into_parts().0)
-            .ok_or_else(no_diagram_error)?;
+        let layout_json = layout_json.ok_or_else(no_diagram_error)?;
         let mut bytes = Vec::new();
         layout_json
-            .write_json_controlled(&mut bytes, &control.for_phase(merman::OperationPhase::Emit))
-            .map_err(BindingError::cancelled)?
-            .map_err(internal_json_error)?;
+            .write_json_controlled(&mut bytes, false, self.render_resources, &control)
+            .map_err(|error| classify_render_error(error, self.resource_profile))?;
         Ok(bytes)
     }
 

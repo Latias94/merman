@@ -7,7 +7,9 @@ use merman_render_core::{
 };
 
 use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr, prepare_node_path};
-use super::{DocumentLabelOffset, generate_full_sine_wave_points, path_from_points};
+use super::{DocumentLabelOffset, SINE_WAVE_POINT_COUNT, full_sine_wave_points, path_from_points};
+
+type DocumentOutline = Vec<(f64, f64)>;
 
 pub struct TaggedWaveDocumentBody {
     pub label: DocumentLabelOffset,
@@ -17,6 +19,9 @@ pub struct TaggedWaveDocumentBody {
 }
 
 impl TaggedWaveDocumentBody {
+    const PART_POINTS: usize = SINE_WAVE_POINT_COUNT + 3;
+    pub(crate) const TOTAL_POINTS: usize = 2 * Self::PART_POINTS;
+
     pub fn from_label(label_width: f64, label_height: f64, padding: f64) -> Self {
         // The layout box already includes the wave and tag, so start from the label box.
         let w = (label_width + 2.0 * padding).max(0.0);
@@ -37,7 +42,11 @@ impl TaggedWaveDocumentBody {
         }
     }
 
-    fn paths(&self) -> (String, String) {
+    pub(crate) fn translation(&self) -> f64 {
+        -self.wave_amplitude / 2.0
+    }
+
+    pub(crate) fn points(&self) -> (DocumentOutline, DocumentOutline) {
         let w = self.width;
         let h = self.height;
         let wave_amplitude = self.wave_amplitude;
@@ -45,9 +54,9 @@ impl TaggedWaveDocumentBody {
         let tag_height = 0.2 * h;
         let final_h = h + wave_amplitude;
         let ext = (w / 2.0) * 0.1;
-        let mut points: Vec<(f64, f64)> = Vec::new();
+        let mut points = Vec::with_capacity(Self::PART_POINTS);
         points.push((-w / 2.0 - ext, final_h / 2.0));
-        points.extend(generate_full_sine_wave_points(
+        points.extend(full_sine_wave_points(
             -w / 2.0 - ext,
             final_h / 2.0,
             w / 2.0 + ext,
@@ -60,11 +69,11 @@ impl TaggedWaveDocumentBody {
 
         let x = -w / 2.0 + ext;
         let y = -final_h / 2.0 - tag_height * 0.4;
-        let mut tag_points: Vec<(f64, f64)> = Vec::new();
+        let mut tag_points = Vec::with_capacity(Self::PART_POINTS);
         tag_points.push((x + w - tag_width, (y + h) * 1.3));
         tag_points.push((x + w, y + h - tag_height));
         tag_points.push((x + w, (y + h) * 0.9));
-        tag_points.extend(generate_full_sine_wave_points(
+        tag_points.extend(full_sine_wave_points(
             x + w,
             (y + h) * 1.25,
             x + w - tag_width,
@@ -73,7 +82,12 @@ impl TaggedWaveDocumentBody {
             0.5,
         ));
 
-        (path_from_points(&points), path_from_points(&tag_points))
+        (points, tag_points)
+    }
+
+    fn paths(&self) -> (String, String) {
+        let (body, tag) = self.points();
+        (path_from_points(&body), path_from_points(&tag))
     }
 
     pub fn write(self, out: &mut impl SvgOutput, mut body: NodeBodySvg<'_>) {

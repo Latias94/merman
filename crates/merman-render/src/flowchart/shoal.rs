@@ -945,6 +945,7 @@ impl FlowchartBindings {
         )?;
         Ok(FlowchartLayout {
             nodes: self.nodes,
+            shape_geometries: Vec::new(),
             edges,
             clusters,
             edge_owners: FlowchartEdgeOwners::new(self.edge_keys),

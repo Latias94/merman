@@ -1,6 +1,9 @@
 //! Flowchart v2 manual input/file shapes.
 
-use crate::svg::{escape_attr_display, fmt, fmt_display};
+use crate::{
+    shape_geometry::details::{ManualInputGeometry, TriangleGeometry},
+    svg::{escape_attr_display, fmt, fmt_display},
+};
 
 use super::super::geom::path_from_points;
 use super::super::helpers;
@@ -13,7 +16,9 @@ pub(in crate::svg::render::node) fn render_manual_file(
     label: &mut super::super::FlowchartNodeLabelState<'_>,
     details: &mut crate::svg::types::FlowchartRenderDetails,
 ) {
-    let (metrics, p, h, path_data) = prepare_manual_file_geometry(ctx, common, label);
+    let (label_height, triangle) = prepare_manual_file_geometry(ctx, common, label);
+    let h = triangle.height;
+    let path_data = path_from_points(&triangle.points);
     if let Some((fill_d, stroke_d)) = helpers::hand_drawn_path_pair(common, details, &path_data) {
         let _ = write!(
             out,
@@ -78,7 +83,13 @@ pub(in crate::svg::render::node) fn render_manual_file(
         ctx.measurer
             .measure_svg_create_text_bbox_y_offset_px(label.text, &node_text_style)
     };
-    label.dy = metrics.height / 2.0 - h / 2.0 + p / 2.0 + bbox_y_offset;
+    label.dy = triangle.label_y(
+        label_height,
+        ctx.node_padding,
+        ctx.node_html_labels,
+        bbox_y_offset,
+        true,
+    );
 }
 
 pub(in crate::svg::render::node) fn render_manual_input(
@@ -88,7 +99,9 @@ pub(in crate::svg::render::node) fn render_manual_input(
     label: &mut super::super::FlowchartNodeLabelState<'_>,
     details: &mut crate::svg::types::FlowchartRenderDetails,
 ) {
-    let (metrics, p, padding_x, h, path_data) = prepare_manual_input_geometry(ctx, common, label);
+    let (label_height, geometry) = prepare_manual_input_geometry(ctx, common, label);
+    let h = geometry.height;
+    let path_data = path_from_points(&geometry.points);
     if let Some((fill_d, stroke_d)) = helpers::hand_drawn_path_pair(common, details, &path_data) {
         let _ = write!(
             out,
@@ -149,17 +162,14 @@ pub(in crate::svg::render::node) fn render_manual_input(
         ctx.measurer
             .measure_svg_create_text_bbox_y_offset_px(label.text, &node_text_style)
     };
-    // Mermaid's slopedRect label transform uses authored padding against the shape's
-    // look-specific horizontal padding.
-    label.dx = -padding_x + p;
-    label.dy = metrics.height / 2.0 - h / 4.0 + p - bbox_y_offset;
+    (label.dx, label.dy) = geometry.label_offset(label_height, ctx.node_padding, bbox_y_offset);
 }
 
 fn prepare_manual_file_geometry(
     ctx: &crate::svg::types::FlowchartRenderCtx<'_>,
     common: &super::super::FlowchartNodeGeometry<'_>,
     label: &super::super::FlowchartNodeLabelState<'_>,
-) -> (merman_render_core::text::TextMetrics, f64, f64, String) {
+) -> (f64, TriangleGeometry) {
     let metrics = helpers::compute_node_label_metrics(
         ctx,
         common.node_id,
@@ -169,23 +179,22 @@ fn prepare_manual_file_geometry(
         common.node_classes,
         common.node_styles,
     );
-    let p = ctx.node_padding;
-    let w = metrics.width + if common.look_is_neo() { 2.0 * p } else { p };
-    let h = (w + metrics.height).max(1.0);
-    let pts = vec![
-        (0.0, -h),
-        (w + metrics.height, -h),
-        ((w + metrics.height) / 2.0, 0.0),
-    ];
-    let path_data = path_from_points(&pts);
-    (metrics, p, h, path_data)
+    (
+        metrics.height,
+        TriangleGeometry::new(
+            (metrics.width, metrics.height).into(),
+            ctx.node_padding,
+            common.look_is_neo(),
+            true,
+        ),
+    )
 }
 
 fn prepare_manual_input_geometry(
     ctx: &crate::svg::types::FlowchartRenderCtx<'_>,
     common: &super::super::FlowchartNodeGeometry<'_>,
     label: &super::super::FlowchartNodeLabelState<'_>,
-) -> (merman_render_core::text::TextMetrics, f64, f64, f64, String) {
+) -> (f64, ManualInputGeometry) {
     let metrics = helpers::compute_node_label_metrics(
         ctx,
         common.node_id,
@@ -195,16 +204,14 @@ fn prepare_manual_input_geometry(
         common.node_classes,
         common.node_styles,
     );
-    let p = ctx.node_padding;
-    let padding_x = if common.look_is_neo() { 16.0 } else { p };
-    let padding_y = if common.look_is_neo() { 12.0 } else { p };
-    let w = (metrics.width + 2.0 * padding_x).max(1.0);
-    let h = (metrics.height + 2.0 * padding_y).max(1.0);
-    let x = -w / 2.0;
-    let y = -h / 2.0;
-    let points = vec![(x, y), (x, y + h), (x + w, y + h), (x + w, y - h / 2.0)];
-    let path_data = path_from_points(&points);
-    (metrics, p, padding_x, h, path_data)
+    (
+        metrics.height,
+        ManualInputGeometry::new(
+            (metrics.width, metrics.height).into(),
+            ctx.node_padding,
+            common.look_is_neo(),
+        ),
+    )
 }
 
 pub(super) fn advance_manual_file_rough_geometry(
@@ -212,7 +219,8 @@ pub(super) fn advance_manual_file_rough_geometry(
     common: &super::super::FlowchartNodeGeometry<'_>,
     label: &mut super::super::FlowchartNodeLabelState<'_>,
 ) {
-    let (_, _, _, path_data) = prepare_manual_file_geometry(ctx, common, label);
+    let (_, triangle) = prepare_manual_file_geometry(ctx, common, label);
+    let path_data = path_from_points(&triangle.points);
     let _ = super::super::helpers::prepare_node_path(
         common,
         &path_data,
@@ -225,7 +233,8 @@ pub(super) fn advance_manual_input_rough_geometry(
     common: &super::super::FlowchartNodeGeometry<'_>,
     label: &mut super::super::FlowchartNodeLabelState<'_>,
 ) {
-    let (_, _, _, _, path_data) = prepare_manual_input_geometry(ctx, common, label);
+    let (_, geometry) = prepare_manual_input_geometry(ctx, common, label);
+    let path_data = path_from_points(&geometry.points);
     let _ = super::super::helpers::prepare_node_path(
         common,
         &path_data,

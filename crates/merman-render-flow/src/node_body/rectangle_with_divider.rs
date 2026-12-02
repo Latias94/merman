@@ -28,9 +28,21 @@ impl RectangleWithDivider {
         label_dx: &mut f64,
         label_dy: &mut f64,
     ) -> ([(f64, f64); 7], String) {
-        let out_w = geometry.width.max(1.0);
-        let out_h = geometry.height.max(1.0);
-        let points = match self {
+        let points = self.points(geometry.width, geometry.height, label_dx, label_dy);
+        let path = closed_path_d_from_points(&points);
+        (points, path)
+    }
+
+    pub(crate) fn points(
+        self,
+        width: f64,
+        height: f64,
+        label_dx: &mut f64,
+        label_dy: &mut f64,
+    ) -> [(f64, f64); 7] {
+        let out_w = width.max(1.0);
+        let out_h = height.max(1.0);
+        match self {
             Self::Divided {
                 authored_padding,
                 neo,
@@ -74,9 +86,7 @@ impl RectangleWithDivider {
                     (x, y + out_h),
                 ]
             }
-        };
-        let path = closed_path_d_from_points(&points);
-        (points, path)
+        }
     }
 
     /// Writes the complete body and updates the existing label's placement.

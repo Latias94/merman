@@ -78,6 +78,7 @@ fn svg_layout(layout: &FlowchartLayout) -> FlowchartSvgLayout<'_> {
     };
     FlowchartSvgLayout {
         nodes: &layout.nodes,
+        shape_geometries: &layout.shape_geometries,
         edges: &layout.edges,
         edge_owners: &layout.edge_owners,
         clusters: &layout.clusters,

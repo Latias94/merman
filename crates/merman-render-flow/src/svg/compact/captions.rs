@@ -105,6 +105,7 @@ pub(super) fn shaft_geometry(commands: &[ScenePathCommand], path: &mut BezPath) 
             } => path.curve_to(svg_point(control1), svg_point(control2), svg_point(end)),
             ScenePathCommand::ArcTo {
                 radii,
+                x_axis_rotation_deg,
                 large_arc,
                 clockwise,
                 end,
@@ -114,7 +115,7 @@ pub(super) fn shaft_geometry(commands: &[ScenePathCommand], path: &mut BezPath) 
                     from: path.current_position().unwrap_or_default(),
                     to: svg_point(end),
                     radii: Vec2::new(rx, ry),
-                    x_rotation: 0.0,
+                    x_rotation: canonicalize_number(x_axis_rotation_deg).to_radians(),
                     large_arc,
                     sweep: clockwise,
                 };

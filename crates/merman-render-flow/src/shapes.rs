@@ -227,6 +227,19 @@ pub struct OrganicShapeGeometry {
 }
 
 impl OrganicShapeGeometry {
+    pub(crate) fn label_offset(&self, label_width: f64, centered: bool, html: bool) -> (f64, f64) {
+        if centered {
+            (
+                (self.rendered_min_x() + self.rendered_max_x()) / 2.0,
+                (self.rendered_min_y() + self.rendered_max_y()) / 2.0,
+            )
+        } else if !html {
+            (-label_width / 2.0, 0.0)
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
     pub fn width(&self) -> f64 {
         (self.bounds.max_x - self.bounds.min_x).max(0.0)
     }
@@ -340,6 +353,9 @@ fn organic_geometry(
     }
 }
 
+pub(crate) const BANG_ARC_COUNT: usize = 14;
+pub(crate) const CLOUD_ARC_COUNT: usize = 10;
+
 pub fn bang_geometry(label_width: f64, label_height: f64, padding: f64) -> OrganicShapeGeometry {
     let half_padding = padding.max(0.0) / 2.0;
     let width = label_width.max(0.0) + 10.0 * half_padding;
@@ -357,26 +373,23 @@ pub fn bang_geometry(label_width: f64, label_height: f64, padding: f64) -> Organ
         dy,
     };
 
-    organic_geometry(
-        vec![
-            arc(1.0, effective_width * 0.25, -effective_height * 0.1),
-            arc(1.0, effective_width * 0.25, 0.0),
-            arc(1.0, effective_width * 0.25, 0.0),
-            arc(1.0, effective_width * 0.25, effective_height * 0.1),
-            arc(1.0, effective_width * 0.15, effective_height * 0.33),
-            arc(0.8, 0.0, effective_height * 0.34),
-            arc(1.0, -effective_width * 0.15, effective_height * 0.33),
-            arc(1.0, -effective_width * 0.25, effective_height * 0.15),
-            arc(1.0, -effective_width * 0.25, 0.0),
-            arc(1.0, -effective_width * 0.25, 0.0),
-            arc(1.0, -effective_width * 0.25, -effective_height * 0.15),
-            arc(1.0, -effective_width * 0.1, -effective_height * 0.33),
-            arc(0.8, 0.0, -effective_height * 0.34),
-            arc(1.0, effective_width * 0.1, -effective_height * 0.33),
-        ],
-        -effective_width / 2.0,
-        -effective_height / 2.0,
-    )
+    let arcs: [_; BANG_ARC_COUNT] = [
+        arc(1.0, effective_width * 0.25, -effective_height * 0.1),
+        arc(1.0, effective_width * 0.25, 0.0),
+        arc(1.0, effective_width * 0.25, 0.0),
+        arc(1.0, effective_width * 0.25, effective_height * 0.1),
+        arc(1.0, effective_width * 0.15, effective_height * 0.33),
+        arc(0.8, 0.0, effective_height * 0.34),
+        arc(1.0, -effective_width * 0.15, effective_height * 0.33),
+        arc(1.0, -effective_width * 0.25, effective_height * 0.15),
+        arc(1.0, -effective_width * 0.25, 0.0),
+        arc(1.0, -effective_width * 0.25, 0.0),
+        arc(1.0, -effective_width * 0.25, -effective_height * 0.15),
+        arc(1.0, -effective_width * 0.1, -effective_height * 0.33),
+        arc(0.8, 0.0, -effective_height * 0.34),
+        arc(1.0, effective_width * 0.1, -effective_height * 0.33),
+    ];
+    organic_geometry(arcs.into(), -effective_width / 2.0, -effective_height / 2.0)
 }
 
 pub fn cloud_geometry(label_width: f64, label_height: f64, padding: f64) -> OrganicShapeGeometry {
@@ -397,22 +410,19 @@ pub fn cloud_geometry(label_width: f64, label_height: f64, padding: f64) -> Orga
         dy,
     };
 
-    organic_geometry(
-        vec![
-            arc(r1, r1, 0.0, width * 0.25, -width * 0.1),
-            arc(r3, r3, 1.0, width * 0.4, -width * 0.1),
-            arc(r2, r2, 1.0, width * 0.35, width * 0.2),
-            arc(r1, r1, 1.0, width * 0.15, height * 0.35),
-            arc(r4, r4, 1.0, -width * 0.15, height * 0.65),
-            arc(r2, r1, 1.0, -width * 0.25, width * 0.15),
-            arc(r3, r3, 1.0, -width * 0.5, 0.0),
-            arc(r1, r1, 1.0, -width * 0.25, -width * 0.15),
-            arc(r1, r1, 1.0, -width * 0.1, -height * 0.35),
-            arc(r4, r4, 1.0, width * 0.1, -height * 0.65),
-        ],
-        -width / 2.0,
-        -height / 2.0,
-    )
+    let arcs: [_; CLOUD_ARC_COUNT] = [
+        arc(r1, r1, 0.0, width * 0.25, -width * 0.1),
+        arc(r3, r3, 1.0, width * 0.4, -width * 0.1),
+        arc(r2, r2, 1.0, width * 0.35, width * 0.2),
+        arc(r1, r1, 1.0, width * 0.15, height * 0.35),
+        arc(r4, r4, 1.0, -width * 0.15, height * 0.65),
+        arc(r2, r1, 1.0, -width * 0.25, width * 0.15),
+        arc(r3, r3, 1.0, -width * 0.5, 0.0),
+        arc(r1, r1, 1.0, -width * 0.25, -width * 0.15),
+        arc(r1, r1, 1.0, -width * 0.1, -height * 0.35),
+        arc(r4, r4, 1.0, width * 0.1, -height * 0.65),
+    ];
+    organic_geometry(arcs.into(), -width / 2.0, -height / 2.0)
 }
 
 #[cfg(test)]

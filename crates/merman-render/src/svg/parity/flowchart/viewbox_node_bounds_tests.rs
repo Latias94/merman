@@ -33,6 +33,7 @@ fn render_measured_shape(
     let (width, height) =
         crate::flowchart::flowchart_node_render_dimensions(Some(shape), metrics, padding, neo);
     let layout = FlowchartLayout {
+        shape_geometries: Vec::new(),
         nodes: vec![LayoutNode {
             id: "A".into(),
             x: 100.0,

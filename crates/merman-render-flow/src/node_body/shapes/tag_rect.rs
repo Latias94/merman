@@ -114,32 +114,41 @@ pub(super) fn render_tag_rect(
 }
 
 fn prepare_tag_rect_geometry(neo: bool, metrics: TextMetrics, padding: f64) -> (String, String) {
+    let (body, tag) = tag_rect_points(neo, (metrics.width, metrics.height), padding);
+    (path_from_points(&body), path_from_points(&tag))
+}
+
+type RectOutline = [(f64, f64); 4];
+type TagOutline = [(f64, f64); 3];
+
+pub(crate) fn tag_rect_points(
+    neo: bool,
+    (label_width, label_height): (f64, f64),
+    padding: f64,
+) -> (RectOutline, TagOutline) {
     let p = padding;
     let padding_x = if neo { 16.0 } else { p };
     let padding_y = if neo { 12.0 } else { p };
-    let w = metrics.width + 2.0 * padding_x;
-    let h = metrics.height + 2.0 * padding_y;
+    let w = label_width + 2.0 * padding_x;
+    let h = label_height + 2.0 * padding_y;
     let x = -w / 2.0;
     let y = -h / 2.0;
     let tag_w = 0.2 * h;
     let tag_h = 0.2 * h;
 
-    let rect_points = vec![
+    let rect_points = [
         (x - tag_w / 2.0, y),
         (x + w + tag_w / 2.0, y),
         (x + w + tag_w / 2.0, y + h),
         (x - tag_w / 2.0, y + h),
     ];
-    let tag_points = vec![
+    let tag_points = [
         (x + w - tag_w / 2.0, y + h),
         (x + w + tag_w / 2.0, y + h),
         (x + w + tag_w / 2.0, y + h - tag_h),
     ];
 
-    let rect_path = path_from_points(&rect_points);
-    let tag_path = path_from_points(&tag_points);
-
-    (rect_path, tag_path)
+    (rect_points, tag_points)
 }
 
 pub(super) fn advance_rough_geometry(

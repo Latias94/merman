@@ -205,6 +205,7 @@ mod integration_tests {
         node.img = None;
 
         let layout = FlowchartLayout {
+            shape_geometries: Vec::new(),
             nodes: vec![LayoutNode {
                 id: node.id.clone(),
                 x: 40.0,
@@ -340,6 +341,7 @@ mod integration_tests {
             };
             let edge_id = model.edges[0].id.clone();
             let layout = FlowchartLayout {
+                shape_geometries: Vec::new(),
                 nodes: [("A", 153.0, 116.25), ("B", 400.0, 320.0)]
                     .into_iter()
                     .map(|(id, x, y)| LayoutNode {
