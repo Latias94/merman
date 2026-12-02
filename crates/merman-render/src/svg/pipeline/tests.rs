@@ -8,6 +8,26 @@ fn render_session() -> RenderSession {
 }
 
 #[test]
+fn resvg_safe_defaults_to_static_and_respects_explicit_full_generation() {
+    let family = crate::DiagramFamilyId::FLOWCHART;
+    assert_eq!(
+        SvgPipeline::parity().generation_for(family, SvgGeneration::Full),
+        SvgGeneration::Full
+    );
+    let resvg = SvgPipeline::parity().into_resvg_safe();
+    assert_eq!(
+        resvg.generation_for(family, SvgGeneration::Full),
+        SvgGeneration::Static
+    );
+    assert_eq!(
+        resvg
+            .with_generation(SvgGeneration::Full)
+            .generation_for(family, SvgGeneration::Static),
+        SvgGeneration::Full
+    );
+}
+
+#[test]
 fn scoped_css_detection_reads_wrapped_passes_without_trusting_them() {
     for css in ["", "   ", ".node { font-family: Fixture; }"] {
         let pipeline = SvgPipeline::parity().with_postprocessor(ScopedCssPostprocessor::new(css));

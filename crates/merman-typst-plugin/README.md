@@ -4,7 +4,7 @@
 
 > **Implementation transport:** Typst authors should import the [`@preview/merman`](https://typst.app/universe/package/merman) package. Do not load this raw WebAssembly artifact or depend on the Rust crate directly; the Typst wrapper owns package versioning, options, error presentation, and artifact loading.
 
-The current source tree builds the unreleased wrapper `0.7.0` with Merman `0.11.0`. The published wrapper `0.6.0` bundled Merman `0.10.0` and plugin ABI 3. See the [Typst package guide](../../distribution/typst/merman/README.md) for imports, rendering options, and upgrade instructions.
+The current source tree builds the unreleased wrapper `0.7.0` with Merman `0.11.0`, targeting Mermaid `12.4.1` behavior. The published wrapper `0.6.0` bundled Merman `0.10.0` and plugin ABI 3. See the [Typst package guide](../../distribution/typst/merman/README.md) for imports, rendering options, and upgrade instructions.
 
 ## Typst Plugin ABI 4
 
@@ -39,7 +39,9 @@ compiler's default linker exports. No other function, memory, table, or global e
 
 `capabilities_json` reports the flat runtime catalog schema 1 for the `typst-wasm` artifact. `render_svg_json`, `analyze_json`, `theme_operation_json`, and `theme_catalog_json` use result envelope schema 1. A successful render returns `data.svg` and `metadata.theme_outcome`. Analysis returns `data.analysis`, and a theme call returns `data.result`. Transport errors include a machine-readable error kind and an optional capability ID.
 
-`theme_catalog_json` returns shared catalog schema 2 and appears as `theme-catalog` in `metadata_ids`. `theme_operation_json` accepts `export-theme-preset` with raw UTF-8 preset ID bytes and `resolve-theme` with a JSON object containing `document`, optional `appearance`, and optional `auto_fix_contrast`. Pass empty `options_json` bytes for both operations.
+`theme_catalog_json` returns shared catalog schema 2 and appears as `theme-catalog` in `metadata_ids`. `theme_operation_json` accepts `export-theme-preset` with raw UTF-8 preset ID bytes and `resolve-theme` with a JSON object containing `document` and optional `appearance`, `auto_fix_contrast`, and `expand`. Pass empty `options_json` bytes for both operations.
+
+SVG rendering defaults to static `resvg-safe` when `svg.pipeline` is omitted or null. Explicit pipeline choices such as `"parity"` and `"readable"` are preserved.
 
 For SVG rendering, Typst's effective default combines the `constrained` base profile with the
 shared `interactive` layout-work allowance, currently 14,100,000 units. An omitted or null
@@ -61,7 +63,7 @@ Changing an imported or exported function, its WebAssembly signature, or one of 
 
 | Package profile | Capabilities |
 | --- | --- |
-| `publish` | Render, canonical analysis, and the Cytoscape and ELK layout backends |
+| `publish` | Render, canonical analysis, and the Cytoscape, Dagre, and ELK layout backends |
 
 There are no bridge-only or render-only package profiles. Maintainers can build direct Cargo feature leaves for local closure experiments, but those combinations are not named product identities, publication choices, or release evidence. The distributed recipe explicitly selects `all-diagrams`; source builds can select `diagram-*` families separately. Selected families preserve Mermaid configuration, sanitization, and semantic parsing; a missing layout backend produces a typed capability error only when a diagram requires it.
 

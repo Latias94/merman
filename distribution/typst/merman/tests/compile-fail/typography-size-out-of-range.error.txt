@@ -1,0 +1,1 @@
+merman typography size must be between 10 and 24 CSS px

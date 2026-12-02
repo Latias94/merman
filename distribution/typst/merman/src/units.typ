@@ -1,6 +1,6 @@
 #let css-pixels-per-point = 96 / 72
 
-#let typst-length-to-css-px(value, name: "merman length", allow-infinite: false) = {
+#let typst-length-to-css-px(value, name: "merman length", allow-infinite: false, positive: true) = {
   if type(value) != length {
     panic(name + " must be a Typst length")
   }
@@ -19,7 +19,7 @@
     }
   } else {
     let pixels = points * css-pixels-per-point
-    if pixels <= 0 {
+    if positive and pixels <= 0 {
       panic(name + " must be positive")
     }
     pixels
@@ -42,11 +42,26 @@
 }
 
 #let context-width-css-px(width) = {
+  if width <= 0pt { return none }
   typst-length-to-css-px(
     width,
     name: "merman document context width",
     allow-infinite: true,
   )
+}
+
+#let binding-value(value, name: "merman option") = {
+  if type(value) == color {
+    value.to-hex()
+  } else if type(value) == length {
+    typst-length-to-css-px(value, name: name, positive: false)
+  } else if type(value) == dictionary {
+    value.pairs().map(((key, item)) => (key, binding-value(item, name: name + "." + key))).to-dict()
+  } else if type(value) == array {
+    value.map(item => binding-value(item, name: name))
+  } else {
+    value
+  }
 }
 
 #let css-px-string(value, name: "merman length") = {

@@ -2,7 +2,7 @@
 
 Render Mermaid diagrams directly in your Typst documents. Write a diagram, choose a theme, and use it as an image, a numbered figure, or a Mermaid code block.
 
-This source tree builds the unreleased package **0.7.0** with the Merman **0.11.0** Rust renderer as a WebAssembly plugin, targeting Mermaid **12.3.0** behavior. It requires **Typst 0.15.0 or newer**. Install the source build to run the examples on this page. [Development](#development)
+This source tree builds the unreleased package **0.7.0** with the Merman **0.11.0** Rust renderer as a WebAssembly plugin, targeting Mermaid **12.4.1** behavior. It requires **Typst 0.15.0 or newer**. Install the source build to run the examples on this page. [Development](#development)
 
 ## Quick Start
 
@@ -45,11 +45,11 @@ The same Mermaid source can use a Merman preset, a Theme v2 document, or a class
 #mermaid(source, theme: "forest")
 ```
 
-Pass a Merman preset ID or a Theme v2 dictionary to `theme`. Set `appearance` to `"light"` or `"dark"` to use a supported appearance. An omitted value uses the theme's default. Get all 13 presets, their appearances, and the available Mermaid names from [theme-catalog](#theme-catalog).
+Pass a Merman preset ID, a Theme v2 document, or a selector such as `(preset: "studio", precedence: "source")` or `(document: custom)` to `theme`. Set `appearance` to `"light"` or `"dark"` to select a supported appearance. Otherwise the theme uses its default, or a dark appearance when [document context](#document-fonts) detects a dark page. Get all 13 presets, their appearances, and the available Mermaid names from [theme-catalog](#theme-catalog).
 
-Classic names such as `"forest"`, `"base"`, and `"neutral"` use Mermaid's own styling. Configure Mermaid theme variables with `site-config: (themeVariables: (...))`. Use `theme: "none"` to clear a profile's theme selection. An explicit `background` sets the canvas base for either rendering path. Use a hex color for an opaque background or `"transparent"` to show the page through the canvas base.
+Classic names such as `"forest"`, `"base"`, and `"neutral"` use Mermaid's own styling. Configure Mermaid theme variables with `site-config: (themeVariables: (...))`. Use `theme: "none"` to clear a profile's theme selection. An explicit `background` sets the canvas base for either rendering path. Use a Typst color such as `white`, `rgb("#111827")`, or `luma(20)`, or a CSS color string. Use `"transparent"` or `"none"` to show the page through the canvas base.
 
-A direct `theme` replaces the profile's theme and its `appearance`. Supply only `appearance` to change the appearance of the profile's selected Merman theme. These rules apply to images, figures, SVG/results, and raw blocks.
+A direct `theme` replaces the profile's theme, appearance, and precedence. Use `appearance` or `theme-precedence` alone to modify the profile's selection. For native themes, `theme-precedence: "host"` (the default) favors the selected theme, while `"source"` lets an explicit theme in the Mermaid diagram take precedence. These rules apply to images, figures, SVG/results, and raw blocks.
 
 ## Use Diagrams in Documents
 
@@ -63,7 +63,6 @@ Turn Mermaid fences into diagrams with one show rule:
 #show raw.where(lang: "mermaid"): show-mermaid-blocks(
   theme: "studio",
   document-context: true,
-  width: 100%,
 )
 
 ```mermaid
@@ -75,7 +74,9 @@ sequenceDiagram
 ```
 ````
 
-Raw-block handlers default to `error-mode: "placeholder"`: an invalid fence stays visible as a marked block. Use `error-mode: "panic"` to fail the compile on the first rendering error. Avoid a fixed `id` in a document-wide show rule unless it handles only one diagram; otherwise the SVG IDs repeat.
+Raw blocks and direct calls default to `width: auto`, so small and vertical diagrams keep their natural size without being enlarged to the full line. Use `width: 100%` when you deliberately want an image to fill its container. Use `max-width: 14cm` to cap an image without enlarging it, or `layout: (adaptation: "fit-width")` with a `container-width` or document context to let supported layouts adapt their geometry. `fit-width` does not scale the finished image.
+
+Raw-block handlers default to `error-mode: "placeholder"`, so an invalid fence stays visible as a marked block. Use `error-mode: "panic"` to fail the compile on the first rendering error. Avoid a fixed `id` in a document-wide show rule unless it handles only one diagram. Otherwise the SVG IDs repeat.
 
 ### Set document defaults
 
@@ -91,12 +92,10 @@ As an ordinary Typst function, `mermaid` takes reusable defaults through `.with(
 #let diagram = mermaid.with(
   profile: diagram-style,
   document-context: true,
-  width: 100%,
 )
 #show raw.where(lang: "mermaid"): show-mermaid-blocks(
   profile: diagram-style,
   document-context: true,
-  width: 100%,
 )
 
 #diagram("flowchart LR\n  Source --> Document")
@@ -121,18 +120,17 @@ Keep common diagram settings in a profile, then reuse them for images, figures, 
 #let source = "flowchart LR\n  Draft --> Review\n  Review --> Publish"
 #let diagrams = mermaid-profile(
   theme: "studio",
-  background: "#ffffff",
-  typography: (font: ("Arial", "sans-serif"), size: "16px"),
+  background: white,
+  typography: (font: ("Arial", "sans-serif"), size: 12pt),
   figure: (caption-position: top, gap: 1em, outlined: false),
 )
 
-#mermaid(source, profile: diagrams, width: 100%)
+#mermaid(source, profile: diagrams)
 
 #mermaid-figure(
   source,
   profile: diagrams,
   caption: [The publishing workflow.],
-  width: 100%,
   alt: "Draft, review, and publish",
 ) <publishing>
 
@@ -147,7 +145,7 @@ Profiles also work with `mermaid-svg`, `mermaid-result`, and `analyze-mermaid`. 
 
 ### Document Fonts
 
-Rendering is explicit by default. Set `document-context: true` to forward the current Typst font, text size, and finite available width, or supply font intent yourself:
+Rendering is explicit by default. Set `document-context: true` to use the current Typst font, text size, available width, and page appearance. You can also supply font intent yourself.
 
 ```typst
 #import "@preview/merman:0.7.0": mermaid
@@ -155,19 +153,22 @@ Rendering is explicit by default. Set `document-context: true` to forward the cu
 #set text(font: "Arial", size: 12pt)
 #let source = "flowchart LR\n  Document --> Diagram"
 
-#mermaid(source, document-context: true, width: 100%)
+#mermaid(source, document-context: true)
 
 #mermaid(
   source,
   theme: "studio",
-  typography: (font: ("Arial", "sans-serif"), size: "16px"),
-  width: 100%,
+  typography: (font: ("Arial", "sans-serif"), size: 12pt),
 )
 ```
 
-`typography.size` accepts CSS `px` strings, absolute Typst lengths, or numeric CSS pixels. Typst lengths use SVG's 96-DPI coordinates, so `12pt` becomes `16px`. With a Merman theme, the wrapper applies the font stack to the active Theme v2 body role (`sans`, `serif`, or `mono`) and patches the base size. A single font name gets the generic fallback for that role. Inferred document typography uses up to eight font families and a size between 10 and 24 CSS pixels. Family-specific typography can override these values. With classic Mermaid rendering, the wrapper sets Mermaid typography variables. Font descriptors supply their family names. Font files and Typst `covers` constraints stay in the Typst document.
+`typography.size` accepts CSS `px` strings, absolute Typst lengths, or numeric CSS pixels. Typst lengths use SVG's 96-DPI coordinates, so `12pt` becomes `16px`. Explicit sizes must be between 10 and 24 CSS px (7.5pt to 18pt) for both native and classic themes. Inferred document sizes are clamped to this range.
 
-The renderer uses its built-in `deterministic` measurer. Check wrapping in the final document when font metrics matter. The context bridge infers finite width when only a container height is supplied. On an auto-width page, it keeps the renderer's default width.
+Native themes prepend preferred families to the active body font stack without losing preset fallbacks such as `Noto Sans SC`. The shared monospace stack in Blueprint and Carbon Copy is kept intact. Document context does not replace an authored Theme v2 `typography` section. Use explicit `typography` to override it. Family-specific typography can still override the base settings. Classic Mermaid uses Mermaid typography variables. Typst font descriptors contribute family names only, not files or `covers` constraints.
+
+On a dark page such as `#set page(fill: rgb("#111827"))`, native themes with a dark variant use it unless an appearance was explicitly set. Classic themes use their dark variants where available or a light canvas for light-only themes. The context bridge uses `text.fill` as a hint when `page.fill` is not a color.
+
+The renderer uses its built-in `deterministic` measurer. Check wrapping in the final document when font metrics matter. The context bridge infers positive, finite width even when only a container height is supplied. On an auto-width page or in a zero-width container, it keeps the renderer's default layout width.
 
 ## Edit a Theme Document
 
@@ -177,7 +178,7 @@ Use the [Playground](https://frankorz.com/merman/) to preview themes and export 
 #import "@preview/merman:0.7.0": mermaid
 
 #let source = "flowchart LR\n  SavedTheme --> Diagram"
-#mermaid(source, theme: json("custom.theme.json"), width: 100%)
+#mermaid(source, theme: json("custom.theme.json"))
 ```
 
 A short document can inherit a preset and override specific values.
@@ -194,7 +195,7 @@ A short document can inherit a preset and override specific values.
 )
 #let check = resolve-theme(custom, appearance: "dark")
 #assert(check.ok, message: repr(check))
-#mermaid(source, theme: custom, appearance: "dark", width: 100%)
+#mermaid(source, theme: custom, appearance: "dark")
 ```
 
 Use `export-theme-preset("studio")` for a complete editable document or `json.encode(custom, pretty: true)` to copy a smaller patch into a JSON file. See [theme-authoring.typ](examples/theme-authoring.typ) for a round trip.
@@ -211,7 +212,7 @@ Each file is a runnable document:
 | [raw-block.typ](examples/raw-block.typ) | Document-wide Mermaid fences. |
 | [figure.typ](examples/figure.typ) | Typst figures and reusable figure defaults. |
 | [profile.typ](examples/profile.typ) | Shared settings for direct calls and raw blocks. |
-| [document-context.typ](examples/document-context.typ) | Opt-in document typography and width bridging. |
+| [document-context.typ](examples/document-context.typ) | Opt-in document typography and layout width. |
 | [dagre.typ](examples/dagre.typ), [elk.typ](examples/elk.typ) | Explicit layout selection. |
 | [print.typ](examples/print.typ), [presentation.typ](examples/presentation.typ) | White-background print output and a dark slide. |
 | [options.typ](examples/options.typ) | Themes, stable IDs, result handling, and placeholder errors. |
@@ -232,27 +233,29 @@ The relative image and example links are intended for both the repository and Ty
 | Check Mermaid source | [`analyze-mermaid`](#analyze-mermaidsource-) |
 | Discover installed themes | [`theme-catalog`](#theme-catalog) |
 | Export an editable preset | [`export-theme-preset`](#export-theme-presetpreset-id) |
-| Validate and inspect a theme document | [`resolve-theme`](#resolve-themedocument-appearance-none-auto-fix-contrast-false) |
+| Validate and inspect a theme document | [`resolve-theme`](#resolve-themedocument-appearance-none-auto-fix-contrast-false-expand-false) |
 | Inspect compiled capabilities | [`merman-capabilities`](#merman-capabilities) |
 
 ### `mermaid(source, ..)`
 
-Renders a Mermaid string or raw block as an SVG image through Typst `image`.
+Renders a Mermaid string or Typst raw block as an SVG image through Typst `image`. For example, use `#mermaid("flowchart TD\nA --> B")` or pass a backtick-delimited raw block. Ordinary content such as `#mermaid[flowchart]` is not Mermaid source.
 
 | Parameter | Meaning |
 | --- | --- |
-| `width`, `height`, `fit`, `alt` | Forwarded to Typst `image`. |
+| `width`, `height`, `fit`, `alt` | Forwarded to Typst `image`. Width defaults to `auto`. |
+| `max-width` | Optional image width cap as an absolute Typst length or a CSS pixel number. |
 | `scale` | Wraps the image in Typst `scale`; accepts ratios such as `120%` or numbers such as `1.2`. |
-| `document-context` | `false` by default; `true` opts into document font, text size, and available-width bridging. |
+| `document-context` | `false` by default. Use `true` to infer typography, layout width, and page appearance. |
 | `profile` | Reusable settings from `mermaid-profile`. |
 | `typography` | Font family stack and size for the selected rendering path. |
-| `theme` | A Merman preset ID, a classic Mermaid theme name, `"none"`, or a Theme v2 dictionary. |
+| `theme` | A Merman preset ID, a classic Mermaid theme name, `"none"`, a Theme v2 document, or a `preset` / `document` selector. |
 | `appearance` | Optional `"light"` or `"dark"` for a Merman preset or document. |
+| `theme-precedence` | `"host"` or `"source"` for a Merman preset or document. |
 | `id`, `diagram-id` | Stable SVG root ID. Priority goes to direct `diagram-id`, direct `id`, profile `diagram-id`, then profile `id`. |
-| `background` | Canvas base color, as a hex string or `"transparent"`. |
+| `background` | Canvas base color as a Typst color or CSS color string. |
 | `error-mode` | `"panic"` by default, or `"placeholder"` / `"text"` to display structured renderer errors. |
 
-Error modes handle errors returned by Merman. Missing WASM files, plugin loading failures, invalid `error-mode` values, and SVG image decoding failures still fail the Typst compile. [Advanced controls](#renderer-controls) cover layout, environments, SVG pipelines, and raw options.
+Error modes handle errors returned by Merman. Source diagnostics include `line:column` when a span is available. The `"text"` mode uses a lighter error color on dark pages. Missing WASM files, plugin loading failures, invalid `error-mode` values, and SVG image decoding failures still fail the Typst compile. [Advanced controls](#renderer-controls) cover layout, environments, SVG pipelines, and raw options.
 
 ### `mermaid-profile(..)`
 
@@ -260,11 +263,11 @@ Returns a reusable settings dictionary, normalized into the same binding options
 
 ### `mermaid-figure(source, ..)`
 
-Wraps a rendered diagram in a native Typst `figure`. Forwards `placement`, `scope`, `supplement`, `numbering`, `gap`, and `outlined`. `caption-position` and `caption-separator` customize the caption. Direct figure parameters override `profile.figure`. Set `document-context: true` to use the same context bridge as `mermaid`.
+Wraps a rendered diagram in a native Typst `figure`. Forwards `kind`, `placement`, `scope`, `supplement`, `numbering`, `gap`, and `outlined`. Direct figure parameters override `profile.figure`, including `kind: auto` and `none` for placement, supplement, and numbering. `caption-position` and `caption-separator` customize plain captions. An explicit `figure.caption(...)` is kept as supplied. Set `document-context: true` to use the same context bridge as `mermaid`.
 
 ### `show-mermaid-blocks(..)`
 
-Returns a raw-block show handler for `raw.where(lang: "mermaid")`. It accepts the image/theme/profile controls above, defaults to `width: 100%` and `error-mode: "placeholder"`, and supports `document-context: true`. See [Raw Blocks](#raw-blocks).
+Returns a raw-block show handler for `raw.where(lang: "mermaid")`. It accepts the image, theme, and profile controls above, defaults to `width: auto` and `error-mode: "placeholder"`, and supports `document-context: true`. See [Raw Blocks](#raw-blocks).
 
 ### `mermaid-svg(source, ..)`
 
@@ -272,7 +275,7 @@ Returns the SVG as a string. This value-returning API does not enter Typst `cont
 
 ### `mermaid-result(source, ..)`
 
-Returns a structured render payload, including `ok`, `svg`, `message`, `operation`, `kind`, and `capability_id`. A successful render reports the effective theme mode, optional preset and appearance, and notices in `metadata.theme_outcome`. The error fields distinguish missing capabilities, invalid input, and general errors without parsing the message. Resource failures expose `details.resource` with the stable limit ID, profile, and actual/max values.
+Returns a structured render payload, including `ok`, `svg`, `message`, `operation`, `kind`, and `capability_id`. A successful render reports the effective theme mode, optional preset and appearance, and notices in `metadata.theme_outcome`. A source error with a diagnostic span also provides `location: (line: ..., column: ...)`, both 1-based. Resource failures expose `details.resource` with the stable limit ID, profile, and actual/max values.
 
 ```typst
 #import "@preview/merman:0.7.0": mermaid-result
@@ -280,7 +283,7 @@ Returns a structured render payload, including `ok`, `svg`, `message`, `operatio
 #let source = "flowchart LR\n  Input --> Output"
 #let result = mermaid-result(source)
 #if result.ok {
-  image(bytes(result.svg), format: "svg", width: 100%)
+  image(bytes(result.svg), format: "svg")
 } else {
   [Diagram error: #result.message]
 }
@@ -288,7 +291,7 @@ Returns a structured render payload, including `ok`, `svg`, `message`, `operatio
 
 ### `analyze-mermaid(source, ..)`
 
-Returns canonical diagnostic analysis schema 1. Invalid Mermaid stays in this payload with `valid: false`; transport, options, and missing-capability errors instead use the structured operation envelope.
+Returns canonical diagnostic analysis schema 1. Invalid Mermaid stays in this payload with `valid: false`. Transport, options, and missing-capability errors panic.
 
 ```typst
 #import "@preview/merman:0.7.0": analyze-mermaid
@@ -307,11 +310,11 @@ Returns catalog schema 2 with `presets`, `mermaid_themes`, and `families`. Each 
 
 ### `export-theme-preset(preset-id)`
 
-Returns the complete editable Theme v2 dictionary for a Merman preset. Pass the result to `theme` or serialize it with `json.encode`.
+Returns the complete editable Theme v2 dictionary for a Merman preset. Pass the result to `theme` or serialize it with `json.encode`. An unknown preset or failed operation panics.
 
-### `resolve-theme(document, appearance: none, auto-fix-contrast: false)`
+### `resolve-theme(document, appearance: none, auto-fix-contrast: false, expand: false)`
 
-Validates a Theme v2 dictionary and returns `ok: true`, `resolved`, and `notices` on success. Document errors return `ok: false` with a `message`, `path`, and any available `line` and `column` in the encoded document. Enable `auto-fix-contrast` to inspect adjusted colors. Rendering still uses the document you pass as `theme`. Transport errors from these helpers contain `code_name`, `kind`, and `message`.
+Validates a Theme v2 dictionary and returns `ok: true`, `resolved`, and `notices` on success. Document errors return `ok: false` with a `message`, `path`, and any available `line` and `column` in the encoded document. Enable `auto-fix-contrast` to inspect adjusted colors or `expand: true` to include the complete `expanded_document`. Rendering still uses the document you pass as `theme`. Transport errors panic.
 
 ### `merman-capabilities()`
 
@@ -330,30 +333,31 @@ Shared profile capacities are unchanged: `constrained` still reports 125,000 lay
 
 ### Option Precedence
 
-Raw `options` always wins. A profile containing `options` is an opaque bundle that bypasses profile and call-site shorthands; direct `options` replaces it. Include theme and SVG settings in that same bundle, or use structured profile fields for field-level overrides.
+Raw `options` is an opaque bundle. Direct `options` replaces a profile's bundle. Do not combine raw options with render shorthands from either the call or its profile, or with `document-context: true`. Such conflicts panic and name the conflicting settings. Image and figure controls still apply. Include theme, layout, and SVG settings in the bundle or use shorthands for field-level overrides.
 
 Without raw options, precedence is field-specific:
 
 - **Site config.** Direct `site-config` replaces the entire profile object. A selected classic `theme` sets its `theme` field.
 - **Environment.** Profile object, profile measurement and math shorthands, direct object, then direct measurement and math shorthands.
-- **Theme.** Direct `theme` replaces the profile's theme and appearance. Direct `appearance` overrides the profile mode when no new theme is supplied.
-- **Typography.** Document context, then profile typography, then direct typography contribute font and size. Explicit shorthands override the corresponding inferred values.
-- **Layout.** Container shorthands extend profile layout. A direct `layout` supplies the full object. Context width applies when these options leave width unset.
+- **Theme.** Direct `theme` replaces the profile's theme, appearance, and precedence. Direct modifiers override the selection's corresponding fields.
+- **Typography.** Profile typography overrides inferred font or size, then direct typography overrides the profile. Inferred typography does not replace an authored Theme v2 `typography` section.
+- **Layout.** Profile object, profile container shorthands, direct object, then direct container shorthands. Fields not overridden are kept. Context width applies only when width remains unset.
 - **Scalars.** Direct value, then profile value, then renderer default.
 
 ### Renderer Controls
 
 | Parameter | Meaning |
 | --- | --- |
-| `pipeline` | `"resvg-safe"` by default for Typst images; `"parity"` for Mermaid-like SVG DOM, or `"readable"` for inspection. The latter two can emit SVG structures that Typst warns about. |
+| `pipeline` | `"resvg-safe"` defaults to compact static SVG without HTML `foreignObject` labels. Use `"parity"` for Mermaid-like SVG DOM or `"readable"` for inspection; the latter two can emit HTML labels that Typst cannot render. |
 | `site-config` | Bounded Mermaid site configuration, including algorithm selection. |
-| `layout` | Full binding layout object for container geometry; overrides container shorthands. |
-| `container-width`, `container-height` | `layout.container_width` / `layout.container_height` shorthands. |
+| `layout` | Binding layout fields for container geometry and supported layout adaptation. |
+| `container-width`, `container-height` | `layout.container_width` / `layout.container_height` shorthands, as absolute Typst lengths or CSS pixel numbers. |
 | `environment` | Full render-environment object, including `text_measurement` and `math_renderer`. |
 | `text-measurement`, `math-renderer` | Environment shorthands; direct values override direct environment fields, which override profile values. |
 | `drop-native-duplicate-fallbacks` | Removes duplicate native fallback text in SVG post-processing. |
 | `fixed-today`, `fixed-local-offset-minutes` | Deterministic date controls for date-sensitive diagrams. |
-| `options` | Raw Rust binding options; bypasses shorthand generation but retains general binding validation and resource policy. |
+| `resources`, `max-layout-work-units`, `max-source-bytes` | Binding resource profile and limits, with shorthands for layout work and source bytes. |
+| `options` | Raw binding options with general validation and resource policy. An omitted `svg.pipeline` uses `"resvg-safe"`. |
 
 General bindings reject host-owned `site-config.themeCSS` and `site-config.secure`, along with the raw SVG fields `scoped_css` and `css_override_policy` and their camelCase variants. Use a Theme v2 document, `site-config.themeVariables`, or `background` for document styling. Use `text-measurement: "deterministic"` and `math-renderer: "none"` to select the render environment explicitly.
 
@@ -367,14 +371,9 @@ An omitted or null `resources.profile` inherits the Typst SVG default. Explicit 
 #import "@preview/merman:0.7.0": mermaid, mermaid-profile
 
 #let source = "flowchart LR\n  Source --> Diagram"
-#let layout-options = (
-  version: 4,
-  resources: (limits: (max_layout_work_units: 20000000)),
-  svg: (pipeline: "resvg-safe"),
-)
-#mermaid(source, options: layout-options)
+#mermaid(source, max-layout-work-units: 20000000)
 
-#let diagrams = mermaid-profile(options: layout-options)
+#let diagrams = mermaid-profile(max-layout-work-units: 20000000)
 #mermaid(source, profile: diagrams)
 ```
 
@@ -502,7 +501,7 @@ Source fixtures cover API, options, themes, environments, context, errors, figur
 
 The builder verifies artifact-recipe provenance in its private build directory, stages only the runtime wrapper, WASM, examples, and legal materials, then snapshots and verifies their complete file shape and contents. It rechecks live source identity before atomically replacing the version directory. Build receipts are not published.
 
-The sole package profile, `publish`, includes SVG rendering, analysis, the complete Mermaid language catalog, and Cytoscape and ELK layouts. There are no alternate bridge-only or SVG-only profiles. ASCII, PNG, JPEG, and PDF operations are not compiled because this wrapper exposes none of them. Maintainer experiments use direct Cargo features without creating another package identity or release recipe.
+The sole package profile, `publish`, includes SVG rendering, analysis, the complete Mermaid language catalog, and the Cytoscape, Dagre, and ELK layout engines. There are no alternate bridge-only or SVG-only profiles. ASCII, PNG, JPEG, and PDF operations are not compiled because this wrapper exposes none of them. Maintainer experiments use direct Cargo features without creating another package identity or release recipe.
 
 ## License
 
