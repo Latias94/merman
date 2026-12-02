@@ -173,6 +173,14 @@ fn run_lint(root: &Path, packages: &[String]) -> Result<(), XtaskError> {
 }
 
 fn run_tests(root: &Path, packages: &[String]) -> Result<(), XtaskError> {
+    run_tests_with_features(root, packages, false)
+}
+
+fn run_tests_with_features(
+    root: &Path,
+    packages: &[String],
+    all_features: bool,
+) -> Result<(), XtaskError> {
     let has_nextest = Command::new(cargo_bin())
         .args(["nextest", "--version"])
         .current_dir(root)
@@ -194,6 +202,9 @@ fn run_tests(root: &Path, packages: &[String]) -> Result<(), XtaskError> {
             args.push("-p");
             args.push(pkg.as_str());
         }
+    }
+    if all_features {
+        args.push("--all-features");
     }
     run_cargo(root, &args)
 }
@@ -231,7 +242,7 @@ fn run_ascii(root: &Path) -> Result<(), XtaskError> {
         .iter()
         .map(|pkg| (*pkg).to_string())
         .collect();
-    run_tests(root, &packages)?;
+    run_tests_with_features(root, &packages, true)?;
 
     println!("==> [ci] Checking ASCII capability contract");
     let python = resolve_python(root)?;
