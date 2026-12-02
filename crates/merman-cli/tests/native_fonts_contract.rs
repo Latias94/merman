@@ -1348,9 +1348,10 @@ mod large_font_inventory {
         )
         .unwrap();
         let seed = FontRef::new(&seed).unwrap();
+        let limits = merman::svg::export::NativeFontLimits::default();
         // Distinct faces avoid catalog deduplication. Each cmap fits the per-face limit,
-        // and the sum exceeds the 16 MiB discovery limit.
-        let groups = (0x20000..0x48000)
+        // and the sum exceeds the default bounded system-cmap-bytes discovery limit.
+        let groups = (0x20000..(0x20000 + 86_000 * 2))
             .step_by(2)
             .map(|codepoint| SequentialMapGroup::new(codepoint, codepoint, 1))
             .collect();
@@ -1360,8 +1361,17 @@ mod large_font_inventory {
             CmapSubtable::format_12(0, groups),
         )]))
         .unwrap();
-        for index in 0..18 {
-            let family = format!("MermanInventory{index:02}");
+        assert!(
+            cmap.len() <= limits.max_system_cmap_table_bytes,
+            "each synthetic cmap must fit the per-face limit"
+        );
+        let file_count = limits.max_system_cmap_bytes / cmap.len() + 2;
+        assert!(
+            file_count * cmap.len() > limits.max_system_cmap_bytes,
+            "inventory must exceed default max_system_cmap_bytes"
+        );
+        for index in 0..file_count {
+            let family = format!("MermanInventory{index:03}");
             let name = Name::new(
                 [
                     NameId::FAMILY_NAME,
@@ -1463,6 +1473,9 @@ mod large_font_inventory {
             stderr.contains("native font limit system-cmap-bytes exceeded"),
             "{stderr}"
         );
+        assert!(!stderr.contains("I/O error:"), "{stderr}");
+        assert!(stderr.contains("--font-system platform"), "{stderr}");
+        assert!(stderr.contains("--font-file"), "{stderr}");
         assert!(!stderr.contains("--font-max-bytes"), "{stderr}");
         assert!(bounded.stdout.is_empty());
         assert!(!temp.path().join("bounded.png").exists());

@@ -42,6 +42,7 @@ impl PreparedRawSvgFonts {
         use merman::svg::export::ExportError;
 
         let mut loader_failed = false;
+        let mut loader_used_platform = false;
         let result = prepare(&mut |needs_fonts, control| {
             if self.sources.is_empty() && (!needs_fonts || !self.options.system_fonts) {
                 return Ok(None);
@@ -50,7 +51,11 @@ impl PreparedRawSvgFonts {
             options.system_fonts &= needs_fonts;
             load_native_font_context(options, self.system, control)
                 .map(Some)
-                .inspect_err(|_| loader_failed = true)
+                .map_err(|(error, used_platform)| {
+                    loader_failed = true;
+                    loader_used_platform = used_platform;
+                    error
+                })
         });
         result.map_err(|error| match error {
             ExportError::FontSourceUnavailable if !self.options.system_fonts => {
@@ -59,7 +64,7 @@ impl PreparedRawSvgFonts {
                 )
             }
             ExportError::NativeFont(error) if loader_failed => {
-                native_font_error(error, &self.sources)
+                native_font_error(error, &self.sources, loader_used_platform)
             }
             other => merman::RenderError::from(other).into(),
         })
@@ -112,32 +117,40 @@ pub(super) fn load_cli_font_context(
 ) -> Result<NativeFontContext, CliError> {
     let result = load_native_font_context(options, system, control);
     crate::operation::checkpoint(control, merman::OperationPhase::Admission)?;
-    result.map_err(|error| native_font_error(error, sources))
+    result.map_err(|(error, used_platform)| native_font_error(error, sources, used_platform))
 }
 
 fn load_native_font_context(
     options: NativeFontOptions,
     system: Option<FontSystemKind>,
     control: &OperationControl,
-) -> Result<NativeFontContext, NativeFontError> {
+) -> Result<NativeFontContext, (NativeFontError, bool)> {
     #[cfg(feature = "platform-system-font-query")]
     {
         if options.system_fonts && FontSystemKind::platform_selected(system) {
             if system == Some(FontSystemKind::Platform) {
-                return options.load_platform(control);
+                return options
+                    .load_platform(control)
+                    .map_err(|error| (error, true));
             }
             return match options.clone().load_platform(control) {
-                Err(NativeFontError::PlatformDiscoveryUnavailable { .. }) => options.load(control),
-                result => result,
+                Err(NativeFontError::PlatformDiscoveryUnavailable { .. }) => {
+                    options.load(control).map_err(|error| (error, false))
+                }
+                result => result.map_err(|error| (error, true)),
             };
         }
     }
     #[cfg(not(feature = "platform-system-font-query"))]
     let _ = system;
-    options.load(control)
+    options.load(control).map_err(|error| (error, false))
 }
 
-pub(super) fn native_font_error(error: NativeFontError, sources: &[FontSource]) -> CliError {
+pub(super) fn native_font_error(
+    error: NativeFontError,
+    sources: &[FontSource],
+    used_platform: bool,
+) -> CliError {
     if let Some(("native_font_bytes", actual, maximum)) = error.resource_limit() {
         let path = match (&error, sources) {
             (
@@ -153,6 +166,20 @@ pub(super) fn native_font_error(error: NativeFontError, sources: &[FontSource]) 
             activity: FontBudgetActivity::Load(path),
             actual,
             maximum,
+        };
+    }
+    if let NativeFontError::Limit {
+        resource,
+        actual,
+        limit,
+    } = &error
+        && crate::error::is_system_discovery_limit(resource)
+    {
+        return CliError::NativeFontDiscoveryLimit {
+            resource,
+            actual: *actual,
+            limit: *limit,
+            platform_requested: used_platform,
         };
     }
     match error {
@@ -190,6 +217,7 @@ mod tests {
                     limit: 128,
                 },
                 &[FontSource::File(font.clone())],
+                false,
             );
             assert!(matches!(
                 error,
@@ -200,6 +228,46 @@ mod tests {
                 } if path.as_deref() == expected
             ));
         }
+    }
+
+    #[test]
+    fn bounded_system_discovery_limits_report_actionable_help() {
+        let error = native_font_error(
+            NativeFontError::Limit {
+                resource: "system-cmap-bytes",
+                actual: 67_108_865,
+                limit: 67_108_864,
+            },
+            &[],
+            false,
+        );
+        assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
+        let rendered = error.to_string();
+        assert!(
+            rendered.contains("native font limit system-cmap-bytes exceeded: 67108865 > 67108864")
+        );
+        assert!(!rendered.contains("I/O error:"));
+        assert!(!rendered.contains("--font-max-bytes"));
+        assert!(rendered.contains("--font-system platform"));
+        assert!(rendered.contains("--font-file"));
+
+        let platform_table = native_font_error(
+            NativeFontError::Limit {
+                resource: "system-cmap-table-bytes",
+                actual: 1_048_577,
+                limit: 1_048_576,
+            },
+            &[],
+            true,
+        );
+        assert_eq!(platform_table.exit_code(), std::process::ExitCode::from(3));
+        let rendered_platform = platform_table.to_string();
+        assert!(
+            rendered_platform
+                .contains("native font limit system-cmap-table-bytes exceeded: 1048577 > 1048576")
+        );
+        assert!(!rendered_platform.contains("Retry with --font-system platform"));
+        assert!(rendered_platform.contains("--font-file"));
     }
 
     #[cfg(feature = "platform-system-font-query")]
