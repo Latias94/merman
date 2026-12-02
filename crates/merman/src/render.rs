@@ -202,6 +202,9 @@ impl From<merman_core::Error> for RenderError {
     fn from(error: merman_core::Error) -> Self {
         match error {
             merman_core::Error::OperationCancelled(error) => Self::Cancelled(error),
+            merman_core::Error::OperationResourceTerminal(error) => {
+                crate::operation_runner::operation_terminal_error(error)
+            }
             merman_core::Error::RuntimePolicy(error) => {
                 Self::RuntimePolicy(TerminalRuntimePolicyError::from(error))
             }

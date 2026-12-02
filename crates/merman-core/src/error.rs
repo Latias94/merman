@@ -165,6 +165,9 @@ pub enum Error {
     OperationCancelled(#[from] crate::OperationCancelled),
 
     #[error(transparent)]
+    OperationResourceTerminal(merman_model::OperationLedgerError),
+
+    #[error(transparent)]
     Internal(#[from] InternalFailure),
 
     #[error(transparent)]
@@ -219,6 +222,17 @@ pub enum Error {
 }
 
 impl Error {
+    pub(crate) fn check_operation_terminal(
+        control: &crate::OperationControl,
+        phase: crate::OperationPhase,
+    ) -> crate::OperationControlResult<Result<()>> {
+        match control.terminal_checkpoint_at(phase) {
+            Ok(()) => Ok(Ok(())),
+            Err(merman_model::OperationLedgerError::Cancelled(error)) => Err(error),
+            Err(error) => Ok(Err(Self::OperationResourceTerminal(error))),
+        }
+    }
+
     pub fn diagram_parse_fallback(
         diagram_type: impl Into<String>,
         message: impl Into<String>,

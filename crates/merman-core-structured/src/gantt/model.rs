@@ -1,6 +1,6 @@
 use super::*;
+use merman_model::OperationControlResult;
 use merman_model::text::is_ecmascript_whitespace;
-use merman_model::{OperationControl, OperationControlResult};
 
 #[derive(Debug, Clone)]
 pub(super) enum StartTimeRaw {
@@ -50,6 +50,8 @@ pub(super) struct GanttDb {
     pub(super) today_marker: String,
     pub(super) includes: Vec<String>,
     pub(super) excludes: Vec<String>,
+    include_keys: HashSet<String>,
+    exclude_keys: HashSet<String>,
     pub(super) links: HashMap<String, String>,
     pub(super) click_events: HashMap<String, GanttClickEvent>,
 
@@ -108,12 +110,20 @@ impl GanttDb {
         self.today_marker = txt.to_string();
     }
 
-    pub(super) fn set_includes(&mut self, txt: &str) {
-        merge_list_lower(&mut self.includes, txt);
+    pub(super) fn set_includes(
+        &mut self,
+        txt: &str,
+        control: &OperationControl,
+    ) -> OperationControlResult<()> {
+        merge_list_lower(&mut self.includes, &mut self.include_keys, txt, control)
     }
 
-    pub(super) fn set_excludes(&mut self, txt: &str) {
-        merge_list_lower(&mut self.excludes, txt);
+    pub(super) fn set_excludes(
+        &mut self,
+        txt: &str,
+        control: &OperationControl,
+    ) -> OperationControlResult<()> {
+        merge_list_lower(&mut self.excludes, &mut self.exclude_keys, txt, control)
     }
 
     pub(super) fn set_weekday(&mut self, txt: &str) {
@@ -224,8 +234,12 @@ impl GanttDb {
         self.set_class(ids, "clickable");
     }
 
-    pub(super) fn parse_task_info(&mut self, fields: &[&str]) -> TaskInfo {
-        parse_task_data(&mut self.task_cnt, fields)
+    pub(super) fn parse_task_info(
+        &mut self,
+        fields: &[&str],
+        control: &OperationControl,
+    ) -> OperationControlResult<TaskInfo> {
+        parse_task_data(&mut self.task_cnt, fields, control)
     }
 
     pub(super) fn add_task(&mut self, descr: &str, data: &str, task_info: TaskInfo) {
@@ -270,26 +284,32 @@ impl GanttDb {
         self.task_index.insert(task_info.id, pos);
     }
 
-    fn compile_tasks_controlled(
+    fn compile_tasks_controlled<'format>(
         &mut self,
+        format: &'format DayjsFormat,
+        dates: &mut Option<GanttDateIndex<'format>>,
         runtime: &OperationContext,
-        control: &OperationControl,
-    ) -> OperationControlResult<Result<bool>> {
+        work: &mut GanttDateWork<'_>,
+    ) -> std::result::Result<bool, GanttTaskError> {
         let mut all_processed = true;
         for i in 0..self.raw_tasks.len() {
             if i % 128 == 0 {
-                control.checkpoint()?;
+                work.control.checkpoint()?;
             }
-            let processed = match self.compile_task(i, runtime) {
-                Ok(processed) => processed,
-                Err(error) => return Ok(Err(error)),
-            };
+            let processed = self.compile_task(i, format, dates, runtime, work)?;
             all_processed = all_processed && processed;
         }
-        Ok(Ok(all_processed))
+        Ok(all_processed)
     }
 
-    fn compile_task(&mut self, pos: usize, runtime: &OperationContext) -> Result<bool> {
+    fn compile_task<'format>(
+        &mut self,
+        pos: usize,
+        format: &'format DayjsFormat,
+        dates: &mut Option<GanttDateIndex<'format>>,
+        runtime: &OperationContext,
+        work: &mut GanttDateWork<'_>,
+    ) -> std::result::Result<bool, GanttTaskError> {
         let start_spec = self.raw_tasks.get(pos).map(|t| t.raw.start_time.clone());
         let Some(start_spec) = start_spec else {
             return Ok(false);
@@ -305,7 +325,7 @@ impl GanttDb {
                 }
             }
             StartTimeRaw::GetStartDate { start_data } => {
-                let start_time = get_start_date(self, &self.date_format, &start_data, runtime)?;
+                let start_time = get_start_date(self, format, &start_data, runtime)?;
                 if let Some(start_time) = start_time {
                     self.raw_tasks[pos].start_time = Some(start_time);
                 }
@@ -320,7 +340,7 @@ impl GanttDb {
         let end_time = get_end_date(
             self,
             start_time,
-            &self.date_format,
+            format,
             &end_data,
             self.inclusive_end_dates,
             runtime,
@@ -330,13 +350,20 @@ impl GanttDb {
 
         if self.raw_tasks[pos].processed {
             self.raw_tasks[pos].manual_end_time = is_strict_yyyy_mm_dd(&end_data);
-            self.check_task_dates(pos, runtime)?;
+            self.check_task_dates(pos, format, dates, runtime, work)?;
         }
 
         Ok(self.raw_tasks[pos].processed)
     }
 
-    fn check_task_dates(&mut self, pos: usize, runtime: &OperationContext) -> Result<()> {
+    fn check_task_dates<'format>(
+        &mut self,
+        pos: usize,
+        format: &'format DayjsFormat,
+        dates: &mut Option<GanttDateIndex<'format>>,
+        runtime: &OperationContext,
+        work: &mut GanttDateWork<'_>,
+    ) -> std::result::Result<(), GanttTaskError> {
         if self.excludes.is_empty() || self.raw_tasks[pos].manual_end_time {
             return Ok(());
         }
@@ -350,8 +377,16 @@ impl GanttDb {
         let Some(start_time) = add_days_local(start_time, 1, runtime) else {
             return Ok(());
         };
+        if start_time > end_time {
+            self.raw_tasks[pos].render_end_time = None;
+            return Ok(());
+        }
+        let dates = match dates {
+            Some(dates) => dates,
+            None => dates.insert(GanttDateIndex::new(self, format, work.control)?),
+        };
         let (fixed_end_time, render_end_time) =
-            fix_task_dates(self, start_time, end_time, &self.date_format, runtime)?;
+            fix_task_dates(dates, start_time, end_time, runtime, work)?;
         self.raw_tasks[pos].end_time = Some(fixed_end_time);
         self.raw_tasks[pos].render_end_time = render_end_time;
 
@@ -362,24 +397,28 @@ impl GanttDb {
         &mut self,
         runtime: &OperationContext,
         control: &OperationControl,
-    ) -> OperationControlResult<Result<()>> {
-        control.checkpoint()?;
-        let mut all = match self.compile_tasks_controlled(runtime, control)? {
-            Ok(all) => all,
-            Err(error) => return Ok(Err(error)),
-        };
+    ) -> std::result::Result<DayjsFormat, GanttTaskError> {
+        control.terminal_checkpoint_at(OperationPhase::Parse)?;
+        let format = DayjsFormat::compile(
+            if self.raw_tasks.is_empty() {
+                ""
+            } else {
+                &self.date_format
+            },
+            control,
+        )?;
+        let mut dates = None;
+        let mut work = GanttDateWork { control, steps: 0 };
+        let mut all = self.compile_tasks_controlled(&format, &mut dates, runtime, &mut work)?;
         let max_depth = 10;
         let mut iters = 0;
         while !all && iters < max_depth {
             control.checkpoint()?;
-            all = match self.compile_tasks_controlled(runtime, control)? {
-                Ok(all) => all,
-                Err(error) => return Ok(Err(error)),
-            };
+            all = self.compile_tasks_controlled(&format, &mut dates, runtime, &mut work)?;
             iters += 1;
         }
         control.checkpoint()?;
-        Ok(Ok(()))
+        Ok(format)
     }
 
     pub(super) fn take_tasks(&mut self) -> Vec<RawTask> {
@@ -434,98 +473,92 @@ pub(super) struct TaskInfo {
     vert: bool,
 }
 
-fn split_list_lower(txt: &str) -> Vec<String> {
-    txt.to_lowercase()
-        .split(|c| is_ecmascript_whitespace(c) || c == ',')
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .collect()
-}
-
-fn merge_list_lower(existing: &mut Vec<String>, txt: &str) {
-    for token in split_list_lower(txt) {
-        if !existing.contains(&token) {
+fn merge_list_lower(
+    existing: &mut Vec<String>,
+    keys: &mut HashSet<String>,
+    txt: &str,
+    control: &OperationControl,
+) -> OperationControlResult<()> {
+    control.checkpoint()?;
+    let lower = txt.to_lowercase();
+    for (index, token) in lower
+        .split(|ch| is_ecmascript_whitespace(ch) || ch == ',')
+        .enumerate()
+    {
+        if index.is_multiple_of(128) {
+            control.checkpoint()?;
+        }
+        if !token.is_empty() && !keys.contains(token) {
+            let token = token.to_owned();
+            keys.insert(token.clone());
             existing.push(token);
         }
     }
+    Ok(())
 }
 
-fn parse_task_data(task_cnt: &mut i64, fields: &[&str]) -> TaskInfo {
-    let mut data: Vec<String> = fields.iter().map(|field| (*field).to_string()).collect();
-
+fn parse_task_data(
+    task_cnt: &mut i64,
+    fields: &[&str],
+    control: &OperationControl,
+) -> OperationControlResult<TaskInfo> {
     let mut active = false;
     let mut done = false;
     let mut crit = false;
     let mut milestone = false;
     let mut vert = false;
 
-    let tags = ["active", "done", "crit", "milestone", "vert"];
-    let mut match_found = true;
-    while match_found && !data.is_empty() {
-        match_found = false;
-        for tag in tags {
-            if data
-                .first()
-                .is_some_and(|s| s.trim_matches(is_ecmascript_whitespace) == tag)
-            {
-                match tag {
-                    "active" => active = true,
-                    "done" => done = true,
-                    "crit" => crit = true,
-                    "milestone" => milestone = true,
-                    "vert" => vert = true,
-                    _ => {}
-                }
-                data.remove(0);
-                match_found = true;
-                break;
-            }
+    let mut offset = 0;
+    for (index, field) in fields.iter().enumerate() {
+        if index.is_multiple_of(128) {
+            control.checkpoint()?;
         }
+        match field.trim_matches(is_ecmascript_whitespace) {
+            "active" => active = true,
+            "done" => done = true,
+            "crit" => crit = true,
+            "milestone" => milestone = true,
+            "vert" => vert = true,
+            _ => break,
+        }
+        offset += 1;
     }
 
-    for d in &mut data {
-        *d = d.trim_matches(is_ecmascript_whitespace).to_string();
-    }
-
-    let mut next_id = |id_str: Option<&str>| -> String {
-        match id_str {
-            Some(s) => s.to_string(),
-            None => {
-                *task_cnt += 1;
-                format!("task{}", *task_cnt)
-            }
-        }
+    let mut next_id = || {
+        *task_cnt += 1;
+        format!("task{}", *task_cnt)
     };
 
-    match data.len() {
-        1 => TaskInfo {
-            id: next_id(None),
+    let retain = |value: &str| value.trim_matches(is_ecmascript_whitespace).to_owned();
+    Ok(match &fields[offset..] {
+        [end] => TaskInfo {
+            id: next_id(),
             start_time: StartTimeRaw::PrevTaskEnd,
-            end_data: data[0].clone(),
+            end_data: retain(end),
             active,
             done,
             crit,
             milestone,
             vert,
         },
-        2 => TaskInfo {
-            id: next_id(None),
+        [start, end] => TaskInfo {
+            id: next_id(),
             start_time: StartTimeRaw::GetStartDate {
-                start_data: data[0].clone(),
+                start_data: retain(start),
             },
-            end_data: data[1].clone(),
+            end_data: retain(end),
             active,
             done,
             crit,
             milestone,
             vert,
         },
-        3 => TaskInfo {
-            id: next_id(Some(&data[0])),
+        [id, start, end] => TaskInfo {
+            id: retain(id),
             start_time: StartTimeRaw::GetStartDate {
-                start_data: data[1].clone(),
+                start_data: retain(start),
             },
-            end_data: data[2].clone(),
+            end_data: retain(end),
             active,
             done,
             crit,
@@ -533,7 +566,7 @@ fn parse_task_data(task_cnt: &mut i64, fields: &[&str]) -> TaskInfo {
             vert,
         },
         _ => TaskInfo {
-            id: next_id(None),
+            id: next_id(),
             start_time: StartTimeRaw::PrevTaskEnd,
             end_data: String::new(),
             active,
@@ -542,5 +575,5 @@ fn parse_task_data(task_cnt: &mut i64, fields: &[&str]) -> TaskInfo {
             milestone,
             vert,
         },
-    }
+    })
 }

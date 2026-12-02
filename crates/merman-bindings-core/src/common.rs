@@ -144,9 +144,45 @@ pub(crate) fn input_resource_limit_error(
 }
 
 #[cfg_attr(not(any(feature = "svg", feature = "compat-json")), allow(dead_code))]
-pub(crate) fn core_error(error: merman::Error) -> BindingError {
+pub(crate) fn core_error(
+    error: merman::Error,
+    profile: merman::model::resources::ResourceProfile,
+) -> BindingError {
     match error {
         merman::Error::OperationCancelled(error) => BindingError::cancelled(error),
+        merman::Error::OperationResourceTerminal(error) => {
+            use merman::model::OperationLedgerError;
+            let message = error.to_string();
+            match error {
+                OperationLedgerError::Cancelled(error) => BindingError::cancelled(error),
+                OperationLedgerError::ResourceLimitExceeded(error) => {
+                    BindingError::resource_limit_with_cause(
+                        BindingResourceLimitCause::Ceiling,
+                        error.resource_phase,
+                        error.id,
+                        error.consumed.saturating_add(error.requested),
+                        error.limit,
+                        profile.id(),
+                        message,
+                    )
+                }
+                OperationLedgerError::ArithmeticOverflow {
+                    id,
+                    resource_phase,
+                    actual,
+                    maximum,
+                    ..
+                } => BindingError::resource_limit_with_cause(
+                    BindingResourceLimitCause::ArithmeticOverflow,
+                    resource_phase,
+                    id,
+                    actual,
+                    maximum,
+                    profile.id(),
+                    message,
+                ),
+            }
+        }
         merman::Error::RuntimePolicy(error) => runtime_policy_error(error),
         #[cfg(any(feature = "svg", feature = "compat-json"))]
         merman::Error::ThemeEvaluationLimit(error) => {

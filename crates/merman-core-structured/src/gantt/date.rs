@@ -47,7 +47,75 @@ enum DayjsToken {
     WeekdayShort,
 }
 
-fn tokenize_dayjs_format(fmt: &str) -> Vec<DayjsFormatItem> {
+pub(super) struct DayjsFormat {
+    items: Vec<DayjsFormatItem>,
+    empty: bool,
+    canonical: bool,
+    timestamp: bool,
+}
+
+impl DayjsFormat {
+    pub(super) fn compile(
+        fmt: &str,
+        control: &OperationControl,
+    ) -> std::result::Result<Self, OperationCancelled> {
+        let fmt = fmt.trim();
+        Ok(Self {
+            items: tokenize_dayjs_format(fmt, control)?,
+            empty: fmt.is_empty(),
+            canonical: fmt == "YYYY-MM-DD",
+            timestamp: matches!(fmt, "x" | "X"),
+        })
+    }
+
+    pub(super) fn is_canonical(&self) -> bool {
+        self.canonical
+    }
+
+    pub(super) fn literal(&self) -> Option<&str> {
+        match self.items.as_slice() {
+            [] => Some(""),
+            [DayjsFormatItem::Literal(value)] => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(super) fn min_output_bytes(&self) -> usize {
+        self.items
+            .iter()
+            .map(|item| match item {
+                DayjsFormatItem::Literal(value) => value.len(),
+                DayjsFormatItem::Token(token) => match token {
+                    DayjsToken::Year4 => 4,
+                    DayjsToken::OffsetColon => 6,
+                    DayjsToken::OffsetNoColon => 5,
+                    DayjsToken::MonthNameLong
+                    | DayjsToken::MonthNameShort
+                    | DayjsToken::DayOrdinal
+                    | DayjsToken::Millis3
+                    | DayjsToken::WeekdayShort
+                    | DayjsToken::WeekdayLong => 3,
+                    DayjsToken::Year2
+                    | DayjsToken::Month2
+                    | DayjsToken::Day2
+                    | DayjsToken::Hour24_2
+                    | DayjsToken::Hour12_2
+                    | DayjsToken::Minute2
+                    | DayjsToken::Second2
+                    | DayjsToken::Millis2
+                    | DayjsToken::AmPmUpper
+                    | DayjsToken::AmPmLower => 2,
+                    _ => 1,
+                },
+            })
+            .sum()
+    }
+}
+
+fn tokenize_dayjs_format(
+    fmt: &str,
+    control: &OperationControl,
+) -> std::result::Result<Vec<DayjsFormatItem>, OperationCancelled> {
     let mut out: Vec<DayjsFormatItem> = Vec::new();
 
     fn push_lit(out: &mut Vec<DayjsFormatItem>, s: &str) {
@@ -93,14 +161,29 @@ fn tokenize_dayjs_format(fmt: &str) -> Vec<DayjsFormatItem> {
 
     let bytes = fmt.as_bytes();
     let mut i = 0usize;
+    let mut next_checkpoint = 0;
+    let mut no_closing_bracket = false;
     while i < bytes.len() {
-        if bytes[i] == b'['
-            && let Some(end_rel) = fmt[i + 1..].find(']')
-        {
-            let inside = &fmt[i + 1..i + 1 + end_rel];
-            push_lit(&mut out, inside);
-            i = i + 1 + end_rel + 1;
-            continue;
+        if i >= next_checkpoint {
+            control.checkpoint()?;
+            next_checkpoint = i.saturating_add(1024);
+        }
+        if bytes[i] == b'[' && !no_closing_bracket {
+            let mut end = i + 1;
+            while end < bytes.len() && bytes[end] != b']' {
+                if end >= next_checkpoint {
+                    control.checkpoint()?;
+                    next_checkpoint = end.saturating_add(1024);
+                }
+                end += 1;
+            }
+            if end < bytes.len() {
+                push_lit(&mut out, &fmt[i + 1..end]);
+                i = end + 1;
+                continue;
+            }
+            no_closing_bracket = true;
+            next_checkpoint = i;
         }
 
         let Some(rest) = fmt.get(i..) else {
@@ -120,12 +203,12 @@ fn tokenize_dayjs_format(fmt: &str) -> Vec<DayjsFormatItem> {
             let Some(ch) = rest.chars().next() else {
                 break;
             };
-            push_lit(&mut out, &ch.to_string());
+            push_lit(&mut out, &rest[..ch.len_utf8()]);
             i += ch.len_utf8();
         }
     }
 
-    out
+    Ok(out)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -155,16 +238,14 @@ fn split_at_char_boundary(s: &str, byte_idx: usize) -> (&str, &str) {
 }
 
 pub(super) fn parse_dayjs_like_strict(
-    date_format: &str,
+    date_format: &DayjsFormat,
     s: &str,
     runtime: &OperationContext,
 ) -> Option<OffsetDateTime> {
-    let fmt = date_format.trim();
-    if fmt.is_empty() {
+    if date_format.empty {
         return None;
     }
-
-    let items = tokenize_dayjs_format(fmt);
+    let items = &date_format.items;
 
     fn parse_signed_i64_prefix(input: &str) -> Option<(i64, &str)> {
         let bytes = input.as_bytes();
@@ -564,7 +645,7 @@ pub(super) fn parse_dayjs_like_strict(
     }
 
     let parts = DayjsParsedParts::default();
-    let (rest, parts) = parse_items(&items, s, &parts)?;
+    let (rest, parts) = parse_items(items, s, &parts)?;
     if !rest.is_empty() {
         return None;
     }
@@ -964,7 +1045,7 @@ pub(super) fn relative_ref_ids<'a>(s: &'a str, keyword: &str) -> Option<&'a str>
 
 pub(super) fn get_start_date(
     db: &GanttDb,
-    date_format: &str,
+    date_format: &DayjsFormat,
     raw: &str,
     runtime: &OperationContext,
 ) -> Result<Option<OffsetDateTime>> {
@@ -1003,8 +1084,7 @@ pub(super) fn get_start_date(
     // Mermaid's ganttDb special-cases timestamp formats `x` / `X`: for positive integer strings,
     // it uses `new Date(Number(str))` rather than strict dayjs parsing. This treats the numeric
     // payload as *milliseconds* for both `x` and `X`.
-    let fmt = date_format.trim();
-    if (fmt == "x" || fmt == "X")
+    if date_format.timestamp
         && is_ascii_digits(s)
         && let Ok(ms) = s.parse::<i64>()
         && let Some(dt) = js_date_from_unix_millis(ms)
@@ -1124,7 +1204,7 @@ fn add_duration(
 pub(super) fn get_end_date(
     db: &GanttDb,
     prev_time: OffsetDateTime,
-    date_format: &str,
+    date_format: &DayjsFormat,
     raw: &str,
     inclusive: bool,
     runtime: &OperationContext,
@@ -1244,87 +1324,90 @@ pub(super) fn ordinal_suffix(n: u32) -> &'static str {
 
 pub(super) fn format_dayjs_like(
     dt: OffsetDateTime,
-    fmt: &str,
-    runtime: &OperationContext,
-) -> String {
-    let fmt = fmt.trim();
-    if fmt.is_empty() {
-        return String::new();
-    }
-
-    let items = tokenize_dayjs_format(fmt);
-    let local = datetime_to_local(dt, runtime);
+    fmt: &DayjsFormat,
+    local: OffsetDateTime,
+    work: &mut GanttDateWork<'_>,
+) -> std::result::Result<String, GanttTaskError> {
     let civil = local.local_datetime();
 
     let mut out = String::new();
-    for item in items {
-        match item {
-            DayjsFormatItem::Literal(s) => out.push_str(&s),
-            DayjsFormatItem::Token(tok) => match tok {
-                DayjsToken::Year4 => out.push_str(&format!("{:04}", civil.year())),
-                DayjsToken::Year2 => {
-                    out.push_str(&format!("{:02}", (civil.year().rem_euclid(100))))
+    for item in &fmt.items {
+        let tok = match item {
+            DayjsFormatItem::Literal(value) => {
+                let mut remaining = value.as_str();
+                while !remaining.is_empty() {
+                    let end = remaining.floor_char_boundary(GANTT_DATE_WORK_CHECK_INTERVAL);
+                    work.charge_steps(end)?;
+                    out.push_str(&remaining[..end]);
+                    remaining = &remaining[end..];
                 }
-                DayjsToken::Month2 => out.push_str(&format!("{:02}", civil.month())),
-                DayjsToken::Month1 => out.push_str(&format!("{}", civil.month())),
-                DayjsToken::MonthNameShort => out.push_str(month_short_name(civil.month())),
-                DayjsToken::MonthNameLong => out.push_str(month_long_name(civil.month())),
-                DayjsToken::Day2 => out.push_str(&format!("{:02}", civil.day())),
-                DayjsToken::Day1 => out.push_str(&format!("{}", civil.day())),
-                DayjsToken::DayOrdinal => {
-                    let d = civil.day();
-                    out.push_str(&format!("{d}{}", ordinal_suffix(d)));
+                continue;
+            }
+            DayjsFormatItem::Token(tok) => tok,
+        };
+        work.charge_step()?;
+        match tok {
+            DayjsToken::Year4 => out.push_str(&format!("{:04}", civil.year())),
+            DayjsToken::Year2 => out.push_str(&format!("{:02}", (civil.year().rem_euclid(100)))),
+            DayjsToken::Month2 => out.push_str(&format!("{:02}", civil.month())),
+            DayjsToken::Month1 => out.push_str(&format!("{}", civil.month())),
+            DayjsToken::MonthNameShort => out.push_str(month_short_name(civil.month())),
+            DayjsToken::MonthNameLong => out.push_str(month_long_name(civil.month())),
+            DayjsToken::Day2 => out.push_str(&format!("{:02}", civil.day())),
+            DayjsToken::Day1 => out.push_str(&format!("{}", civil.day())),
+            DayjsToken::DayOrdinal => {
+                let d = civil.day();
+                out.push_str(&format!("{d}{}", ordinal_suffix(d)));
+            }
+            DayjsToken::Hour24_2 => out.push_str(&format!("{:02}", civil.hour())),
+            DayjsToken::Hour24_1 => out.push_str(&format!("{}", civil.hour())),
+            DayjsToken::Hour12_2 => {
+                let mut h = civil.hour() % 12;
+                if h == 0 {
+                    h = 12;
                 }
-                DayjsToken::Hour24_2 => out.push_str(&format!("{:02}", civil.hour())),
-                DayjsToken::Hour24_1 => out.push_str(&format!("{}", civil.hour())),
-                DayjsToken::Hour12_2 => {
-                    let mut h = civil.hour() % 12;
-                    if h == 0 {
-                        h = 12;
-                    }
-                    out.push_str(&format!("{:02}", h));
+                out.push_str(&format!("{:02}", h));
+            }
+            DayjsToken::Hour12_1 => {
+                let mut h = civil.hour() % 12;
+                if h == 0 {
+                    h = 12;
                 }
-                DayjsToken::Hour12_1 => {
-                    let mut h = civil.hour() % 12;
-                    if h == 0 {
-                        h = 12;
-                    }
-                    out.push_str(&format!("{}", h));
+                out.push_str(&format!("{}", h));
+            }
+            DayjsToken::Minute2 => out.push_str(&format!("{:02}", civil.minute())),
+            DayjsToken::Minute1 => out.push_str(&format!("{}", civil.minute())),
+            DayjsToken::Second2 => out.push_str(&format!("{:02}", civil.second())),
+            DayjsToken::Second1 => out.push_str(&format!("{}", civil.second())),
+            DayjsToken::Millis3 => out.push_str(&format!("{:03}", civil.millisecond())),
+            DayjsToken::Millis2 => out.push_str(&format!("{:02}", civil.millisecond() / 10)),
+            DayjsToken::Millis1 => out.push_str(&format!("{}", civil.millisecond() / 100)),
+            DayjsToken::OffsetColon | DayjsToken::OffsetNoColon => {
+                let secs = local.offset().seconds();
+                let sign = if secs < 0 { '-' } else { '+' };
+                let secs = secs.abs();
+                let hh = secs / 3600;
+                let mm = (secs % 3600) / 60;
+                match tok {
+                    DayjsToken::OffsetColon => out.push_str(&format!("{sign}{hh:02}:{mm:02}")),
+                    DayjsToken::OffsetNoColon => out.push_str(&format!("{sign}{hh:02}{mm:02}")),
+                    _ => {}
                 }
-                DayjsToken::Minute2 => out.push_str(&format!("{:02}", civil.minute())),
-                DayjsToken::Minute1 => out.push_str(&format!("{}", civil.minute())),
-                DayjsToken::Second2 => out.push_str(&format!("{:02}", civil.second())),
-                DayjsToken::Second1 => out.push_str(&format!("{}", civil.second())),
-                DayjsToken::Millis3 => out.push_str(&format!("{:03}", civil.millisecond())),
-                DayjsToken::Millis2 => out.push_str(&format!("{:02}", civil.millisecond() / 10)),
-                DayjsToken::Millis1 => out.push_str(&format!("{}", civil.millisecond() / 100)),
-                DayjsToken::OffsetColon | DayjsToken::OffsetNoColon => {
-                    let secs = local.offset().seconds();
-                    let sign = if secs < 0 { '-' } else { '+' };
-                    let secs = secs.abs();
-                    let hh = secs / 3600;
-                    let mm = (secs % 3600) / 60;
-                    match tok {
-                        DayjsToken::OffsetColon => out.push_str(&format!("{sign}{hh:02}:{mm:02}")),
-                        DayjsToken::OffsetNoColon => out.push_str(&format!("{sign}{hh:02}{mm:02}")),
-                        _ => {}
-                    }
+            }
+            DayjsToken::AmPmUpper | DayjsToken::AmPmLower => {
+                let is_pm = civil.hour() >= 12;
+                let s = if is_pm { "PM" } else { "AM" };
+                match tok {
+                    DayjsToken::AmPmUpper => out.push_str(s),
+                    DayjsToken::AmPmLower => out.push_str(&s.to_lowercase()),
+                    _ => {}
                 }
-                DayjsToken::AmPmUpper | DayjsToken::AmPmLower => {
-                    let is_pm = civil.hour() >= 12;
-                    let s = if is_pm { "PM" } else { "AM" };
-                    match tok {
-                        DayjsToken::AmPmUpper => out.push_str(s),
-                        DayjsToken::AmPmLower => out.push_str(&s.to_lowercase()),
-                        _ => {}
-                    }
-                }
-                DayjsToken::UnixMs => out.push_str(&dt.timestamp_millis().to_string()),
-                DayjsToken::UnixSec => out.push_str(&dt.timestamp_seconds().to_string()),
-                DayjsToken::WeekdayLong => out.push_str(civil.weekday().full_name()),
-                DayjsToken::WeekdayShort => out.push_str(civil.weekday().short_name()),
-            },
+            }
+            DayjsToken::UnixMs => out.push_str(&dt.timestamp_millis().to_string()),
+            DayjsToken::UnixSec => out.push_str(&dt.timestamp_seconds().to_string()),
+            DayjsToken::WeekdayLong => out.push_str(civil.weekday().full_name()),
+            DayjsToken::WeekdayShort => out.push_str(civil.weekday().short_name()),
         }
     }
-    out
+    Ok(out)
 }

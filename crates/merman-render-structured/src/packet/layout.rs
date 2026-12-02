@@ -1,4 +1,8 @@
-use merman_model::{families::packet::PacketDiagramModel, presentation::PresentationConfig};
+use merman_model::{
+    OperationControl, OperationLedgerError, OperationPhase,
+    families::packet::{PacketDiagramModel, checked_packet_label_bytes},
+    presentation::PresentationConfig,
+};
 use merman_render_core::{Bounds, Error, Result};
 
 use super::{
@@ -12,11 +16,45 @@ pub fn layout_packet_diagram_typed(
     diagram_title: Option<&str>,
     effective_config: &PresentationConfig,
 ) -> Result<PacketDiagramLayout> {
+    layout_packet_diagram_typed_controlled(
+        model,
+        diagram_title,
+        effective_config,
+        &OperationControl::new(),
+    )
+}
+
+pub fn layout_packet_diagram_typed_controlled(
+    model: &PacketDiagramModel,
+    diagram_title: Option<&str>,
+    effective_config: &PresentationConfig,
+    control: &OperationControl,
+) -> Result<PacketDiagramLayout> {
+    let checkpoint = || {
+        control
+            .terminal_checkpoint_at(OperationPhase::Layout)
+            .map_err(packet_operation_error)
+    };
+    checkpoint()?;
     let cfg = PacketConfigView::new(effective_config)
         .layout_settings()
         .map_err(|error| Error::InvalidModel {
             message: error.to_string(),
         })?;
+    let mut label_bytes = 0;
+    for (index, block) in model.packet.iter().flatten().enumerate() {
+        if index.is_multiple_of(128) {
+            checkpoint()?;
+        }
+        label_bytes = checked_packet_label_bytes(
+            label_bytes,
+            block.label.len(),
+            1,
+            OperationPhase::Layout,
+            control,
+        )
+        .map_err(packet_operation_error)?;
+    }
 
     let total_row_height = cfg.row_height + cfg.padding_y;
     let has_title = terminal_title(model, diagram_title).is_some();
@@ -29,6 +67,9 @@ pub fn layout_packet_diagram_typed(
     let mut words: Vec<PacketWordLayout> = Vec::new();
     let mut smallest_span = f64::INFINITY;
     for (row_number, word) in model.packet.iter().enumerate() {
+        if row_number.is_multiple_of(128) {
+            checkpoint()?;
+        }
         let word_y = (row_number as f64) * total_row_height + cfg.padding_y;
         let mut blocks: Vec<PacketBlockLayout> = Vec::new();
         for block in word {
@@ -108,4 +149,63 @@ pub fn layout_packet_diagram_typed(
         show_bits: cfg.show_bits,
         words,
     })
+}
+
+fn packet_operation_error(error: OperationLedgerError) -> Error {
+    match error {
+        OperationLedgerError::Cancelled(error) => Error::Cancelled(error),
+        error => Error::OperationResourceTerminal(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_model::{
+        OperationLedgerError, OperationResourceDomain,
+        families::packet::{
+            MAX_PACKET_EXPANDED_LABEL_BYTES, PACKET_EXPANDED_LABEL_BYTES_LIMIT_ID, PacketBlock,
+        },
+    };
+
+    #[test]
+    fn packet_layout_rejects_over_budget_owned_labels_from_manual_models() {
+        let model = PacketDiagramModel {
+            packet: vec![vec![PacketBlock {
+                start: 0.0,
+                end: 0.0,
+                bits: 1.0,
+                label: "é".repeat(MAX_PACKET_EXPANDED_LABEL_BYTES / 2 + 1),
+            }]],
+            ..PacketDiagramModel::default()
+        };
+        let control = OperationControl::new();
+        let config = PresentationConfig::empty_object();
+        let error =
+            layout_packet_diagram_typed_controlled(&model, None, &config, &control).unwrap_err();
+        let Error::OperationResourceTerminal(OperationLedgerError::ResourceLimitExceeded(details)) =
+            error
+        else {
+            panic!("expected typed Packet resource limit, got {error:?}");
+        };
+        assert_eq!(details.id, PACKET_EXPANDED_LABEL_BYTES_LIMIT_ID);
+        assert_eq!(details.phase, OperationPhase::Layout);
+        assert_eq!(details.provenance.domain, OperationResourceDomain::Render);
+        assert_eq!(details.limit, MAX_PACKET_EXPANDED_LABEL_BYTES as u64);
+        assert_eq!(details.consumed + details.requested, details.limit + 2);
+        let terminal = OperationLedgerError::ResourceLimitExceeded(details);
+        control.cancel();
+        assert_eq!(
+            control.terminal_checkpoint_at(OperationPhase::Emit),
+            Err(terminal.clone())
+        );
+        let replay = layout_packet_diagram_typed_controlled(
+            &PacketDiagramModel::default(),
+            None,
+            &config,
+            &control,
+        )
+        .unwrap_err();
+        assert!(matches!(replay, Error::OperationResourceTerminal(error) if error == terminal));
+    }
 }

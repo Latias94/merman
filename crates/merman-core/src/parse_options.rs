@@ -3,7 +3,8 @@
 pub struct ParseOptions {
     /// Return an `error` diagram model when a detected diagram's parser fails.
     ///
-    /// Preprocessing failures remain errors. An unrecognized source produces no diagram.
+    /// Preprocessing and operation resource failures remain errors. An unrecognized source
+    /// produces no diagram.
     pub suppress_errors: bool,
 }
 

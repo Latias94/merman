@@ -1,9 +1,12 @@
 //! Packet headers, field scanning and recovery, and bounded expansion into rows.
 
 use merman_model::families::packet::{
-    PacketBitsPerRowError, PacketBlock, PacketDiagramModel, validate_packet_bits_per_row,
+    PacketBitsPerRowError, PacketBlock, PacketDiagramModel, checked_packet_label_bytes,
+    validate_packet_bits_per_row,
 };
-use merman_model::{OperationControl, OperationControlResult, SourceSpan};
+use merman_model::{
+    OperationControl, OperationControlResult, OperationLedgerError, OperationPhase, SourceSpan,
+};
 
 const MAX_PACKET_ROWS: usize = 10_000;
 
@@ -46,6 +49,7 @@ pub struct PacketSyntaxDiagnostic {
 #[derive(Debug)]
 pub enum PacketExpansionDiagnostic {
     InvalidRowWidth(PacketBitsPerRowError),
+    ResourceLimit(OperationLedgerError),
     Field {
         span: SourceSpan,
         error: PacketFieldError,
@@ -438,6 +442,7 @@ pub fn expand_fields(
     let mut last_bit = -1.0;
     let mut word = Vec::new();
     let mut row = 1.0;
+    let mut label_bytes = 0usize;
 
     for (block_index, block) in fields.into_iter().enumerate() {
         if block_index % 128 == 0 {
@@ -485,9 +490,11 @@ pub fn expand_fields(
             start,
             end,
             bits,
-            label: block.label,
+            label: String::new(),
         };
 
+        let first_row = packet.len();
+        let first_column = word.len();
         let mut split_count = 0usize;
         loop {
             if split_count.is_multiple_of(128) {
@@ -519,6 +526,38 @@ pub fn expand_fields(
             };
             cur = next;
         }
+
+        label_bytes = match checked_packet_label_bytes(
+            label_bytes,
+            block.label.len(),
+            split_count,
+            OperationPhase::Parse,
+            control,
+        ) {
+            Ok(total) => total,
+            Err(OperationLedgerError::Cancelled(error)) => return Err(error),
+            Err(error) => {
+                return Ok(Err(PacketExpansionDiagnostic::ResourceLimit(error)));
+            }
+        };
+
+        if split_count == 1 {
+            packet.get_mut(first_row).unwrap_or(&mut word)[first_column].label = block.label;
+            continue;
+        }
+        let mut fragments = packet[first_row..]
+            .iter_mut()
+            .flatten()
+            .chain(word.iter_mut())
+            .skip(first_column);
+        let first = fragments.next().expect("split field has a first fragment");
+        for (index, fragment) in fragments.enumerate() {
+            if index.is_multiple_of(128) {
+                control.checkpoint()?;
+            }
+            fragment.label.clone_from(&block.label);
+        }
+        first.label = block.label;
     }
 
     if !word.is_empty() {
@@ -567,7 +606,7 @@ fn get_next_fitting_block(
         PacketBlock {
             start: block.start,
             end: row_end,
-            label: block.label.clone(),
+            label: String::new(),
             bits: row_end - block.start,
         },
         Some(PacketBlock {
