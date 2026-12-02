@@ -440,7 +440,7 @@ pub(super) fn infer_native_format(
         (Some(requested), _) => Ok(requested),
         (None, Some(inferred)) => inferred.compiled().ok_or_else(|| {
             CliError::InvalidInput(format!(
-                "cannot infer a compiled output format from {}: `{}` output is unavailable because this binary was built without the `{}` feature. Select a compiled format with --format <FORMAT>.",
+                "cannot infer a compiled output format from {}: `{}` output is unavailable because this binary was built without the `{}` feature. Select a compiled format with --format <FORMAT> and a matching output extension (for example, --output diagram.svg).",
                 crate::error::safe_path(path),
                 inferred.canonical,
                 inferred.feature

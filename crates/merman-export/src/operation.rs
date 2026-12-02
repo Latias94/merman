@@ -39,9 +39,9 @@ pub enum ExportError {
     InvalidSizing(&'static str),
     #[error("failed to encode PNG: {0}")]
     PngEncode(String),
-    #[error("invalid raster matte color")]
+    #[error("invalid raster background color")]
     InvalidRasterMatte,
-    #[error("JPG rendering requires an opaque matte color (e.g. white)")]
+    #[error("JPG rendering requires an opaque background color (e.g. white)")]
     JpegOpaqueMatteRequired,
     #[error("failed to encode JPG: {0}")]
     JpegEncode(String),
@@ -106,6 +106,8 @@ pub struct ExportResourceLimitDetails {
     pub actual: u64,
     pub max: u64,
     pub cause: ExportResourceLimitCause,
+    #[doc(hidden)]
+    pub detail_resource: Option<&'static str>,
 }
 
 /// Stable reason for an export resource rejection.
@@ -241,12 +243,20 @@ impl ExportError {
             }
             _ => return None,
         };
+        #[cfg(feature = "native-fonts")]
+        let detail_resource = match self {
+            Self::NativeFont(NativeFontError::Limit { resource, .. }) => Some(*resource),
+            _ => None,
+        };
+        #[cfg(not(feature = "native-fonts"))]
+        let detail_resource = None;
         Some(ExportResourceLimitDetails {
             limit_id,
             phase,
             actual,
             max,
             cause,
+            detail_resource,
         })
     }
 
@@ -280,6 +290,7 @@ fn operation_resource_limit_details(
             actual: error.consumed.saturating_add(error.requested),
             max: error.limit,
             cause: ExportResourceLimitCause::Ceiling,
+            detail_resource: None,
         }),
         OperationLedgerError::ArithmeticOverflow {
             id,
@@ -293,6 +304,7 @@ fn operation_resource_limit_details(
             actual: *actual,
             max: *maximum,
             cause: ExportResourceLimitCause::ArithmeticOverflow,
+            detail_resource: None,
         }),
     }
 }

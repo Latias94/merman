@@ -614,9 +614,10 @@ impl From<merman::RenderError> for CliError {
             merman::RenderError::ResourceLimitExceeded(limit)
                 if limit.id == "native_font_resources" =>
             {
+                let resource = limit.detail_resource();
                 Self::NativeFontDiscoveryLimit {
                     source: Box::new(limit),
-                    resource: None,
+                    resource,
                     used_platform: false,
                 }
             }
@@ -663,11 +664,11 @@ impl CliError {
                 maximum: limit as u64,
             },
             (NativeFontErrorKind::SourceIo, NativeFontError::Source { path, message }) => {
-                Self::Io(std::io::Error::other(format!(
-                    "font source {}: {}",
+                Self::NativeFontOperational(format!(
+                    "font source {}: {}\nhelp: pass an existing readable TTF/OTF/TTC font file with --font-file or a font directory with --font-dir, or omit explicit font sources to use --font-system.",
                     safe_path(path),
                     merman::normalize_terminal_diagnostic(&message)
-                )))
+                ))
             }
             (NativeFontErrorKind::EmptyFontSet, error) => Self::NativeFontOperational(format!(
                 "{error}\nhelp: provide a usable font with --font-file or --font-dir, or enable system fonts with --font-system on."
@@ -689,6 +690,13 @@ impl CliError {
             }
             (_, error) => Self::Render(Box::new(merman::RenderError::NativeFont(error))),
         }
+    }
+
+    #[cfg(feature = "native-fonts")]
+    pub(crate) fn font_source_preflight(error: Self) -> Self {
+        Self::NativeFontOperational(format!(
+            "{error}\nhelp: pass an existing readable TTF/OTF/TTC font file with --font-file or a font directory with --font-dir, or omit explicit font sources to use --font-system."
+        ))
     }
 
     #[cfg(any(feature = "svg", feature = "ascii"))]
@@ -1261,5 +1269,32 @@ mod tests {
             assert!(message.contains("\\u{7}"));
             assert_eq!(error.category(), ErrorCategory::Content);
         }
+    }
+
+    #[cfg(all(
+        feature = "native-fonts",
+        any(feature = "png", feature = "jpeg", feature = "pdf")
+    ))]
+    #[test]
+    fn export_native_font_discovery_limit_preserves_exit_code_and_help() {
+        use merman::RenderError;
+        use merman::svg::export::{ExportError, NativeFontError};
+
+        let render_error = RenderError::from(ExportError::from(NativeFontError::Limit {
+            resource: "system-cmap-bytes",
+            actual: 2,
+            limit: 1,
+        }));
+        assert!(matches!(
+            render_error,
+            RenderError::ResourceLimitExceeded(ref limit)
+                if limit.id == "native_font_resources"
+                    && limit.detail_resource() == Some("system-cmap-bytes")
+        ));
+        let cli_error = CliError::from(render_error);
+        assert_eq!(cli_error.exit_code(), ExitCode::from(3));
+        let rendered = cli_error.to_string();
+        assert!(rendered.contains("\nhelp: "), "{rendered}");
+        assert!(rendered.contains("--font-file"), "{rendered}");
     }
 }

@@ -3324,3 +3324,72 @@ fn font_directory_protection_precedes_batch_publication() {
     }
     assert_eq!(std::fs::read(&font_path).unwrap(), original);
 }
+
+#[cfg(feature = "png")]
+#[test]
+fn missing_and_invalid_font_files_share_operational_exit_code_and_help() {
+    let temp = tempfile::tempdir().unwrap();
+    let invalid_font = temp.path().join("not-a-font.ttf");
+    std::fs::write(&invalid_font, b"not a font file").unwrap();
+
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><text x="2" y="14">Hi</text></svg>"#;
+    let cases: [(&[&str], &str); 4] = [
+        (
+            &[
+                "render",
+                "-",
+                "--format",
+                "png",
+                "--font-file",
+                "missing-font.ttf",
+            ],
+            "flowchart LR\nA --> B\n",
+        ),
+        (
+            &[
+                "render",
+                "-",
+                "--format",
+                "png",
+                "--font-file",
+                "not-a-font.ttf",
+            ],
+            "flowchart LR\nA --> B\n",
+        ),
+        (
+            &[
+                "render",
+                "-",
+                "--input-kind",
+                "svg",
+                "--format",
+                "png",
+                "--font-file",
+                "missing-font.ttf",
+            ],
+            svg,
+        ),
+        (
+            &[
+                "render",
+                "-",
+                "--input-kind",
+                "svg",
+                "--format",
+                "png",
+                "--font-file",
+                "not-a-font.ttf",
+            ],
+            svg,
+        ),
+    ];
+
+    for (args, stdin) in cases {
+        let output = support::run_with_stdin_in_dir(args, stdin, Some(temp.path()));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(3), "{args:?}: {stderr}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(stderr.contains("help: "), "{args:?}: {stderr}");
+        assert!(stderr.contains("--font-file"), "{args:?}: {stderr}");
+    }
+}

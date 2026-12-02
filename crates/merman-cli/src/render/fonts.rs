@@ -308,29 +308,43 @@ mod tests {
             NativeFontError::SystemDiscoveryUnavailable,
         ]) {
             let message = error.to_string();
-            let check = |error: CliError| {
+            let check = |error: CliError, expected_prefix: &str| {
                 assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
                 let output = error.to_string();
-                assert!(output.starts_with(&message), "{output}");
+                assert!(output.starts_with(expected_prefix), "{output}");
                 assert!(
                     output.contains("\nhelp:") && output.contains("--font-file"),
                     "{output}"
                 );
             };
-            check(load_error(error.clone(), &[], false));
-            check(merman::RenderError::from(error.clone()).into());
+            check(load_error(error.clone(), &[], false), &message);
+            check(merman::RenderError::from(error.clone()).into(), &message);
             #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
             {
                 use merman::svg::export::ExportError;
                 let export = || ExportError::NativeFont(error.clone());
-                check(merman::RenderError::from(export()).into());
+                let render_error = merman::RenderError::from(export());
+                let export_prefix = if matches!(error, NativeFontError::Limit { .. }) {
+                    assert!(matches!(
+                        render_error,
+                        merman::RenderError::ResourceLimitExceeded(ref limit)
+                            if limit.id == "native_font_resources"
+                    ));
+                    "resource limit `native_font_resources` exceeded"
+                } else {
+                    &message
+                };
+                check(render_error.into(), export_prefix);
                 let raw = PreparedRawSvgFonts::new(
                     &FontCliArgs::default(),
                     Path::new("."),
                     ResourceProfile::TrustedNative,
                     true,
                 );
-                check(raw.prepare_export::<()>(|_| Err(export())).unwrap_err());
+                check(
+                    raw.prepare_export::<()>(|_| Err(export())).unwrap_err(),
+                    &message,
+                );
             }
         }
     }

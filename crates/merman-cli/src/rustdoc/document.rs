@@ -564,7 +564,7 @@ impl GenerationState<'_> {
         let results: Vec<Result<String, Arc<CliError>>> = tasks.iter().map(run_task).collect();
 
         if results.iter().any(Result::is_err) {
-            let failures = self.chart_failures(fragments, &results);
+            let failures = self.chart_failures(fragments, &results)?;
             return Err(CliError::ChartFailures(failures));
         }
         let rendered = results.into_iter().map(Result::ok).collect();
@@ -575,10 +575,13 @@ impl GenerationState<'_> {
         &self,
         fragments: &[PlannedFragment],
         results: &[Result<String, Arc<CliError>>],
-    ) -> Vec<CliError> {
+    ) -> Result<Vec<CliError>, CliError> {
         let mut errors = Vec::new();
+        let mut unique_summaries: Vec<Option<(bool, String)>> =
+            vec![None; self.unique_sources.len()];
         let mut index = 0;
         for fragment in fragments {
+            crate::operation::checkpoint(self.control, merman::OperationPhase::Emit)?;
             let source_path = self.config.fragments()[fragment.fragment_index].source();
             let diagrams = match &fragment.kind {
                 PlannedFragmentKind::RawMermaid(diagram) => std::slice::from_ref(diagram),
@@ -586,18 +589,29 @@ impl GenerationState<'_> {
                 PlannedFragmentKind::MarkdownWithDiagrams(diagrams) => diagrams.as_slice(),
             };
             for diagram in diagrams {
+                crate::operation::checkpoint(self.control, merman::OperationPhase::Emit)?;
                 index += 1;
                 let light_slot = diagram.unique_index * 2;
                 let light = results[light_slot].as_ref().err();
                 let dark = results[light_slot + 1].as_ref().err();
-                let same_error = light.zip(dark).is_some_and(|(light, dark)| {
-                    light.exit_code() == dark.exit_code() && light.to_string() == dark.to_string()
-                });
+                if light.is_none() && dark.is_none() {
+                    continue;
+                }
+                let (same_error, preview) = unique_summaries[diagram.unique_index]
+                    .get_or_insert_with(|| {
+                        let same_error = light.zip(dark).is_some_and(|(light, dark)| {
+                            light.exit_code() == dark.exit_code()
+                                && light.to_string() == dark.to_string()
+                        });
+                        let preview =
+                            source_preview(&self.unique_sources[diagram.unique_index].source);
+                        (same_error, preview)
+                    });
+                let same_error = *same_error;
                 for (theme, error) in [("light", light), ("dark", dark)] {
                     if let Some(error) = error
                         && !(same_error && theme == "dark")
                     {
-                        let source = &self.unique_sources[diagram.unique_index].source;
                         errors.push(CliError::RustdocChart {
                             path: source_path.to_path_buf(),
                             index,
@@ -610,7 +624,7 @@ impl GenerationState<'_> {
                                 } else {
                                     format!(" ({theme} theme)")
                                 },
-                                source_preview(source),
+                                preview,
                             ),
                             source: Arc::clone(error),
                         });
@@ -618,7 +632,7 @@ impl GenerationState<'_> {
                 }
             }
         }
-        errors
+        Ok(errors)
     }
 
     fn assemble_fragment(
@@ -1096,10 +1110,12 @@ fn source_preview(source: &str) -> String {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .unwrap_or("<empty>");
-    if preview.chars().count() <= 80 {
-        preview.to_string()
+    let mut chars = preview.chars();
+    let truncated: String = chars.by_ref().take(80).collect();
+    if chars.next().is_some() {
+        format!("{truncated}...")
     } else {
-        format!("{}...", preview.chars().take(80).collect::<String>())
+        truncated
     }
 }
 

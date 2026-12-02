@@ -242,6 +242,7 @@ pub struct ResourceLimitExceeded {
     pub maximum: u64,
     pub cause: ResourceLimitCause,
     pub provenance: Option<OperationResourceProvenance>,
+    pub(crate) detail_resource: Option<&'static str>,
 }
 
 /// Stable facade-level reason for a resource rejection.
@@ -267,6 +268,13 @@ impl std::fmt::Display for ResourceLimitCause {
 }
 
 impl ResourceLimitExceeded {
+    /// Returns the adapter-level native font discovery resource identifier when present.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn detail_resource(&self) -> Option<&'static str> {
+        self.detail_resource
+    }
+
     fn recovery_hint(&self) -> &'static str {
         match (self.id, self.cause) {
             ("native_font_bytes", ResourceLimitCause::Ceiling) => {
@@ -297,6 +305,7 @@ impl ResourceLimitExceeded {
                         value: override_.value as u64,
                     }),
             )),
+            detail_resource: None,
         }
     }
 
@@ -315,6 +324,7 @@ impl ResourceLimitExceeded {
                 _ => ResourceLimitCause::Ceiling,
             },
             provenance: None,
+            detail_resource: None,
         }
     }
 
@@ -343,6 +353,7 @@ impl ResourceLimitExceeded {
                         value: override_.value as u64,
                     }),
             )),
+            detail_resource: None,
         }
     }
 
@@ -364,6 +375,7 @@ impl ResourceLimitExceeded {
                 _ => ResourceLimitCause::Ceiling,
             },
             provenance: Some(provenance),
+            detail_resource: details.detail_resource,
         }
     }
 }
@@ -419,12 +431,6 @@ impl From<ExportError> for RenderError {
                 crate::operation_runner::operation_terminal_error(error)
             }
             ExportError::Cancelled(cancelled) => Self::Cancelled(cancelled),
-            #[cfg(feature = "native-fonts")]
-            ExportError::NativeFont(ref font)
-                if font.kind() == merman_export::NativeFontErrorKind::DiscoveryLimit =>
-            {
-                Self::Export(error)
-            }
             other => match other.resource_limit_details() {
                 Some(details) => match other.resource_limit_provenance() {
                     Some(provenance) => {

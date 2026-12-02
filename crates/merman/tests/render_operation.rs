@@ -2250,3 +2250,30 @@ fn ascii_target_resource_terminal_precedes_option_validation_without_rewriting_p
                 && details.provenance == Some(provenance)
     ));
 }
+
+#[cfg(all(
+    feature = "native-fonts",
+    any(feature = "png", feature = "jpeg", feature = "pdf")
+))]
+#[test]
+fn export_native_font_discovery_limit_projects_to_structured_resource_limit() {
+    use merman::svg::export::{ExportError, NativeFontError};
+
+    let export_error = ExportError::from(NativeFontError::Limit {
+        resource: "font-faces",
+        actual: 2,
+        limit: 1,
+    });
+    let render_error = RenderError::from(export_error);
+    match render_error {
+        RenderError::ResourceLimitExceeded(details) => {
+            assert_eq!(details.id, "native_font_resources");
+            assert_eq!(details.phase, "native-font-export");
+            assert_eq!(details.actual, 2);
+            assert_eq!(details.maximum, 1);
+            assert!(details.provenance.is_some());
+            assert_eq!(details.detail_resource(), Some("font-faces"));
+        }
+        other => panic!("expected RenderError::ResourceLimitExceeded, got {other:?}"),
+    }
+}
