@@ -202,18 +202,20 @@ export class PreviewInstance implements vscode.Disposable {
 
   private async initializeThemes(): Promise<void> {
     if (!this.themeInitialization) {
-      this.themeInitialization = (async () => {
-        const discovery = await discoverThemes(this.context);
-        if (this.disposed) {
+      const initialization = discoverThemes(this.context).then((discovery) => {
+        if (this.disposed || this.themeInitialization !== initialization) {
           return;
         }
         this.discovery = discovery;
         this.session.configureThemes(discovery, editorThemeAppearance(vscode.window.activeColorTheme.kind));
         this.themesReady = true;
-      })().catch((error: unknown) => {
-        this.themeInitialization = undefined;
+      }).catch((error: unknown) => {
+        if (this.themeInitialization === initialization) {
+          this.themeInitialization = undefined;
+        }
         throw error;
       });
+      this.themeInitialization = initialization;
     }
     await this.themeInitialization;
   }
@@ -360,24 +362,47 @@ export class PreviewInstance implements vscode.Disposable {
       this.onDidChangeActiveState(this, this.panel?.active === true);
     }, null, this.panelDisposables);
     this.panelDisposables.push(
-      vscode.workspace.onDidChangeConfiguration((event) => {
-        const resource = this.configurationResource();
-        const reloadTheme = this.session.usesConfiguredThemeFile &&
-          event.affectsConfiguration("merman.preview.themeFile", resource);
-        const backgroundChanged = event.affectsConfiguration("merman.preview.background", resource) &&
-          this.session.setBackground(getPreviewSettings(resource).background);
-        if (reloadTheme) {
-          this.configuredThemeReloadRevision += 1;
-          this.scheduleRefresh("diagram-theme", true);
-        } else if (backgroundChanged) {
-          this.scheduleRefresh("background", true);
-        } else if (this.session.previewDisplayMode === "svg" &&
-          event.affectsConfiguration("merman.preview.fitWidth", resource)) {
-          this.scheduleRefresh("fit-width", true);
-        }
-      }),
+      vscode.workspace.onDidChangeConfiguration((event) => this.handleConfigurationChange(event)),
     );
     return panel;
+  }
+
+  private handleConfigurationChange(event: vscode.ConfigurationChangeEvent): void {
+    const resource = this.configurationResource();
+    const cliChanged = event.affectsConfiguration("merman.cli");
+    if (!cliChanged && !event.affectsConfiguration("merman.preview", resource)) {
+      return;
+    }
+    const affectsPreview = (setting: string) =>
+      event.affectsConfiguration(`merman.preview.${setting}`, resource);
+    const settings = getPreviewSettings(resource);
+    const themeChanged = affectsPreview("diagramTheme") && this.session.setDiagramTheme(settings.diagramTheme);
+    const appearanceChanged = affectsPreview("appearance") && this.session.setAppearancePreference(settings.appearance);
+    const displayModeChanged = affectsPreview("displayMode") && this.session.setDisplayMode(settings.displayMode);
+    const backgroundChanged = affectsPreview("background") && this.session.setBackground(settings.background);
+    const viewerBackgroundChanged = affectsPreview("viewerBackground") && this.session.setViewerBackground(settings.viewerBackground);
+    const fitWidthChanged = this.session.previewDisplayMode === "svg" && affectsPreview("fitWidth");
+    const themeFileChanged = this.session.usesConfiguredThemeFile && affectsPreview("themeFile");
+
+    if (cliChanged) {
+      this.themeInitialization = undefined;
+      this.themesReady = false;
+    }
+    if (cliChanged || themeFileChanged) {
+      this.configuredThemeReloadRevision += 1;
+      this.configuredThemeRequest = undefined;
+    }
+    if (cliChanged || themeChanged || themeFileChanged || appearanceChanged) {
+      this.themeGeneration += 1;
+    }
+    if (cliChanged || themeChanged || appearanceChanged || displayModeChanged ||
+      backgroundChanged || fitWidthChanged || themeFileChanged) {
+      this.renderQueue.discardLayoutFrame();
+      this.invalidateRenderedOutput("configuration");
+      this.scheduleRefresh("configuration", true);
+    } else if (viewerBackgroundChanged) {
+      this.scheduleRefresh("viewer-background", true);
+    }
   }
 
   private handlePanelDisposed(): void {
@@ -450,7 +475,7 @@ export class PreviewInstance implements vscode.Disposable {
     if (!this.themesReady) {
       await this.initializeThemes();
     }
-    if (this.disposed || this.panel !== panel) {
+    if (this.disposed || this.panel !== panel || !this.themesReady) {
       return;
     }
 
@@ -504,16 +529,21 @@ export class PreviewInstance implements vscode.Disposable {
       reason,
       this.renderedOutputStale && !!snapshot && !this.renderQueue.hasPending(snapshot),
     );
-    if (!snapshot) {
+    if (!snapshot || snapshot.lockedSourceMissing) {
       panel.title = PREVIEW_TITLE;
-      this.session.clearSource();
+      if (snapshot) {
+        this.session.rememberSnapshot(snapshot);
+      } else {
+        this.session.clearSource();
+      }
       this.renderQueue.reset();
+      this.webviewClient.invalidateRenderedOutput();
       await this.applyActions(actions);
       return;
     }
 
     panel.title = `${PREVIEW_TITLE}: ${snapshot.input.title}`;
-    if (actions.some((action) => action.type === "renderRequested")) {
+    if (actions.some((action) => action.type === "renderRequested") && !this.renderedOutputStale) {
       this.invalidateRenderedOutput(reason);
     }
     this.session.rememberSnapshot(snapshot);
@@ -535,9 +565,11 @@ export class PreviewInstance implements vscode.Disposable {
             await this.postMessage({
               type: "showEmpty",
               requestId,
-              heading: "No Mermaid source available",
-              detail:
-                "Focus a .mmd, .mermaid, or Markdown document with a Mermaid fence, then run Merman: Open Preview.",
+              heading: action.lockedSourceMissing ? "Locked Mermaid fence is no longer available" : "No Mermaid source available",
+              detail: action.lockedSourceMissing
+                ? "Unlock the preview, select a valid Mermaid fence, then lock it again."
+                : "Focus a .mmd, .mermaid, or Markdown document with a Mermaid fence, then run Merman: Open Preview.",
+              ...(action.lockedSourceMissing ? { lockedSourceMissing: true } : {}),
             });
             break;
           case "sourceListUpdated":
@@ -567,6 +599,7 @@ export class PreviewInstance implements vscode.Disposable {
   ): Promise<void> {
     if (
       !this.session.snapshot ||
+      this.session.snapshot.lockedSourceMissing ||
       !samePreviewRenderKey(snapshot, this.session.snapshot) ||
       this.renderQueue.hasPending(snapshot)
     ) {
@@ -590,6 +623,7 @@ export class PreviewInstance implements vscode.Disposable {
         !!this.panel &&
         this.renderQueue.isCurrentRequest(requestId) &&
         !!this.session.snapshot &&
+        !this.session.snapshot.lockedSourceMissing &&
         samePreviewRenderKey(snapshot, this.session.snapshot),
       markRendered: (_requestId, renderedSnapshot, content) => {
         this.renderedOutputStale = false;
@@ -658,7 +692,7 @@ export class PreviewInstance implements vscode.Disposable {
           this.panel,
           this.session.snapshot,
           (snapshot) =>
-            this.applyActions([
+            this.applyActions(snapshot.lockedSourceMissing ? [{ type: "showEmpty", lockedSourceMissing: true }] : [
               { type: "sourceListUpdated", snapshot },
               { type: "diagnosticsUpdated", snapshot },
               { type: "settingsUpdated", snapshot },
@@ -843,7 +877,8 @@ export class PreviewInstance implements vscode.Disposable {
       );
       return undefined;
     }
-    if (this.renderedOutputStale || !samePreviewSourceKey(snapshot.sourceKey, renderedSourceKey)) {
+    if (snapshot.lockedSourceMissing || this.renderedOutputStale ||
+      !samePreviewSourceKey(snapshot.sourceKey, renderedSourceKey)) {
       void vscode.window.showWarningMessage(
         "Wait for the latest Mermaid preview to finish rendering before copying or exporting.",
       );

@@ -8,6 +8,7 @@ import {
 export type PreviewUpdateReason =
   | "manual-open"
   | "manual-refresh"
+  | "configuration"
   | "active-editor"
   | "selection"
   | "document-change"
@@ -24,7 +25,7 @@ export type PreviewUpdateReason =
   | "lock";
 
 export type PreviewAction =
-  | { type: "showEmpty" }
+  | { type: "showEmpty"; lockedSourceMissing?: true }
   | { type: "sourceListUpdated"; snapshot: PreviewSnapshot }
   | { type: "selectionChanged"; snapshot: PreviewSnapshot }
   | { type: "diagnosticsUpdated"; snapshot: PreviewSnapshot }
@@ -41,7 +42,11 @@ export function planPreviewUpdate(
     return [{ type: "showEmpty" }];
   }
 
-  if (!previous) {
+  if (next.lockedSourceMissing) {
+    return [{ type: "showEmpty", lockedSourceMissing: true }];
+  }
+
+  if (!previous || previous.lockedSourceMissing) {
     return [
       { type: "sourceListUpdated", snapshot: next },
       { type: "diagnosticsUpdated", snapshot: next },
@@ -66,6 +71,8 @@ export function planPreviewUpdate(
     previous.appearancePreference !== next.appearancePreference ||
     previous.resolvedTheme?.effectiveAppearance !== next.resolvedTheme?.effectiveAppearance ||
     previous.resolvedTheme?.label !== next.resolvedTheme?.label ||
+    previous.hostAppearance !== next.hostAppearance ||
+    previous.themeChoices !== next.themeChoices ||
     previous.viewerBackground !== next.viewerBackground ||
     previous.themeNotice !== next.themeNotice ||
     previous.locked !== next.locked

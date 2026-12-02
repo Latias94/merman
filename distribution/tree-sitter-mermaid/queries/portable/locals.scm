@@ -1,6 +1,7 @@
 ; Mermaid identifiers are diagram-local. Only families whose CST distinguishes
 ; declarations from references participate in the portable locals contract.
 [
+  (agentflow_diagram)
   (architecture_diagram)
   (block_diagram)
   (c4_diagram)
@@ -19,6 +20,7 @@
   (sequence_diagram)
   (state_diagram)
   (swimlane_diagram)
+  (usecase_diagram)
   (venn_diagram)
   (wardley_diagram)
   (zenuml_diagram)
@@ -140,10 +142,13 @@
   target: (flow_node_id) @local.reference)
 
 ; Gantt.
-(gantt_task_statement
-  metadata: (gantt_task_metadata
-    (gantt_task_item
-      value: (gantt_task_atom) @local.definition)))
+(gantt_task_metadata
+  (gantt_task_item !status (_) @local.definition)
+  .
+  (gantt_task_item)
+  .
+  (gantt_task_item)
+  .)
 
 (gantt_reference) @local.reference
 
@@ -288,3 +293,25 @@
 
 (zenuml_endpoint
   name: (zenuml_name) @local.reference)
+
+(agentflow_flow_statement id: (agentflow_node_id) @local.definition)
+(agentflow_connector_statement id: (agentflow_node_id) @local.definition)
+(agentflow_node_statement
+  node: (agentflow_node vertex: (agentflow_vertex id: (agentflow_node_id) @local.definition)))
+(agentflow_edge_statement
+  source: (agentflow_node vertex: (agentflow_vertex id: (agentflow_node_id) @local.reference)))
+(agentflow_edge_statement
+  target: (agentflow_node vertex: (agentflow_vertex id: (agentflow_node_id) @local.reference)))
+(agentflow_reference) @local.reference
+
+(usecase_boundary_statement id: (usecase_identifier) @local.definition)
+(usecase_actor_statement (usecase_actor id: (usecase_identifier) @local.definition))
+(usecase_node_statement node: (usecase_node id: (usecase_identifier) @local.definition))
+(usecase_json_statement id: (usecase_identifier) @local.definition)
+(usecase_edge_statement
+  source: [(usecase_node id: (usecase_identifier) @local.reference)
+           (usecase_actor id: (usecase_identifier) @local.reference)])
+(usecase_edge_statement target: (usecase_node id: (usecase_identifier) @local.reference))
+(usecase_note_statement target: (usecase_identifier) @local.reference)
+(usecase_class_statement target: (usecase_identifier) @local.reference)
+(usecase_style_statement target: (usecase_identifier) @local.reference)

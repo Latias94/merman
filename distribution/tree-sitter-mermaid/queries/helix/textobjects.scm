@@ -2,6 +2,12 @@
 ; diagram is the outer structural container, and its family body is the inside
 ; selection. Direct body children are entry textobjects.
 
+(agentflow_diagram
+  body: (agentflow_body) @class.inside) @class.around
+
+(usecase_diagram
+  body: (usecase_body) @class.inside) @class.around
+
 ; architecture.
 (architecture_diagram
   body: (architecture_body) @class.inside) @class.around
@@ -143,6 +149,10 @@
   body: (zenuml_body) @class.inside) @class.around
 
 ; Top-level family statements and records.
+(agentflow_body
+  (_) @entry.around)
+(usecase_body
+  (_) @entry.around)
 (architecture_body
   (_) @entry.around)
 (block_body

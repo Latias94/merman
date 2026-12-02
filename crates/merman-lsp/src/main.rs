@@ -1,10 +1,22 @@
 use merman_lsp::{MermanLanguageServer, StdioTermination, serve_stdio};
 use std::process::ExitCode;
 
+fn main() -> ExitCode {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == "--version" || argument == "-V")
+    {
+        println!("merman-lsp {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    run_server()
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn run_server() -> ExitCode {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
+        .with_ansi(false)
         .init();
 
     let stdin = tokio::io::stdin();

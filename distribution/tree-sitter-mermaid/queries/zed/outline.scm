@@ -27,8 +27,11 @@
     id: (c4_reference) @name)
 ] @item
 
-(class_definition_statement
-  name: (class_style_name) @name) @item
+[
+  (class_namespace_declaration name: (class_namespace_name) @name)
+  (class_declaration name: (class_name) @name)
+  (class_definition_statement name: (class_style_name) @name)
+] @item
 
 (er_entity_declaration
   name: (er_entity_name) @name) @item
@@ -165,3 +168,13 @@
 
 (zenuml_participant_declaration
   name: (zenuml_name) @name) @item
+
+[
+  (agentflow_flow_statement id: (agentflow_node_id) @name)
+  (agentflow_connector_statement id: (agentflow_node_id) @name)
+  (agentflow_node_statement node: (agentflow_node (agentflow_vertex id: (agentflow_node_id) @name)))
+  (usecase_boundary_statement id: (usecase_identifier) @name)
+  (usecase_actor id: (usecase_identifier) @name)
+  (usecase_node_statement node: (usecase_node id: (usecase_identifier) @name))
+  (usecase_json_statement id: (usecase_identifier) @name)
+] @item

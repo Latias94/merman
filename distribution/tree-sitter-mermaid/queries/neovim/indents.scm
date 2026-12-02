@@ -2,6 +2,8 @@
 ; structural begin/end, branch, or explicit indentation transition.
 
 [
+  (agentflow_flow_statement)
+  (agentflow_global_statement)
   (block_composite_statement)
   (c4_boundary_statement)
   (class_member_block)
@@ -24,6 +26,7 @@
   (state_composite_declaration)
   (state_multiline_note)
   (swimlane_subgraph)
+  (usecase_boundary_statement)
   (zenuml_block)
   (zenuml_group_block)
 ] @indent.begin
@@ -39,11 +42,13 @@
 ] @indent.branch
 
 [
+  (agentflow_end_statement)
   (block_end)
   (flow_subgraph_end)
   (sequence_block_end)
   (state_note_end)
   (swimlane_subgraph_end)
+  (usecase_end_statement)
 ] @indent.branch @indent.end
 
 (c4_boundary_statement

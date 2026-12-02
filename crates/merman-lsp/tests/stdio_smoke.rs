@@ -19,6 +19,24 @@ fn spawn_lsp_binary() -> Child {
         .expect("spawn merman-lsp")
 }
 
+#[test]
+fn version_exits_without_a_protocol_handshake() {
+    let child = Command::new(env!("CARGO_BIN_EXE_merman-lsp"))
+        .arg("--version")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn merman-lsp --version");
+    let output = wait_with_output(child, Duration::from_secs(5));
+    assert!(output.status.success());
+    assert_eq!(
+        output.stdout,
+        concat!("merman-lsp ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+    );
+    assert!(output.stderr.is_empty());
+}
+
 fn write_initialize(stdin: &mut impl Write) {
     stdin
         .write_all(&frame(

@@ -183,7 +183,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -318,7 +318,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -596,7 +596,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -666,7 +666,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -746,7 +746,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -888,7 +888,7 @@
         ]
       },
       "text": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -968,7 +968,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -1272,7 +1272,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -1389,7 +1389,7 @@
     "named": true,
     "fields": {},
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": true,
       "types": [
         {
@@ -1661,7 +1661,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -1817,7 +1817,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -1969,7 +1969,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -2013,7 +2013,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -2062,7 +2062,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -2312,7 +2312,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -8849,7 +8849,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -8984,7 +8984,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -9214,7 +9214,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -9258,7 +9258,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -9338,7 +9338,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -9480,7 +9480,7 @@
         ]
       },
       "text": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -9560,7 +9560,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -9658,7 +9658,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -9780,7 +9780,7 @@
     "named": true,
     "fields": {},
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": true,
       "types": [
         {
@@ -10033,7 +10033,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -10189,7 +10189,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -10305,15 +10305,11 @@
         ]
       },
       "content": {
-        "multiple": true,
+        "multiple": false,
         "required": false,
         "types": [
           {
-            "type": "flow_shape_data_content",
-            "named": true
-          },
-          {
-            "type": "flow_shape_data_string",
+            "type": "flow_shape_data_yaml",
             "named": true
           }
         ]
@@ -10341,6 +10337,25 @@
     "fields": {}
   },
   {
+    "type": "flow_shape_data_yaml",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "flow_shape_data_content",
+          "named": true
+        },
+        {
+          "type": "flow_shape_data_string",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "flow_slash_label",
     "named": true,
     "fields": {
@@ -10355,7 +10370,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -10399,7 +10414,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -10448,7 +10463,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -10803,7 +10818,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -26385,7 +26400,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -26520,7 +26535,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -26750,7 +26765,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -26820,7 +26835,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -26900,7 +26915,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -27042,7 +27057,7 @@
         ]
       },
       "text": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -27122,7 +27137,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -27276,7 +27291,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -27398,7 +27413,7 @@
     "named": true,
     "fields": {},
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": true,
       "types": [
         {
@@ -27651,7 +27666,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -27807,7 +27822,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -27923,15 +27938,11 @@
         ]
       },
       "content": {
-        "multiple": true,
+        "multiple": false,
         "required": false,
         "types": [
           {
-            "type": "swimlane_shape_data_content",
-            "named": true
-          },
-          {
-            "type": "swimlane_shape_data_string",
+            "type": "swimlane_shape_data_yaml",
             "named": true
           }
         ]
@@ -27959,6 +27970,25 @@
     "fields": {}
   },
   {
+    "type": "swimlane_shape_data_yaml",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "swimlane_shape_data_content",
+          "named": true
+        },
+        {
+          "type": "swimlane_shape_data_string",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "swimlane_slash_label",
     "named": true,
     "fields": {
@@ -27973,7 +28003,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -28017,7 +28047,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -28066,7 +28096,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -28421,7 +28451,7 @@
         ]
       },
       "label": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {

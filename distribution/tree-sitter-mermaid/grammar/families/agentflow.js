@@ -17,7 +17,7 @@ const sharedRules = createFlowFamilyRules({
   diagram: 'agentflow_diagram',
   header: 'agentflow_header',
   headerEof: '_agentflow_header_eof',
-  keywords: ['agentflow-beta'],
+  keywords: ['agentflow-beta', 'agentflow'],
 });
 
 const keyword = ($, value) => field(

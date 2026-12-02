@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { hashPreviewSource, type PreviewInput } from "./preview-source.js";
-import type { DiagramTheme, ResolvedTheme, ThemeAppearancePreference, ThemeChoice } from "./theme-selection.js";
+import type { DiagramTheme, ResolvedTheme, ThemeAppearance, ThemeAppearancePreference, ThemeChoice } from "./theme-selection.js";
 
 export type PreviewDiagramTheme = DiagramTheme;
 export type PreviewDisplayMode = "svg" | "ascii" | "unicode";
@@ -45,8 +45,11 @@ export interface PreviewSnapshot {
   displayMode: PreviewDisplayMode;
   background: PreviewBackground;
   locked: boolean;
+  lockedSourceMissing?: boolean;
   sourceKey: PreviewSourceKey;
+  sourceLocationKey: string;
   appearancePreference?: ThemeAppearancePreference;
+  hostAppearance?: ThemeAppearance;
   resolvedTheme?: ResolvedTheme;
   themeChoices?: ThemeChoice[];
   themeNotice?: string;
@@ -65,8 +68,11 @@ export interface CreatePreviewSnapshotRequest {
   displayMode: PreviewDisplayMode;
   background: PreviewBackground;
   locked: boolean;
+  lockedSourceMissing?: boolean;
+  sourceLocationKey?: string;
   fitWidth?: number;
   appearancePreference?: ThemeAppearancePreference;
+  hostAppearance?: ThemeAppearance;
   resolvedTheme?: ResolvedTheme;
   themeChoices?: ThemeChoice[];
   themeNotice?: string;
@@ -76,6 +82,7 @@ export interface CreatePreviewSnapshotRequest {
 export function createPreviewSnapshot({ fitWidth, ...request }: CreatePreviewSnapshotRequest): PreviewSnapshot {
   return {
     ...request,
+    sourceLocationKey: request.sourceLocationKey ?? [request.documentUri, request.input.sourceId].join("\u0000"),
     sourceKey: {
       documentUri: request.documentUri,
       sourceId: request.input.sourceId,

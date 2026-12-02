@@ -49,6 +49,19 @@
   id: (flow_node_id) @name
   shape: (_)) @definition.var
 
+[
+  (agentflow_flow_statement id: (agentflow_node_id) @name)
+  (usecase_boundary_statement id: (usecase_identifier) @name)
+] @definition.module
+
+[
+  (agentflow_connector_statement id: (agentflow_node_id) @name)
+  (agentflow_node_statement node: (agentflow_node (agentflow_vertex id: (agentflow_node_id) @name)))
+  (usecase_actor id: (usecase_identifier) @name)
+  (usecase_node_statement node: (usecase_node id: (usecase_identifier) @name))
+  (usecase_json_statement id: (usecase_identifier) @name)
+] @definition.var
+
 (gantt_section_statement
   name: (gantt_line_text) @name) @definition.module
 

@@ -39,7 +39,7 @@ interface MermaidFence {
 }
 
 interface MermaidFenceDelimiter {
-  marker: "`" | "~" | ":";
+  marker: "`" | "~";
   length: number;
   isMermaid: boolean;
 }
@@ -290,17 +290,13 @@ function collectMermaidFences(
 
   for (let lineIndex = 0; lineIndex < lineCount; lineIndex += 1) {
     const line = lineAt(lineIndex);
-    if (inComment) {
-      inComment = commentStateAfterLine(line, inComment);
+    const trimmed = trimFenceIndent(line);
+    if (inComment || trimmed?.startsWith("<!--")) {
+      inComment = !line.includes("-->");
       continue;
     }
-    const delimiter = markdownFenceDelimiter(line);
+    const delimiter = trimmed === null ? null : markdownFenceDelimiter(trimmed);
     if (!delimiter) {
-      inComment = commentStateAfterLine(line, inComment);
-      continue;
-    }
-    if (!delimiter.isMermaid) {
-      lineIndex = skipMarkdownFence(lineCount, lineAt, lineIndex, delimiter);
       continue;
     }
 
@@ -315,20 +311,24 @@ function collectMermaidFences(
         foundClosingFence = true;
         break;
       }
-      sourceLines.push(nextLine);
+      if (delimiter.isMermaid) {
+        sourceLines.push(nextLine);
+      }
       closeLine = cursor;
     }
 
-    ordinal += 1;
-    fences.push({
-      sourceId: `fence-${ordinal}`,
-      source: sourceLines.join("\n"),
-      startLine: lineIndex,
-      endLine: closeLine,
-      contentStartLine: lineIndex + 1,
-      contentEndLine: foundClosingFence ? Math.max(closeLine - 1, lineIndex) : closeLine,
-      ordinal,
-    });
+    if (delimiter.isMermaid) {
+      ordinal += 1;
+      fences.push({
+        sourceId: `fence-${ordinal}`,
+        source: sourceLines.join("\n"),
+        startLine: lineIndex,
+        endLine: closeLine,
+        contentStartLine: lineIndex + 1,
+        contentEndLine: foundClosingFence ? Math.max(closeLine - 1, lineIndex) : closeLine,
+        ordinal,
+      });
+    }
 
     lineIndex = closeLine;
   }
@@ -336,27 +336,9 @@ function collectMermaidFences(
   return fences;
 }
 
-function commentStateAfterLine(line: string, inComment: boolean): boolean {
-  let cursor = 0;
-  while (cursor < line.length) {
-    const marker = inComment ? "-->" : "<!--";
-    const next = line.indexOf(marker, cursor);
-    if (next === -1) {
-      break;
-    }
-    inComment = !inComment;
-    cursor = next + marker.length;
-  }
-  return inComment;
-}
-
-function markdownFenceDelimiter(line: string): MermaidFenceDelimiter | null {
-  const trimmed = trimFenceIndent(line);
-  if (trimmed === null) {
-    return null;
-  }
+function markdownFenceDelimiter(trimmed: string): MermaidFenceDelimiter | null {
   const marker = trimmed[0];
-  if (marker !== "`" && marker !== "~" && marker !== ":") {
+  if (marker !== "`" && marker !== "~") {
     return null;
   }
 
@@ -365,17 +347,11 @@ function markdownFenceDelimiter(line: string): MermaidFenceDelimiter | null {
     return null;
   }
 
-  const rest = trimmed.slice(length).replace(/^\p{White_Space}+/u, "");
-  if (rest.length === 0) {
-    return { marker, length, isMermaid: false };
+  const info = trimmed.slice(length);
+  if (marker === "`" && info.includes("`")) {
+    return null;
   }
-  const language = rest.slice(0, "mermaid".length);
-  const tail = rest.slice("mermaid".length);
-  const isMermaid =
-    language.toLowerCase() === "mermaid" &&
-    (tail.length === 0 || /^\p{White_Space}/u.test(tail));
-
-  return { marker, length, isMermaid };
+  return { marker, length, isMermaid: /^[ \t]*mermaid(?:[ \t]|$)/i.test(info) };
 }
 
 function isMatchingClosingFence(line: string, delimiter: MermaidFenceDelimiter): boolean {
@@ -384,21 +360,7 @@ function isMatchingClosingFence(line: string, delimiter: MermaidFenceDelimiter):
     return false;
   }
   const length = repeatedMarkerLength(trimmed, delimiter.marker);
-  return length >= delimiter.length && /^\p{White_Space}*$/u.test(trimmed.slice(length));
-}
-
-function skipMarkdownFence(
-  lineCount: number,
-  lineAt: (lineIndex: number) => string,
-  openingLine: number,
-  delimiter: MermaidFenceDelimiter,
-): number {
-  for (let cursor = openingLine + 1; cursor < lineCount; cursor += 1) {
-    if (isMatchingClosingFence(lineAt(cursor), delimiter)) {
-      return cursor;
-    }
-  }
-  return Math.max(lineCount - 1, openingLine);
+  return length >= delimiter.length && /^[ \t]*$/.test(trimmed.slice(length));
 }
 
 function trimFenceIndent(line: string): string | null {

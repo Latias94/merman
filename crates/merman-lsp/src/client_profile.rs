@@ -182,9 +182,12 @@ impl ClientProtocolProfile {
             text_document.and_then(|capabilities| capabilities.publish_diagnostics.as_ref());
         let code_actions = text_document.and_then(|capabilities| capabilities.code_action.as_ref());
 
-        let diagnostic_data = diagnostics
-            .and_then(|diagnostics| diagnostics.data_support)
-            .unwrap_or(false);
+        let diagnostic_pull =
+            text_document.is_some_and(|capabilities| capabilities.diagnostic.is_some());
+        let diagnostic_data = diagnostic_pull
+            || diagnostics
+                .and_then(|diagnostics| diagnostics.data_support)
+                .unwrap_or(false);
         let code_action_literals = code_actions
             .and_then(|code_actions| code_actions.code_action_literal_support.as_ref())
             .is_some_and(|support| {
@@ -238,9 +241,7 @@ impl ClientProtocolProfile {
                 .and_then(|workspace| workspace.semantic_tokens.as_ref())
                 .and_then(|semantic_tokens| semantic_tokens.refresh_support)
                 .unwrap_or(false),
-            diagnostic_pull: text_document
-                .and_then(|capabilities| capabilities.diagnostic.as_ref())
-                .is_some(),
+            diagnostic_pull,
             diagnostic_refresh: capabilities
                 .workspace
                 .as_ref()

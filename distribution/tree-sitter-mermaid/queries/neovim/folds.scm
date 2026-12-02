@@ -6,6 +6,8 @@
     body: (_) @fold))
 
 [
+  (agentflow_flow_statement)
+  (agentflow_global_statement)
   (architecture_accessibility_description_block)
   (block_composite_statement)
   (c4_boundary_statement)
@@ -46,6 +48,8 @@
   (swimlane_accessibility_description_block)
   (swimlane_subgraph)
   (timeline_accessibility_description_block)
+  (usecase_boundary_statement)
+  (usecase_json_object)
   (wardley_accessibility_block)
   (wardley_pipeline_statement)
   (xy_chart_accessibility_description_block)

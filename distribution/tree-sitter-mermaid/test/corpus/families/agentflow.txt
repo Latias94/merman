@@ -385,6 +385,26 @@ agentflow-beta LR
       (direction))))
 
 ==================
+agentflow stable header
+==================
+
+agentflow LR
+A --> B
+
+---
+
+(source_file
+  (agentflow_diagram
+    (agentflow_header (diagram_keyword) (direction))
+    (agentflow_body
+      (agentflow_line_item
+        (agentflow_statement
+          (agentflow_edge_statement
+            (agentflow_node (agentflow_vertex (agentflow_node_id)))
+            (agentflow_edge (agentflow_arrow))
+            (agentflow_node (agentflow_vertex (agentflow_node_id)))))))))
+
+==================
 CRLF statements and containers
 ==================
 

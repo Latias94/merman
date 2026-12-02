@@ -11,12 +11,13 @@ use tree_sitter::{
 };
 use tree_sitter_mermaid::LANGUAGE;
 
+const QUERY_PROFILES: &[&str] = &["portable", "neovim", "zed", "helix"];
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FamilyFixture {
     public_id: String,
-    #[serde(rename = "root")]
-    _root: String,
+    root: String,
     source: String,
 }
 
@@ -146,9 +147,24 @@ fn query_source(relative_path: &str) -> String {
 }
 
 fn canonical_highlights_query() -> Query {
-    let query_path = "queries/portable/highlights.scm";
+    load_query("queries/portable/highlights.scm")
+}
+
+fn load_query(query_path: &str) -> Query {
     Query::new(&language(), &query_source(query_path))
         .unwrap_or_else(|error| panic!("{query_path} does not compile: {error}"))
+}
+
+fn profile_highlights_query(profile: &str) -> Query {
+    let query_path = format!("queries/{profile}/highlights.scm");
+    if profile == "neovim" {
+        let source =
+            query_source("queries/portable/highlights.scm") + "\n" + &query_source(&query_path);
+        Query::new(&language(), &source)
+            .unwrap_or_else(|error| panic!("{query_path} does not compile with portable: {error}"))
+    } else {
+        load_query(&query_path)
+    }
 }
 
 fn family_fixtures() -> Vec<FamilyFixture> {
@@ -349,6 +365,207 @@ fn canonical_highlights_define_non_header_capture_classes_for_every_family() {
             fixture.public_id
         );
     }
+}
+
+#[test]
+fn each_editor_highlights_every_diagram_family_beyond_its_header() {
+    let profiles: Vec<_> = QUERY_PROFILES
+        .iter()
+        .map(|&profile| (profile, profile_highlights_query(profile)))
+        .collect();
+    let fixtures = family_fixtures();
+    assert_eq!(fixtures.len(), EXPECTED_NON_HEADER_CAPTURE_CLASSES.len());
+    for fixture in fixtures {
+        let tree = parser()
+            .parse(&fixture.source, None)
+            .expect("family fixture");
+        let root = tree.root_node();
+        assert!(!root.has_error(), "{}", fixture.public_id);
+        let diagram = root
+            .named_children(&mut root.walk())
+            .find(|node| node.kind() == fixture.root)
+            .expect("family diagram");
+        let header = diagram
+            .child_by_field_name("header")
+            .expect("diagram header");
+        for (profile, query) in &profiles {
+            let captures = capture_snapshots(query, &tree, &fixture.source);
+            assert!(
+                captures
+                    .iter()
+                    .any(|capture| capture.node_kind == "diagram_keyword"),
+                "{profile}: {} has no diagram keyword capture",
+                fixture.public_id,
+            );
+            let scope = if fixture.public_id == "info" {
+                0..header.start_byte()
+            } else {
+                header.end_byte()..diagram.end_byte()
+            };
+            assert!(
+                captures
+                    .iter()
+                    .any(|capture| scope.start <= capture.range.start
+                        && capture.range.end <= scope.end
+                        && capture.name != "spell"),
+                "{profile}: {} has no non-header syntax capture",
+                fixture.public_id,
+            );
+        }
+    }
+}
+
+#[test]
+fn shape_metadata_languages_exclude_mermaid_delimiters_in_every_profile() {
+    let fixtures = [
+        (
+            "flowchart TD\nA:::white@{shape: fr-rect, label: \"note } here\"}\n",
+            "yaml",
+            "shape: fr-rect, label: \"note } here\"",
+        ),
+        ("swimlane-beta TD\nA@{shape: rect}\n", "yaml", "shape: rect"),
+        (
+            "agentflow TD\nA@{shape: task, label: \"quoted }\"}\n",
+            "yaml",
+            "shape: task, label: \"quoted }\"",
+        ),
+        (
+            "usecase-beta\njson Data@{\"id\": 1}:::accent\n",
+            "json",
+            "{\"id\": 1}",
+        ),
+    ];
+
+    for profile in QUERY_PROFILES {
+        let query_path = format!("queries/{profile}/injections.scm");
+        let query = load_query(&query_path);
+        for (source, language, payload) in fixtures {
+            let tree = parser().parse(source, None).expect("injection fixture");
+            assert!(!tree.root_node().has_error(), "{source}");
+            let mut cursor = QueryCursor::new();
+            let mut matches = cursor.matches(&query, tree.root_node(), source.as_bytes());
+            let query_match = matches
+                .next()
+                .unwrap_or_else(|| panic!("{query_path}: {source}"));
+            let settings = query.property_settings(query_match.pattern_index);
+            assert!(
+                settings
+                    .iter()
+                    .any(|setting| setting.key.as_ref() == "injection.language"
+                        && setting.value.as_deref() == Some(language))
+            );
+            assert!(
+                settings
+                    .iter()
+                    .any(|setting| setting.key.as_ref() == "injection.include-children")
+            );
+            let captures = capture_snapshots(&query, &tree, source);
+            assert_eq!(captures.len(), 1, "{query_path}: {source}");
+            assert_exact_capture(&captures, source, "injection.content", payload);
+        }
+    }
+}
+
+#[test]
+fn shape_metadata_and_class_delimiters_have_local_highlight_ranges() {
+    for profile in QUERY_PROFILES {
+        let query = profile_highlights_query(profile);
+        for (source, class_name) in [
+            ("flowchart TD\nA:::white@{shape: fr-rect}\n", "white"),
+            ("swimlane-beta TD\nA:::tint@{shape: rect}\n", "tint"),
+            ("agentflow LR\nA:::accent@{shape: task}\n", "accent"),
+            (
+                "usecase-beta\nactor User@{label: \"Customer\"}:::person\n",
+                "person",
+            ),
+        ] {
+            let captures = parse_capture_snapshots(&mut parser(), &query, profile, source);
+            for (name, text) in [
+                ("punctuation.bracket", "@{"),
+                ("punctuation.bracket", "}"),
+                ("operator", ":::"),
+                ("type", class_name),
+            ] {
+                assert_exact_capture(&captures, source, name, text);
+            }
+        }
+    }
+}
+
+#[test]
+fn gantt_locals_only_define_explicit_task_ids() {
+    let source = concat!(
+        "gantt\ndateFormat MMM\n",
+        "  Prep :active, crit, prep, Apr, 1d\n",
+        "  Ship :release, after prep, 1d\n",
+        "  No ID :done, May, 2d\n",
+        "  No dates :1d\n",
+    );
+    for (profile, definition) in [
+        ("portable", "local.definition"),
+        ("neovim", "local.definition.var"),
+    ] {
+        let path = format!("queries/{profile}/locals.scm");
+        let captures = parse_capture_snapshots(&mut parser(), &load_query(&path), &path, source);
+        let ids: Vec<_> = captures
+            .iter()
+            .filter(|capture| capture.name == definition)
+            .map(|capture| capture.text.as_str())
+            .collect();
+        assert_eq!(ids, ["prep", "release"], "{path}");
+        assert!(
+            captures
+                .iter()
+                .any(|capture| capture.name == "local.reference" && capture.text == "prep")
+        );
+    }
+}
+
+#[test]
+fn editor_navigation_includes_agentflow_usecase_and_class_declarations() {
+    let fixtures = [
+        (
+            "agentflow LR\nflow Work\n  A[\"Start\"]\n  A --> B\nend\n",
+            "Work",
+            "A",
+            "B",
+        ),
+        (
+            "usecase-beta\nsystemBoundary Store\n  Checkout(\"Order\")\nend\nCheckout --> Pay\n",
+            "Store",
+            "Checkout",
+            "Pay",
+        ),
+    ];
+    for (source, container, definition, reference) in fixtures {
+        for path in [
+            "queries/portable/tags.scm",
+            "queries/neovim/tags.scm",
+            "queries/neovim/outline.scm",
+            "queries/zed/outline.scm",
+        ] {
+            let captures = parse_capture_snapshots(&mut parser(), &load_query(path), path, source);
+            assert_exact_capture(&captures, source, "name", container);
+            assert_exact_capture(&captures, source, "name", definition);
+        }
+        for (profile, capture_name) in [
+            ("portable", "local.definition"),
+            ("neovim", "local.definition.var"),
+            ("helix", "local.definition.variable"),
+        ] {
+            let path = format!("queries/{profile}/locals.scm");
+            let captures =
+                parse_capture_snapshots(&mut parser(), &load_query(&path), &path, source);
+            assert_exact_capture(&captures, source, capture_name, definition);
+            assert_exact_capture(&captures, source, "local.reference", reference);
+        }
+    }
+
+    let source = "classDiagram\nnamespace Domain {\n  class Account\n}\n";
+    let path = "queries/zed/outline.scm";
+    let captures = parse_capture_snapshots(&mut parser(), &load_query(path), path, source);
+    assert_exact_capture(&captures, source, "name", "Domain");
+    assert_exact_capture(&captures, source, "name", "Account");
 }
 
 #[test]
