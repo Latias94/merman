@@ -469,6 +469,176 @@ fn wide_port_search_initializes_a_linear_frontier() {
 }
 
 #[test]
+fn escape_index_matches_first_ray_on_shaped_and_rectangular_endpoints() {
+    let policy = AsciiResourcePolicy::unbounded();
+    let execution = AsciiExecution::for_test(&policy);
+    let resources = ResourceContext::new(policy);
+    for shape in [
+        GraphNodeShape::Rect,
+        GraphNodeShape::Text,
+        GraphNodeShape::LeanRight,
+        GraphNodeShape::Diamond,
+    ] {
+        let mut ports = node_ports(13, 9, shape, &resources, execution).unwrap();
+        ports.rotate_left(3);
+        let index =
+            TerminalPortIndex::try_new(ports.len(), ports.iter().copied(), &resources, execution)
+                .unwrap();
+        for x in 5..24 {
+            for y in 5..20 {
+                let coord = CanvasCoord { x, y };
+                assert_eq!(
+                    index.first_escape(coord).map(|port| port.ordinal),
+                    ports
+                        .iter()
+                        .find(|port| port.attachment.allows_escape(coord))
+                        .map(|port| port.ordinal),
+                    "{shape:?} at {coord:?}",
+                );
+                assert_eq!(
+                    index.berths.get(&coord).copied(),
+                    ports.iter().position(|port| port.berth == coord)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn multi_source_routes_around_obstacles_with_large_multiline_endpoints() {
+    use merman_model::resources::ResourceProfile;
+
+    for (lines, overlap) in [(7, false), (11, true), (380, false)] {
+        let policy = AsciiResourcePolicy::for_profile(ResourceProfile::Interactive);
+        let execution = AsciiExecution::for_test(&policy);
+        let mut resources = ResourceContext::new(policy);
+        let options = AsciiRenderOptions::ascii();
+        let charset = GraphCharset::for_options(&options);
+        let mut graph = AsciiGraph::new(GraphDirection::LeftRight);
+        let label = vec!["AA"; lines].join("\n");
+        graph.add_node("a", &label);
+        graph.add_node("b", &label);
+        graph.add_node("c", "C");
+        graph.add_edge("a", "b");
+        let mut layout = layout_graph(&graph, &options);
+        let height = layout.nodes[0].height;
+        let separation = if overlap {
+            layout.nodes[0].width + 1
+        } else {
+            20
+        };
+        let target_y = if lines == 7 { height + 2 } else { 6 };
+        for (node, x, y) in [
+            ("a", 4, 4),
+            ("b", 4 + separation, target_y),
+            ("c", 14, height / 2 + 2),
+        ] {
+            let placed = layout
+                .nodes
+                .iter_mut()
+                .find(|placed| placed.id == node)
+                .unwrap();
+            placed.x = x;
+            placed.y = y;
+        }
+        let request = channel_request(&graph, &layout, &charset);
+        let occupancy = SceneOccupancy::try_new(&[], &layout, &mut resources, "flowchart").unwrap();
+        let owner = RouteOwner::for_test(0, "a", "b");
+        let obstacles = RouteObstacles {
+            scene: &occupancy,
+            routes: &[],
+            owner: &owner,
+        };
+        let start = terminal_ports(
+            EndpointGeometry::node(request.from),
+            request,
+            &resources,
+            execution,
+        )
+        .unwrap();
+        let end = terminal_ports(
+            EndpointGeometry::node(request.to),
+            request,
+            &resources,
+            execution,
+        )
+        .unwrap();
+        if lines == 380 {
+            assert!(start.len().min(end.len()) >= 1_500);
+        }
+        let extent = occupancy.occupied_extent();
+        let bounds = CanvasCoord {
+            x: extent.x + ROUTING_GRID_MARGIN,
+            y: extent.y + ROUTING_GRID_MARGIN,
+        };
+        let axes =
+            channels::ChannelAxes::new(obstacles, &start, &end, bounds, &resources, execution)
+                .unwrap();
+        let geometry = CompoundRouteGeometry::new(&layout, request.from, request.to, None);
+        let mut expansions = usize::MAX;
+        let (_, plan) = plan_terminal_route_multi_source_target(
+            request,
+            obstacles,
+            geometry,
+            None,
+            None,
+            Some(StepDirection::Right),
+            true,
+            &start,
+            &end,
+            bounds,
+            &axes,
+            &mut expansions,
+            false,
+            usize::MAX,
+            &mut resources,
+            execution,
+        )
+        .unwrap()
+        .expect("multi-source routing must find a clear path");
+        let contacts = plan.attachments.unwrap();
+        assert_eq!(
+            (contacts.start.outward, contacts.end.outward),
+            (StepDirection::Right, StepDirection::Left)
+        );
+        let (target_x, start_y, end_y, expected_cells): (_, _, _, Vec<_>) = match lines {
+            7 => (
+                24,
+                17,
+                18,
+                std::iter::once((9, 17, '|'))
+                    .chain((10..22).map(|x| (x, 17, '-')))
+                    .chain([(22, 17, '+'), (22, 18, '+'), (23, 18, '-')])
+                    .collect(),
+            ),
+            11 => (11, 15, 15, vec![(9, 15, '|'), (10, 15, '-')]),
+            _ => (
+                24,
+                386,
+                386,
+                std::iter::once((9, 386, '|'))
+                    .chain((10..24).map(|x| (x, 386, '-')))
+                    .collect(),
+            ),
+        };
+        assert_eq!(contacts.start.contact, CanvasCoord { x: 9, y: start_y });
+        assert_eq!(
+            contacts.end.contact,
+            CanvasCoord {
+                x: target_x,
+                y: end_y
+            }
+        );
+        assert!(
+            plan.cells
+                .iter()
+                .map(|cell| (cell.coord.x, cell.coord.y, cell.ch))
+                .eq(expected_cells)
+        );
+    }
+}
+
+#[test]
 fn port_enumeration_and_frontier_initialization_observe_cancellation() {
     let policy = AsciiResourcePolicy::unbounded();
     let resources = ResourceContext::new(policy);
