@@ -26,7 +26,8 @@ diagrammatic-family counts.
 ## Runtime Capability Metadata
 
 The same support story is exposed to bindings through the family capability records in
-[`crates/merman-ascii/src/capability.rs`](../../crates/merman-ascii/src/capability.rs) and the
+[`crates/merman-ascii-core/src/capability.rs`](../../crates/merman-ascii-core/src/capability.rs)
+(projected through [`crates/merman-ascii/src/capability.rs`](../../crates/merman-ascii/src/capability.rs)) and the
 `ascii_capabilities_json` binding helper. The
 legacy `ascii_supported_diagrams` list is derived from records with available output. Product counts
 and diagram-only filters use the separate diagrammatic projection.

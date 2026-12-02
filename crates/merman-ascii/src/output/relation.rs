@@ -665,7 +665,7 @@ mod tests {
             };
             let policy = AsciiResourcePolicy::unbounded();
             let execution = AsciiExecution::for_test(&policy);
-            let model = AsciiDiagram::from_semantic(&parsed.model, source, execution).unwrap();
+            let model = crate::output::prepare_model(&parsed.model, source, execution).unwrap();
             let mut lines = SemanticRecordWriter::new(execution, 80, TerminalWidthProfile::Unicode);
             assert!(write_if_relation(&model, source, &mut lines).unwrap());
             let text = lines.finish().into_text();

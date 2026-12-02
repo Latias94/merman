@@ -92,8 +92,8 @@ Fallback selects the complete keyed records, Allow retains the measured primary,
 returns `WidthOverflow`. Fallback returns `FallbackUnavailable` if complete records cannot fit.
 The report measures the complete output, including records, rather than only the chart.
 
-The [family adapter](../../../crates/merman-ascii/src/gantt.rs),
-[timeline](../../../crates/merman-ascii/src/gantt/timeline.rs), and
+The [family adapter](../../../crates/merman-ascii-structured/src/gantt.rs),
+[timeline](../../../crates/merman-ascii-structured/src/gantt/timeline.rs), and
 [record projection](../../../crates/merman-ascii/src/output/gantt.rs) own this contract. The later
 [Gantt admission section](../ASCII_PHASE_GATE_REPORT.md#gantt-timeline-admission) preserves the
 distinction from the original StructuredText disposition.

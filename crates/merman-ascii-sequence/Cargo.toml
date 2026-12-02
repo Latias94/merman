@@ -1,0 +1,30 @@
+[package]
+name = "merman-ascii-sequence"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Terminal rendering for Merman's Sequence and ZenUML diagrams."
+documentation = "https://docs.rs/merman-ascii-sequence"
+readme = "README.md"
+keywords = ["mermaid", "diagrams", "ascii", "unicode"]
+categories = ["visualization"]
+
+[package.metadata.merman-legal]
+third-party-bundle = true
+
+[features]
+default = []
+diagram-sequence = ["dep:merman-model", "merman-model/diagram-sequence", "merman-core/diagram-sequence"]
+diagram-zenuml = ["dep:merman-model", "merman-model/diagram-zenuml"]
+
+[dependencies]
+merman-ascii-core.workspace = true
+merman-model = { workspace = true, optional = true }
+
+[dev-dependencies]
+merman-ascii-core = { workspace = true, features = ["test-support"] }
+merman-core = { workspace = true, features = ["test-support", "presentation", "compat-json"] }
+unicode-segmentation.workspace = true

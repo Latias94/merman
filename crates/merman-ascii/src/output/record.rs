@@ -1,11 +1,13 @@
 //! Bounded reading records and direct typed detail emission without whole-model JSON roundtrips.
 
-use super::{AsciiExtent, MeasuredOutput, OutputMetrics, display_width_with_profile};
+use crate::AsciiExtent;
 use crate::AsciiSourceContext;
 use crate::error::{AsciiError, Result};
 use crate::operation::AsciiExecution;
 use crate::options::TerminalWidthProfile;
 use crate::resource::{AsciiResourceLimitId, ResourceContext};
+use crate::text::display_width_with_profile;
+use merman_ascii_core::output::{MeasuredOutput, OutputMetrics};
 use merman_model::OperationPhase;
 use serde::Serialize;
 use std::collections::HashMap;

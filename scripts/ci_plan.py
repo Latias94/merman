@@ -105,6 +105,11 @@ _CORE_PARSER_CRATE = {
     "lanes": frozenset({"parser_diff"}),
     "fuzz_groups": frozenset({"ffi", "parse", "render"}),
 }
+_ASCII_CRATE = {
+    "owners": frozenset({"core", "fuzz", "hygiene"}),
+    "lanes": frozenset({"feature_matrix"}),
+    "fuzz_groups": frozenset({"ascii"}),
+}
 _RENDER_CRATE = {
     "owners": frozenset({"core", "fuzz", "hygiene"}),
     "svg_parity": True,
@@ -195,12 +200,11 @@ _CRATE_SPECS: tuple[_CrateSpec, ...] = (
     _CrateSpec("crates/dugong/", _CORE_OWNERS, svg_parity=True),
     _CrateSpec("crates/dugong-graphlib/", _CORE_OWNERS, svg_parity=True),
     _CrateSpec("crates/manatee/", _CORE_OWNERS, svg_parity=True),
-    _CrateSpec(
-        "crates/merman-ascii/",
-        frozenset({"core", "fuzz", "hygiene"}),
-        lanes=frozenset({"feature_matrix"}),
-        fuzz_groups=frozenset({"ascii"}),
-    ),
+    _CrateSpec("crates/merman-ascii/", **_ASCII_CRATE),
+    _CrateSpec("crates/merman-ascii-core/", **_ASCII_CRATE),
+    _CrateSpec("crates/merman-ascii-graph/", **_ASCII_CRATE),
+    _CrateSpec("crates/merman-ascii-sequence/", **_ASCII_CRATE),
+    _CrateSpec("crates/merman-ascii-structured/", **_ASCII_CRATE),
     _CrateSpec("crates/merman-core/", **_CORE_PARSER_CRATE),
     _CrateSpec("crates/merman-core-flow/", **_CORE_PARSER_CRATE),
     _CrateSpec("crates/merman-core-graph/", **_CORE_PARSER_CRATE),

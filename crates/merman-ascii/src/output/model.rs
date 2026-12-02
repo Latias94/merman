@@ -1,0 +1,232 @@
+//! Canonical model preparation and complexity admission for terminal output.
+
+use crate::operation::AsciiExecution;
+use crate::resource::{AsciiResourceLimitId, ResourceContext};
+use crate::{AsciiDiagram, AsciiSourceContext, Result};
+use merman_model::SemanticDiagramModel;
+use merman_model::resources::ModelComplexity;
+
+pub(crate) fn prepare_model<'a>(
+    model: &'a SemanticDiagramModel,
+    source: AsciiSourceContext<'a>,
+    execution: AsciiExecution<'_>,
+) -> Result<AsciiDiagram<'a>> {
+    execution.checkpoint(merman_model::OperationPhase::Semantic)?;
+    Ok(match model {
+        #[cfg(feature = "diagram-agentflow")]
+        SemanticDiagramModel::Agentflow(model) => AsciiDiagram::Agentflow(model),
+        #[cfg(feature = "diagram-architecture")]
+        SemanticDiagramModel::Architecture(model) => AsciiDiagram::Architecture(model),
+        #[cfg(feature = "diagram-block")]
+        SemanticDiagramModel::Block(model) => AsciiDiagram::Block(model),
+        #[cfg(feature = "diagram-c4")]
+        SemanticDiagramModel::C4(model) => AsciiDiagram::C4(model),
+        #[cfg(feature = "diagram-class")]
+        SemanticDiagramModel::Class(model) => {
+            super::dispatch::validate_model_identity("class", source.diagram_type)?;
+            let resources = execution.new_resource_context(merman_model::OperationPhase::Semantic);
+            // Admit the authored graph before deriving topology maps and copied ids. The
+            // later full preflight also accounts for the derived view, but cannot protect
+            // this allocation boundary retroactively.
+            let authored = ModelComplexity::from_serializable(model);
+            resources.check_nesting_depth(authored.nesting_depth)?;
+            resources.check(
+                crate::resource::AsciiResourceLimitId::MaxOutputBytes,
+                authored.text_bytes,
+            )?;
+            AsciiDiagram::Class(Box::new(model.topology_with_admission(
+                source.semantic_config,
+                &execution.cloned_control(),
+                |units| resources.charge_layout_work(units),
+            )?))
+        }
+        #[cfg(feature = "diagram-er")]
+        SemanticDiagramModel::Er(model) => AsciiDiagram::Er(model),
+        #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+        SemanticDiagramModel::Flowchart(model) => AsciiDiagram::Flowchart(model),
+        #[cfg(feature = "diagram-gantt")]
+        SemanticDiagramModel::Gantt(model) => AsciiDiagram::Gantt(
+            merman_model::families::gantt::GanttTerminalView::from_model(
+                model,
+                source.semantic_config,
+            ),
+        ),
+        #[cfg(feature = "diagram-git-graph")]
+        SemanticDiagramModel::GitGraph(model) => AsciiDiagram::GitGraph(model),
+        #[cfg(feature = "diagram-journey")]
+        SemanticDiagramModel::Journey(model) => AsciiDiagram::Journey(model),
+        #[cfg(feature = "diagram-kanban")]
+        SemanticDiagramModel::Kanban(model) => AsciiDiagram::Kanban(
+            merman_model::families::kanban::KanbanTerminalView::from_model(model),
+        ),
+        #[cfg(feature = "diagram-mindmap")]
+        SemanticDiagramModel::Mindmap(model) => AsciiDiagram::Mindmap(
+            merman_model::families::mindmap::MindmapTerminalView::from_semantic(
+                model,
+                source.semantic_config,
+            ),
+        ),
+        #[cfg(feature = "diagram-packet")]
+        SemanticDiagramModel::Packet(model) => AsciiDiagram::Packet(model),
+        #[cfg(feature = "diagram-pie")]
+        SemanticDiagramModel::Pie(model) => AsciiDiagram::Pie(model),
+        #[cfg(feature = "diagram-requirement")]
+        SemanticDiagramModel::Requirement(model) => AsciiDiagram::Requirement(model),
+        #[cfg(feature = "diagram-sequence")]
+        SemanticDiagramModel::Sequence(model) => AsciiDiagram::Sequence(model),
+        #[cfg(feature = "diagram-state")]
+        SemanticDiagramModel::State(model) => AsciiDiagram::State(
+            merman_model::families::state::StateTerminalView::from_semantic(model),
+        ),
+        #[cfg(feature = "diagram-timeline")]
+        SemanticDiagramModel::Timeline(model) => AsciiDiagram::Timeline(model),
+        #[cfg(feature = "diagram-tree-view")]
+        SemanticDiagramModel::TreeView(model) => AsciiDiagram::TreeView(model),
+        #[cfg(feature = "diagram-usecase")]
+        SemanticDiagramModel::Usecase(model) => AsciiDiagram::Usecase(model),
+        #[cfg(feature = "diagram-xychart")]
+        SemanticDiagramModel::XyChart(model) => AsciiDiagram::XyChart {
+            model,
+            display: merman_model::families::xy_chart::XyChartDisplayPolicy::from_config(
+                source.semantic_config,
+            ),
+        },
+        #[cfg(feature = "diagram-zenuml")]
+        SemanticDiagramModel::Zenuml(model) => AsciiDiagram::Zenuml(model),
+        _ => AsciiDiagram::Unsupported(source.diagram_type),
+    })
+}
+
+pub(super) fn complexity(
+    model: &AsciiDiagram<'_>,
+    resources: &ResourceContext,
+) -> Result<ModelComplexity> {
+    #[allow(unused_variables)]
+    let check_progress = |progress: ModelComplexity| -> Result<()> {
+        resources.checkpoint()?;
+        resources.check(AsciiResourceLimitId::MaxOutputBytes, progress.text_bytes)?;
+        resources.check_usage(progress.items, 0)
+    };
+    resources.checkpoint()?;
+    Ok(match model {
+        #[cfg(feature = "diagram-agentflow")]
+        AsciiDiagram::Agentflow(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-architecture")]
+        AsciiDiagram::Architecture(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-block")]
+        AsciiDiagram::Block(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-c4")]
+        AsciiDiagram::C4(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-class")]
+        AsciiDiagram::Class(model) => {
+            merman_model::families::class::class_topology_complexity(model)
+        }
+        #[cfg(feature = "diagram-er")]
+        AsciiDiagram::Er(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+        AsciiDiagram::Flowchart(model) => {
+            let mut complexity = merman_model::resources::FlowchartComplexity::from_model(model)
+                .as_model_complexity();
+            check_progress(complexity)?;
+            // Subgraph metadata is opaque authored JSON and is omitted from the legacy
+            // flowchart counters. The ASCII fallback still serializes it, so admit its
+            // exact borrowed shape before invoking generic serde.
+            for metadata in model
+                .subgraphs
+                .iter()
+                .filter_map(|subgraph| subgraph.metadata.as_ref())
+            {
+                let base = complexity;
+                let metadata =
+                    ModelComplexity::try_from_json_with_checkpoint(metadata, |progress| {
+                        check_progress(ModelComplexity::new(
+                            base.items.saturating_add(progress.items),
+                            base.text_bytes.saturating_add(progress.text_bytes),
+                            base.nesting_depth.max(progress.nesting_depth),
+                        ))
+                    })?;
+                complexity.items = complexity.items.saturating_add(metadata.items);
+                complexity.text_bytes = complexity.text_bytes.saturating_add(metadata.text_bytes);
+                complexity.nesting_depth = complexity.nesting_depth.max(metadata.nesting_depth);
+            }
+            let base = complexity;
+            let vertex_styles = ModelComplexity::try_from_serializable_with_checkpoint(
+                &model.subgraph_vertex_styles,
+                |progress| {
+                    check_progress(ModelComplexity::new(
+                        base.items.saturating_add(progress.items),
+                        base.text_bytes.saturating_add(progress.text_bytes),
+                        base.nesting_depth.max(progress.nesting_depth),
+                    ))
+                },
+            )?;
+            complexity.items = complexity.items.saturating_add(vertex_styles.items);
+            complexity.text_bytes = complexity
+                .text_bytes
+                .saturating_add(vertex_styles.text_bytes);
+            complexity.nesting_depth = complexity.nesting_depth.max(vertex_styles.nesting_depth);
+            complexity
+        }
+        #[cfg(feature = "diagram-gantt")]
+        AsciiDiagram::Gantt(model) => model.complexity(),
+        #[cfg(feature = "diagram-git-graph")]
+        AsciiDiagram::GitGraph(model) => {
+            return merman_ascii_structured::git_graph_complexity(model, resources);
+        }
+        #[cfg(feature = "diagram-journey")]
+        AsciiDiagram::Journey(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-kanban")]
+        AsciiDiagram::Kanban(model) => model.complexity(),
+        #[cfg(feature = "diagram-mindmap")]
+        AsciiDiagram::Mindmap(model) => model.complexity(),
+        #[cfg(feature = "diagram-packet")]
+        AsciiDiagram::Packet(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-pie")]
+        AsciiDiagram::Pie(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-requirement")]
+        AsciiDiagram::Requirement(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-sequence")]
+        AsciiDiagram::Sequence(model) => {
+            merman_model::resources::SequenceComplexity::from_model(model).as_model_complexity()
+        }
+        #[cfg(feature = "diagram-state")]
+        AsciiDiagram::State(model) => model.complexity(),
+        #[cfg(feature = "diagram-timeline")]
+        AsciiDiagram::Timeline(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-tree-view")]
+        AsciiDiagram::TreeView(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-usecase")]
+        AsciiDiagram::Usecase(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-xychart")]
+        AsciiDiagram::XyChart { model, .. } => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-zenuml")]
+        AsciiDiagram::Zenuml(model) => return super::zenuml::complexity(model, resources),
+        _ => ModelComplexity::default(),
+    })
+}

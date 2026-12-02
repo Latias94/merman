@@ -21,239 +21,40 @@ extern crate self as merman_ascii;
 #[path = "../tests/support/full_model.rs"]
 mod full_test_support;
 
-#[cfg(feature = "diagram-agentflow")]
-mod agentflow;
-#[cfg(feature = "diagram-architecture")]
-mod architecture;
-#[cfg(feature = "diagram-block")]
-mod block;
-#[cfg(feature = "diagram-c4")]
-mod c4;
-#[cfg_attr(
-    not(feature = "all-diagrams"),
-    allow(
-        dead_code,
-        reason = "Shared terminal infrastructure has different users in each family subset"
-    )
-)]
-mod canvas;
 mod capability;
-#[cfg(feature = "diagram-class")]
-mod class;
-mod color;
-#[cfg(feature = "diagram-er")]
-mod er;
-mod error;
-#[cfg(feature = "diagram-gantt")]
-mod gantt;
-#[cfg(feature = "diagram-git-graph")]
-mod git_graph;
-#[cfg(any(
-    feature = "diagram-flowchart",
-    feature = "diagram-swimlane",
-    feature = "diagram-state",
-    feature = "diagram-usecase",
-    feature = "diagram-agentflow",
-    feature = "diagram-requirement",
-    feature = "diagram-class",
-    feature = "diagram-er",
-    feature = "diagram-block",
-    feature = "diagram-architecture",
-    feature = "diagram-c4"
-))]
-#[cfg_attr(
-    not(any(
-        feature = "diagram-flowchart",
-        feature = "diagram-swimlane",
-        feature = "diagram-state",
-        feature = "diagram-usecase",
-        feature = "diagram-agentflow",
-        feature = "diagram-requirement",
-        feature = "diagram-class",
-        feature = "diagram-er"
-    )),
-    allow(
-        dead_code,
-        reason = "Architecture, Block and C4 own their geometry; ranked layout remains shared by other graph families"
-    )
-)]
-mod graph;
-#[cfg(feature = "diagram-journey")]
-mod journey;
-#[cfg(feature = "diagram-kanban")]
-mod kanban;
-mod layout_selection;
-#[cfg(feature = "diagram-mindmap")]
-mod mindmap;
-mod model;
-#[cfg_attr(
-    not(feature = "all-diagrams"),
-    allow(
-        dead_code,
-        reason = "Shared terminal infrastructure has different users in each family subset"
-    )
-)]
-mod operation;
-#[cfg_attr(
-    not(feature = "all-diagrams"),
-    allow(
-        dead_code,
-        reason = "Shared terminal infrastructure has different users in each family subset"
-    )
-)]
-mod options;
 mod output;
-#[cfg(feature = "diagram-packet")]
-mod packet;
-#[cfg(feature = "diagram-pie")]
-mod pie;
-#[cfg(feature = "diagram-requirement")]
-mod requirement;
-#[cfg_attr(
-    not(feature = "all-diagrams"),
-    allow(
-        dead_code,
-        reason = "Shared terminal infrastructure has different users in each family subset"
-    )
-)]
-mod resource;
-#[cfg_attr(
-    not(feature = "all-diagrams"),
-    allow(
-        dead_code,
-        reason = "Shared terminal infrastructure has different users in each family subset"
-    )
-)]
-mod safe_text;
-#[cfg(any(
-    feature = "diagram-gantt",
-    feature = "diagram-journey",
-    feature = "diagram-timeline"
-))]
-#[cfg_attr(
-    not(all(
-        feature = "diagram-gantt",
-        feature = "diagram-journey",
-        feature = "diagram-timeline"
-    )),
-    allow(
-        dead_code,
-        reason = "Shared sectioned text helpers serve different subset combinations"
-    )
-)]
-mod sectioned_text;
-#[cfg(feature = "diagram-sequence")]
-mod sequence;
-#[cfg(feature = "diagram-state")]
-mod state;
-#[cfg_attr(
-    not(feature = "all-diagrams"),
-    allow(
-        dead_code,
-        reason = "Shared terminal infrastructure has different users in each family subset"
-    )
-)]
-mod style_color;
-#[cfg_attr(
-    not(feature = "all-diagrams"),
-    allow(
-        dead_code,
-        reason = "Shared terminal infrastructure has different users in each family subset"
-    )
-)]
-mod terminal;
-#[cfg_attr(
-    not(feature = "all-diagrams"),
-    allow(
-        dead_code,
-        reason = "Shared terminal infrastructure has different users in each family subset"
-    )
-)]
-mod text;
-#[cfg(feature = "diagram-timeline")]
-mod timeline;
-#[cfg(any(feature = "diagram-mindmap", feature = "diagram-tree-view"))]
-#[cfg_attr(
-    not(all(feature = "diagram-mindmap", feature = "diagram-tree-view")),
-    allow(
-        dead_code,
-        reason = "Shared tree-outline helpers serve both mindmap and treeView subsets"
-    )
-)]
-mod tree_outline;
-#[cfg(feature = "diagram-tree-view")]
-mod tree_view;
-#[cfg(feature = "diagram-usecase")]
-mod usecase;
-#[cfg(feature = "diagram-xychart")]
-mod xychart;
-#[cfg(feature = "diagram-zenuml")]
-mod zenuml;
 
 pub use capability::{
-    AsciiCapability, AsciiCapabilityEvidence, AsciiEvidenceKind, AsciiPrimaryProjection,
-    AsciiSemanticCoverage, AsciiSupportLevel, ascii_capabilities, ascii_diagrammatic_diagram_types,
-    ascii_supported_diagram_types,
+    ascii_capabilities, ascii_diagrammatic_diagram_types, ascii_supported_diagram_types,
 };
-pub use color::{AsciiColorMode, AsciiColorRole, AsciiColorTheme, AsciiRgb, AsciiTerminalPalette};
-pub use error::{AsciiError, Result};
-pub use model::{AsciiDiagram, AsciiSourceContext};
-pub use options::{
-    AsciiCharset, AsciiDirection, AsciiGraphPresentation, AsciiGraphRoutingSpace,
-    AsciiLayoutProfile, AsciiOptionParseError, AsciiRenderOptions, TerminalWidthProfile,
+pub use merman_ascii_core::{
+    ASCII_OUTPUT_SCHEMA_VERSION, ASCII_RESOURCE_LIMIT_COUNT, ASCII_RESOURCE_LIMIT_DESCRIPTORS,
+    AsciiCapability, AsciiCapabilityEvidence, AsciiCharset, AsciiColorMode, AsciiColorRole,
+    AsciiColorTheme, AsciiDiagram, AsciiDirection, AsciiError, AsciiEvidenceKind, AsciiExtent,
+    AsciiFallbackReason, AsciiGraphPresentation, AsciiGraphRoutingSpace, AsciiLayoutProfile,
+    AsciiOptionParseError, AsciiOutputEncoding, AsciiOverflowPolicy, AsciiPrimaryProjection,
+    AsciiProjection, AsciiRenderOptions, AsciiResourceLimitCause, AsciiResourceLimitDescriptor,
+    AsciiResourceLimitExceeded, AsciiResourceLimitId, AsciiResourceLimitOverrideError,
+    AsciiResourceLimitPhase, AsciiResourcePolicy, AsciiRgb, AsciiSemanticCoverage,
+    AsciiSourceContext, AsciiSupportLevel, AsciiTerminalPalette, AsciiTrimPolicy,
+    AsciiViewportPolicy, MAX_ASCII_DOCUMENT_CELLS_RESOURCE_LIMIT_ID,
+    MAX_ASCII_GRAPHEME_BYTES_RESOURCE_LIMIT_ID, MAX_ASCII_GRID_CELLS_RESOURCE_LIMIT_ID,
+    MAX_ASCII_LAYOUT_WORK_UNITS_RESOURCE_LIMIT_ID, MAX_ASCII_NESTING_DEPTH_RESOURCE_LIMIT_ID,
+    MAX_ASCII_OUTPUT_BYTES_RESOURCE_LIMIT_ID, OverflowPolicy, Result, TerminalWidthProfile,
+    ascii_resource_profile_value, normalize_terminal_diagnostic, normalize_terminal_text,
 };
 pub use output::{
-    ASCII_OUTPUT_SCHEMA_VERSION, AsciiExtent, AsciiFallbackCapability, AsciiFallbackReason,
-    AsciiOutput, AsciiOutputEncoding, AsciiOutputMetadata, AsciiOutputOutcome, AsciiOutputReport,
-    AsciiOverflowPolicy, AsciiProjection, AsciiTrimPolicy, AsciiViewportPolicy, FallbackMetadata,
-    Lossiness, OverflowPolicy,
+    AsciiFallbackCapability, AsciiOutput, AsciiOutputMetadata, AsciiOutputOutcome,
+    AsciiOutputReport, FallbackMetadata, Lossiness,
 };
-pub use resource::{
-    ASCII_RESOURCE_LIMIT_COUNT, ASCII_RESOURCE_LIMIT_DESCRIPTORS, AsciiResourceLimitCause,
-    AsciiResourceLimitDescriptor, AsciiResourceLimitExceeded, AsciiResourceLimitId,
-    AsciiResourceLimitOverrideError, AsciiResourceLimitPhase, AsciiResourcePolicy,
-    MAX_ASCII_DOCUMENT_CELLS_RESOURCE_LIMIT_ID, MAX_ASCII_GRAPHEME_BYTES_RESOURCE_LIMIT_ID,
-    MAX_ASCII_GRID_CELLS_RESOURCE_LIMIT_ID, MAX_ASCII_LAYOUT_WORK_UNITS_RESOURCE_LIMIT_ID,
-    MAX_ASCII_NESTING_DEPTH_RESOURCE_LIMIT_ID, MAX_ASCII_OUTPUT_BYTES_RESOURCE_LIMIT_ID,
-    ascii_resource_profile_value,
-};
-pub use safe_text::{normalize_terminal_diagnostic, normalize_terminal_text};
 
-#[cfg(feature = "diagram-class")]
-use merman_model::families::class::ClassTopologyView;
-#[cfg(feature = "diagram-er")]
-use merman_model::families::er::ErDiagramModel;
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-use merman_model::families::flowchart::FlowchartModel;
-#[cfg(feature = "diagram-journey")]
-use merman_model::families::journey::JourneyDiagramModel;
-#[cfg(feature = "diagram-kanban")]
-use merman_model::families::kanban::KanbanTerminalView;
-#[cfg(feature = "diagram-mindmap")]
-use merman_model::families::mindmap::MindmapTerminalView;
-#[cfg(feature = "diagram-packet")]
-use merman_model::families::packet::PacketDiagramModel;
-#[cfg(feature = "diagram-sequence")]
-use merman_model::families::sequence::SequenceDiagramModel;
-#[cfg(feature = "diagram-state")]
-use merman_model::families::state::StateTerminalView;
-#[cfg(feature = "diagram-timeline")]
-use merman_model::families::timeline::TimelineDiagramModel;
-#[cfg(feature = "diagram-tree-view")]
-use merman_model::families::tree_view::TreeViewDiagramModel;
-#[cfg(feature = "diagram-xychart")]
-use merman_model::families::xy_chart::{XyChartDiagramModel, XyChartDisplayPolicy};
+use merman_ascii_core::output::PrimaryDocument;
+use merman_ascii_core::{
+    color, error, layout_selection, operation, options, resource, safe_text, text,
+};
 use merman_model::runtime::OperationContext;
 use merman_model::{ParsedSemanticDiagram, SemanticDiagramModel};
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-use options::FlowchartLayoutPolicy;
-#[cfg(feature = "diagram-state")]
-use options::GraphLayoutPolicy;
-use options::ResolvedAsciiPolicies;
-#[cfg(feature = "diagram-sequence")]
-use options::SequenceLayoutPolicy;
-#[cfg(feature = "diagram-xychart")]
-use options::XyChartLayoutPolicy;
+use output::dispatch;
 
 #[derive(Debug, Clone, Default)]
 pub struct AsciiRenderer {
@@ -372,20 +173,20 @@ impl AsciiRenderer {
         let requested_policies = self.options.resolve_policies();
         let capability = capability::capability_for_diagram_type(metadata.diagram_type);
         execution.checkpoint(merman_model::OperationPhase::Admission)?;
-        validate_local_handler(metadata.diagram_type)?;
+        dispatch::validate_local_handler(metadata.diagram_type)?;
         layout_selection::validate_viewport(self.options.layout_profile, viewport)?;
-        validate_primary_request(capability, &requested_policies)?;
-        validate_fallback_request(capability, &requested_policies, viewport)?;
+        dispatch::validate_primary_request(capability, &requested_policies)?;
+        dispatch::validate_fallback_request(capability, &requested_policies, viewport)?;
         let prepared;
         let model = match input {
             AsciiInput::Canonical(model) => {
-                prepared = AsciiDiagram::from_semantic(model, metadata, execution)?;
+                prepared = output::prepare_model(model, metadata, execution)?;
                 &prepared
             }
             AsciiInput::Borrowed(model) => model,
         };
         if !matches!(model, AsciiDiagram::Unsupported(_)) {
-            validate_model_identity(model.kind(), metadata.diagram_type)?;
+            dispatch::validate_model_identity(model.kind(), metadata.diagram_type)?;
         }
         let selected = layout_selection::select(
             self.options,
@@ -393,7 +194,7 @@ impl AsciiRenderer {
             execution,
             |options, candidate_execution| {
                 let policies = options.resolve_policies();
-                render_model_with_execution(
+                dispatch::render_primary(
                     model,
                     metadata.diagram_type,
                     &options,
@@ -469,7 +270,7 @@ impl AsciiRenderer {
             }
         };
         let projection = facts.projection;
-        let record_primary = facts.document == output::PrimaryDocument::CompleteRecords;
+        let record_primary = facts.document == PrimaryDocument::CompleteRecords;
         if record_primary {
             output_context.policy = viewport.trim(AsciiTrimPolicy::Preserve);
         }
@@ -477,7 +278,7 @@ impl AsciiRenderer {
         let overflowed = viewport
             .max_width
             .is_some_and(|max_width| primary_extent.width > max_width);
-        if overflowed && viewport.overflow == output::OverflowPolicy::Fallback {
+        if overflowed && viewport.overflow == OverflowPolicy::Fallback {
             if !fallback_capability {
                 return Err(AsciiError::FallbackUnavailable {
                     diagram_type: metadata.diagram_type.to_string(),
@@ -554,468 +355,6 @@ impl AsciiRenderer {
             AsciiRenderRequest::new(viewport, control, context, resources),
         )
     }
-}
-
-fn render_model_with_execution(
-    model: &AsciiDiagram<'_>,
-    diagram_type: &str,
-    options: &AsciiRenderOptions,
-    policies: &ResolvedAsciiPolicies,
-    execution: operation::AsciiExecution<'_>,
-    _local_time_zone: &merman_model::time::LocalTimeZone,
-    _source: AsciiSourceContext<'_>,
-) -> Result<output::RenderedPrimary> {
-    execution.checkpoint(merman_model::OperationPhase::Admission)?;
-    options.validate()?;
-    validate_local_handler(diagram_type)?;
-    if !matches!(model, AsciiDiagram::Unsupported(_)) {
-        validate_model_identity(model.kind(), diagram_type)?;
-    }
-    validate_primary_request(
-        capability::capability_for_diagram_type(diagram_type),
-        policies,
-    )?;
-
-    let _static_primary = |text| {
-        output::RenderedPrimary::new(
-            text,
-            output::projection_for(capability::capability_for_diagram_type(diagram_type)),
-        )
-    };
-    let rendered = match model {
-        #[cfg(feature = "diagram-agentflow")]
-        AsciiDiagram::Agentflow(agentflow_model) => agentflow::render(
-            agentflow_model,
-            options,
-            policies.layout.agentflow,
-            _source,
-            execution,
-        ),
-        #[cfg(feature = "diagram-architecture")]
-        AsciiDiagram::Architecture(model) => {
-            architecture::render(model, options, _source, execution)
-        }
-        #[cfg(feature = "diagram-requirement")]
-        AsciiDiagram::Requirement(model) => requirement::render(
-            model,
-            options,
-            policies.layout.requirement,
-            _source,
-            execution,
-        ),
-        #[cfg(feature = "diagram-c4")]
-        AsciiDiagram::C4(model) => c4::render(model, options, _source, execution),
-        #[cfg(feature = "diagram-block")]
-        AsciiDiagram::Block(model) => {
-            block::render_block_diagram_with_execution(model, options, execution)
-                .map(_static_primary)
-        }
-        #[cfg(feature = "diagram-class")]
-        AsciiDiagram::Class(model) => {
-            render_class_model(model, options, &execution).map(_static_primary)
-        }
-        #[cfg(feature = "diagram-er")]
-        AsciiDiagram::Er(model) => render_er_model(model, options, &execution).map(_static_primary),
-        #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-        AsciiDiagram::Flowchart(model) => {
-            render_flowchart_model(model, options, policies.layout.flowchart, &execution)
-                .map(_static_primary)
-        }
-        #[cfg(feature = "diagram-gantt")]
-        AsciiDiagram::Gantt(model) => {
-            gantt::render_gantt_diagram(*model, options, _local_time_zone, _source, execution)
-        }
-        #[cfg(feature = "diagram-git-graph")]
-        AsciiDiagram::GitGraph(model) => {
-            git_graph::render_git_graph_diagram(model, options, _source, execution)
-        }
-        #[cfg(feature = "diagram-journey")]
-        AsciiDiagram::Journey(model) => {
-            render_journey_model(model, options, &execution).map(_static_primary)
-        }
-        #[cfg(feature = "diagram-kanban")]
-        AsciiDiagram::Kanban(model) => {
-            render_kanban_model(*model, options, &execution).map(_static_primary)
-        }
-        #[cfg(feature = "diagram-mindmap")]
-        AsciiDiagram::Mindmap(model) => {
-            render_mindmap_model(*model, options, &execution).map(_static_primary)
-        }
-        #[cfg(feature = "diagram-packet")]
-        AsciiDiagram::Packet(model) => {
-            render_packet_model(model, options, Some(_source.semantic_config), &execution)
-        }
-        #[cfg(feature = "diagram-pie")]
-        AsciiDiagram::Pie(model) => pie::render(model, options, _source, execution),
-        #[cfg(feature = "diagram-sequence")]
-        AsciiDiagram::Sequence(model) => {
-            render_sequence_model(model, options, policies.layout.sequence, &execution)
-                .map(_static_primary)
-        }
-        #[cfg(feature = "diagram-state")]
-        AsciiDiagram::State(model) => {
-            render_state_model(*model, options, policies.layout.state, &execution)
-                .map(_static_primary)
-        }
-        #[cfg(feature = "diagram-timeline")]
-        AsciiDiagram::Timeline(model) => {
-            render_timeline_model(model, options, &execution).map(_static_primary)
-        }
-        #[cfg(feature = "diagram-xychart")]
-        AsciiDiagram::XyChart { model, display } => render_xychart_model(
-            model,
-            *display,
-            options,
-            policies.layout.xychart,
-            &execution,
-        )
-        .map(_static_primary),
-        #[cfg(feature = "diagram-tree-view")]
-        AsciiDiagram::TreeView(model) => {
-            render_tree_view_model(model, options, &execution).map(_static_primary)
-        }
-        #[cfg(feature = "diagram-usecase")]
-        AsciiDiagram::Usecase(model) => usecase::render_usecase_diagram_with_execution(
-            model,
-            options,
-            policies.layout.usecase,
-            execution,
-        )
-        .map(_static_primary),
-        #[cfg(feature = "diagram-zenuml")]
-        AsciiDiagram::Zenuml(model) => zenuml::render(model, options, _source, execution),
-        _ => Err(AsciiError::UnsupportedDiagram {
-            diagram_type: model.kind().to_string(),
-        }),
-    }?;
-    execution.checkpoint(merman_model::OperationPhase::Emit)?;
-    Ok(rendered)
-}
-
-fn validate_local_handler(diagram_type: &str) -> Result<()> {
-    if capability::local_handler_available(diagram_type) {
-        Ok(())
-    } else {
-        Err(AsciiError::UnsupportedDiagram {
-            diagram_type: diagram_type.to_string(),
-        })
-    }
-}
-
-fn validate_model_identity(kind: &str, diagram_type: &str) -> Result<()> {
-    let actual =
-        capability::capability_for_diagram_type(kind).map(|capability| capability.diagram_type);
-    let requested = capability::capability_for_diagram_type(diagram_type)
-        .map(|capability| capability.diagram_type);
-    if actual == requested || (kind == "flowchart" && requested == Some("swimlane")) {
-        return Ok(());
-    }
-    Err(AsciiError::InvalidOption {
-        field: "diagram_type",
-        message: "does not match the borrowed terminal model family",
-    })
-}
-
-fn validate_primary_request(
-    capability: Option<AsciiCapability>,
-    policies: &ResolvedAsciiPolicies,
-) -> Result<()> {
-    let Some(capability) = capability.filter(|capability| capability.is_supported()) else {
-        return Ok(());
-    };
-    if policies.options.graph_routing_space == AsciiGraphRoutingSpace::Fixed
-        && capability.diagram_type != "flowchart"
-    {
-        return Err(AsciiError::InvalidOption {
-            field: "graph_routing_space",
-            message: "fixed routing space is only available for flat Flowchart diagrams",
-        });
-    }
-    if !capability.supports_graph_presentation(policies.options.graph_presentation) {
-        return Err(AsciiError::InvalidOption {
-            field: "graph_presentation",
-            message: "is not admitted for this diagram family",
-        });
-    }
-    if policies.options.graph_presentation == AsciiGraphPresentation::Adaptive
-        && policies.output.encoding != AsciiOutputEncoding::Plain
-    {
-        return Err(AsciiError::InvalidOption {
-            field: "graph_presentation",
-            message: "adaptive graph presentation requires Plain output",
-        });
-    }
-    if !capability.supports_layout_profile(policies.layout.profile) {
-        return Err(AsciiError::InvalidOption {
-            field: "layout_profile",
-            message: "is not admitted for this diagram family",
-        });
-    }
-    if !capability.supports_width_profile(policies.output.terminal_width_profile) {
-        return Err(AsciiError::InvalidOption {
-            field: "terminal_width_profile",
-            message: "is not admitted for this diagram family",
-        });
-    }
-    if !capability.supports_encoding(policies.output.encoding) {
-        return Err(AsciiError::InvalidOption {
-            field: "color_mode",
-            message: "is not admitted for this diagram family",
-        });
-    }
-    Ok(())
-}
-
-fn validate_fallback_request(
-    capability: Option<AsciiCapability>,
-    policies: &ResolvedAsciiPolicies,
-    viewport: AsciiViewportPolicy,
-) -> Result<()> {
-    if viewport.overflow != OverflowPolicy::Fallback {
-        return Ok(());
-    }
-    let Some(capability) = capability.filter(|capability| capability.is_supported()) else {
-        return Ok(());
-    };
-    if !capability.supports_fallback_encoding(policies.output.encoding) {
-        return Err(AsciiError::InvalidOption {
-            field: "ascii_viewport.overflow",
-            message: "fallback is not admitted for the selected output encoding",
-        });
-    }
-    Ok(())
-}
-
-#[cfg(feature = "diagram-class")]
-fn render_class_model(
-    model: &ClassTopologyView<'_>,
-    options: &AsciiRenderOptions,
-    execution: &operation::AsciiExecution<'_>,
-) -> Result<String> {
-    class::render_class_diagram_with_execution(model, options, *execution)
-}
-
-#[cfg(feature = "diagram-er")]
-fn render_er_model(
-    model: &ErDiagramModel,
-    options: &AsciiRenderOptions,
-    execution: &operation::AsciiExecution<'_>,
-) -> Result<String> {
-    er::render_er_diagram_with_execution(model, options, *execution)
-}
-
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-fn render_flowchart_model(
-    model: &FlowchartModel,
-    options: &AsciiRenderOptions,
-    layout: FlowchartLayoutPolicy,
-    execution: &operation::AsciiExecution<'_>,
-) -> Result<String> {
-    execution.checkpoint(merman_model::OperationPhase::Semantic)?;
-    let transaction = execution.new_resource_context(merman_model::OperationPhase::Semantic);
-    transaction.transaction(|_| {
-        let result = transaction.transaction_preserving_layout_work(|_| {
-            render_flowchart_model_inner(model, options, layout, *execution)
-        });
-        match result {
-            // The family boundary must retain the work already preserved by the graph boundary.
-            Err(error)
-                if execution.preserves_graph_work_on_error(&error, options.graph_presentation) =>
-            {
-                Ok(Err(error))
-            }
-            Ok(rendered) => Ok(Ok(rendered)),
-            Err(error) => Err(error),
-        }
-    })?
-}
-
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-fn render_flowchart_model_inner(
-    model: &FlowchartModel,
-    options: &AsciiRenderOptions,
-    layout: FlowchartLayoutPolicy,
-    execution: operation::AsciiExecution<'_>,
-) -> Result<String> {
-    let mut semantic_resources =
-        execution.new_resource_context(merman_model::OperationPhase::Semantic);
-    let graph = graph::from_flowchart_model_with_execution(
-        model,
-        layout,
-        &mut semantic_resources,
-        execution,
-    )?;
-    execution.checkpoint(merman_model::OperationPhase::Layout)?;
-    let mut layout_resources =
-        execution.resource_context(&semantic_resources, merman_model::OperationPhase::Layout);
-    graph::render_graph_with_resolved_policy_and_execution(
-        &graph,
-        options,
-        layout.graph_policy(),
-        &mut layout_resources,
-        execution,
-    )
-}
-
-#[cfg(feature = "diagram-journey")]
-fn render_journey_model(
-    model: &JourneyDiagramModel,
-    options: &AsciiRenderOptions,
-    execution: &operation::AsciiExecution<'_>,
-) -> Result<String> {
-    execution.checkpoint(merman_model::OperationPhase::Layout)?;
-    journey::render_journey_diagram(model, options, *execution)
-}
-
-#[cfg(feature = "diagram-kanban")]
-fn render_kanban_model(
-    model: KanbanTerminalView<'_>,
-    options: &AsciiRenderOptions,
-    execution: &operation::AsciiExecution<'_>,
-) -> Result<String> {
-    execution.checkpoint(merman_model::OperationPhase::Layout)?;
-    kanban::render_kanban_diagram(model, options, *execution)
-}
-
-#[cfg(feature = "diagram-mindmap")]
-fn render_mindmap_model(
-    model: MindmapTerminalView<'_>,
-    options: &AsciiRenderOptions,
-    execution: &operation::AsciiExecution<'_>,
-) -> Result<String> {
-    execution.checkpoint(merman_model::OperationPhase::Layout)?;
-    mindmap::render_mindmap_diagram(model, options, *execution)
-}
-
-#[cfg(feature = "diagram-packet")]
-fn render_packet_model(
-    model: &PacketDiagramModel,
-    options: &AsciiRenderOptions,
-    config: Option<&merman_model::MermaidConfig>,
-    execution: &operation::AsciiExecution<'_>,
-) -> Result<output::RenderedPrimary> {
-    execution.checkpoint(merman_model::OperationPhase::Layout)?;
-    let resources = execution.new_resource_context(merman_model::OperationPhase::Layout);
-    resources.transaction(|resources| {
-        let result = resources.transaction_preserving_layout_work(|_| {
-            packet::render_packet_diagram(model, options, config, *execution)
-        });
-        match result {
-            Err(error @ AsciiError::PrimaryViewportOverflow { .. }) => Ok(Err(error)),
-            Ok(rendered) => Ok(Ok(rendered)),
-            Err(error) => Err(error),
-        }
-    })?
-}
-
-#[cfg(feature = "diagram-sequence")]
-fn render_sequence_model(
-    model: &SequenceDiagramModel,
-    options: &AsciiRenderOptions,
-    layout: SequenceLayoutPolicy,
-    execution: &operation::AsciiExecution<'_>,
-) -> Result<String> {
-    execution.checkpoint(merman_model::OperationPhase::Semantic)?;
-    let mut resources = execution.new_resource_context(merman_model::OperationPhase::Semantic);
-    let diagram = sequence::from_sequence_model(model, layout, &mut resources, *execution)?;
-    sequence::render_sequence_diagram_with_resolved_policy(
-        &diagram,
-        model.title.as_deref().filter(|title| !title.is_empty()),
-        options,
-        layout,
-        &mut resources,
-        *execution,
-    )
-}
-
-#[cfg(feature = "diagram-state")]
-fn render_state_model(
-    model: StateTerminalView<'_>,
-    options: &AsciiRenderOptions,
-    layout: GraphLayoutPolicy,
-    execution: &operation::AsciiExecution<'_>,
-) -> Result<String> {
-    execution.checkpoint(merman_model::OperationPhase::Semantic)?;
-    let transaction = execution.new_resource_context(merman_model::OperationPhase::Semantic);
-    transaction.transaction(|_| {
-        let result = transaction.transaction_preserving_layout_work(|_| {
-            render_state_model_inner(model, options, layout, *execution)
-        });
-        match result {
-            // State shares the graph renderer and its cumulative recovery ledger.
-            Err(error)
-                if execution.preserves_graph_work_on_error(&error, options.graph_presentation) =>
-            {
-                Ok(Err(error))
-            }
-            Ok(rendered) => Ok(Ok(rendered)),
-            Err(error) => Err(error),
-        }
-    })?
-}
-
-#[cfg(feature = "diagram-state")]
-fn render_state_model_inner(
-    model: StateTerminalView<'_>,
-    options: &AsciiRenderOptions,
-    layout: GraphLayoutPolicy,
-    execution: operation::AsciiExecution<'_>,
-) -> Result<String> {
-    let mut semantic_resources =
-        execution.new_resource_context(merman_model::OperationPhase::Semantic);
-    let graph = state::from_state_view_with_context_and_execution(
-        model,
-        options.terminal_width_profile,
-        &mut semantic_resources,
-        execution,
-    )?;
-    execution.checkpoint(merman_model::OperationPhase::Layout)?;
-    let mut layout_resources =
-        execution.resource_context(&semantic_resources, merman_model::OperationPhase::Layout);
-    graph::render_graph_with_resolved_policy_and_execution(
-        &graph,
-        options,
-        layout,
-        &mut layout_resources,
-        execution,
-    )
-}
-
-#[cfg(feature = "diagram-timeline")]
-fn render_timeline_model(
-    model: &TimelineDiagramModel,
-    options: &AsciiRenderOptions,
-    execution: &operation::AsciiExecution<'_>,
-) -> Result<String> {
-    execution.checkpoint(merman_model::OperationPhase::Layout)?;
-    timeline::render_timeline_diagram(model, options, *execution)
-}
-
-#[cfg(feature = "diagram-xychart")]
-fn render_xychart_model(
-    model: &XyChartDiagramModel,
-    display: XyChartDisplayPolicy,
-    options: &AsciiRenderOptions,
-    layout: XyChartLayoutPolicy,
-    execution: &operation::AsciiExecution<'_>,
-) -> Result<String> {
-    execution.checkpoint(merman_model::OperationPhase::Semantic)?;
-    xychart::render_xychart_diagram_with_resolved_policy(
-        &xychart::XyChartView::new(model, display),
-        options,
-        layout,
-        *execution,
-    )
-}
-
-#[cfg(feature = "diagram-tree-view")]
-fn render_tree_view_model(
-    model: &TreeViewDiagramModel,
-    options: &AsciiRenderOptions,
-    execution: &operation::AsciiExecution<'_>,
-) -> Result<String> {
-    execution.checkpoint(merman_model::OperationPhase::Layout)?;
-    tree_view::render_tree_view_diagram(model, options, *execution)
 }
 
 #[cfg(test)]
@@ -1260,10 +599,8 @@ mod tests {
 
     #[test]
     fn validates_sequence_self_message_width() {
-        let options = AsciiRenderOptions {
-            sequence_self_message_width: 1,
-            ..AsciiRenderOptions::default()
-        };
+        let mut options = AsciiRenderOptions::default();
+        options.sequence_self_message_width = 1;
 
         assert_eq!(
             options.validate(),
@@ -1276,10 +613,8 @@ mod tests {
 
     #[test]
     fn validates_flowchart_node_label_wrap_width() {
-        let options = AsciiRenderOptions {
-            flowchart_node_label_wrap_width: 0,
-            ..AsciiRenderOptions::default()
-        };
+        let mut options = AsciiRenderOptions::default();
+        options.flowchart_node_label_wrap_width = 0;
 
         assert_eq!(
             options.validate(),
@@ -1294,25 +629,28 @@ mod tests {
     fn validates_xychart_plot_area_dimensions() {
         let cases = [
             (
-                AsciiRenderOptions {
-                    xychart_vertical_plot_height: 1,
-                    ..AsciiRenderOptions::default()
+                {
+                    let mut options = AsciiRenderOptions::default();
+                    options.xychart_vertical_plot_height = 1;
+                    options
                 },
                 "xychart_vertical_plot_height",
                 "must be at least 2",
             ),
             (
-                AsciiRenderOptions {
-                    xychart_category_band_width: 0,
-                    ..AsciiRenderOptions::default()
+                {
+                    let mut options = AsciiRenderOptions::default();
+                    options.xychart_category_band_width = 0;
+                    options
                 },
                 "xychart_category_band_width",
                 "must be greater than 0",
             ),
             (
-                AsciiRenderOptions {
-                    xychart_horizontal_plot_width: 1,
-                    ..AsciiRenderOptions::default()
+                {
+                    let mut options = AsciiRenderOptions::default();
+                    options.xychart_horizontal_plot_width = 1;
+                    options
                 },
                 "xychart_horizontal_plot_width",
                 "must be at least 2",
@@ -1648,5 +986,52 @@ mod tests {
                 feature: "edges with missing endpoint nodes",
             }
         );
+    }
+
+    #[test]
+    #[cfg(feature = "diagram-flowchart")]
+    fn large_compound_chains_keep_the_existing_strict_benchmark_admission() {
+        use std::fmt::Write as _;
+        let mut source = String::from("flowchart LR\n");
+        for segment in 0..10 {
+            writeln!(source, "subgraph S{}[Segment {}]", segment + 1, segment + 1).unwrap();
+            for offset in 1..=20 {
+                let node = segment * 20 + offset;
+                writeln!(source, "L{node}[Node {node}]").unwrap();
+                if offset > 1 {
+                    writeln!(source, "L{} --> L{node}", node - 1).unwrap();
+                }
+            }
+            source.push_str("end\n");
+        }
+        for segment in 0..9 {
+            writeln!(
+                source,
+                "L{} --> L{}",
+                segment * 20 + 1,
+                (segment + 1) * 20 + 1
+            )
+            .unwrap();
+        }
+        let parsed = merman_core::SemanticParser::new()
+            .parse_diagram_sync(&source)
+            .unwrap();
+        let context = merman_model::runtime::RuntimePolicy::deterministic()
+            .begin_operation()
+            .unwrap();
+        let output = crate::AsciiRenderer::new(AsciiRenderOptions::ascii())
+            .unwrap()
+            .render_parsed_report(
+                &parsed,
+                crate::AsciiViewportPolicy::unrestricted(),
+                &merman_model::OperationControl::new(),
+                &context,
+                AsciiResourcePolicy::unbounded(),
+            )
+            .expect("finite search allowances must retain directly routable strict chains");
+        assert_eq!(output.projection, crate::AsciiProjection::Diagrammatic);
+        for node in 1..=200 {
+            assert!(output.text.contains(&format!("Node {node}")));
+        }
     }
 }

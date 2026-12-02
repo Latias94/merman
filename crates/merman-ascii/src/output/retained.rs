@@ -3,17 +3,236 @@
 use super::record::SemanticRecordWriter;
 use super::{AsciiDiagram, AsciiError, Result};
 use crate::operation::AsciiExecution;
-use crate::{AsciiColorMode, AsciiRenderOptions, AsciiSourceContext};
+use crate::{AsciiColorMode, AsciiProjection, AsciiRenderOptions, AsciiSourceContext};
+use merman_ascii_core::output::RenderedPrimary;
 use merman_model::OperationPhase;
 
+#[cfg(feature = "diagram-agentflow")]
+pub(crate) fn render_agentflow(
+    model: &merman_model::families::agentflow::AgentflowDiagramModel,
+    options: &AsciiRenderOptions,
+    policy: crate::options::GraphLayoutPolicy,
+    source: AsciiSourceContext<'_>,
+    execution: AsciiExecution<'_>,
+) -> Result<RenderedPrimary> {
+    use merman_ascii_graph::{AgentflowOverview, render_agentflow_overview};
+
+    let overview =
+        render_agentflow_overview(model, options, policy, source.title.is_some(), execution)?;
+    let model = AsciiDiagram::Agentflow(model);
+    match overview {
+        AgentflowOverview::SpatialOnly(text) => {
+            Ok(RenderedPrimary::new(text, AsciiProjection::Diagrammatic))
+        }
+        AgentflowOverview::SpatialWithRecords(topology) => render_primary_impl(
+            &model,
+            source,
+            options,
+            execution,
+            Some(&topology),
+            true,
+            false,
+        )
+        .map(|text| RenderedPrimary::records(text, AsciiProjection::Diagrammatic)),
+        AgentflowOverview::RecordsOnly => {
+            render_primary_impl(&model, source, options, execution, None, false, false)
+                .map(|text| RenderedPrimary::records(text, AsciiProjection::StructuredText))
+        }
+    }
+}
+
+#[cfg(feature = "diagram-architecture")]
+pub(crate) fn render_architecture(
+    model: &merman_model::families::architecture::ArchitectureDiagramModel,
+    options: &AsciiRenderOptions,
+    source: AsciiSourceContext<'_>,
+    execution: AsciiExecution<'_>,
+) -> Result<RenderedPrimary> {
+    let topology = merman_ascii_graph::render_architecture_overview(model, options, execution)?;
+    compose_optional_overview(
+        &AsciiDiagram::Architecture(model),
+        source,
+        options,
+        execution,
+        topology.as_deref(),
+        true,
+        false,
+    )
+}
+
+#[cfg(feature = "diagram-c4")]
+pub(crate) fn render_c4(
+    model: &merman_model::families::c4::C4DiagramModel,
+    options: &AsciiRenderOptions,
+    source: AsciiSourceContext<'_>,
+    execution: AsciiExecution<'_>,
+) -> Result<RenderedPrimary> {
+    let topology = merman_ascii_graph::render_c4_overview(model, options, execution)?;
+    compose_optional_overview(
+        &AsciiDiagram::C4(model),
+        source,
+        options,
+        execution,
+        topology.as_deref(),
+        true,
+        false,
+    )
+}
+
+#[cfg(feature = "diagram-requirement")]
+pub(crate) fn render_requirement(
+    model: &merman_model::families::requirement::RequirementDiagramModel,
+    options: &AsciiRenderOptions,
+    policy: crate::options::GraphLayoutPolicy,
+    source: AsciiSourceContext<'_>,
+    execution: AsciiExecution<'_>,
+) -> Result<RenderedPrimary> {
+    let topology =
+        merman_ascii_graph::render_requirement_overview(model, options, policy, execution)?;
+    compose_optional_overview(
+        &AsciiDiagram::Requirement(model),
+        source,
+        options,
+        execution,
+        topology.as_deref(),
+        true,
+        false,
+    )
+}
+
+#[cfg(feature = "diagram-pie")]
+pub(crate) fn render_pie(
+    model: &merman_model::families::pie::PieDiagramModel,
+    options: &AsciiRenderOptions,
+    source: AsciiSourceContext<'_>,
+    execution: AsciiExecution<'_>,
+) -> Result<RenderedPrimary> {
+    let (topology, projection) =
+        merman_ascii_structured::render_pie_overview(model, options, source.title, execution)?;
+    render_primary_impl(
+        &AsciiDiagram::Pie(model),
+        source,
+        options,
+        execution,
+        Some(&topology),
+        false,
+        false,
+    )
+    .map(|text| RenderedPrimary::records(text, projection))
+}
+
+#[cfg(feature = "diagram-zenuml")]
+pub(crate) fn render_zenuml(
+    model: &merman_model::families::zenuml::ZenumlDiagramModel,
+    options: &AsciiRenderOptions,
+    source: AsciiSourceContext<'_>,
+    execution: AsciiExecution<'_>,
+) -> Result<RenderedPrimary> {
+    let diagram = AsciiDiagram::Zenuml(model);
+    super::preflight_semantic_model(&diagram, source, execution)?;
+    let topology = merman_ascii_sequence::render_zenuml_overview(model, options, execution)?;
+    compose_optional_overview(
+        &diagram,
+        source,
+        options,
+        execution,
+        topology.as_deref(),
+        true,
+        true,
+    )
+}
+
+#[cfg(feature = "diagram-gantt")]
+pub(crate) fn render_gantt(
+    model: merman_model::families::gantt::GanttTerminalView<'_>,
+    options: &AsciiRenderOptions,
+    local_time_zone: &merman_model::time::LocalTimeZone,
+    source: AsciiSourceContext<'_>,
+    execution: AsciiExecution<'_>,
+) -> Result<RenderedPrimary> {
+    let diagram = AsciiDiagram::Gantt(model);
+    super::preflight_semantic_model(&diagram, source, execution)?;
+    let topology =
+        merman_ascii_structured::render_gantt_overview(model, options, local_time_zone, execution)?;
+    compose_optional_overview(
+        &diagram,
+        source,
+        options,
+        execution,
+        topology.as_deref(),
+        false,
+        true,
+    )
+}
+
+#[cfg(feature = "diagram-git-graph")]
+pub(crate) fn render_git_graph(
+    model: &merman_model::families::git_graph::GitGraphDiagramModel,
+    options: &AsciiRenderOptions,
+    source: AsciiSourceContext<'_>,
+    execution: AsciiExecution<'_>,
+) -> Result<RenderedPrimary> {
+    let diagram = AsciiDiagram::GitGraph(model);
+    let resources = execution.new_resource_context(OperationPhase::Layout);
+    merman_ascii_structured::validate_git_graph_commit_types(&model.commits, &resources)?;
+    super::preflight_semantic_model(&diagram, source, execution)?;
+    let (topology, projection) = merman_ascii_structured::render_git_graph_overview(
+        model,
+        options,
+        source.semantic_config,
+        &resources,
+        execution,
+    )?;
+    render_primary_impl(
+        &diagram,
+        source,
+        options,
+        execution,
+        Some(&topology),
+        false,
+        true,
+    )
+    .map(|text| RenderedPrimary::records(text, projection))
+}
+
 #[cfg(any(
-    feature = "diagram-agentflow",
     feature = "diagram-architecture",
     feature = "diagram-c4",
-    feature = "diagram-pie",
-    all(test, feature = "diagram-git-graph")
+    feature = "diagram-gantt",
+    feature = "diagram-requirement",
+    feature = "diagram-zenuml",
 ))]
-pub(crate) fn render_primary(
+fn compose_optional_overview(
+    model: &AsciiDiagram<'_>,
+    source: AsciiSourceContext<'_>,
+    options: &AsciiRenderOptions,
+    execution: AsciiExecution<'_>,
+    topology: Option<&str>,
+    topology_pre_encoded: bool,
+    preflighted: bool,
+) -> Result<RenderedPrimary> {
+    let projection = if topology.is_some() {
+        AsciiProjection::Diagrammatic
+    } else {
+        AsciiProjection::StructuredText
+    };
+    render_primary_impl(
+        model,
+        source,
+        options,
+        execution,
+        topology,
+        topology_pre_encoded,
+        preflighted,
+    )
+    .map(|text| RenderedPrimary::records(text, projection))
+}
+
+#[cfg(all(
+    test,
+    any(feature = "diagram-architecture", feature = "diagram-git-graph")
+))]
+pub(super) fn render_primary(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
     options: &AsciiRenderOptions,
@@ -21,49 +240,6 @@ pub(crate) fn render_primary(
     topology: Option<&str>,
 ) -> Result<String> {
     render_primary_impl(model, source, options, execution, topology, false, false)
-}
-
-/// Composes reading records when the caller has already executed [`super::preflight_semantic_model`].
-#[cfg(any(feature = "diagram-gantt", feature = "diagram-git-graph"))]
-pub(crate) fn render_primary_preflighted(
-    model: &AsciiDiagram<'_>,
-    source: AsciiSourceContext<'_>,
-    options: &AsciiRenderOptions,
-    execution: AsciiExecution<'_>,
-    topology: Option<&str>,
-) -> Result<String> {
-    render_primary_impl(model, source, options, execution, topology, false, true)
-}
-
-/// Composes a topology already encoded in `options.color_mode` (e.g. ANSI SGR or HTML spans)
-/// ahead of the structured reading records without double-escaping the topology.
-#[cfg(any(
-    feature = "diagram-agentflow",
-    feature = "diagram-architecture",
-    feature = "diagram-c4",
-    feature = "diagram-requirement"
-))]
-pub(crate) fn render_primary_encoded_topology(
-    model: &AsciiDiagram<'_>,
-    source: AsciiSourceContext<'_>,
-    options: &AsciiRenderOptions,
-    execution: AsciiExecution<'_>,
-    topology: Option<&str>,
-) -> Result<String> {
-    render_primary_impl(model, source, options, execution, topology, true, false)
-}
-
-/// Composes an already-encoded topology when the caller has already executed
-/// [`super::preflight_semantic_model`].
-#[cfg(feature = "diagram-zenuml")]
-pub(crate) fn render_primary_encoded_topology_preflighted(
-    model: &AsciiDiagram<'_>,
-    source: AsciiSourceContext<'_>,
-    options: &AsciiRenderOptions,
-    execution: AsciiExecution<'_>,
-    topology: Option<&str>,
-) -> Result<String> {
-    render_primary_impl(model, source, options, execution, topology, true, true)
 }
 
 fn render_primary_impl(
@@ -214,7 +390,7 @@ mod tests {
                 _ => {}
             }
             let metadata = AsciiSourceContext::from(&parsed.metadata);
-            let model = AsciiDiagram::from_semantic(
+            let model = crate::output::prepare_model(
                 &parsed.model,
                 metadata,
                 AsciiExecution::for_test(&policy),

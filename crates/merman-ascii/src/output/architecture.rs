@@ -369,7 +369,7 @@ fn allocation_failed() -> AsciiError {
 mod tests {
     use super::*;
     use crate::operation::AsciiExecution;
-    use crate::{AsciiResourcePolicy, TerminalWidthProfile};
+    use crate::{AsciiRenderOptions, AsciiResourcePolicy, TerminalWidthProfile};
     use merman_model::{MermaidConfig, OperationControl, OperationPhase};
 
     const MODEL_JSON: &[u8] = br#"{
@@ -552,5 +552,66 @@ mod tests {
             Err(AsciiError::Cancelled(cancelled)) if cancelled.phase == OperationPhase::Semantic
         ));
         assert!(lines.finish().into_text().is_empty());
+    }
+
+    #[test]
+    fn topology_and_reading_records_cannot_each_spend_a_fresh_work_allowance() {
+        let model: ArchitectureDiagramModel = serde_json::from_str(
+            r#"{
+            "nodes":[{"id":"a","type":"service","title":"Gateway"},
+                     {"id":"b","type":"service","title":"Storage"}],
+            "edges":[{"lhsId":"a","lhsDir":"R","rhsId":"b","rhsDir":"L","rhsInto":true}]
+        }"#,
+        )
+        .unwrap();
+        let options = AsciiRenderOptions::ascii();
+        let config = MermaidConfig::empty_object();
+        let source = AsciiSourceContext {
+            diagram_type: "architecture",
+            config: &config,
+            semantic_config: &config,
+            title: None,
+        };
+        let policy = AsciiResourcePolicy::unbounded();
+        let scene_ledger = ResourceContext::new(policy);
+        let topology = merman_ascii_graph::render_architecture_overview(
+            &model,
+            &options,
+            AsciiExecution::for_test(&policy).with_render_ledger(&scene_ledger),
+        )
+        .unwrap()
+        .unwrap();
+        let scene_work = scene_ledger.layout_work_used();
+
+        let record_ledger = ResourceContext::new(policy);
+        crate::output::retained::render_primary(
+            &AsciiDiagram::Architecture(&model),
+            source,
+            &options,
+            AsciiExecution::for_test(&policy).with_render_ledger(&record_ledger),
+            Some(&topology),
+        )
+        .unwrap();
+        let record_work = record_ledger.layout_work_used();
+        assert!(scene_work > 0 && record_work > 0);
+
+        // Each phase fits this allowance separately. The complete operation must account
+        // for both, even though its speculative canvas and final document have local cells.
+        let limited = policy
+            .with_limit(
+                AsciiResourceLimitId::MaxLayoutWorkUnits,
+                scene_work.max(record_work),
+            )
+            .unwrap();
+        let ledger = ResourceContext::new(limited);
+        let result = crate::output::retained::render_architecture(
+            &model,
+            &options,
+            source,
+            AsciiExecution::for_test(&limited).with_render_ledger(&ledger),
+        );
+        assert!(
+            matches!(result, Err(AsciiError::ResourceLimitExceeded(details)) if details.limit == AsciiResourceLimitId::MaxLayoutWorkUnits)
+        );
     }
 }

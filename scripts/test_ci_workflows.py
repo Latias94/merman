@@ -196,6 +196,8 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/performance.yml").read_text(encoding="utf-8")
         paths = workflow.split("    paths:\n", 1)[1].split("  schedule:", 1)[0]
         for root in (
+            "merman-ascii", "merman-ascii-core", "merman-ascii-graph",
+            "merman-ascii-sequence", "merman-ascii-structured",
             "merman-core-flow", "merman-core-graph", "merman-core-sequence", "merman-core-structured",
             "merman-layout-shoal",
             "merman-model", "merman-markup",

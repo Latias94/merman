@@ -100,7 +100,7 @@ contacts aligned with the anchoring member, rather than the SVG renderer's fixed
 
 - [`ArchitectureDiagramModel`](../../../crates/merman-model/src/families/architecture.rs) owns
   canonical nodes, groups, edges, and layout hints.
-- [`src/architecture`](../../../crates/merman-ascii/src/architecture/mod.rs) owns spatial
+- [`src/architecture`](../../../crates/merman-ascii-graph/src/architecture/mod.rs) owns spatial
   interpretation and rendering; [`output/architecture.rs`](../../../crates/merman-ascii/src/output/architecture.rs)
   owns complete records.
 - [`architecture_model.rs`](../../../crates/merman-ascii/tests/architecture_model.rs) owns
