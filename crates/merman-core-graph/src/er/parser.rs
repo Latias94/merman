@@ -343,6 +343,7 @@ impl<'a, I: Iterator<Item = ErLexicalEvent>> Parser<'a, I> {
                 ErToken::EndKw => {
                     let frame = frames.pop().expect("ER end requires an open subgraph");
                     let subgraph = self.arena.push(Action::AddSubgraph {
+                        ordinal: self.arena.subgraph_count,
                         id: frame.id,
                         title: frame.title,
                         label_type: "markdown".to_string(),
@@ -451,6 +452,7 @@ impl<'a, I: Iterator<Item = ErLexicalEvent>> Parser<'a, I> {
                 return self.unexpected(expected);
             }
         };
+        let bare = alias.is_none() && classes.is_none() && attributes.is_none();
         let attribute_action = attributes.map(|attributes| Action::AddAttributes {
             entity: name.clone(),
             attributes,
@@ -460,7 +462,7 @@ impl<'a, I: Iterator<Item = ErLexicalEvent>> Parser<'a, I> {
             classes,
             span,
         });
-        let entity = self.arena.push(Action::AddEntity { name, alias });
+        let entity = self.arena.push(Action::AddEntity { name, alias, bare });
         Ok(self
             .arena
             .append_actions(entity, attribute_action.into_iter().chain(class_action)))

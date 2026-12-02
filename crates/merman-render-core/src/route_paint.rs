@@ -2,6 +2,10 @@
 
 mod clearance;
 pub use clearance::{Clearance, EdgeClearance, ObstacleOwner, TerminalContact};
+#[cfg(feature = "resources")]
+mod operation;
+#[cfg(feature = "resources")]
+pub use operation::RoutePaintWork;
 
 use crate::number_format::{canonical_number as number, canonicalize_number};
 use crate::route_types::{
@@ -142,6 +146,8 @@ pub enum RoutePaintError {
     DetourBudgetExceeded,
     ClearanceAllocationFailed,
     ShaftAllocationFailed,
+    #[cfg(all(feature = "resources", not(feature = "layout-shoal")))]
+    WorkRejected,
     #[cfg(feature = "layout-shoal")]
     Work(merman_layout_shoal::WorkError),
 }
@@ -153,10 +159,41 @@ impl std::fmt::Display for RoutePaintError {
             Self::NoClearDetour => "no clear path between fixed route points",
             Self::DetourBudgetExceeded => "canonical route detour budget exceeded",
             Self::ClearanceAllocationFailed => "could not allocate the route clearance index",
-            Self::ShaftAllocationFailed => "could not allocate the painted route segments",
+            Self::ShaftAllocationFailed => "could not allocate painted route storage",
+            #[cfg(all(feature = "resources", not(feature = "layout-shoal")))]
+            Self::WorkRejected => "route paint work interrupted",
             #[cfg(feature = "layout-shoal")]
             Self::Work(error) => return error.fmt(formatter),
         })
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct PaintCharge<'a>(Option<&'a dyn Fn(usize) -> Result<(), RoutePaintError>>);
+
+impl PaintCharge<'_> {
+    fn charge(self, units: usize) -> Result<(), RoutePaintError> {
+        self.0.map_or(Ok(()), |charge| charge(units))
+    }
+
+    fn reserve<T>(self, buffer: &mut Vec<T>, additional: usize) -> Result<(), RoutePaintError> {
+        if buffer.capacity() - buffer.len() < additional {
+            self.charge(additional)?;
+            buffer
+                .try_reserve(additional)
+                .map_err(|_| RoutePaintError::ShaftAllocationFailed)?;
+        }
+        Ok(())
+    }
+
+    fn reserve_string(self, buffer: &mut String, additional: usize) -> Result<(), RoutePaintError> {
+        if buffer.capacity() - buffer.len() < additional {
+            self.charge(additional.div_ceil(32))?;
+            buffer
+                .try_reserve(additional)
+                .map_err(|_| RoutePaintError::ShaftAllocationFailed)?;
+        }
+        Ok(())
     }
 }
 
@@ -360,9 +397,11 @@ fn steps(
     route: &[RoutePoint],
     terminals: (Option<&Terminal>, Option<&Terminal>),
     clearance: Option<EdgeClearance<'_>>,
+    work: PaintCharge<'_>,
 ) -> Result<(), RoutePaintError> {
     out.clear();
-    out.reserve(route.len());
+    work.charge(route.len())?;
+    work.reserve(out, route.len())?;
     out.push(route[0]);
     for (i, pair) in route.windows(2).enumerate() {
         let [a, b] = [pair[0], pair[1]];
@@ -399,12 +438,14 @@ fn steps(
                 {
                     continue;
                 }
+                work.reserve(out, 3)?;
                 push_knot(out, p);
                 push_knot(out, q);
                 break;
             }
             // An offset leg without a clear crossbar reaches the bounded rectilinear detour.
         }
+        work.reserve(out, 1)?;
         push_knot(out, b);
     }
     Ok(())
@@ -568,32 +609,33 @@ fn steep_offset(from: Point, end: RoutePoint) -> Option<(f64, f64)> {
 
 /// A cubic corridor certificate cannot cover an alternate crossbar. Layout bridges use this
 /// inexpensive preflight to retain obstacle queries when one could be substituted.
-#[doc(hidden)]
-pub fn may_use_rounded_crossbar(
+fn may_use_rounded_crossbar(
     points: &[RoutePoint],
     sides: (Side, Side),
     markers: (Marker, Marker),
     scratch: &mut RoutePaintScratch,
-) -> bool {
+    work: PaintCharge<'_>,
+) -> Result<bool, RoutePaintError> {
     let [first, .., last] = points else {
-        return false;
+        return Ok(false);
     };
     let start = Terminal::new(*first, sides.0, markers.0, true);
     let end = Terminal::new(*last, sides.1, markers.1, true);
     let route = &mut scratch.knots;
     route.clear();
-    route.reserve(points.len());
+    work.charge(points.len())?;
+    work.reserve(route, points.len())?;
     for &point in points {
         push_knot(route, point);
     }
     if route.len() < 2 {
-        return false;
+        return Ok(false);
     }
-    prepare_body(route, &mut scratch.body, (Some(&start), Some(&end)));
-    scratch.body.windows(2).any(|pair| {
+    prepare_body(route, &mut scratch.body, (Some(&start), Some(&end)), work)?;
+    Ok(scratch.body.windows(2).any(|pair| {
         pair[0].kind != KnotKind::ContourDeparture
             && steep_offset(position(pair[0]), pair[1]).is_some()
-    })
+    }))
 }
 
 fn steep_crossbar(
@@ -670,10 +712,32 @@ enum RouteOutput<'a, E> {
     Commands(&'a mut dyn FnMut(RouteCommand) -> Result<(), E>),
 }
 
+struct RouteString<'a, 'w> {
+    target: &'a mut String,
+    work: PaintCharge<'w>,
+    error: Option<RoutePaintError>,
+}
+
+impl std::fmt::Write for RouteString<'_, '_> {
+    fn write_str(&mut self, value: &str) -> std::fmt::Result {
+        if let Err(error) = self.work.reserve_string(self.target, value.len()) {
+            self.error = Some(error);
+            return Err(std::fmt::Error);
+        }
+        self.target.push_str(value);
+        Ok(())
+    }
+}
+
 impl<E> RouteOutput<'_, E> {
-    fn reserve_start(&mut self, points: usize, style: RouteStyle) {
+    fn reserve_start(
+        &mut self,
+        points: usize,
+        style: RouteStyle,
+        work: PaintCharge<'_>,
+    ) -> Result<(), RoutePaintError> {
         let Self::Svg(d) = self else {
-            return;
+            return Ok(());
         };
         // Size the first allocation from the simplified section, with room for controls on
         // curves. Later sections and unusually long coordinates can grow it as they are emitted.
@@ -686,13 +750,23 @@ impl<E> RouteOutput<'_, E> {
             .checked_mul(bytes_per_point)
             .unwrap_or(MAX_INITIAL_BYTES)
             .min(MAX_INITIAL_BYTES);
-        let _ = d.try_reserve_exact(capacity);
+        work.reserve_string(d, capacity)
     }
 
-    fn write_command(&mut self, command: RouteCommand) -> Result<(), RouteCommandError<E>> {
+    fn write_command(
+        &mut self,
+        command: RouteCommand,
+        work: PaintCharge<'_>,
+    ) -> Result<(), RouteCommandError<E>> {
+        work.charge(1)?;
         match self {
-            Self::Svg(d) => {
-                let _ = match command {
+            Self::Svg(target) => {
+                let mut d = RouteString {
+                    target,
+                    work,
+                    error: None,
+                };
+                let result = match command {
                     RouteCommand::MoveTo(p) => write!(d, "M{},{}", p.x, p.y),
                     RouteCommand::LineTo(p) => write!(d, "L{},{}", p.x, p.y),
                     RouteCommand::CubicTo {
@@ -713,14 +787,14 @@ impl<E> RouteOutput<'_, E> {
                         end.y
                     ),
                 };
-                Ok(())
+                result.map_err(|_| d.error.unwrap_or(RoutePaintError::InvalidGeometry).into())
             }
             Self::Commands(write) => write(command).map_err(RouteCommandError::Sink),
         }
     }
 }
 
-struct Pen<'a, 'b, E> {
+struct Pen<'a, 'b, 'work, E> {
     output: RouteOutput<'a, E>,
     started: bool,
     bounds: Bounds,
@@ -730,22 +804,21 @@ struct Pen<'a, 'b, E> {
     line_start: Option<Point>,
     length: Option<f64>,
     segments: Option<&'a mut Vec<PathSeg>>,
-    shaft_allocation_failed: bool,
-    detour_budget: &'b mut clearance::DetourBudget,
+    detour_budget: &'b mut clearance::DetourBudget<'work>,
 }
 
 fn svg_point(point: Point) -> Point {
     Point::new(canonicalize_number(point.x), canonicalize_number(point.y))
 }
 
-impl<'a, 'b, E> Pen<'a, 'b, E> {
+impl<'a, 'b, 'work, E> Pen<'a, 'b, 'work, E> {
     fn new(
         p: Point,
         compact_lines: bool,
         measure_length: bool,
         output: RouteOutput<'a, E>,
         segments: Option<&'a mut Vec<PathSeg>>,
-        detour_budget: &'b mut clearance::DetourBudget,
+        detour_budget: &'b mut clearance::DetourBudget<'work>,
     ) -> Self {
         let bounds_start = if matches!(&output, RouteOutput::Commands(_)) {
             svg_point(p)
@@ -767,16 +840,16 @@ impl<'a, 'b, E> Pen<'a, 'b, E> {
             line_start: None,
             length: measure_length.then_some(0.0),
             segments,
-            shaft_allocation_failed: false,
             detour_budget,
         }
     }
 
     fn start_path(&mut self, points: usize, style: RouteStyle) -> Result<(), RouteCommandError<E>> {
         if !self.started {
-            self.output.reserve_start(points, style);
+            let work = self.detour_budget.work;
+            self.output.reserve_start(points, style, work)?;
             self.output
-                .write_command(RouteCommand::MoveTo(svg_point(self.at)))?;
+                .write_command(RouteCommand::MoveTo(svg_point(self.at)), work)?;
             self.started = true;
         }
         Ok(())
@@ -820,8 +893,9 @@ impl<'a, 'b, E> Pen<'a, 'b, E> {
             if start == end {
                 return Ok(());
             }
-            self.output.write_command(RouteCommand::LineTo(end))?;
-            self.record_segment(PathSeg::Line(Line::new(start, end)));
+            self.output
+                .write_command(RouteCommand::LineTo(end), self.detour_budget.work)?;
+            self.record_segment(PathSeg::Line(Line::new(start, end)))?;
             if matches!(&self.output, RouteOutput::Commands(_)) {
                 self.include(end);
             }
@@ -832,16 +906,12 @@ impl<'a, 'b, E> Pen<'a, 'b, E> {
         Ok(())
     }
 
-    fn record_segment(&mut self, segment: PathSeg) {
-        if let Some(segments) = &mut self.segments
-            && !self.shaft_allocation_failed
-        {
-            if segments.try_reserve(1).is_ok() {
-                segments.push(segment);
-            } else {
-                self.shaft_allocation_failed = true;
-            }
+    fn record_segment(&mut self, segment: PathSeg) -> Result<(), RoutePaintError> {
+        if let Some(segments) = &mut self.segments {
+            self.detour_budget.work.reserve(segments, 1)?;
+            segments.push(segment);
         }
+        Ok(())
     }
 
     fn cubic(&mut self, a: Point, b: Point, end: Point) -> Result<(), RouteCommandError<E>> {
@@ -851,13 +921,16 @@ impl<'a, 'b, E> Pen<'a, 'b, E> {
         }
         self.flush_line()?;
         let [from, a, b, emitted_end] = [self.at, a, b, end].map(svg_point);
-        self.output.write_command(RouteCommand::CubicTo {
-            control1: a,
-            control2: b,
-            end: emitted_end,
-        })?;
+        self.output.write_command(
+            RouteCommand::CubicTo {
+                control1: a,
+                control2: b,
+                end: emitted_end,
+            },
+            self.detour_budget.work,
+        )?;
         let curve = CubicBez::new(from, a, b, emitted_end);
-        self.record_segment(PathSeg::Cubic(curve));
+        self.record_segment(PathSeg::Cubic(curve))?;
         if let Some(length) = &mut self.length {
             *length += curve.arclen(SVG_LENGTH_ACCURACY);
         }
@@ -934,11 +1007,14 @@ impl<'a, 'b, E> Pen<'a, 'b, E> {
         self.length = None;
         let emitted_end = svg_point(end);
         let radius = canonicalize_number(radius);
-        self.output.write_command(RouteCommand::QuarterArcTo {
-            radius,
-            clockwise,
-            end: emitted_end,
-        })?;
+        self.output.write_command(
+            RouteCommand::QuarterArcTo {
+                radius,
+                clockwise,
+                end: emitted_end,
+            },
+            self.detour_budget.work,
+        )?;
         if self.segments.is_some() {
             let mut from = svg_point(self.at);
             let svg_arc = SvgArc {
@@ -951,12 +1027,16 @@ impl<'a, 'b, E> Pen<'a, 'b, E> {
             };
             if let Some(arc) = Arc::from_svg_arc(&svg_arc) {
                 // Use the same cubic conversion as kurbo's SVG path reader.
+                let mut result = Ok(());
                 arc.to_cubic_beziers(0.1, |a, b, to| {
-                    self.record_segment(PathSeg::Cubic(CubicBez::new(from, a, b, to)));
+                    if result.is_ok() {
+                        result = self.record_segment(PathSeg::Cubic(CubicBez::new(from, a, b, to)));
+                    }
                     from = to;
                 });
+                result?;
             } else {
-                self.record_segment(PathSeg::Line(Line::new(from, emitted_end)));
+                self.record_segment(PathSeg::Line(Line::new(from, emitted_end)))?;
             }
         }
         // Each coordinate is monotone on an axis-aligned quarter circle.
@@ -971,9 +1051,6 @@ impl<'a, 'b, E> Pen<'a, 'b, E> {
     }
 
     fn finish(self) -> Result<Bounds, RoutePaintError> {
-        if self.shaft_allocation_failed {
-            return Err(RoutePaintError::ShaftAllocationFailed);
-        }
         if !self.finite {
             return Err(RoutePaintError::InvalidGeometry);
         }
@@ -1171,7 +1248,7 @@ fn shrink_smoothing_scale(
 }
 
 fn draw_body<E>(
-    pen: &mut Pen<'_, '_, E>,
+    pen: &mut Pen<'_, '_, '_, E>,
     body: &[RoutePoint],
     style: RouteStyle,
     terminals: (Option<&Terminal>, Option<&Terminal>),
@@ -1180,17 +1257,34 @@ fn draw_body<E>(
     if let Some(guard) = clearance
         && (style.stepped() || style == RouteStyle::Linear)
     {
-        for (i, &knot) in body.iter().enumerate().skip(1) {
-            let p = position(knot);
-            if (style.stepped() && !aligned(pen.at, p)) || guard.blocks_line(pen.at, p)? {
-                // A bend from the placement style can lie inside an obstacle after switching
-                // styles. The section ends capture the fixed terminals and border contacts.
-                if i + 1 < body.len() && guard.blocks_line(p, p)? {
+        const LEGS: usize = 4;
+        for (chunk, knots) in body[1..].chunks(LEGS).enumerate() {
+            if knots.len() > 1 {
+                let mut points = [pen.at; LEGS + 1];
+                let trace = &mut points[..knots.len() + 1];
+                for (point, &knot) in trace[1..].iter_mut().zip(knots) {
+                    *point = position(knot);
+                }
+                if (!style.stepped() || trace.windows(2).all(|pair| aligned(pair[0], pair[1])))
+                    && !guard.blocks_path(trace)?
+                {
+                    for &point in &trace[1..] {
+                        pen.line(point)?;
+                    }
                     continue;
                 }
-                pen.detour_to(p, guard, style.stepped())?;
-            } else {
-                pen.line(p)?;
+            }
+            for (offset, &knot) in knots.iter().enumerate() {
+                let p = position(knot);
+                if (style.stepped() && !aligned(pen.at, p)) || guard.blocks_line(pen.at, p)? {
+                    // Obstructed interior knots can be dropped, but terminals and stitches stay.
+                    if chunk * LEGS + offset + 2 < body.len() && guard.blocks_line(p, p)? {
+                        continue;
+                    }
+                    pen.detour_to(p, guard, style.stepped())?;
+                } else {
+                    pen.line(p)?;
+                }
             }
         }
         return Ok(());
@@ -1488,7 +1582,7 @@ pub struct RoutePaintRequest<'a> {
     pub clearance: Option<EdgeClearance<'a>>,
 }
 
-impl RoutePaintRequest<'_> {
+impl<'a> RoutePaintRequest<'a> {
     /// Paints a route while charging each clearance index visit to the layout operation.
     #[cfg(feature = "layout-shoal")]
     pub fn paint_svg_controlled(
@@ -1497,13 +1591,15 @@ impl RoutePaintRequest<'_> {
         work: &mut impl merman_layout_shoal::WorkControl,
     ) -> Result<PaintedRoute, RoutePaintError> {
         let work = std::cell::RefCell::new(work);
-        let charge = || {
+        let charge = |units| {
             work.borrow_mut()
-                .charge_with_checkpoint(1)
+                .charge_with_checkpoint(units)
                 .map_err(RoutePaintError::Work)
         };
         RoutePaintRequest {
-            clearance: self.clearance.map(|guard| guard.with_visit_charge(&charge)),
+            clearance: self
+                .clearance
+                .map(|guard| guard.with_visit_charge(PaintCharge(Some(&charge)))),
             ..self
         }
         .paint_svg(scratch)
@@ -1528,9 +1624,26 @@ impl RoutePaintRequest<'_> {
         self,
         scratch: &mut RoutePaintScratch,
     ) -> Result<PaintedRoute, RoutePaintError> {
+        self.paint_solved_svg_charged(scratch, PaintCharge::default())
+    }
+
+    #[cfg(feature = "resources")]
+    pub fn paint_solved_svg_metered(
+        self,
+        scratch: &mut RoutePaintScratch,
+        work: RoutePaintWork<'_>,
+    ) -> Result<PaintedRoute, RoutePaintError> {
+        work.with_charge(|charge| self.paint_solved_svg_charged(scratch, charge))
+    }
+
+    fn paint_solved_svg_charged(
+        self,
+        scratch: &mut RoutePaintScratch,
+        work: PaintCharge<'_>,
+    ) -> Result<PaintedRoute, RoutePaintError> {
         let mut d = String::new();
         let bounds = self
-            .paint_solved(scratch, |request, scratch, smooth, budget| {
+            .paint_solved(scratch, work, |request, scratch, smooth, budget| {
                 d.clear();
                 request.paint_with(
                     scratch,
@@ -1551,10 +1664,33 @@ impl RoutePaintRequest<'_> {
         self,
         scratch: &mut RoutePaintScratch,
         commands: &mut Vec<T>,
+        write: impl FnMut(RouteCommand, &mut Vec<T>) -> Result<(), E>,
+    ) -> Result<Bounds, RouteCommandError<E>> {
+        self.paint_solved_commands_charged(scratch, commands, write, PaintCharge::default())
+    }
+
+    #[cfg(feature = "resources")]
+    pub fn paint_solved_commands_metered<T, E>(
+        self,
+        scratch: &mut RoutePaintScratch,
+        commands: &mut Vec<T>,
+        write: impl FnMut(RouteCommand, &mut Vec<T>) -> Result<(), E>,
+        work: RoutePaintWork<'_>,
+    ) -> Result<Bounds, RouteCommandError<E>> {
+        work.with_charge(|charge| {
+            self.paint_solved_commands_charged(scratch, commands, write, charge)
+        })
+    }
+
+    fn paint_solved_commands_charged<T, E>(
+        self,
+        scratch: &mut RoutePaintScratch,
+        commands: &mut Vec<T>,
         mut write: impl FnMut(RouteCommand, &mut Vec<T>) -> Result<(), E>,
+        work: PaintCharge<'_>,
     ) -> Result<Bounds, RouteCommandError<E>> {
         let start = commands.len();
-        let result = self.paint_solved(scratch, |request, scratch, smooth, budget| {
+        let result = self.paint_solved(scratch, work, |request, scratch, smooth, budget| {
             commands.truncate(start);
             request.paint_with(
                 scratch,
@@ -1569,56 +1705,65 @@ impl RoutePaintRequest<'_> {
         result
     }
 
-    fn paint_solved<E>(
+    fn paint_solved<'work, E>(
         self,
         scratch: &mut RoutePaintScratch,
+        work: PaintCharge<'work>,
         mut paint: impl FnMut(
-            Self,
+            RoutePaintRequest<'work>,
             &mut RoutePaintScratch,
             bool,
-            &mut clearance::DetourBudget,
+            &mut clearance::DetourBudget<'work>,
         ) -> Result<Bounds, RouteCommandError<E>>,
-    ) -> Result<Bounds, RouteCommandError<E>> {
+    ) -> Result<Bounds, RouteCommandError<E>>
+    where
+        'a: 'work,
+    {
+        let request = RoutePaintRequest {
+            clearance: self.clearance.map(|guard| guard.with_visit_charge(work)),
+            ..self
+        };
         let measure_length = scratch.measure_length;
         let record_segments = scratch.record_segments;
-        let smooth_terminals = self.smooth_terminals();
+        let smooth_terminals = request.smooth_terminals();
         let mut budget =
-            clearance::DetourBudget::new(cfg!(feature = "layout-shoal") && smooth_terminals);
-        let mut attempt = |request| {
+            clearance::DetourBudget::new(cfg!(feature = "layout-shoal") && smooth_terminals, work);
+        let mut attempt = |route| {
             scratch.measure_length = measure_length;
             scratch.record_segments = record_segments;
-            paint(request, scratch, smooth_terminals, &mut budget)
+            paint(route, scratch, smooth_terminals, &mut budget)
         };
-        match attempt(self) {
+        match attempt(request) {
             Err(RouteCommandError::Geometry(RoutePaintError::NoClearDetour)) => {}
             result => return result,
         }
-        if let Some(guard) = self.clearance {
-            let style = if self.style.stepped() || matches!(self.style, RouteStyle::Rounded(_)) {
-                RouteStyle::Step
-            } else {
-                RouteStyle::Linear
-            };
+        if let Some(guard) = request.clearance {
+            let style =
+                if request.style.stepped() || matches!(request.style, RouteStyle::Rounded(_)) {
+                    RouteStyle::Step
+                } else {
+                    RouteStyle::Linear
+                };
             // The guarded polyline bridges obstructed interior knots. The original terminal
             // runways and border stitches stay fixed, and detours share the original work budget.
             for guard in [
-                guard.with_terminal_recovery(self.sides),
+                guard.with_terminal_recovery(request.sides),
                 guard.hard_obstacles_only(),
             ] {
-                match attempt(Self {
+                match attempt(RoutePaintRequest {
                     style,
                     clearance: Some(guard),
-                    ..self
+                    ..request
                 }) {
                     Err(RouteCommandError::Geometry(RoutePaintError::NoClearDetour)) => {}
                     result => return result,
                 }
             }
         }
-        attempt(Self {
+        attempt(RoutePaintRequest {
             style: RouteStyle::Linear,
             clearance: None,
-            ..self
+            ..request
         })
     }
 
@@ -1636,10 +1781,10 @@ impl RoutePaintRequest<'_> {
         self.style == RouteStyle::Curved && matches!(self.curve_terminals, CurveTerminals::Smooth)
     }
 
-    fn paint<'a, E>(
+    fn paint<'output, E>(
         self,
-        scratch: &'a mut RoutePaintScratch,
-        output: RouteOutput<'a, E>,
+        scratch: &'output mut RoutePaintScratch,
+        output: RouteOutput<'output, E>,
     ) -> Result<Bounds, RouteCommandError<E>> {
         self.paint_with(
             scratch,
@@ -1649,12 +1794,12 @@ impl RoutePaintRequest<'_> {
         )
     }
 
-    fn paint_with<'a, E>(
+    fn paint_with<'output, E>(
         self,
-        scratch: &'a mut RoutePaintScratch,
-        output: RouteOutput<'a, E>,
+        scratch: &'output mut RoutePaintScratch,
+        output: RouteOutput<'output, E>,
         smooth_terminals: bool,
-        budget: &mut clearance::DetourBudget,
+        budget: &mut clearance::DetourBudget<'_>,
     ) -> Result<Bounds, RouteCommandError<E>> {
         let Self {
             points,
@@ -1723,7 +1868,7 @@ impl RoutePaintRequest<'_> {
 }
 
 fn draw_section<E>(
-    pen: &mut Pen<'_, '_, E>,
+    pen: &mut Pen<'_, '_, '_, E>,
     points: &[RoutePoint],
     terminals: (Option<&Terminal>, Option<&Terminal>),
     style: RouteStyle,
@@ -1731,8 +1876,10 @@ fn draw_section<E>(
     body: &mut Vec<RoutePoint>,
     clearance: Option<EdgeClearance<'_>>,
 ) -> Result<(), RouteCommandError<E>> {
+    let work = pen.detour_budget.work;
     route.clear();
-    route.reserve(points.len());
+    work.charge(points.len())?;
+    work.reserve(route, points.len())?;
     for &point in points {
         if !point.x.is_finite() || !point.y.is_finite() {
             return Err(RoutePaintError::InvalidGeometry.into());
@@ -1805,18 +1952,19 @@ fn draw_section<E>(
             && let Some(path) = caption_crossbar(route, style, guard)?
         {
             route.clear();
+            work.reserve(route, path.len())?;
             route.extend(path);
         }
         if has_offset_leg(route) {
-            steps(body, style, route, terminals, clearance)?;
+            steps(body, style, route, terminals, clearance, work)?;
             std::mem::swap(route, body);
         }
     }
-    prepare_body(route, body, terminals);
+    prepare_body(route, body, terminals, work)?;
     // With different endpoint sides, inserting a normal shaft can create an offset leg even
     // on a previously orthogonal route. Step renderers must still emit only axis-aligned legs.
     if style.stepped() && has_offset_leg(body) {
-        steps(route, style, body, (None, None), clearance)?;
+        steps(route, style, body, (None, None), clearance, work)?;
         std::mem::swap(route, body);
     }
     pen.start_path(body.len(), style)?;
@@ -1832,10 +1980,12 @@ fn prepare_body(
     route: &[RoutePoint],
     body: &mut Vec<RoutePoint>,
     terminals: (Option<&Terminal>, Option<&Terminal>),
-) {
+    work: PaintCharge<'_>,
+) -> Result<(), RoutePaintError> {
     let last = route.len() - 1;
     body.clear();
-    body.reserve(route.len());
+    work.charge(route.len())?;
+    work.reserve(body, route.len())?;
     push_knot(
         body,
         terminals.0.map_or(route[0], |start| RoutePoint {
@@ -1857,6 +2007,7 @@ fn prepare_body(
             .1
             .map_or(route[last], |end| at(end.lead_end(), route[last].axis)),
     );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1864,6 +2015,117 @@ mod tests {
     use super::*;
     use crate::route_types::Endpoint;
     use kurbo::{BezPath, ParamCurve, ParamCurveArclen, PathEl, PathSeg, Rect};
+
+    fn may_use_rounded_crossbar(
+        points: &[RoutePoint],
+        sides: (Side, Side),
+        markers: (Marker, Marker),
+        scratch: &mut RoutePaintScratch,
+    ) -> bool {
+        super::may_use_rounded_crossbar(points, sides, markers, scratch, PaintCharge::default())
+            .unwrap()
+    }
+
+    #[cfg(feature = "resources")]
+    #[test]
+    fn solved_svg_and_commands_debit_clearance_visits_and_preserve_typed_limits() {
+        use crate::Error;
+        use crate::resources::{OperationWorkMeter, RenderResourcePolicy, ResourceLimitId};
+        use merman_model::OperationPhase;
+
+        let shapes = Clearance::new(vec![(
+            Rect::new(-8.0, -40.0, 80.0, 60.0),
+            ObstacleOwner::Node(0),
+        )])
+        .unwrap();
+        let guard = shapes.for_edge(0, (Endpoint::Node(0), Endpoint::Node(1)), Vec2::ZERO, 0.5);
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+        let phase = OperationPhase::Emit;
+        for style in [RouteStyle::Linear, RouteStyle::Curved] {
+            let points = [h(0.0, 0.0), h(100.0, 30.0)];
+            let plain = RoutePaintRequest {
+                points: &points,
+                sides: (Side::Right, Side::Left),
+                style,
+                markers: (Marker::default(), Marker::default()),
+                curve_terminals: CurveTerminals::Smooth,
+                stitches: &[],
+                clearance: None,
+            };
+            let inspected = RoutePaintRequest {
+                clearance: Some(guard),
+                ..plain
+            };
+            let metered_svg = |request: RoutePaintRequest<'_>, meter| {
+                let work = RoutePaintWork::new(meter, phase);
+                request
+                    .paint_solved_svg_metered(&mut RoutePaintScratch::default(), work)
+                    .map_err(|error| work.map_error(error, Some("edge")))
+            };
+            let plain_meter = OperationWorkMeter::new(policy);
+            let inspected_meter = OperationWorkMeter::new(policy);
+            let expected = metered_svg(plain, &plain_meter).unwrap();
+            let actual = metered_svg(inspected, &inspected_meter).unwrap();
+            assert_eq!(actual.d, expected.d);
+            assert!(inspected_meter.used() > plain_meter.used(), "{style:?}");
+            let capped_svg = OperationWorkMeter::new(
+                policy
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, plain_meter.used())
+                    .unwrap(),
+            );
+            assert!(matches!(
+                metered_svg(inspected, &capped_svg),
+                Err(Error::ResourceLimitExceeded { .. })
+            ));
+
+            let command = RouteCommand::MoveTo(Point::new(-1.0, -1.0));
+            let mut commands = vec![command];
+            let push = |item, commands: &mut Vec<_>| {
+                commands.push(item);
+                Ok::<_, Infallible>(())
+            };
+            let plain_meter = OperationWorkMeter::new(policy);
+            plain
+                .paint_solved_commands_metered(
+                    &mut RoutePaintScratch::default(),
+                    &mut commands,
+                    push,
+                    RoutePaintWork::new(&plain_meter, phase),
+                )
+                .unwrap();
+            commands.truncate(1);
+            let capped_commands = OperationWorkMeter::new(
+                policy
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, plain_meter.used())
+                    .unwrap(),
+            );
+            let work = RoutePaintWork::new(&capped_commands, phase);
+            let error = inspected
+                .paint_solved_commands_metered(
+                    &mut RoutePaintScratch::default(),
+                    &mut commands,
+                    push,
+                    work,
+                )
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                RouteCommandError::Geometry(error)
+                    if matches!(work.map_error(error, Some("edge")), Error::ResourceLimitExceeded { .. })
+            ));
+            assert_eq!(commands, [command]);
+        }
+    }
+
+    #[test]
+    fn route_capacity_overflow_returns_allocation_failure() {
+        let mut points: Vec<RoutePoint> = Vec::new();
+        assert_eq!(
+            PaintCharge::default().reserve(&mut points, usize::MAX),
+            Err(RoutePaintError::ShaftAllocationFailed)
+        );
+        assert!(points.is_empty());
+    }
 
     #[test]
     fn serialized_lines_skip_knots_that_round_to_the_same_point() {

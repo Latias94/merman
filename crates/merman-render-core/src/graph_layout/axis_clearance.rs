@@ -1,5 +1,5 @@
 use crate::resources::OperationWorkMeter;
-use crate::route_paint::{Clearance, ObstacleOwner, RoutePaintError};
+use crate::route_paint::{Clearance, ObstacleOwner, RoutePaintWork};
 use merman_model::OperationPhase;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -7,11 +7,11 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 #[derive(Debug, Default)]
 pub struct AxisClearance {
     obstacles: Mutex<Option<Vec<(kurbo::Rect, ObstacleOwner)>>>,
-    tree: OnceLock<Result<Clearance, RoutePaintError>>,
+    tree: OnceLock<Clearance>,
 }
 
 impl AxisClearance {
-    /// The layout adapter has already admitted the cost of building the tree.
+    /// Takes the already prepared geometry. The tree is built on the first guarded paint.
     pub fn new(obstacles: Vec<(kurbo::Rect, ObstacleOwner)>) -> Self {
         Self {
             obstacles: Mutex::new(Some(obstacles)),
@@ -20,14 +20,14 @@ impl AxisClearance {
     }
 
     pub fn resolve(&self, work: &OperationWorkMeter) -> crate::Result<&Clearance> {
-        self.resolve_with(work, Vec::new)
+        self.resolve_with(work, || Ok(Vec::new()))
     }
 
     /// Builds a previously admitted obstacle inventory on first use.
     pub fn resolve_with(
         &self,
         work: &OperationWorkMeter,
-        obstacles: impl FnOnce() -> Vec<(kurbo::Rect, ObstacleOwner)>,
+        obstacles: impl FnOnce() -> crate::Result<Vec<(kurbo::Rect, ObstacleOwner)>>,
     ) -> crate::Result<&Clearance> {
         self.resolve_with_phase(work, OperationPhase::Layout, obstacles)
     }
@@ -37,30 +37,52 @@ impl AxisClearance {
         &self,
         work: &OperationWorkMeter,
         phase: OperationPhase,
-        obstacles: impl FnOnce() -> Vec<(kurbo::Rect, ObstacleOwner)>,
+        obstacles: impl FnOnce() -> crate::Result<Vec<(kurbo::Rect, ObstacleOwner)>>,
     ) -> crate::Result<&Clearance> {
-        let allocation_error = |_| crate::Error::LayoutAllocationFailed { backend: "shoal" };
+        work.checkpoint(phase)?;
         if let Some(tree) = self.tree.get() {
-            return tree.as_ref().map_err(allocation_error);
+            return Ok(tree);
         }
+        let mut prepared = self
+            .obstacles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(tree) = self.tree.get() {
+            work.checkpoint(phase)?;
+            return Ok(tree);
+        }
+        let paint = RoutePaintWork::new(work, phase);
+        let inventory = match prepared.as_ref() {
+            Some(values) => {
+                let mut copy = Vec::new();
+                paint.reserve(&mut copy, values.len())?;
+                copy.extend_from_slice(values);
+                copy
+            }
+            None => obstacles()?,
+        };
+        #[cfg(feature = "layout-shoal")]
+        let tree = {
+            let mut control = paint;
+            Clearance::new_with_control(inventory, &mut control)
+                .map_err(|error| paint.map_clearance_error(error))?
+        };
+        #[cfg(not(feature = "layout-shoal"))]
+        let tree = {
+            paint.charge(inventory.len())?;
+            Clearance::new(inventory).map_err(|error| paint.map_error(error, None))?
+        };
         work.checkpoint(phase)?;
-        let tree = self.tree.get_or_init(|| {
-            let prepared = self
-                .obstacles
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            Clearance::new(prepared.unwrap_or_else(obstacles))
-        });
-        work.checkpoint(phase)?;
-        tree.as_ref().map_err(allocation_error)
+        let tree = self.tree.get_or_init(|| tree);
+        *prepared = None;
+        Ok(tree)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resources::{OperationWorkError, RenderResourcePolicy};
+    use crate::resources::{OperationWorkError, RenderResourcePolicy, ResourceLimitId};
 
     #[test]
     fn deferred_inventory_is_built_once_and_yields_to_prepared_geometry() {
@@ -68,7 +90,10 @@ mod tests {
         let deferred = AxisClearance::default();
         let first = deferred
             .resolve_with(&work, || {
-                vec![(kurbo::Rect::new(0.0, 0.0, 4.0, 4.0), ObstacleOwner::Node(0))]
+                Ok(vec![(
+                    kurbo::Rect::new(0.0, 0.0, 4.0, 4.0),
+                    ObstacleOwner::Node(0),
+                )])
             })
             .unwrap();
         let next = deferred
@@ -99,7 +124,10 @@ mod tests {
                         "cancelled work must not build the inventory"
                     );
                     work.control().cancel();
-                    vec![(kurbo::Rect::new(0.0, 0.0, 4.0, 4.0), ObstacleOwner::Node(0))]
+                    Ok(vec![(
+                        kurbo::Rect::new(0.0, 0.0, 4.0, 4.0),
+                        ObstacleOwner::Node(0),
+                    )])
                 };
                 let result = if phase == OperationPhase::Layout {
                     deferred.resolve_with(&work, obstacles)
@@ -117,5 +145,33 @@ mod tests {
                 assert_eq!(work.used(), 7);
             }
         }
+    }
+
+    #[test]
+    fn a_rejected_index_build_does_not_poison_retained_geometry() {
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+        let constrained = OperationWorkMeter::new(
+            policy
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 1)
+                .unwrap(),
+        );
+        let inventory = vec![
+            (kurbo::Rect::new(0.0, 0.0, 4.0, 4.0), ObstacleOwner::Node(0)),
+            (
+                kurbo::Rect::new(9.0, 0.0, 14.0, 4.0),
+                ObstacleOwner::Node(1),
+            ),
+        ];
+        let index = AxisClearance::new(inventory.clone());
+        assert!(matches!(
+            index.resolve(&constrained),
+            Err(crate::Error::ResourceLimitExceeded { .. })
+        ));
+        let healthy = OperationWorkMeter::new(policy);
+        assert_eq!(
+            index.resolve(&healthy).unwrap(),
+            &Clearance::new(inventory).unwrap()
+        );
+        assert!(healthy.used() >= 2);
     }
 }

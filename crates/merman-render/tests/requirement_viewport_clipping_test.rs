@@ -236,3 +236,64 @@ fn requirement_small_labels_keep_the_node_based_viewport() {
         close(viewport[3], node.height + 16.0);
     }
 }
+
+#[cfg(any(feature = "layout-dagre", feature = "layout-shoal"))]
+#[test]
+fn native_requirement_viewport_contains_only_visible_card_stroke() {
+    use merman_render::theme::{Appearance, NativeTheme};
+    use merman_theme_contract::v2::ThemeCompiler;
+
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"paper-cut","appearances":{"light":{"canvas":{"padding_px":0}}}}"#,
+            Some(Appearance::Light),
+        )
+        .unwrap();
+    let layouts = [
+        #[cfg(feature = "layout-dagre")]
+        "dagre",
+        #[cfg(feature = "layout-shoal")]
+        "shoal",
+    ];
+    for layout in layouts {
+        for (stroke, half_width) in [
+            ("stroke:#557799", 20.0),
+            ("stroke:none", 0.0),
+            ("stroke:#557799,stroke-opacity:0", 0.0),
+        ] {
+            let source = format!(
+                "---\nconfig: {{layout: {layout}, look: classic, htmlLabels: false}}\n---\n\
+                 requirementDiagram\nrequirement Card {{\nid: 1\n}}\n\
+                 style Card {stroke},stroke-width:40px\n"
+            );
+            let diagram = MermaidEngine::new()
+                .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+                .unwrap()
+                .unwrap();
+            let session = RenderEnvironment::deterministic()
+                .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+                .unwrap();
+            let rendered =
+                family::prepare(diagram.presentation(), &LayoutOptions::default(), session)
+                    .unwrap()
+                    .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+                    .unwrap();
+            let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+            let card = document
+                .descendants()
+                .find(|node| node.attribute("class") == Some("requirement-native-box"))
+                .unwrap();
+            assert!(card.attribute("style").unwrap().contains("stroke-width:40"));
+            let (center_x, center_y) =
+                translation(card.parent_element().unwrap().parent_element().unwrap());
+            let number = |attribute| card.attribute(attribute).unwrap().parse::<f64>().unwrap();
+            let (left, top) = (center_x + number("x"), center_y + number("y"));
+            let viewport = view_box(&document);
+            let outset = half_width + 8.0;
+            close(viewport[0], left - outset);
+            close(viewport[1], top - outset);
+            close(viewport[0] + viewport[2], left + number("width") + outset);
+            close(viewport[1] + viewport[3], top + number("height") + outset);
+        }
+    }
+}

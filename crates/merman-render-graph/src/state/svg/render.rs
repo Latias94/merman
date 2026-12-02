@@ -1,4 +1,9 @@
+use super::structure::{StateRootBuckets, StateRootContents, bucket_roots};
 use super::*;
+use crate::state::{
+    StateContainment,
+    containment::{allocation_failed, buffer},
+};
 use merman_model::OperationPhase;
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::svg_output::cutout::{self, CaptionCutouts};
@@ -301,19 +306,6 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
 
     let _g_build_ctx = timing.section(&mut timings.build_ctx);
 
-    let mut hidden_prefixes: Vec<String> = Vec::new();
-    for (id, st) in &model.states {
-        let Some(note) = st.note.as_ref() else {
-            continue;
-        };
-        if note.text.trim().is_empty() {
-            continue;
-        }
-        if note.position.is_none() {
-            hidden_prefixes.push(id.clone());
-        }
-    }
-
     // Keep the top-level origin at (0,0). Mermaid applies its viewport padding without
     // translating the rendered graph to the origin.
     let origin_x = 0.0;
@@ -341,57 +333,51 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     let has_acc_title = model.acc_title.as_deref().is_some_and(|s| !s.is_empty());
     let has_acc_descr = model.acc_descr.as_deref().is_some_and(|s| !s.is_empty());
 
-    let mut nodes_by_id: FxHashMap<&str, &StateSvgNode> =
-        FxHashMap::with_capacity_and_hasher(model.nodes.len(), Default::default());
-    for n in &model.nodes {
+    let fallback;
+    let containment = if let Some(containment) = style_plan.containment() {
+        containment
+    } else {
+        #[cfg(feature = "layout-shoal")]
+        let wrap_notes = canonical_routes.is_some();
+        #[cfg(not(feature = "layout-shoal"))]
+        let wrap_notes = false;
+        fallback =
+            StateContainment::build(model, wrap_notes, options.work_meter, OperationPhase::Emit)?;
+        &fallback
+    };
+
+    fn map<K: Eq + std::hash::Hash, V>(capacity: usize) -> Result<FxHashMap<K, V>> {
+        let mut rows = FxHashMap::default();
+        rows.try_reserve(capacity)
+            .map_err(|_| allocation_failed())?;
+        Ok(rows)
+    }
+    let mut nodes_by_id = map(model.nodes.len())?;
+    let mut parent = map(model.nodes.len())?;
+    for (slot, n) in model.nodes.iter().enumerate() {
+        options.work_meter.charge_emit_work(n.id.len().max(1))?;
         nodes_by_id.insert(n.id.as_str(), n);
+        if let Some(container) = containment.parent(model, slot) {
+            parent.insert(n.id.as_str(), container);
+        }
     }
 
-    let mut layout_nodes_by_id: FxHashMap<&str, &LayoutNode> =
-        FxHashMap::with_capacity_and_hasher(layout.nodes.len(), Default::default());
+    let mut layout_nodes_by_id = map(layout.nodes.len())?;
     for n in &layout.nodes {
+        options.work_meter.charge_emit_work(n.id.len().max(1))?;
         layout_nodes_by_id.insert(n.id.as_str(), n);
     }
 
-    let mut layout_edges_by_id: FxHashMap<&str, &LayoutEdge> =
-        FxHashMap::with_capacity_and_hasher(layout.edges.len(), Default::default());
+    let mut layout_edges_by_id = map(layout.edges.len())?;
     for e in &layout.edges {
+        options.work_meter.charge_emit_work(e.id.len().max(1))?;
         layout_edges_by_id.insert(e.id.as_str(), e);
     }
 
-    let mut layout_clusters_by_id: FxHashMap<&str, &LayoutCluster> =
-        FxHashMap::with_capacity_and_hasher(layout.clusters.len(), Default::default());
+    let mut layout_clusters_by_id = map(layout.clusters.len())?;
     for c in &layout.clusters {
+        options.work_meter.charge_emit_work(c.id.len().max(1))?;
         layout_clusters_by_id.insert(c.id.as_str(), c);
-    }
-
-    let mut parent: FxHashMap<&str, &str> =
-        FxHashMap::with_capacity_and_hasher(model.nodes.len(), Default::default());
-    for n in &model.nodes {
-        if let Some(p) = n.parent_id.as_deref() {
-            parent.insert(n.id.as_str(), p);
-        }
-    }
-    #[cfg(feature = "layout-shoal")]
-    if canonical_routes.is_some() {
-        for group in model.nodes.iter().filter(|node| node.shape == "noteGroup") {
-            options.work_meter.charge_emit_work(1)?;
-            let Some(owner) =
-                crate::state::note_group_owner_id(&group.id).and_then(|id| nodes_by_id.get(id))
-            else {
-                continue;
-            };
-            let container = crate::state::note_group_container(group, owner, |id| {
-                nodes_by_id
-                    .get(id)
-                    .is_some_and(|node| node.shape == "noteGroup")
-            });
-            if let Some(container) = container {
-                parent.insert(group.id.as_str(), container);
-            } else {
-                parent.remove(group.id.as_str());
-            }
-        }
     }
 
     // Mermaid's state diagram DOM insertion order follows the order of `StateDB.getData().nodes`
@@ -411,25 +397,33 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     let grid_paint = options.route.grid();
     #[cfg(feature = "layout-grid")]
     let uses_grid = grid_paint.is_some();
-    let node_order: Vec<&str> = if uses_layered {
+    let mut node_order = buffer(if uses_layered {
         layout
-            .clusters
-            .iter()
-            .map(|group| group.id.as_str())
-            .chain(
+            .nodes
+            .len()
+            .checked_add(layout.clusters.len())
+            .ok_or_else(allocation_failed)?
+    } else if uses_grid {
+        layout.nodes.len()
+    } else {
+        model.nodes.len()
+    })?;
+    if uses_layered {
+        node_order.extend(
+            layout.clusters.iter().map(|group| group.id.as_str()).chain(
                 layout
                     .nodes
                     .iter()
                     .filter(|node| !node.is_cluster)
                     .map(|node| node.id.as_str()),
-            )
-            .collect()
+            ),
+        );
     } else if uses_grid {
         // Grid keeps the StateDB order, including merged note-group slots.
-        layout.nodes.iter().map(|n| n.id.as_str()).collect()
+        node_order.extend(layout.nodes.iter().map(|n| n.id.as_str()));
     } else {
-        model.nodes.iter().map(|n| n.id.as_str()).collect()
-    };
+        node_order.extend(model.nodes.iter().map(|n| n.id.as_str()));
+    }
 
     let native = options.native_theme;
     let native_elevation = native
@@ -466,8 +460,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
         #[cfg(feature = "layout-shoal")]
         caption_cutouts: None,
         parent,
-        nested_roots: std::collections::BTreeSet::new(),
-        hidden_prefixes,
+        hidden_prefixes: containment.hidden(),
         security_level_loose: state_render_settings.security_level_loose,
         links: &model.links,
         states: &model.states,
@@ -482,142 +475,6 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
         style_plan,
         rough_cache,
     };
-
-    fn compute_state_nested_roots(ctx: &StateRenderCtx<'_>) -> std::collections::BTreeSet<String> {
-        let mut out: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-
-        let mut composite_self_loops: std::collections::HashSet<&str> =
-            std::collections::HashSet::new();
-        for e in ctx.edges {
-            if state_is_hidden(ctx, e.start.as_str())
-                || state_is_hidden(ctx, e.end.as_str())
-                || state_is_hidden(ctx, e.id.as_str())
-            {
-                continue;
-            }
-            if e.start != e.end {
-                continue;
-            }
-            let id = e.start.as_str();
-            let Some(n) = ctx.nodes_by_id.get(id).copied() else {
-                continue;
-            };
-            if n.is_group && n.shape != "noteGroup" {
-                composite_self_loops.insert(id);
-            }
-        }
-
-        let mut composite_externals: std::collections::HashSet<&str> =
-            std::collections::HashSet::new();
-        for e in ctx.edges {
-            if state_is_hidden(ctx, e.start.as_str())
-                || state_is_hidden(ctx, e.end.as_str())
-                || state_is_hidden(ctx, e.id.as_str())
-            {
-                continue;
-            }
-            let a = state_endpoint_context_raw(ctx, e.start.as_str());
-            let b = state_endpoint_context_raw(ctx, e.end.as_str());
-            let ca = state_context_chain_raw(ctx, a);
-            let cb = state_context_chain_raw(ctx, b);
-
-            for anc in &ca {
-                let Some(id) = *anc else {
-                    continue;
-                };
-                if cb.contains(anc) {
-                    continue;
-                }
-                let Some(n) = ctx.nodes_by_id.get(id).copied() else {
-                    continue;
-                };
-                if n.is_group && n.shape != "noteGroup" {
-                    composite_externals.insert(id);
-                }
-            }
-            for anc in &cb {
-                let Some(id) = *anc else {
-                    continue;
-                };
-                if ca.contains(anc) {
-                    continue;
-                }
-                let Some(n) = ctx.nodes_by_id.get(id).copied() else {
-                    continue;
-                };
-                if n.is_group && n.shape != "noteGroup" {
-                    composite_externals.insert(id);
-                }
-            }
-        }
-
-        for e in ctx.edges {
-            if state_is_hidden(ctx, e.start.as_str())
-                || state_is_hidden(ctx, e.end.as_str())
-                || state_is_hidden(ctx, e.id.as_str())
-            {
-                continue;
-            }
-            // Mermaid avoids creating a nested root for composites that have a self-loop edge on
-            // the composite itself (e.g. `Active --> Active`).
-            if composite_self_loops.contains(e.start.as_str()) && e.start == e.end {
-                continue;
-            }
-            let Some(c) = state_edge_context_raw(ctx, e) else {
-                continue;
-            };
-            if composite_externals.contains(c) {
-                continue;
-            }
-            out.insert(c.to_string());
-        }
-
-        // Mermaid usually renders composite states in a nested root even when they don't contain
-        // internal transitions, but it avoids doing so when the composite has a self-loop edge.
-        for (child_id, parent_id) in &ctx.parent {
-            if state_is_hidden(ctx, child_id) || state_is_hidden(ctx, parent_id) {
-                continue;
-            }
-            if composite_self_loops.contains(parent_id) {
-                continue;
-            }
-            if composite_externals.contains(parent_id) {
-                continue;
-            }
-            let Some(pn) = ctx.nodes_by_id.get(parent_id).copied() else {
-                continue;
-            };
-            if pn.is_group && pn.shape != "noteGroup" {
-                out.insert((*parent_id).to_string());
-            }
-        }
-
-        // If a nested graph is needed for a descendant composite state, Mermaid also nests
-        // its composite state ancestors.
-        let seeds: Vec<String> = out.iter().cloned().collect();
-        for cid in seeds {
-            let mut cur: Option<&str> = Some(cid.as_str());
-            while let Some(id) = cur {
-                let Some(pid) = ctx.parent.get(id).copied() else {
-                    break;
-                };
-                let Some(pn) = ctx.nodes_by_id.get(pid).copied() else {
-                    cur = Some(pid);
-                    continue;
-                };
-                if pn.is_group && pn.shape != "noteGroup" {
-                    if composite_self_loops.contains(pid) || composite_externals.contains(pid) {
-                        cur = Some(pid);
-                        continue;
-                    }
-                    out.insert(pid.to_string());
-                }
-                cur = Some(pid);
-            }
-        }
-
-        out
-    }
 
     #[cfg(feature = "layout-grid")]
     if let Some(settings) = grid_paint {
@@ -634,9 +491,8 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     }
     if elk_parity {
         ctx.elk_line_hop_paths = prepare_state_line_hop_paths(&ctx, effective_config)?;
-    } else if !ctx.uses_flat_routes() {
-        ctx.nested_roots = compute_state_nested_roots(&ctx);
     }
+    let roots = bucket_roots(&ctx)?;
     if ctx.uses_native_paint() {
         ctx.composite_paints = composite_paint::prepare_composite_paints(&ctx)?;
     }
@@ -737,10 +593,10 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
         &[StateRenderPass::Complete]
     };
     for &pass in passes {
-        render_state_root(
+        render_state_roots(
             &mut out,
             &ctx,
-            None,
+            &roots,
             (origin_x, origin_y),
             timing,
             &mut detail,
@@ -968,19 +824,85 @@ fn prepare_state_line_hop_paths(
     clippy::too_many_arguments,
     reason = "The SVG writer takes geometry, resolved styles, and terminal evidence separately."
 )]
-fn render_state_root(
+fn render_state_roots(
     out: &mut impl SvgOutput,
     ctx: &StateRenderCtx<'_>,
-    root: Option<&str>,
-    parent_origin: (f64, f64),
+    roots: &StateRootBuckets<'_>,
+    origin: (f64, f64),
     timing: super::timing::RenderTiming,
     details: &mut StateRenderDetails,
     viewport: &mut StateViewport<'_>,
     edge_scratch: &mut StateEdgePathScratch,
     pass: StateRenderPass,
 ) -> Result<()> {
+    let empty = StateRootContents::default();
+    let mut stack = buffer(1)?;
+    stack.push(open_state_root(
+        out,
+        ctx,
+        None,
+        roots.get(&None).unwrap_or(&empty),
+        origin,
+        timing,
+        details,
+        viewport,
+        edge_scratch,
+        pass,
+    )?);
+    while let Some(frame) = stack.last_mut() {
+        if let Some(&child) = frame.children.next() {
+            let origin = frame.origin;
+            stack.try_reserve(1).map_err(|_| allocation_failed())?;
+            let nested_start = timing.start();
+            let mut child_frame = open_state_root(
+                out,
+                ctx,
+                Some(child),
+                roots.get(&Some(child)).unwrap_or(&empty),
+                origin,
+                timing,
+                details,
+                viewport,
+                edge_scratch,
+                pass,
+            )?;
+            child_frame.nested_start = nested_start;
+            stack.push(child_frame);
+        } else if let Some(frame) = stack.pop() {
+            close_state_root(out, ctx, frame, timing, details, viewport, pass)?;
+        }
+    }
+    Ok(())
+}
+
+struct StateRootFrame<'bucket, 'model> {
+    contents: &'bucket StateRootContents<'model>,
+    origin: (f64, f64),
+    parent_paint_origin: kurbo::Vec2,
+    root_start: usize,
+    children_start: usize,
+    children: std::slice::Iter<'bucket, &'model str>,
+    nested_start: Option<merman_model::runtime::OperationTimer>,
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The SVG writer takes geometry, resolved styles, and terminal evidence separately."
+)]
+fn open_state_root<'bucket, 'model>(
+    out: &mut impl SvgOutput,
+    ctx: &StateRenderCtx<'_>,
+    root: Option<&str>,
+    contents: &'bucket StateRootContents<'model>,
+    parent_origin: (f64, f64),
+    timing: super::timing::RenderTiming,
+    details: &mut StateRenderDetails,
+    viewport: &mut StateViewport<'_>,
+    edge_scratch: &mut StateEdgePathScratch,
+    pass: StateRenderPass,
+) -> Result<StateRootFrame<'bucket, 'model>> {
     details.root_calls += 1;
-    ctx.work_meter.checkpoint(OperationPhase::Emit)?;
+    ctx.work_meter.charge_emit_work(1)?;
     let (parent_origin_x, parent_origin_y) = parent_origin;
 
     // Mermaid's dagre-wrapper uses a fixed graph margin (`marginx/marginy=8`). For nested state
@@ -1047,48 +969,22 @@ fn render_state_root(
         out.checkpoint()?;
     }
 
-    for &cluster_id in &ctx.node_order {
-        if root == Some(cluster_id) {
-            continue;
-        }
-        if !ctx.layout_clusters_by_id.contains_key(cluster_id) {
-            continue;
-        }
-        if state_is_hidden(ctx, cluster_id) {
-            continue;
-        }
-        if ctx.nested_roots.contains(cluster_id) {
-            continue;
-        }
-        let Some(node) = ctx.nodes_by_id.get(cluster_id).copied() else {
-            continue;
-        };
-        if !node.is_group {
-            continue;
-        }
-        if node.shape == "noteGroup" {
-            if ctx.uses_layered() && pass != StateRenderPass::Foreground {
-                render_state_note_cluster(
-                    out,
-                    ctx,
-                    cluster_id,
-                    root,
-                    (origin_x, origin_y),
-                    viewport,
-                )?;
+    for &cluster_id in &contents.clusters {
+        ctx.work_meter.charge_emit_work(1)?;
+        if ctx.nodes_by_id[cluster_id].shape == "noteGroup" {
+            if pass != StateRenderPass::Foreground {
+                render_state_note_cluster(out, ctx, cluster_id, (origin_x, origin_y), viewport)?;
             }
-            continue;
+        } else {
+            render_state_cluster(out, ctx, cluster_id, origin_x, origin_y, pass, viewport)?;
+            out.checkpoint()?;
         }
-        if !ctx.uses_flat_routes() && state_insertion_context(ctx, cluster_id) != root {
-            continue;
-        }
-        render_state_cluster(out, ctx, cluster_id, origin_x, origin_y, pass, viewport)?;
-        out.checkpoint()?;
     }
 
-    if !ctx.uses_layered() && pass != StateRenderPass::Foreground {
-        for &cluster_id in &ctx.node_order {
-            render_state_note_cluster(out, ctx, cluster_id, root, (origin_x, origin_y), viewport)?;
+    if pass != StateRenderPass::Foreground {
+        for &cluster_id in &contents.notes {
+            ctx.work_meter.charge_emit_work(1)?;
+            render_state_note_cluster(out, ctx, cluster_id, (origin_x, origin_y), viewport)?;
         }
     }
     out.push_str("</g>");
@@ -1102,40 +998,28 @@ fn render_state_root(
         } else {
             r#"<g class="edgePaths">"#
         });
-        if ctx.include_edges {
-            for (ordinal, edge) in ctx.edges.iter().enumerate() {
-                #[cfg(not(feature = "layout-shoal"))]
-                let _ = ordinal;
-                if !ctx.uses_flat_routes()
-                    && (state_is_hidden(ctx, edge.start.as_str())
-                        || state_is_hidden(ctx, edge.end.as_str())
-                        || state_is_hidden(ctx, edge.id.as_str())
-                        || state_edge_context(ctx, edge) != root
-                        || state_is_shadowed_self_loop_edge(ctx, edge))
-                {
-                    continue;
-                }
-                if !ctx.uses_flat_routes()
-                    && let Some(layout_edge) = ctx.layout_edges_by_id.get(edge.id.as_str())
-                {
-                    let original_path_work = ctx
-                        .elk_edge_paths
-                        .get(&layout_edge.id)
-                        .map_or(layout_edge.points.len(), Vec::len);
-                    ctx.work_meter.charge(original_path_work)?;
-                }
-                render_state_edge_path(
-                    out,
-                    ctx,
-                    edge,
-                    (origin_x, origin_y),
-                    edge_scratch,
-                    viewport,
-                    #[cfg(feature = "layout-shoal")]
-                    ordinal,
-                )?;
-                ctx.work_meter.checkpoint(OperationPhase::Emit)?;
+        for &ordinal in &contents.edges {
+            let edge = &ctx.edges[ordinal];
+            if !ctx.uses_flat_routes()
+                && let Some(layout_edge) = ctx.layout_edges_by_id.get(edge.id.as_str())
+            {
+                let original_path_work = ctx
+                    .elk_edge_paths
+                    .get(&layout_edge.id)
+                    .map_or(layout_edge.points.len(), Vec::len);
+                ctx.work_meter.charge(original_path_work)?;
             }
+            render_state_edge_path(
+                out,
+                ctx,
+                edge,
+                (origin_x, origin_y),
+                edge_scratch,
+                viewport,
+                #[cfg(feature = "layout-shoal")]
+                ordinal,
+            )?;
+            ctx.work_meter.checkpoint(OperationPhase::Emit)?;
         }
         out.push_str("</g>");
         drop(_g_edge_paths);
@@ -1143,17 +1027,9 @@ fn render_state_root(
         // edge labels
         let _g_edge_labels = detail_guard(timing, &mut details.edge_labels);
         out.push_str(r#"<g class="edgeLabels">"#);
-        if ctx.include_edges && !ctx.uses_grid() {
-            for edge in ctx.edges {
-                if !ctx.uses_layered()
-                    && (state_is_hidden(ctx, edge.start.as_str())
-                        || state_is_hidden(ctx, edge.end.as_str())
-                        || state_is_hidden(ctx, edge.id.as_str())
-                        || state_edge_context(ctx, edge) != root
-                        || state_is_shadowed_self_loop_edge(ctx, edge))
-                {
-                    continue;
-                }
+        if !ctx.uses_grid() {
+            for &ordinal in &contents.edges {
+                let edge = &ctx.edges[ordinal];
                 if !ctx.uses_layered()
                     && !ctx.uses_canonical_routes()
                     && let Some(layout_edge) = ctx.layout_edges_by_id.get(edge.id.as_str())
@@ -1175,40 +1051,10 @@ fn render_state_root(
     // Keep the same structural CSS ancestry in both passes, including nested .nodes owners.
     out.push_str(r#"<g class="nodes">"#);
     if pass == StateRenderPass::Depth {
-        render_state_node_shadows(out, ctx, root, (origin_x, origin_y), viewport)?;
-    }
-    let mut nested: Vec<&str> = Vec::new();
-    for &id in &ctx.node_order {
-        let Some(n) = ctx.nodes_by_id.get(id).copied() else {
-            continue;
-        };
-        if state_is_hidden(ctx, id) {
-            continue;
-        }
-        if n.is_group
-            && n.shape != "noteGroup"
-            && ctx.nested_roots.contains(id)
-            && state_insertion_context(ctx, id) == root
-        {
-            nested.push(id);
-        }
-    }
-
-    if ctx.include_nodes && pass != StateRenderPass::Depth {
+        render_state_node_shadows(out, ctx, &contents.leaves, (origin_x, origin_y), viewport)?;
+    } else {
         let leaf_start = timing.start();
-        for &id in &ctx.node_order {
-            let Some(n) = ctx.layout_nodes_by_id.get(id).copied() else {
-                continue;
-            };
-            if state_is_hidden(ctx, id) {
-                continue;
-            }
-            if n.is_cluster {
-                continue;
-            }
-            if !ctx.uses_flat_routes() && state_leaf_context(ctx, id) != root {
-                continue;
-            }
+        for &(_, id) in &contents.leaves {
             render_state_node_svg(out, ctx, id, origin_x, origin_y, timing, details, viewport)?;
             out.checkpoint()?;
         }
@@ -1225,27 +1071,28 @@ fn render_state_root(
         }
     }
 
-    let children_start = out.len();
-    for child_root in nested {
-        let nested_start = timing.start();
-        render_state_root(
-            out,
-            ctx,
-            Some(child_root),
-            (origin_x, origin_y),
-            timing,
-            details,
-            viewport,
-            edge_scratch,
-            pass,
-        )?;
-        out.checkpoint()?;
-        if let Some(s) = nested_start {
-            details.nested_roots += s.elapsed();
-        }
-    }
+    Ok(StateRootFrame {
+        contents,
+        origin: (origin_x, origin_y),
+        parent_paint_origin,
+        root_start,
+        children_start: out.len(),
+        children: contents.nested.iter(),
+        nested_start: None,
+    })
+}
 
-    let children_len = out.len() - children_start;
+fn close_state_root(
+    out: &mut impl SvgOutput,
+    ctx: &StateRenderCtx<'_>,
+    frame: StateRootFrame<'_, '_>,
+    timing: super::timing::RenderTiming,
+    details: &mut StateRenderDetails,
+    viewport: &mut StateViewport<'_>,
+    pass: StateRenderPass,
+) -> Result<()> {
+    let (origin_x, origin_y) = frame.origin;
+    let children_len = out.len() - frame.children_start;
 
     // Dagre adds dummy edgeLabel nodes for self loops; ELK retains the original edges.
     if ctx.include_edges
@@ -1255,20 +1102,10 @@ fn render_state_root(
         && pass != StateRenderPass::Depth
     {
         let _g_placeholders = detail_guard(timing, &mut details.self_loop_placeholders);
-        for edge in ctx.edges {
-            if state_is_hidden(ctx, edge.start.as_str())
-                || state_is_hidden(ctx, edge.end.as_str())
-                || state_is_hidden(ctx, edge.id.as_str())
-            {
-                continue;
-            }
+        for &ordinal in &frame.contents.edges {
+            ctx.work_meter.charge_emit_work(1)?;
+            let edge = &ctx.edges[ordinal];
             if edge.start != edge.end {
-                continue;
-            }
-            if state_edge_context(ctx, edge) != root {
-                continue;
-            }
-            if state_is_shadowed_self_loop_edge(ctx, edge) {
                 continue;
             }
 
@@ -1312,7 +1149,13 @@ fn render_state_root(
 
     out.push_str("</g>");
     out.push_str("</g>");
-    viewport.leave_root(parent_paint_origin, out.len() - root_start - children_len);
+    viewport.leave_root(
+        frame.parent_paint_origin,
+        out.len() - frame.root_start - children_len,
+    );
+    if let Some(start) = frame.nested_start {
+        details.nested_roots += start.elapsed();
+    }
     out.checkpoint()
 }
 
@@ -1347,34 +1190,12 @@ fn render_state_note_cluster(
     out: &mut impl SvgOutput,
     ctx: &StateRenderCtx<'_>,
     id: &str,
-    root: Option<&str>,
     (origin_x, origin_y): (f64, f64),
     viewport: &mut StateViewport<'_>,
 ) -> Result<()> {
     let Some(&cluster) = ctx.layout_clusters_by_id.get(id) else {
         return Ok(());
     };
-    let Some(&node) = ctx.nodes_by_id.get(id) else {
-        return Ok(());
-    };
-    if state_is_hidden(ctx, id) || node.shape != "noteGroup" {
-        return Ok(());
-    }
-    let owner = state_note_owner_id(id);
-    let has_position = if ctx.uses_layered() {
-        node.position.is_some()
-    } else {
-        ctx.states
-            .get(owner)
-            .and_then(|state| state.note.as_ref())
-            .is_some_and(|note| note.position.is_some())
-    };
-    if !has_position
-        || ctx.hidden_prefixes.iter().any(|prefix| prefix == owner)
-        || (!ctx.uses_flat_routes() && state_insertion_context(ctx, owner) != root)
-    {
-        return Ok(());
-    }
     let x = (cluster.x - cluster.width / 2.0) - origin_x;
     let y = (cluster.y - cluster.height / 2.0) - origin_y;
     viewport.include_rect(

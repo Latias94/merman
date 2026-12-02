@@ -511,6 +511,44 @@ fn state_consuming_projection_preserves_programmatic_hidden_note_inputs() {
 }
 
 #[test]
+fn state_generated_note_rejects_nested_relation_endpoints() {
+    let control = OperationControl::new();
+    let config = MermaidConfig::empty_object();
+    let source =
+        "stateDiagram-v2\nnote right of A : Generated note\nstate Panel {\n  From --> To\n}\n";
+    for colliding_source in [false, true] {
+        let mut document = parse_document(source, &control);
+        let [StateStatement::State(_), StateStatement::State(panel)] = document.root_statements()
+        else {
+            panic!("expected a note owner and the nested Panel");
+        };
+        let nested = panel.doc.unwrap();
+        let [StateStatement::Relation(relation)] = document.get_mut(nested).as_mut_slice() else {
+            panic!("expected a nested transition");
+        };
+        let endpoint = if colliding_source {
+            &mut relation.state1
+        } else {
+            &mut relation.state2
+        };
+        endpoint.id = "A----note-0".to_owned();
+        let mut db = StateDb::new();
+        db.set_root_doc(document, &control).unwrap();
+        let error = StateSource(db)
+            .into_semantic_model_controlled(&config, &control)
+            .unwrap()
+            .expect_err("the nested transition endpoint owns the note id");
+        let StateModelError::Graph(message) = error else {
+            panic!("expected an identity conflict, got {error:?}");
+        };
+        assert_eq!(
+            message,
+            "Authored state id `A----note-0` conflicts with generated note id for state `A`"
+        );
+    }
+}
+
+#[test]
 fn state_semantic_model_does_not_collect_dom_ids_with_presentation_enabled() {
     let source = "stateDiagram-v2\nstate Outer {\n[*] --> A\nnote right of A : remember\n}\n";
     let control = OperationControl::new();

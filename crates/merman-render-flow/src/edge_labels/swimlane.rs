@@ -45,16 +45,8 @@ pub enum SwimlaneLabelBacking {
 impl SwimlaneLabelBacking {
     pub fn resolve(native: Option<&FlowchartNativeStyle>, classic_fill: &str, html: bool) -> Self {
         if let Some(native) = native {
-            return match native.form.edge_label_bg {
+            return match native.edge_label_backing_mode() {
                 EdgeLabelBackground::Transparent => Self::Transparent,
-                EdgeLabelBackground::Canvas if native.canvas.channels()[3] == 0 => {
-                    Self::Transparent
-                }
-                EdgeLabelBackground::Pill
-                    if native.node.channels()[3] == 0 && native.border.channels()[3] == 0 =>
-                {
-                    Self::Transparent
-                }
                 mode => Self::Native(mode),
             };
         }

@@ -33,6 +33,15 @@ pub use geometry::{
     swimlane_terminal_geometry,
 };
 
+#[doc(hidden)]
+pub fn uses_solved_classic_group_size(
+    agentflow: bool,
+    native: bool,
+    look: merman_render_core::config::DiagramLook<'_>,
+) -> bool {
+    !agentflow && !native && !look.is_hand_drawn()
+}
+
 const ROUGHNESS: f32 = 0.7;
 const FILL_WEIGHT: f32 = 3.0;
 const HACHURE_GAP: f32 = 1.5;

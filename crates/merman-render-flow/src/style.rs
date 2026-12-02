@@ -16,6 +16,67 @@ use rustc_hash::FxBuildHasher;
 use std::borrow::Cow;
 use std::hash::Hash;
 
+pub(crate) fn bind_swimlane_edge_path_sources(
+    styles: &FlowchartEdgeStylePlan,
+    key: crate::projection::FlowchartEdgeKey,
+    compatibility: &crate::theme::FlowchartCompatibilityBinding,
+    work: &merman_render_core::resources::OperationWorkMeter,
+) -> merman_render_core::Result<()> {
+    if !compatibility.html_labels && compatibility.look.is_hand_drawn() {
+        return Ok(());
+    }
+    styles.bind_path_sources_for(key, compatibility.html_labels, true, false, work)
+}
+
+#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+pub struct FlowchartFitWidthNodeStrokes<'a> {
+    definitions: &'a IndexMap<String, Vec<String>>,
+    assigned: compiled::FlowchartNodeClassStyles<'a>,
+    structural: node::stroke::NodeStrokeClassStyles<'a>,
+    compatibility: &'a crate::theme::FlowchartCompatibilityBinding,
+}
+
+#[cfg(feature = "layout-shoal")]
+impl<'a> FlowchartFitWidthNodeStrokes<'a> {
+    pub fn new(
+        definitions: &'a IndexMap<String, Vec<String>>,
+        compatibility: &'a crate::theme::FlowchartCompatibilityBinding,
+    ) -> Self {
+        Self {
+            definitions,
+            assigned: compiled::FlowchartNodeClassStyles::new(definitions),
+            structural: node::stroke::NodeStrokeClassStyles::new(definitions),
+            compatibility,
+        }
+    }
+
+    pub fn authored_pen(
+        &mut self,
+        node: &merman_model::families::flowchart::FlowNode,
+        shape: crate::shapes::FlowchartShape,
+        mut charge: impl FnMut(usize) -> merman_render_core::Result<()>,
+    ) -> merman_render_core::Result<Option<kurbo::Stroke>> {
+        if self.definitions.is_empty() && node.styles.is_empty() {
+            return Ok(None);
+        }
+        let include_default = node.layout_shape.as_deref() != Some("collapsedGroup");
+        let classes = flowchart_effective_node_class_names(self.definitions, &node.classes)
+            .filter(|class| include_default || *class != "default");
+        let assigned = classes
+            .filter_map(|class| self.definitions.get(class))
+            .flatten();
+        for style in assigned.chain(&node.styles) {
+            charge(style.len().div_ceil(16).max(1))?;
+        }
+        let local = self
+            .assigned
+            .compile(&node.classes, &node.styles, include_default);
+        self.structural
+            .shoal_pen(node, shape, &local, self.compatibility, charge)
+    }
+}
+
 pub(crate) fn first_label_rect_style<'a>(
     defaults: &'a [String],
     edge: &'a [String],

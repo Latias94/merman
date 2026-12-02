@@ -28,6 +28,27 @@ pub use merman_layout_shoal::{Direction, Point, Rect, RoutingStyle, Size, TitleP
 
 pub use crate::route_types::{Axis, BorderStitch, Endpoint, KnotKind, Marker, RoutePoint, Side};
 
+/// A geometry metric paired with the provenance of its winning configuration value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResolvedMetric {
+    pub value: f64,
+    pub explicit: bool,
+}
+
+impl ResolvedMetric {
+    pub const fn new(value: f64, explicit: bool) -> Self {
+        Self { value, explicit }
+    }
+
+    pub fn scaled(self, scale: f64) -> Self {
+        if self.explicit {
+            self
+        } else {
+            Self::new(self.value * scale, false)
+        }
+    }
+}
+
 #[cfg(not(feature = "layout-shoal"))]
 pub use geometry::*;
 
@@ -204,6 +225,7 @@ pub struct SolvedGraph {
 pub struct SolvedGroup {
     pub parent: Option<u32>,
     pub rect: Rect,
+    pub padding: kurbo::Insets,
     pub title: Option<LayoutLabel>,
     pub title_struck: bool,
     pub direction: Direction,

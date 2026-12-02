@@ -8,7 +8,7 @@ use merman_render_core::{
 };
 use rustc_hash::FxHashMap;
 
-use super::{HiddenPrefixMatcher, StateNode, note_group_owner_id};
+use super::{StateContainment, StateNode};
 
 pub(super) struct FlatStateNode<'a> {
     pub(super) node: &'a StateNode,
@@ -35,35 +35,14 @@ impl FlatStateInput<'_> {
 
 pub(super) fn state_input<'a>(
     model: &'a StateDiagramRenderModel,
-    hidden: &HiddenPrefixMatcher,
+    containment: &StateContainment,
     work: &OperationWorkMeter,
     backend: &'static str,
 ) -> Result<FlatStateInput<'a>> {
     // StateDB updates a note group in its original slot and puts every note under it. The
     // parser retains a distinct generated identity for each declaration. Keep the last group
     // as its paint owner and the first group's placement key and source ordinal.
-    let mut note_groups = FxHashMap::default();
     let mut aliases = FxHashMap::default();
-    for (ordinal, node) in model.nodes.iter().enumerate() {
-        work.checkpoint(OperationPhase::Layout)?;
-        if let Some(owner) = note_group_owner(node).filter(|_| !hidden.is_hidden(&node.id)) {
-            note_groups
-                .try_reserve(1)
-                .map_err(|_| allocation_error(backend))?;
-            let slots = note_groups.entry(owner).or_insert((ordinal, ordinal));
-            slots.1 = ordinal;
-        }
-    }
-    for node in &model.nodes {
-        work.checkpoint(OperationPhase::Layout)?;
-        if let Some(&(_, last)) = note_group_owner(node).and_then(|id| note_groups.get(id)) {
-            aliases
-                .try_reserve(1)
-                .map_err(|_| allocation_error(backend))?;
-            aliases.insert(node.id.as_str(), model.nodes[last].id.as_str());
-        }
-    }
-    let canonical = |id| aliases.get(id).copied().unwrap_or(id);
     let mut slots = FxHashMap::default();
     slots
         .try_reserve(model.nodes.len())
@@ -71,30 +50,25 @@ pub(super) fn state_input<'a>(
     let mut nodes = buffer(model.nodes.len(), backend)?;
     for (ordinal, node) in model.nodes.iter().enumerate() {
         work.charge(node.id.len().max(1))?;
-        if hidden.is_hidden(&node.id) {
+        if containment.hidden().is_hidden(&node.id) {
             continue;
         }
-        let (node, _placement_id) = if let Some(&(first, last)) =
-            note_group_owner(node).and_then(|id| note_groups.get(id))
-        {
-            if ordinal != first {
-                continue;
-            }
-            (
-                &model.nodes[last],
-                (first != last).then_some(node.id.as_str()),
-            )
-        } else {
-            (node, None)
-        };
+        let canonical = containment.canonical_slot(ordinal);
+        let _placement_id = (ordinal != canonical).then_some(node.id.as_str());
+        if let Some(alias) = _placement_id {
+            aliases
+                .try_reserve(1)
+                .map_err(|_| allocation_error(backend))?;
+            aliases.insert(alias, model.nodes[canonical].id.as_str());
+        }
+        let node = &model.nodes[canonical];
+        if slots.contains_key(node.id.as_str()) {
+            continue;
+        }
         slots.insert(node.id.as_str(), nodes.len());
         nodes.push(FlatStateNode {
             node,
-            parent: node
-                .parent_id
-                .as_deref()
-                .filter(|id| !hidden.is_hidden(id))
-                .map(canonical),
+            parent: containment.parent(model, canonical),
             #[cfg(feature = "layout-grid")]
             placement_id: _placement_id,
             #[cfg(feature = "layout-grid")]
@@ -106,14 +80,6 @@ pub(super) fn state_input<'a>(
         slots,
         aliases,
     })
-}
-
-fn note_group_owner(node: &StateNode) -> Option<&str> {
-    if node.shape == "noteGroup" {
-        note_group_owner_id(&node.id)
-    } else {
-        None
-    }
 }
 
 pub(super) fn resolve_directions(

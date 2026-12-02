@@ -161,27 +161,41 @@ impl<'a> FlowchartNodeClassStyles<'a> {
         inline_styles: &[String],
         include_default_class: bool,
     ) -> FlowchartCompiledStyles {
-        if include_default_class {
+        let compiled = if include_default_class {
             let classes = flowchart_effective_node_class_names(self.source, classes);
-            self.compile_for_names(classes, inline_styles)
+            self.compile_for_names(classes, inline_styles, None)
         } else {
-            self.compile_for_names(classes.iter().map(String::as_str), inline_styles)
-        }
+            self.compile_for_names(classes.iter().map(String::as_str), inline_styles, None)
+        };
+        compiled.expect("unmetered node style compilation cannot fail")
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) fn compile_group_with_meter(
+        &mut self,
+        classes: &[String],
+        inline_styles: &[String],
+        work: &resources::OperationWorkMeter,
+    ) -> std::result::Result<FlowchartCompiledStyles, resources::OperationWorkError> {
+        self.compile_for_names(
+            classes.iter().map(String::as_str),
+            inline_styles,
+            Some(work),
+        )
     }
 
     fn compile_for_names<'b>(
         &mut self,
         classes: impl Iterator<Item = &'b str> + Clone,
         inline_styles: &[String],
-    ) -> FlowchartCompiledStyles {
-        // The node paint compiler has no meter of its own. The separate bulk preparation for
-        // edges and clusters still charges class selection and parsing in definition order.
+        work: Option<&resources::OperationWorkMeter>,
+    ) -> std::result::Result<FlowchartCompiledStyles, resources::OperationWorkError> {
         for name in classes.clone() {
+            charge_style_work(work, 1)?;
             if !self.prepared.classes.contains_key(name)
                 && let Some((name, declarations)) = self.source.get_key_value(name)
             {
-                let prepared = PreparedClassStyles::parse(declarations, None)
-                    .expect("unmetered class style preparation cannot fail");
+                let prepared = PreparedClassStyles::parse(declarations, work)?;
                 self.prepared.classes.insert(name.clone(), prepared);
             }
         }
@@ -190,9 +204,8 @@ impl<'a> FlowchartNodeClassStyles<'a> {
             classes,
             inline_styles,
             &[],
-            None,
+            work,
         )
-        .expect("unmetered node style compilation cannot fail")
     }
 }
 

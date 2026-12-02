@@ -156,7 +156,7 @@ pub(in crate::svg) fn prepare_native_label_paint(
         if ctx.swimlane_layout.is_some() && ctx.layout.route_contract.is_canonical_axis() {
             super::super::swimlane::label_backing(ctx).mode()
         } else {
-            mode
+            native.edge_label_backing_mode()
         };
     let (backplate, backdrop) = match super::super::edge_label_cutout::automatic_caption(ctx, fill)
     {

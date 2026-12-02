@@ -2,7 +2,7 @@
 
 pub(super) use crate::graph::FlowchartHierarchyPlan;
 use crate::graph::{FlowchartHierarchyInputs, FlowchartNodeRootSchedule};
-pub(super) use crate::hierarchy::{apply_solved_group_parents, flowchart_node_dom_indices};
+pub(super) use crate::hierarchy::flowchart_node_dom_indices;
 
 use super::*;
 

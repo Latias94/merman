@@ -261,6 +261,82 @@ erDiagram
         }
     }
 
+    for backend in [
+        "dagre",
+        #[cfg(feature = "layout-shoal")]
+        "shoal",
+    ] {
+        use kurbo::Rect;
+        use merman_render::model::ErDiagramLayout;
+        use std::collections::BTreeMap;
+
+        let parsed = parse_presentation(&with_layout(backend, upstream_e2e));
+        let RenderSemanticModel::Er(model) = parsed.model() else {
+            panic!("expected ER semantic model");
+        };
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let prepared = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
+        let layout: ErDiagramLayout = serde_json::from_value(
+            prepared.layout_geometry_json().unwrap()["layout"]["ErDiagram"].clone(),
+        )
+        .unwrap();
+        let frame = |x, y, width, height| Rect::from_center_size((x, y), (width, height));
+        let group_frames = layout
+            .clusters
+            .iter()
+            .map(|group| {
+                (
+                    group.id.as_str(),
+                    frame(group.x, group.y, group.width, group.height),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let parent = |id: &str, child: Rect| {
+            group_frames
+                .iter()
+                .filter(|&(&candidate, frame)| {
+                    candidate != id
+                        && frame.area() > child.area()
+                        && frame.inflate(1e-6, 1e-6).contains_rect(child)
+                })
+                .min_by(|(_, first), (_, second)| first.area().total_cmp(&second.area()))
+                .map(|(&parent, _)| parent)
+        };
+        let groups = group_frames
+            .iter()
+            .map(|(&id, &frame)| (id, parent(id, frame)))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            groups,
+            BTreeMap::from([("A", None), ("B", Some("A")), ("C", Some("D")), ("D", None)]),
+            "{backend}"
+        );
+        let entities = layout
+            .nodes
+            .iter()
+            .filter(|node| !node.is_cluster)
+            .map(|node| {
+                let id = node.id.as_str();
+                (
+                    id,
+                    parent(id, frame(node.x, node.y, node.width, node.height)),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            entities,
+            BTreeMap::from([
+                (model.entities["E"].id.as_str(), Some("C")),
+                (model.entities["F"].id.as_str(), Some("C")),
+            ]),
+            "{backend}"
+        );
+        assert_eq!(
+            layout.nodes.iter().filter(|node| !node.is_cluster).count(),
+            2
+        );
+    }
+
     // Matches upstream `erDb-containment-cycle.spec.ts` case 1: self-referencing entity inside
     // its same-named subgraph must not hang or report a containment cycle.
     let self_edge = "\

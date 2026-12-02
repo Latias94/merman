@@ -98,6 +98,71 @@ pub struct ClassRenderRoot {
     pub items: Vec<ClassRenderItem>,
 }
 
+#[cfg(any(
+    feature = "layout-elk",
+    feature = "layout-grid",
+    feature = "layout-shoal"
+))]
+impl ClassRenderRoot {
+    #[doc(hidden)]
+    pub fn order_namespace_backgrounds(
+        &mut self,
+        parent: impl Fn(usize) -> Option<usize>,
+        mut work: Option<&mut merman_render_core::layout_work::OperationLayoutWorkControl>,
+    ) -> merman_render_core::Result<()> {
+        let count = self.cluster_ids.len();
+        if count < 2 {
+            return Ok(());
+        }
+        let mut charge = |units| match work.as_deref_mut() {
+            Some(work) => work.charge_adapter(units),
+            None => Ok(()),
+        };
+        charge(count)?;
+        if !(0..count).any(|index| parent(index).is_some_and(|parent| parent >= index)) {
+            return Ok(());
+        }
+
+        let allocation_error = |_| merman_render_core::Error::InvalidModel {
+            message: "failed to reserve Class namespace paint order".to_string(),
+        };
+        let mut state = Vec::new();
+        state.try_reserve_exact(count).map_err(allocation_error)?;
+        state.resize(count, 0_u8);
+        let mut chain = Vec::new();
+        chain.try_reserve_exact(count).map_err(allocation_error)?;
+        let mut ordered = Vec::new();
+        ordered.try_reserve_exact(count).map_err(allocation_error)?;
+
+        for index in 0..count {
+            let mut next = Some(index);
+            while let Some(slot) = next {
+                charge(1)?;
+                match state.get_mut(slot) {
+                    Some(state) if *state == 0 => {
+                        *state = 1;
+                        chain.push(slot);
+                        next = parent(slot);
+                    }
+                    Some(2) => break,
+                    _ => {
+                        return Err(merman_render_core::Error::InvalidModel {
+                            message: "invalid Class namespace paint hierarchy".to_string(),
+                        });
+                    }
+                }
+            }
+            while let Some(slot) = chain.pop() {
+                charge(1)?;
+                state[slot] = 2;
+                ordered.push(std::mem::take(&mut self.cluster_ids[slot]));
+            }
+        }
+        self.cluster_ids = ordered;
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClassRenderRootId(pub usize);
 

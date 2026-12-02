@@ -5,7 +5,9 @@ use crate::Result;
 use crate::layout_work::OperationLayoutWorkControl;
 use merman_layout_shoal as shoal;
 pub(crate) use merman_render_core::graph_layout::shoal::{NodeHint, OrderHint, Placement};
-use merman_render_core::graph_layout::shoal::{project_input, project_output};
+use merman_render_core::graph_layout::shoal::{
+    project_input, project_output, project_output_with_group_insets,
+};
 
 #[cfg(all(
     test,
@@ -33,6 +35,7 @@ pub(crate) struct ScopeHints<'a> {
     pub(crate) preserve_group_padding_in_fit_width: bool,
     pub(crate) turned_vertical_rank_spacing: Option<f64>,
     pub(crate) strict_lane_routing: bool,
+    pub(crate) capture_group_insets: bool,
 }
 
 impl ScopeHints<'_> {
@@ -102,6 +105,16 @@ pub(crate) fn solve(
             group.width_turn_direction = Some(hint.width_turn_direction);
             group.flow_relative_children_follow_parent = hint.flow_relative_children_follow_parent;
         }
+    }
+    if hints.capture_group_insets
+        && !graph.groups.is_empty()
+        && matches!(options.width_policy, shoal::WidthPolicy::FitWidth { .. })
+    {
+        let (solved, insets) = crate::layout_work::measure_layout_solve!(
+            shoal::LayoutGeometry::fit_width_with_group_insets(&graph, &options, scratch, work)
+        )
+        .map_err(|error| work.map_shoal_error(error))?;
+        return project_output_with_group_insets(measured, solved, &insets, work);
     }
     let solved = crate::layout_work::measure_layout_solve!(shoal::layout_geometry_with_control(
         &graph, &options, scratch, work

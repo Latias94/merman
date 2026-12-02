@@ -1,6 +1,7 @@
 //! Retained node and container terminals and their metered SVG document order.
 
 use std::borrow::Cow;
+use std::fmt::Write as _;
 
 use indexmap::IndexMap;
 use merman_model::{
@@ -11,6 +12,8 @@ use merman_model::{
 use merman_render_core::{
     Error, LayoutCluster, LayoutNode, Result, SwimlaneDirection, SwimlaneLaneLayout,
     SwimlaneNodeLayout,
+    mermaid_style::visit_parsed_style_declarations,
+    number_format::canonical_number,
     resources::{OperationWorkMeter, PreparedTextRetainedReservation},
     text::{TextStyle, WrapMode},
 };
@@ -21,10 +24,10 @@ use crate::{
     class_style::{
         FlowchartClassDefinitions, FlowchartLabelDom, FlowchartStructuralLabelTypography,
     },
-    cluster_shell::swimlane_terminal_geometry,
+    cluster_shell::{swimlane_terminal_geometry, uses_solved_classic_group_size},
     graph::{FlowchartNodeRootOrder, FlowchartNodeRootSchedule},
     hierarchy::{
-        FlowchartEffectiveParentIndex, apply_solved_group_parents, flowchart_node_dom_indices,
+        FlowchartEffectiveParentIndex, flowchart_node_dom_indices, flowchart_physical_parents,
     },
     layout_config::{FlowchartBaseTypographyPlan, FlowchartConfigView, FlowchartRenderConfig},
     projection::{FlowchartEdgeOwners, FlowchartRenderModelRef, flowchart_helper_node_ids},
@@ -139,9 +142,10 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
         model: &'a FlowchartModel,
         render_context: &'a FlowchartRenderContext,
         layout: FlowchartNodeLayoutView<'a>,
+        solved_node_parents: Option<&[Option<u32>]>,
         helper_ids: &'a std::collections::BTreeSet<String>,
         work_meter: &'a OperationWorkMeter,
-    ) -> Self {
+    ) -> Result<Self> {
         let mut nodes_by_id = model
             .nodes
             .iter()
@@ -166,22 +170,25 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
                 subgraph_ids_with_children.insert(id);
             }
         }
-        let mut parent: FxHashMap<_, _> = FlowchartRenderModelRef::new(model, render_context)
-            .visible_memberships()
-            .collect();
-        if let FlowchartNodeLayoutView::Flowchart {
-            clusters,
-            solved_parents,
-            ..
-        } = layout
-        {
-            apply_solved_group_parents(
+        let render_model = FlowchartRenderModelRef::new(model, render_context);
+        let mut parent = match layout {
+            FlowchartNodeLayoutView::Flowchart {
+                nodes,
                 clusters,
                 solved_parents,
-                &mut parent,
+                ..
+            } => flowchart_physical_parents(
+                render_model,
+                (nodes, clusters),
+                (solved_node_parents, solved_parents),
                 &mut subgraph_ids_with_children,
-            );
-        }
+                work_meter,
+                OperationPhase::Layout,
+            )?,
+            FlowchartNodeLayoutView::Swimlane { .. } => {
+                render_model.visible_memberships().collect()
+            }
+        };
         for id in helper_ids {
             if let Some((base, _)) = id.split_once("---")
                 && let Some(owner) = parent.get(base).copied()
@@ -295,7 +302,7 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
                 node_dom_index.insert(&node.id, index);
             }
         }
-        Self {
+        Ok(Self {
             model_nodes: &model.nodes,
             nodes_by_id,
             subgraphs_by_id,
@@ -309,7 +316,7 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
             uses_flat_adapter_dom,
             subgraph_ids_with_children,
             work_meter,
-        }
+        })
     }
 
     pub(super) fn subgraph_has_children(&self, id: &str) -> bool {
@@ -338,6 +345,59 @@ pub struct FlowchartPreparedCluster {
     pub fill: String,
     pub stroke: String,
     pub title_text_style: std::sync::Arc<FlowchartNodeSourceTypography>,
+}
+
+fn cluster_rect_style(
+    compiled: &FlowchartCompiledStyles,
+    solved_frame: Option<[f64; 2]>,
+    work: &OperationWorkMeter,
+) -> Result<String> {
+    let source = compiled.node_style.trim();
+    let Some(frame) = solved_frame.filter(|_| compiled.rectangle_size != [None; 2]) else {
+        return Ok(source.to_owned());
+    };
+    work.charge(source.len().div_ceil(64).max(1))?;
+    let mut style = String::new();
+    let allocation_error = |_| Error::LayoutAllocationFailed {
+        backend: "flowchart cluster style",
+    };
+    style.try_reserve(source.len()).map_err(allocation_error)?;
+    visit_parsed_style_declarations(source, |declaration| {
+        let axis = match declaration.property() {
+            "width" => Some(0),
+            "height" => Some(1),
+            _ => None,
+        };
+        if axis.is_some_and(|index| compiled.rectangle_size[index].is_some()) {
+            return;
+        }
+        if !style.is_empty() {
+            style.push(';');
+        }
+        let _ = write!(
+            &mut style,
+            "{}:{}",
+            declaration.property_css(),
+            declaration.source_value(),
+        );
+    });
+    for ((property, value), authored) in ["width", "height"]
+        .into_iter()
+        .zip(frame)
+        .zip(compiled.rectangle_size)
+    {
+        if authored.is_some() {
+            let value = canonical_number(value.max(1.0)).to_string();
+            style
+                .try_reserve(property.len() + value.len() + ";:px !important".len())
+                .map_err(allocation_error)?;
+            if !style.is_empty() {
+                style.push(';');
+            }
+            let _ = write!(&mut style, "{property}:{value}px !important");
+        }
+    }
+    Ok(style)
 }
 
 impl FlowchartPreparedNodes {
@@ -386,10 +446,23 @@ impl FlowchartPreparedNodes {
                 ..
             } => (edge_owners, canonical, canonical),
         };
+        let use_solved_group_size = canonical
+            && !swimlane
+            && uses_solved_classic_group_size(
+                model.keyword == "agentflow-beta",
+                prepared_theme.native.is_some(),
+                prepared_theme.compatibility.look,
+            );
         let helper_ids =
             flowchart_helper_node_ids(model, render_context, owners, use_projected_edges);
-        let input =
-            FlowchartNodeInventoryInput::prepare(model, render_context, layout, &helper_ids, work);
+        let input = FlowchartNodeInventoryInput::prepare(
+            model,
+            render_context,
+            layout,
+            owners.solved_node_parents(),
+            &helper_ids,
+            work,
+        )?;
         let schedule = prepare_flowchart_node_root_schedule(&input)?;
         let uses_theme_ordinals = prepare_paint
             && prepared_theme
@@ -630,7 +703,17 @@ impl FlowchartPreparedNodes {
                 .unwrap_or(&render_config.cluster_fill_color)
                 .to_owned();
             let stroke = render_config.cluster_stroke_color.clone();
-            let rect_style = compiled.node_style.trim().to_owned();
+            let solved_frame = if use_solved_group_size {
+                match input.layout_clusters_by_id.get(id) {
+                    Some(ClusterGeometry::Flowchart(cluster)) => {
+                        Some([cluster.width, cluster.height])
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let rect_style = cluster_rect_style(&compiled, solved_frame, work)?;
             let lane = top_lane_ids.contains(id);
             let owner = if lane {
                 svg_labels.swimlane_group_title_owner(id)

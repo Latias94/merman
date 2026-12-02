@@ -21,6 +21,7 @@ use merman_render_core::svg_output::timing::RenderTiming;
 pub(super) struct ClassNoteRenderContext<'a> {
     pub relation_theme: &'a crate::class::ClassRelationThemePlan,
     pub diagram_id: SvgDiagramId<'a>,
+    pub dom_id: &'a str,
     pub measurer: &'a dyn TextMeasurer,
     pub text_style: &'a TextStyle,
     pub line_height: f64,
@@ -219,7 +220,7 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
         let _ = write!(
             out,
             r##"-{}"{} transform="translate({}, {})">{}<g class="{}" style="text-align:left !important;white-space:nowrap !important" transform="translate({}, {})"><rect/><foreignObject width="{}" height="{}"{}><div style="{}" xmlns="http://www.w3.org/1999/xhtml">"##,
-            escape_attr_display(&note.id),
+            escape_attr_display(ctx.dom_id),
             note_data_look_attr,
             fmt(position.node_tx),
             fmt(position.node_ty),
@@ -256,7 +257,7 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
         let _ = write!(
             out,
             r##"-{}"{} transform="translate({}, {})">{}<g class="{}" style="{}" transform="translate({}, {})"><rect/><g><rect class="background" style="stroke: none"/>"##,
-            escape_attr_display(&note.id),
+            escape_attr_display(ctx.dom_id),
             note_data_look_attr,
             fmt(position.node_tx),
             fmt(position.node_ty),

@@ -6,17 +6,29 @@ use crate::graph::AxisRoutes;
 use merman_render_core::{
     graph_layout::contour,
     route_paint,
+    route_paint::RoutePaintWork,
     route_types::{Endpoint, RoutePoint},
     theme_svg::edge_label_background::backplate_footprint,
 };
 use rustc_hash::FxHashSet;
 use std::borrow::Cow;
 
-fn obstacles(ctx: &FlowchartRenderCtx<'_>) -> Vec<(kurbo::Rect, route_paint::ObstacleOwner)> {
+fn obstacles(
+    ctx: &FlowchartRenderCtx<'_>,
+    work: RoutePaintWork<'_>,
+) -> Result<Vec<(kurbo::Rect, route_paint::ObstacleOwner)>> {
     use route_paint::ObstacleOwner;
 
     let layout = ctx.layout;
-    let mut boxes = Vec::with_capacity(layout.nodes.len() + layout.clusters.len());
+    let edge_count = super::super::types::FlowchartLayoutEdgeRef::in_layout_order(layout).len();
+    let capacity = edge_count
+        .checked_mul(3)
+        .and_then(|count| count.checked_add(layout.nodes.len()))
+        .and_then(|count| count.checked_add(layout.clusters.len()))
+        .ok_or_else(|| ctx.work_meter.arithmetic_overflow())?;
+    let mut boxes = Vec::new();
+    work.charge(capacity)?;
+    work.reserve(&mut boxes, capacity)?;
     let label_box = |label: &merman_render_core::LayoutLabel| {
         kurbo::Rect::from_center_size((label.x, label.y), (label.width, label.height))
     };
@@ -51,6 +63,7 @@ fn obstacles(ctx: &FlowchartRenderCtx<'_>) -> Vec<(kurbo::Rect, route_paint::Obs
     if let FlowchartSvgRoute::CanonicalAxis(axis) = layout.route_contract {
         let mut marker_boxes = FxHashSet::default();
         for (key, edge) in super::super::types::FlowchartLayoutEdgeRef::in_layout_order(layout) {
+            work.charge(1)?;
             let index = key.semantic_index();
             let (Some(Some(route)), Some(source), [first, .., last]) = (
                 axis.routes.get(index),
@@ -59,9 +72,7 @@ fn obstacles(ctx: &FlowchartRenderCtx<'_>) -> Vec<(kurbo::Rect, route_paint::Obs
             ) else {
                 continue;
             };
-            let Ok(marks) = ctx.marker_metrics(key, source) else {
-                continue;
-            };
+            let marks = ctx.marker_metrics(key, source)?;
             let Some((&(start_axis, start_kind), &(end_axis, end_kind))) =
                 route.knots.first().zip(route.knots.last())
             else {
@@ -97,6 +108,12 @@ fn obstacles(ctx: &FlowchartRenderCtx<'_>) -> Vec<(kurbo::Rect, route_paint::Obs
                     // Every owning edge queries with this exact contact, so one copy of an
                     // identical footprint preserves both shared and foreign marker avoidance.
                     let bounds = [rect.x0, rect.y0, rect.x1, rect.y1].map(f64::to_bits);
+                    if marker_boxes.len() == marker_boxes.capacity() {
+                        work.charge(marker_boxes.capacity().max(1))?;
+                        marker_boxes
+                            .try_reserve(1)
+                            .map_err(|_| Error::LayoutAllocationFailed { backend: "shoal" })?;
+                    }
                     if marker_boxes.insert((contact, bounds)) {
                         boxes.push((rect, owner));
                     }
@@ -104,7 +121,7 @@ fn obstacles(ctx: &FlowchartRenderCtx<'_>) -> Vec<(kurbo::Rect, route_paint::Obs
             }
         }
     }
-    boxes
+    Ok(boxes)
 }
 
 struct CanonicalEdgePaint<'a> {
@@ -117,6 +134,7 @@ fn prepare<'a>(
     axis: &'a AxisRoutes,
     points: &'a mut Vec<RoutePoint>,
     scratch: &mut route_paint::RoutePaintScratch,
+    work: RoutePaintWork<'_>,
 ) -> Result<Option<CanonicalEdgePaint<'a>>> {
     let FlowchartEdgePathGeomRequest {
         ctx,
@@ -143,7 +161,8 @@ fn prepare<'a>(
         return Err(invalid());
     }
     points.clear();
-    points.reserve_exact(solved_points.len());
+    work.charge(solved_points.len())?;
+    work.reserve(points, solved_points.len())?;
     points.extend(
         solved_points
             .iter()
@@ -207,6 +226,7 @@ fn prepare<'a>(
         (&source_profile, &source_center, route.ports.0),
         (&target_profile, &target_center, route.ports.1),
     );
+    work.charge(stitches.len())?;
     for stitch in stitches {
         let (profile, center) = group_contour(stitch.group).ok_or_else(invalid)?;
         let port = points.get_mut(stitch.point).ok_or_else(invalid)?;
@@ -225,7 +245,7 @@ fn prepare<'a>(
         && stroke_outset.is_some_and(|outset| route.corridor_clearance > outset)
         && (points[0], points[last]) == box_contacts
         && stitches.is_empty()
-        && !route_paint::may_use_rounded_crossbar(points, sides, markers, scratch)
+        && !work.may_use_rounded_crossbar(points, sides, markers, scratch)?
     {
         None
     } else {
@@ -239,7 +259,7 @@ fn prepare<'a>(
                 .resolve_with_phase(
                     ctx.work_meter,
                     super::super::paint::edge_paint_phase(ctx),
-                    || obstacles(ctx),
+                    || obstacles(ctx, work),
                 )?
                 .for_edge(
                     key.semantic_index(),
@@ -257,7 +277,7 @@ fn prepare<'a>(
                         super::super::swimlane::label_backing(ctx).footprint(bounds)
                     } else {
                         ctx.native.map_or(bounds, |native| {
-                            backplate_footprint(bounds, native.form.edge_label_bg)
+                            backplate_footprint(bounds, native.edge_label_backing_mode())
                         })
                     }
                 })),
@@ -282,11 +302,16 @@ pub(super) fn paint(
     axis: &AxisRoutes,
     scratch: &mut FlowchartEdgeDataPointsScratch,
 ) -> Result<Option<FlowchartEdgePathGeom>> {
+    let paint = RoutePaintWork::new(
+        request.ctx.work_meter,
+        super::super::paint::edge_paint_phase(request.ctx),
+    );
     let Some(CanonicalEdgePaint { route, solved }) = prepare(
         request,
         axis,
         &mut scratch.canonical_points,
         &mut scratch.canonical_paint,
+        paint,
     )?
     else {
         return Ok(None);
@@ -307,21 +332,29 @@ pub(super) fn paint(
     }
     let points = route.points;
     let painted = route
-        .paint_solved_svg(&mut scratch.canonical_paint)
-        .map_err(|error| edge_paint_error(&edge.id, error))?;
-    let data_points: Vec<_> = points
-        .iter()
-        .map(|p| merman_render_core::LayoutPoint { x: p.x, y: p.y })
-        .collect();
-    if trace_enabled {
-        let base_points: Vec<_> = solved
-            .points()
+        .paint_solved_svg_metered(&mut scratch.canonical_paint, paint)
+        .map_err(|error| paint.map_error(error, Some(&edge.id)))?;
+    let mut data_points = Vec::new();
+    paint.charge(points.len())?;
+    paint.reserve(&mut data_points, points.len())?;
+    data_points.extend(
+        points
             .iter()
-            .map(|p| merman_render_core::LayoutPoint {
-                x: p.x + ctx.tx - origin_x,
-                y: p.y + ctx.ty - origin_y,
-            })
-            .collect();
+            .map(|p| merman_render_core::LayoutPoint { x: p.x, y: p.y }),
+    );
+    if trace_enabled {
+        let mut base_points = Vec::new();
+        paint.charge(solved.points().len())?;
+        paint.reserve(&mut base_points, solved.points().len())?;
+        base_points.extend(
+            solved
+                .points()
+                .iter()
+                .map(|p| merman_render_core::LayoutPoint {
+                    x: p.x + ctx.tx - origin_x,
+                    y: p.y + ctx.ty - origin_y,
+                }),
+        );
         record_flowchart_edge_trace(FlowchartEdgeTraceInput {
             ctx,
             edge,
@@ -388,11 +421,13 @@ pub(in crate::svg) fn paint_commands<T>(
     commands: &mut Vec<T>,
     mut write: impl FnMut(route_paint::RouteCommand, &mut Vec<T>) -> Result<()>,
 ) -> Result<Option<CompactRouteGeometry>> {
+    let paint = RoutePaintWork::new(request.ctx.work_meter, merman_model::OperationPhase::Emit);
     let Some(prepared) = prepare(
         request,
         axis,
         &mut scratch.canonical_points,
         &mut scratch.canonical_paint,
+        paint,
     )?
     else {
         return Ok(None);
@@ -402,10 +437,10 @@ pub(in crate::svg) fn paint_commands<T>(
         .map(|point| point.map(|point| kurbo::Point::new(point.x, point.y)));
     let bounds = prepared
         .route
-        .paint_solved_commands(&mut scratch.canonical_paint, commands, &mut write)
+        .paint_solved_commands_metered(&mut scratch.canonical_paint, commands, &mut write, paint)
         .map_err(|error| match error {
             route_paint::RouteCommandError::Geometry(error) => {
-                edge_paint_error(&request.edge.id, error)
+                paint.map_error(error, Some(&request.edge.id))
             }
             route_paint::RouteCommandError::Sink(error) => error,
         })?;

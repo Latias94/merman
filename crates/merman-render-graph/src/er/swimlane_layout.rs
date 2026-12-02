@@ -87,11 +87,13 @@ pub(super) fn layout(
         // cluster label mode and label type, just as render_er_subgraph_clusters dispatches.
         let is_lane = !parent_by_id.contains_key(group.id.as_str());
         let html_labels = view.subgraph_html_labels(is_lane, settings.relationship_html_labels);
+        let style =
+            prepared_labels.subgraph_title_style(&group.id, &settings.label_style, html_labels);
         let metrics = if is_lane {
             er_swimlane_title_metrics(
                 &group.title,
                 measurer,
-                &settings.label_style,
+                style,
                 if html_labels {
                     WrapMode::HtmlLike
                 } else {
@@ -99,8 +101,9 @@ pub(super) fn layout(
                 },
             )
         } else {
-            er_subgraph_title_metrics(group, measurer, &settings.label_style, html_labels)
+            er_subgraph_title_metrics(group, measurer, style, html_labels)
         };
+        work_meter.checkpoint(merman_model::OperationPhase::Layout)?;
         let has_children = group.nodes.iter().any(|member| {
             subgraph_by_id.contains_key(member.as_str())
                 || entity_id_by_name.contains_key(member.as_str())

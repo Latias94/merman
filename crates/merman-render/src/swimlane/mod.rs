@@ -58,10 +58,9 @@ pub(crate) fn layout_swimlane_typed_with_work_meter_and_svg_label_sidecar(
     let (projected, shoal) = if execution.layout_backend()
         == crate::layout_backend::GraphLayoutBackend::Shoal
     {
-        let edge_style = theme.native.as_ref().map(|native| native.form.edge_style);
         let (projected, shoal) = merman_render_flow::swimlane::layout_canonical_flow_swimlane(
             request,
-            edge_style,
+            theme,
             |input| {
                 let route_style = crate::graph_layout::route_paint::RouteStyle::from_interpolate(
                     input.default_curve,

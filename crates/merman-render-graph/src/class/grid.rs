@@ -194,6 +194,14 @@ fn layout_inner(
             root.items.push(ClassRenderItem::Node(id.to_owned()));
         }
     }
+    root.order_namespace_backgrounds(
+        |index| {
+            input.items[index]
+                .parent_id
+                .and_then(|parent| slots.get(parent).copied())
+        },
+        Some(work_control),
+    )?;
 
     let mut projected_edges = buffer(routes.len())?;
     for ((edge, source), route) in edges.iter().zip(&input.edges).zip(routes) {

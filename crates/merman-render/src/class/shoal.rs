@@ -38,6 +38,11 @@ pub(crate) fn layout(
         theme.map(|theme| theme.form.edge_style),
         work,
     )?;
+    let rough = crate::config::config_diagram_look(config).is_hand_drawn()
+        || theme.is_some_and(|theme| theme.form.edge_style == EdgeStyle::Sketch);
+    let shaft_outset = render.relation_stroke_width() / 2.0 + if rough { 0.75 } else { 0.0 };
+    work.charge_adapter(measured.graph.edges.len())?;
+    let edge_shaft_widths = work.try_filled(measured.graph.edges.len(), 2.0 * shaft_outset)?;
     let solve = |measured: &ShoalMeasurement<'_>,
                  edge_ports: &[ports::PortHints],
                  locked_direction: Option<Direction>,
@@ -49,6 +54,7 @@ pub(crate) fn layout(
             Some(execution),
             placement::Constraints {
                 edge_ports,
+                edge_shaft_widths: &edge_shaft_widths,
                 adaptive_centered_titles: true,
                 locked_direction,
                 ..Default::default()
@@ -56,10 +62,6 @@ pub(crate) fn layout(
             work,
         )
     };
-    let rough = crate::config::config_diagram_look(config).is_hand_drawn()
-        || theme.is_some_and(|theme| theme.form.edge_style == EdgeStyle::Sketch);
-    let shaft_outset = theme.map_or(0.5, |theme| theme.form.connector_width / 2.0)
-        + if rough { 0.75 } else { 0.0 };
     let presized = ports::reserve_dense_terminal_faces(&mut measured, shaft_outset, work)?;
     let has_presized_faces = !presized.is_empty();
     let mut refine_ports = true;
@@ -75,8 +77,13 @@ pub(crate) fn layout(
     };
     let mut seated = false;
     if refine_ports {
-        let mut edge_ports =
-            ports::parallel_ports(&measured.graph, &measured.profiles, &solved, work)?;
+        let mut edge_ports = ports::parallel_ports(
+            &measured.graph,
+            &measured.profiles,
+            &solved,
+            shaft_outset,
+            work,
+        )?;
         let seats = if has_presized_faces && edge_ports.is_empty() {
             Some(terminals::seat(
                 &measured.graph,
@@ -213,12 +220,17 @@ pub(crate) fn layout(
             .map(|node| ClassRenderItem::Node(node.id.clone())),
     );
     let mut roots = work.try_vec_with_capacity(1)?;
-    roots.push(ClassRenderRoot {
+    let mut root = ClassRenderRoot {
         namespace_id: None,
         cluster_ids,
         edge_ids,
         items,
-    });
+    };
+    root.order_namespace_backgrounds(
+        |index| graph.groups[index].parent.map(|parent| parent as usize),
+        Some(work),
+    )?;
+    roots.push(root);
     let render_tree = ClassRenderTree {
         roots,
         top: ClassRenderRootId(0),

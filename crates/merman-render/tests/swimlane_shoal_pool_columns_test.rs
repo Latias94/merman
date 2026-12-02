@@ -119,7 +119,19 @@ fn shoal_pool_fit_width_counts_restored_headers_and_preserves_ports() {
     let bounds = layout.bounds.as_ref().unwrap();
     assert_eq!(observation.requested_width(), 1.0);
     assert!(observation.overflowed());
-    assert!((observation.actual_width() - (bounds.max_x - bounds.min_x)).abs() < 1e-7);
+    let width = bounds.max_x - bounds.min_x;
+    assert!(observation.actual_width() > width);
+    let (_, wider, wider_observation) = render_pool_with_options(
+        "RL",
+        "Customer Experience and Self-Service Refund Operations with Platform Infrastructure",
+        true,
+        &options,
+    );
+    let wider_bounds = wider.bounds.as_ref().unwrap();
+    let width_delta = (wider_bounds.max_x - wider_bounds.min_x) - width;
+    let observed_delta = wider_observation.unwrap().actual_width() - observation.actual_width();
+    assert!(width_delta > 0.0);
+    assert!((observed_delta - width_delta).abs() < 1e-7);
     let pool = lane_rect(&layout, "pool");
     let inner = lane_rect(&layout, "inner");
     let sales = lane_rect(&layout, "sales");

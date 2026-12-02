@@ -25,6 +25,7 @@ use merman_render_core::text::{TextMeasurer, html_label_layout::CreateTextLayout
 use merman_render_core::{
     Error, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, Result,
 };
+use rustc_hash::FxHashMap;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod terminals;
@@ -552,38 +553,42 @@ fn class_layout_from_elk(
         });
     }
 
-    let namespace_order: HashMap<&str, usize> = namespace_ids
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(idx, id)| (measured.namespace_layout_ids.layout_id(id), idx))
-        .collect();
-    clusters.sort_by(|a, b| {
-        namespace_order
-            .get(a.id.as_str())
-            .copied()
-            .unwrap_or(usize::MAX)
-            .cmp(
-                &namespace_order
-                    .get(b.id.as_str())
-                    .copied()
-                    .unwrap_or(usize::MAX),
-            )
-            .then_with(|| a.id.cmp(&b.id))
-    });
-
     let bounds = compute_bounds(&nodes, &edges, &clusters);
-    let render_tree = ClassRenderTree {
-        roots: vec![ClassRenderRoot {
-            namespace_id: None,
-            cluster_ids: clusters.iter().map(|cluster| cluster.id.clone()).collect(),
-            edge_ids: edges.iter().map(|edge| edge.id.clone()).collect(),
-            items: nodes
+    let mut root = ClassRenderRoot {
+        namespace_id: None,
+        cluster_ids: clusters.iter().map(|cluster| cluster.id.clone()).collect(),
+        edge_ids: edges.iter().map(|edge| edge.id.clone()).collect(),
+        items: nodes
+            .iter()
+            .filter(|node| !node.is_cluster)
+            .map(|node| ClassRenderItem::Node(node.id.clone()))
+            .collect(),
+    };
+    if clusters.len() > 1 {
+        charge(clusters.len())?;
+        let mut namespace_slots = FxHashMap::default();
+        namespace_slots
+            .try_reserve(clusters.len())
+            .map_err(|_| Error::LayoutAllocationFailed { backend: "elk" })?;
+        namespace_slots.extend(
+            clusters
                 .iter()
-                .filter(|node| !node.is_cluster)
-                .map(|node| ClassRenderItem::Node(node.id.clone()))
-                .collect(),
-        }],
+                .enumerate()
+                .map(|(index, cluster)| (cluster.id.as_str(), index)),
+        );
+        root.order_namespace_backgrounds(
+            |index| {
+                source_node_by_id
+                    .get(clusters[index].id.as_str())?
+                    .parent
+                    .as_deref()
+                    .and_then(|parent| namespace_slots.get(parent).copied())
+            },
+            work.as_deref_mut(),
+        )?;
+    }
+    let render_tree = ClassRenderTree {
+        roots: vec![root],
         top: ClassRenderRootId(0),
     };
     Ok(ClassDiagramLayout {

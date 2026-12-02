@@ -36,8 +36,8 @@ use rustc_hash::FxHashMap;
 use super::{
     FLOWCHART_PREPARED_OWNER_SLOT_BYTES, FlowchartNodeSourceTypography,
     FlowchartSvgLabelMeasurementRequest, FlowchartSvgLabelSourceEntry,
-    FlowchartSvgLabelWrapBindingRequest, FlowchartSvgWrapping, PreparedFlowchartSvgLabel,
-    normalized_label_width_bits,
+    FlowchartSvgLabelWrapBindingRequest, FlowchartSvgMarkdownLine, FlowchartSvgWrapping,
+    PreparedFlowchartSvgLabel, normalized_label_width_bits,
 };
 use crate::{
     layout_config::FlowchartBaseTypographyPlan, node_geometry::PreparedFlowchartNodeGeometry,
@@ -307,6 +307,59 @@ pub struct PendingFlowchartSvgLabels {
     pub html: FlowchartSvgLabelSlots<PreparedFlowchartHtmlLabel>,
     pub render_ids: FlowchartSvgLabelSlots<Box<str>>,
     pub render_id_reservations: FlowchartSvgLabelSlots<PreparedTextRetainedReservation>,
+    group_title_markdown: FlowchartSvgLabelRoleSlots<PreparedFlowchartGroupTitle>,
+}
+
+#[derive(Debug)]
+struct PreparedFlowchartGroupTitle {
+    lines: Vec<FlowchartSvgMarkdownLine>,
+    _reservation: Option<PreparedTextRetainedReservation>,
+}
+
+#[cfg(feature = "layout-shoal")]
+impl PendingFlowchartSvgLabels {
+    pub(super) fn insert_group_title_markdown(
+        &mut self,
+        ordinal: usize,
+        lines: Vec<FlowchartSvgMarkdownLine>,
+        work: Option<&Arc<OperationWorkMeter>>,
+    ) -> merman_render_core::Result<()> {
+        let mut bytes = FLOWCHART_PREPARED_OWNER_SLOT_BYTES
+            .saturating_add(std::mem::size_of::<PreparedFlowchartGroupTitle>())
+            .saturating_add(
+                lines
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<FlowchartSvgMarkdownLine>()),
+            );
+        for line in &lines {
+            bytes = bytes.saturating_add(
+                line.capacity()
+                    .saturating_mul(
+                        std::mem::size_of::<(String, super::MermaidMarkdownWordType)>(),
+                    ),
+            );
+            for (word, _) in line {
+                bytes = bytes.saturating_add(word.capacity());
+            }
+        }
+        let reservation = work
+            .map(|work| work.reserve_prepared_text_retained_bytes(bytes))
+            .transpose()?;
+        self.group_title_markdown
+            .entries
+            .try_reserve(1)
+            .map_err(|_| merman_render_core::Error::LayoutAllocationFailed {
+                backend: "flowchart group title",
+            })?;
+        self.group_title_markdown.insert(
+            ordinal,
+            PreparedFlowchartGroupTitle {
+                lines,
+                _reservation: reservation,
+            },
+        );
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -598,6 +651,7 @@ pub struct FlowchartSvgLabelSidecar {
     prepared: FlowchartSvgLabelSlots<PreparedFlowchartSvgLabel>,
     math: FlowchartSvgLabelSlots<PreparedFlowchartMathLabel>,
     html: FlowchartSvgLabelSlots<PreparedFlowchartHtmlLabel>,
+    group_title_markdown: FlowchartSvgLabelRoleSlots<PreparedFlowchartGroupTitle>,
     base_typography: Option<FlowchartBaseTypographyPlan>,
     node_owner_by_id: FxHashMap<String, FlowchartSvgLabelOwner>,
     empty_subgraph_owner_by_id: FxHashMap<String, FlowchartSvgLabelOwner>,
@@ -632,6 +686,7 @@ impl FlowchartSvgLabelSidecar {
             html,
             render_ids,
             render_id_reservations,
+            group_title_markdown,
         } = pending;
         let mut sidecar = Self {
             _render_id_reservations: render_id_reservations,
@@ -641,6 +696,7 @@ impl FlowchartSvgLabelSidecar {
             prepared,
             math,
             html,
+            group_title_markdown,
             base_typography,
             prepared_resource_error,
             prepared_work_error,
@@ -736,6 +792,16 @@ impl FlowchartSvgLabelSidecar {
         owner: FlowchartSvgLabelOwner,
     ) -> Option<&Arc<FlowchartNodeSourceTypography>> {
         self.node_source_typography.get(owner)
+    }
+
+    pub(crate) fn group_title_markdown(
+        &self,
+        owner: FlowchartSvgLabelOwner,
+    ) -> Option<&[FlowchartSvgMarkdownLine]> {
+        let FlowchartSvgLabelOwner::SubgraphTitle(ordinal) = owner else {
+            return None;
+        };
+        Some(&self.group_title_markdown.get(ordinal)?.lines)
     }
 
     pub fn node_geometry(

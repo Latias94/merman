@@ -1,6 +1,6 @@
 //! Balanced Mermaid parity SVG documents for the Flow families.
 
-use std::fmt::Write as _;
+use std::{borrow::Cow, fmt::Write as _};
 
 use merman_render_core::{
     Bounds, Result,
@@ -12,6 +12,7 @@ use merman_render_core::{
     },
     svg_css::{CssSelectorDiagramId, PreparedLookDefs, SvgId},
     svg_output::{BoundedSvgOutput, SvgOutput},
+    text::TextStyle,
     theme_svg::{
         NEO_SHADOW_OFFSET_PX,
         viewport::{MeasuredTitle, ViewportSolver},
@@ -19,7 +20,12 @@ use merman_render_core::{
     xml::{escape_attr_display, escape_xml, escape_xml_into},
 };
 
-use crate::stylesheet::{FlowchartStylesheetRequest, title_css_class, write_flowchart_stylesheet};
+use crate::{
+    stylesheet::{
+        FlowchartStylesheetRequest, TITLE_FONT_SIZE_PX, title_css_class, write_flowchart_stylesheet,
+    },
+    theme::FlowchartNativeStyle,
+};
 
 mod ids;
 mod ownership;
@@ -95,6 +101,69 @@ fn include_paint(bounds: DiagramBounds, paint: Option<Bounds>) -> DiagramBounds 
         (bounds.min_y + bounds.height).max(paint.max_y),
         0.0,
     )
+}
+
+#[doc(hidden)]
+pub fn diagram_title_style<'a>(
+    native: Option<&'a FlowchartNativeStyle>,
+    font_family: &str,
+) -> Cow<'a, TextStyle> {
+    match native {
+        Some(native) => Cow::Borrowed(&native.title_style),
+        None => Cow::Owned(TextStyle {
+            font_family: Some(font_family.to_owned()),
+            font_size: TITLE_FONT_SIZE_PX,
+            font_weight: None,
+            font_style: None,
+        }),
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+pub fn shoal_title_viewport_width(
+    title: &str,
+    style: &TextStyle,
+    host_width: f64,
+    padding: f64,
+    measurer: &dyn merman_render_core::text::TextMeasurer,
+    work: &mut merman_render_core::layout_work::OperationLayoutWorkControl,
+) -> Result<f64> {
+    use merman_render_core::{
+        Error,
+        entities::decode_mermaid_entities_for_render_text,
+        text::{WrapMode, try_measure_wrapped_text},
+    };
+
+    work.charge_adapter(title.len())?;
+    let title = decode_mermaid_entities_for_render_text(title);
+    let width = try_measure_wrapped_text(
+        &title,
+        style,
+        Some((host_width - 2.0 * padding).max(1.0)),
+        WrapMode::SvgLikeSingleRun,
+        0.0,
+        |row, style| {
+            work.charge_adapter(row.len().saturating_add(1))?;
+            let (left, right) = measurer.measure_svg_title_bbox_x(row, style);
+            if ![left, right]
+                .into_iter()
+                .all(|ink| ink.is_finite() && ink >= 0.0)
+            {
+                return Err(Error::InvalidModel {
+                    message: "Flowchart title has invalid viewport bounds".into(),
+                });
+            }
+            Ok(2.0 * left.max(right))
+        },
+    )?
+    .metrics
+    .width
+        + 2.0 * padding;
+    if !width.is_finite() {
+        return Err(work.record_arithmetic_overflow().into());
+    }
+    Ok(width)
 }
 
 /// Horizontal viewport allowances for native Shoal geometry outside its layout bounds.

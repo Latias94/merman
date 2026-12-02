@@ -9,12 +9,18 @@ use crate::shapes::{FlowchartShape, is_flowchart_process_shape};
 #[derive(Clone, Copy)]
 pub(crate) enum LabelMinimum {
     Mermaid,
-    Canonical { natural_decision: bool },
+    Canonical {
+        natural_decision: bool,
+        natural_triangles: bool,
+    },
 }
 
 impl LabelMinimum {
     pub(crate) fn canonical(natural_decision: bool) -> Self {
-        Self::Canonical { natural_decision }
+        Self::Canonical {
+            natural_decision,
+            natural_triangles: true,
+        }
     }
 
     pub(crate) fn shoal_flowchart(
@@ -22,24 +28,50 @@ impl LabelMinimum {
         native: bool,
         agentflow: bool,
     ) -> Self {
-        // Agentflow keeps its semantic decision sizing. Flowchart's natural decision is
-        // a theme default that yields to an authored label minimum, including zero.
-        Self::canonical(
-            native && (agentflow || !config.explicit_config_owns_path("flowchart.minNodeWidth")),
-        )
+        let explicit = owns_min_node_width(config, agentflow);
+        Self::Canonical {
+            natural_decision: native && !explicit,
+            natural_triangles: !explicit,
+        }
     }
 
+    #[cfg_attr(
+        not(any(
+            feature = "layout-dagre",
+            feature = "layout-elk",
+            feature = "layout-shoal",
+            feature = "diagram-swimlane",
+            test
+        )),
+        allow(dead_code)
+    )]
     pub(crate) fn dimension_floor(
         config: &PresentationConfig,
         configured: f64,
         native_svg_process: bool,
+        agentflow: bool,
     ) -> f64 {
-        if native_svg_process && !config.explicit_config_owns_path("flowchart.minNodeWidth") {
+        if native_svg_process && !owns_min_node_width(config, agentflow) {
             24.0
         } else {
             configured
         }
     }
+}
+
+fn owns_min_node_width(config: &PresentationConfig, agentflow: bool) -> bool {
+    let path = if agentflow
+        && config
+            .get("agentflow")
+            .and_then(|section| section.get("minNodeWidth"))
+            .is_some()
+    {
+        "agentflow.minNodeWidth"
+    } else {
+        "flowchart.minNodeWidth"
+    };
+    config.explicit_config_owns_path(path)
+        && config_f64(config, &["flowchart", "minNodeWidth"]).is_some()
 }
 
 pub(crate) fn configured_min_node_width(config: &(impl ConfigLookup + ?Sized)) -> f64 {
@@ -85,11 +117,16 @@ pub(crate) fn label_min_width_with_value(
     let shape = FlowchartShape::resolve(layout_shape.unwrap_or("squareRect"));
     let natural_outline = match minimum {
         LabelMinimum::Mermaid => false,
-        LabelMinimum::Canonical { natural_decision } => {
-            matches!(
-                shape,
-                Some(FlowchartShape::Triangle | FlowchartShape::ManualFile)
-            ) || (natural_decision && shape == Some(FlowchartShape::Diamond))
+        LabelMinimum::Canonical {
+            natural_decision,
+            natural_triangles,
+        } => {
+            (natural_triangles
+                && matches!(
+                    shape,
+                    Some(FlowchartShape::Triangle | FlowchartShape::ManualFile)
+                ))
+                || (natural_decision && shape == Some(FlowchartShape::Diamond))
         }
     };
     if raw_label.is_empty()
@@ -148,8 +185,14 @@ mod tests {
     #[test]
     fn native_canonical_floor_preserves_explicit_min_node_width() {
         let config = PresentationConfig::empty_object();
-        assert_eq!(LabelMinimum::dimension_floor(&config, 120.0, true), 24.0);
-        assert_eq!(LabelMinimum::dimension_floor(&config, 120.0, false), 120.0);
+        assert_eq!(
+            LabelMinimum::dimension_floor(&config, 120.0, true, false),
+            24.0
+        );
+        assert_eq!(
+            LabelMinimum::dimension_floor(&config, 120.0, false, false),
+            120.0
+        );
         assert_eq!(
             label_min_width_with_value(
                 "Ready?",
@@ -170,12 +213,18 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-            let floor =
-                LabelMinimum::dimension_floor(&config, configured_min_node_width(&config), true);
+            let floor = LabelMinimum::dimension_floor(
+                &config,
+                configured_min_node_width(&config),
+                true,
+                false,
+            );
             assert_eq!(floor, width);
             for (shape, agentflow, expected) in [
                 ("diamond", false, width),
-                ("diamond", true, 0.0),
+                ("diamond", true, width),
+                ("tri", false, width),
+                ("manual-file", false, width),
                 ("squareRect", false, width),
             ] {
                 assert_eq!(

@@ -1,7 +1,8 @@
 use super::super::measured::{MeasuredEdge, MeasuredGraph, MeasuredNode};
 use super::{
     ClassLayoutGraph, EdgeTerminalMetrics, OperationLayoutWorkControl, class_cluster_candidates,
-    layout_prepared, prepare_graph, project_debug_graph, project_layout_graph,
+    extract_cluster_graph, layout_prepared, prepare_graph, project_debug_graph,
+    project_layout_graph,
 };
 use dugong::graphlib::{Graph, GraphOptions};
 use dugong::{EdgeLabel, GraphLabel, NodeLabel};
@@ -112,7 +113,7 @@ fn class_dagre_preserves_typed_terminals_through_extraction_and_keeps_debug_extr
     assert_eq!(metrics[0].start_marker, 0.0);
     assert_eq!(metrics[0].end_marker, 8.0);
 
-    let mut prepared = prepare_graph(Box::new(layout)).unwrap();
+    let mut prepared = prepare_graph(Box::new(layout), &mut work).unwrap();
     assert!(prepared.graphs.len() > 1);
     let mut roots = Vec::new();
     let (fragments, _) =
@@ -158,6 +159,37 @@ fn class_candidate_test_graph(edges: &[(&str, &str)]) -> ClassLayoutGraph {
         );
     }
     graph
+}
+
+#[test]
+fn dagre_charges_for_the_edges_actually_scanned_by_namespace_extraction() {
+    use merman_render_core::resources::ResourceLimitId;
+
+    for max in [2, 3] {
+        let mut graph = class_candidate_test_graph(&[
+            ("leaf", "sibling"),
+            ("leaf", "b"),
+            ("outside", "outside_child"),
+        ]);
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, max)
+                .unwrap(),
+        ));
+        let result = OperationLayoutWorkControl::scope(Arc::clone(&meter), |work| {
+            extract_cluster_graph("root", &mut graph, work)
+        });
+        if max == 3 {
+            assert_eq!(result.unwrap().0.edge_count(), 2);
+            assert_eq!(meter.used(), 3);
+        } else {
+            let Some(merman_render_core::Error::ResourceLimitExceeded(limit)) = result.err() else {
+                panic!("expected Dagre to charge the full edge scan");
+            };
+            assert_eq!((limit.actual, limit.max), (3, 2));
+            assert_eq!(graph.edge_count(), 3);
+        }
+    }
 }
 
 fn reference_class_cluster_candidates(graph: &ClassLayoutGraph) -> Vec<String> {

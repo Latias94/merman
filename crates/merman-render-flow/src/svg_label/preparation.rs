@@ -5,11 +5,9 @@ use std::cell::Cell;
 use std::{borrow::Cow, cell::RefCell, sync::Arc};
 
 use merman_model::OperationPhase;
-#[cfg(any(test, feature = "test-support"))]
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
     Result,
-    config::ConfigLookup,
     math::{ConfiguredMathBackend, PreparedMathLabel},
     mermaid_style::HtmlTextGeometryDeclarations,
     resources::{
@@ -132,7 +130,11 @@ fn render_id_retained_bytes(render_id: &str) -> usize {
 }
 
 impl FlowchartSvgLabelSidecarBuilder {
-    #[cfg(any(feature = "layout-grid", feature = "layout-layered"))]
+    #[cfg(any(
+        feature = "layout-grid",
+        feature = "layout-layered",
+        feature = "layout-shoal"
+    ))]
     pub(crate) fn check_prepared_label_errors(&self) -> Result<()> {
         if let Some(error) = self.prepared_work_error.borrow().as_ref() {
             return Err(error.clone().into());
@@ -169,7 +171,7 @@ impl FlowchartSvgLabelSidecarBuilder {
 
     pub fn layout_settings(
         &self,
-        effective_config: &(impl ConfigLookup + ?Sized),
+        effective_config: &PresentationConfig,
     ) -> FlowchartLayoutSettings {
         FlowchartLayoutSettings::resolve(
             effective_config,
@@ -294,6 +296,64 @@ impl FlowchartSvgLabelSidecarBuilder {
         true
     }
 
+    fn record_node_source_typography(
+        &self,
+        owner: FlowchartSvgLabelOwner,
+        render_id: &str,
+        style: &TextStyle,
+    ) -> bool {
+        if self
+            .pending
+            .borrow()
+            .node_source_typography
+            .get(owner)
+            .is_some()
+        {
+            return true;
+        }
+        if !self.record_render_id(owner, render_id) {
+            return false;
+        }
+        let typography = match FlowchartNodeSourceTypography::prepare(
+            Cow::Borrowed(style),
+            self.work_meter.as_ref(),
+        ) {
+            Ok(typography) => typography,
+            Err(error) => {
+                self.record_prepared_resource_error(error);
+                return false;
+            }
+        };
+        self.pending
+            .borrow_mut()
+            .node_source_typography
+            .insert(owner, Arc::new(typography));
+        true
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) fn retain_shoal_svg_group_title(
+        &self,
+        ordinal: usize,
+        render_id: &str,
+        style: &TextStyle,
+        lines: Vec<super::FlowchartSvgMarkdownLine>,
+    ) -> Result<()> {
+        self.check_prepared_label_errors()?;
+        if !self.record_node_source_typography(
+            FlowchartSvgLabelOwner::SubgraphTitle(ordinal),
+            render_id,
+            style,
+        ) {
+            return self.check_prepared_label_errors();
+        }
+        self.pending.borrow_mut().insert_group_title_markdown(
+            ordinal,
+            lines,
+            self.work_meter.as_ref(),
+        )
+    }
+
     #[cfg(test)]
     fn measure_for_layout(
         &self,
@@ -380,30 +440,9 @@ impl FlowchartSvgLabelSidecarBuilder {
                 | FlowchartSvgLabelOwner::SwimlaneNode(_)
                 | FlowchartSvgLabelOwner::SubgraphTitle(_)
                 | FlowchartSvgLabelOwner::SwimlaneGroupTitle(_)
-        ) && self
-            .pending
-            .borrow()
-            .node_source_typography
-            .get(owner)
-            .is_none()
+        ) && !self.record_node_source_typography(owner, render_id, request.style)
         {
-            if !self.record_render_id(owner, render_id) {
-                return failed_prepared_metrics();
-            }
-            let typography = match FlowchartNodeSourceTypography::prepare(
-                Cow::Borrowed(request.style),
-                self.work_meter.as_ref(),
-            ) {
-                Ok(typography) => typography,
-                Err(error) => {
-                    self.record_prepared_resource_error(error);
-                    return failed_prepared_metrics();
-                }
-            };
-            self.pending
-                .borrow_mut()
-                .node_source_typography
-                .insert(owner, Arc::new(typography));
+            return failed_prepared_metrics();
         }
         let html_geometry = source_style.map_or(Default::default(), |style| style.html_geometry);
         match self.measure_prepared_math(

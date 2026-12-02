@@ -6,32 +6,29 @@ use serde_json::Value;
 #[derive(Debug)]
 pub(crate) struct ClassRelationWidthBinding {
     css: String,
-    paint_width: Option<f32>,
+    measured: Option<f32>,
+    owns_parity_bounds: bool,
 }
 
 impl ClassRelationWidthBinding {
     pub(super) fn from_config(config: &PresentationConfig) -> Self {
         let theme_variables = config.get("themeVariables").unwrap_or(&Value::Null);
         let css = config_css_number_or_string(theme_variables, &["strokeWidth"]);
-        let authored =
-            css.is_some() && config.explicit_config_owns_path("themeVariables.strokeWidth");
-        let paint_width = authored
-            .then(|| {
-                config_f64_css_px(theme_variables, &["strokeWidth"])
-                    .filter(|value| value.is_finite() && *value >= 0.0 && *value <= f32::MAX as f64)
-                    .map(|value| value as f32)
-            })
-            .flatten();
         Self {
+            measured: config_f64_css_px(theme_variables, &["strokeWidth"])
+                .filter(|value| value.is_finite() && *value >= 0.0 && *value <= f32::MAX as f64)
+                .map(|value| value as f32),
+            owns_parity_bounds: css.is_some()
+                && config.explicit_config_owns_path("themeVariables.strokeWidth"),
             css: css.unwrap_or_else(|| "1".to_owned()),
-            paint_width,
         }
     }
 
     pub(super) fn from_native(width: f64) -> Self {
         Self {
             css: width.to_string(),
-            paint_width: Some(width as f32),
+            measured: Some(width as f32),
+            owns_parity_bounds: true,
         }
     }
 
@@ -40,6 +37,10 @@ impl ClassRelationWidthBinding {
     }
 
     pub(crate) fn paint_width(&self) -> Option<f32> {
-        self.paint_width
+        self.measured.filter(|_| self.owns_parity_bounds)
+    }
+
+    pub(crate) fn canonical_width(&self) -> f32 {
+        self.measured.unwrap_or(1.0)
     }
 }

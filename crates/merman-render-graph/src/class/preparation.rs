@@ -137,6 +137,11 @@ impl ClassPreparation<'_> {
         if let Some(native) = self.native_theme {
             render_config = render_config.with_native_style(native, self.config);
         }
+        #[cfg(feature = "layout-shoal")]
+        {
+            render_config.relation_stroke_width =
+                f64::from(relation_theme.relation_width().canonical_width());
+        }
 
         self.work_meter
             .preflight_class_complexity(self.model, OperationPhase::Layout)?;

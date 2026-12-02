@@ -96,12 +96,32 @@ fn layout_with_work(
         edges: work.try_vec_with_capacity(model.relationships.len())?,
     };
     let mut profiles = work.try_vec_with_capacity(nodes.len())?;
+    let track_outsets = fit_execution.is_some_and(|run| run.native_family_theme().is_some());
+    let mut node_outsets = Vec::new();
+    let mut has_outsets = false;
+    if track_outsets {
+        let lookup_work = node_count
+            .checked_ilog2()
+            .map_or(1, |levels| levels as usize + 1);
+        work.charge_adapter(work.checked_mul(nodes.len(), lookup_work)?)?;
+        work.try_reserve_vec(&mut node_outsets, nodes.len())?;
+    }
     for (index, (id, measured)) in nodes.iter().enumerate() {
         work.charge_adapter(id.len())?;
         let (node, profile) = project_node(index, measured.width, measured.height);
         graph.nodes.push(node);
         profiles.push(profile);
+        if track_outsets {
+            let outset = css_binding.native_card_stroke_outset(measured.source_ordinal());
+            node_outsets.push([outset; 2]);
+            has_outsets |= outset > 0.0;
+        }
     }
+    let node_outsets = if has_outsets {
+        node_outsets.as_slice()
+    } else {
+        &[]
+    };
 
     let (contains_marker, arrow_marker) =
         css_binding.canonical_relation_markers(&RequirementConfigView::new(config.as_value()));
@@ -144,14 +164,20 @@ fn layout_with_work(
         nodes.keys().map(AsRef::as_ref),
         execution,
         fit,
+        node_outsets,
         work,
     )?;
-    if let Some(execution) = fit_execution {
+    if let Some(execution) = fit_execution
+        && let Some(mut observation) = placement.adaptation
+    {
         let width = (execution.container_width - 2.0 * viewport_x_outset).max(1.0);
         // Reflow can move a caption farther outside the card span as its edge follows
         // the narrower rank. Recheck the measured overhang within a bounded trial count.
         for _ in 0..5 {
-            let caps = crowded_rank_widths(&solved, width, work)?;
+            if !observation.overflowed() {
+                break;
+            }
+            let caps = crowded_rank_widths(&solved, width, node_outsets, work)?;
             let mut trial = work.try_vec_with_capacity(caps.len())?;
             for (index, cap) in caps {
                 if let Some(measured) = work.with_direct_meter(|meter| {
@@ -170,14 +196,18 @@ fn layout_with_work(
                 nodes.keys().map(AsRef::as_ref),
                 Some(execution),
                 fit,
+                node_outsets,
                 work,
             )?;
-            if candidate.bounds.width < solved.bounds.width {
+            if let Some(candidate_observation) = fit_placement.adaptation
+                && candidate_observation.actual_width() < observation.actual_width()
+            {
                 for (index, _, node, profile) in trial {
                     nodes[index] = node;
                     profiles[index] = profile;
                 }
                 (solved, placement) = (candidate, fit_placement);
+                observation = candidate_observation;
             } else {
                 for (index, node, _, _) in trial {
                     graph.nodes[index] = node;
@@ -253,6 +283,7 @@ fn solve<'id>(
     node_ids: impl ExactSizeIterator<Item = &'id str> + Clone,
     execution: Option<&crate::LayoutExecution<'_>>,
     (capture_ranks, viewport_x_outset): (bool, f64),
+    fit_width_node_outsets: &[[f64; 2]],
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(SolvedGraph, crate::layout_frame::GraphPlacement)> {
     // Every Requirement relation has a caption. Vertical ranks need room for its height and
@@ -273,6 +304,7 @@ fn solve<'id>(
             allow_turn: true,
             capture_ranks,
             viewport_x_outset,
+            fit_width_node_outsets,
             default_vertical_rank_spacing,
             authored_spacing,
             ..Default::default()
@@ -285,10 +317,10 @@ fn solve<'id>(
 fn crowded_rank_widths(
     solved: &SolvedGraph,
     width: f64,
+    node_outsets: &[[f64; 2]],
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Vec<(usize, f64)>> {
-    if solved.bounds.width <= width
-        || solved.nodes.is_empty()
+    if solved.nodes.is_empty()
         || matches!(solved.direction, Direction::Left | Direction::Right)
         || solved.node_ranks.len() != solved.nodes.len()
     {
@@ -296,12 +328,15 @@ fn crowded_rank_widths(
     }
     let count = solved.nodes.len();
     work.charge_adapter(count)?;
-    let (left, right) = solved
-        .nodes
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(left, right), node| {
-            (left.min(node.x), right.max(node.x + node.width))
-        });
+    let card_paint = |index: usize| {
+        let node = solved.nodes[index];
+        let [left, right] = node_outsets.get(index).copied().unwrap_or_default();
+        (node.x - left, node.x + node.width + right)
+    };
+    let (left, right) = (0..count).map(card_paint).fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(left, right), (low, high)| (left.min(low), right.max(high)),
+    );
     let overhang = left.max(0.0) + (solved.bounds.width - right).max(0.0);
     let width = (width - overhang).max(1.0);
     let comparisons = count
@@ -328,12 +363,8 @@ fn crowded_rank_widths(
         let (low, high, used) = rank.iter().fold(
             (f64::INFINITY, f64::NEG_INFINITY, 0.0),
             |(low, high, used), &(index, card_width)| {
-                let rect = solved.nodes[index];
-                (
-                    low.min(rect.x),
-                    high.max(rect.x + card_width),
-                    used + card_width,
-                )
+                let (left, right) = card_paint(index);
+                (low.min(left), high.max(right), used + card_width)
             },
         );
         let span = high - low;
@@ -384,8 +415,12 @@ mod tests {
             ));
             let mut work = OperationLayoutWorkControl::new(meter);
             assert_eq!(
-                crowded_rank_widths(&solved, 404.0, &mut work).unwrap(),
+                crowded_rank_widths(&solved, 404.0, &[], &mut work).unwrap(),
                 [(0, 204.0)]
+            );
+            assert_eq!(
+                crowded_rank_widths(&solved, 404.0, &[[20.0; 2]], &mut work).unwrap(),
+                [(0, 184.0)]
             );
         }
     }

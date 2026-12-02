@@ -9,6 +9,7 @@ use crate::{
 use merman_layout_shoal::{Axis, LayoutScratch, RankConstraint};
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::config::{config_f64, json_f64, json_value_is_truthy};
+use merman_render_core::graph_layout::ResolvedMetric;
 use merman_render_core::graph_layout::shoal::{
     Constraints as BridgeConstraints, Placement, WidthPolicy, project_input, project_output,
 };
@@ -36,6 +37,8 @@ pub(crate) struct Constraints<'a> {
     pub(crate) default_vertical_rank_spacing: Option<f64>,
     /// Family-owned compatibility resolution of authored node and rank spacing.
     pub(crate) authored_spacing: Option<[Option<f64>; 2]>,
+    /// Final node and rank gaps when the family owns defaults and provenance together.
+    pub(crate) resolved_spacing: Option<[ResolvedMetric; 2]>,
     pub(crate) adaptive_centered_titles: bool,
     pub(crate) flush_top_left_titles: bool,
     /// Locks the solve to a previously settled flow direction without re-trying cross-axis turns.
@@ -154,6 +157,8 @@ pub(crate) fn solve<'id>(
         split_incoming_ports: constraints.split_incoming_ports,
         width_turn_groups: constraints.width_turn_groups,
         adaptive_centered_titles: constraints.adaptive_centered_titles,
+        capture_group_insets: execution
+            .is_some_and(|run| run.family_id() == DiagramFamilyId::STATE),
         strict_lane_routing: execution.is_some_and(|e| e.native_family_theme().is_some())
             && !constraints.lane_order.is_empty(),
         ..Default::default()
@@ -173,8 +178,9 @@ pub(crate) fn solve<'id>(
         return Ok((solved, GraphPlacement::default()));
     };
     let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
+    let host_width = execution.container_width;
     let viewport_outset = 2.0 * constraints.viewport_x_outset;
-    let max_width = (execution.container_width - viewport_outset).max(1.0);
+    let content_budget = (host_width - viewport_outset).max(f64::MIN_POSITIVE);
     let observe = |solved: &SolvedGraph, work: &mut OperationLayoutWorkControl| {
         if !fit_width {
             return Ok(None);
@@ -183,23 +189,32 @@ pub(crate) fn solve<'id>(
         if !outsets.is_empty() {
             work.charge_adapter(outsets.len())?;
         }
-        let width = merman_layout_shoal::geom::width_with_node_outsets(
+        let content_width = merman_layout_shoal::geom::width_with_node_outsets(
             solved.bounds.width,
             &solved.nodes,
             outsets,
         );
+        let painted_width = if solved.nodes.is_empty() && solved.groups.is_empty() {
+            0.0
+        } else {
+            content_width + viewport_outset
+        };
+        if !painted_width.is_finite() {
+            return Err(work.record_arithmetic_overflow().into());
+        }
         Ok::<_, Error>(Some(LayoutAdaptationObservation::fit_width(
-            execution.container_width,
-            width + viewport_outset,
+            host_width,
+            painted_width,
         )))
     };
     let width = if fit_width {
-        WidthPolicy::FitWidth {
-            max_width,
-            allow_turn: locked_direction.is_none() && constraints.allow_turn,
-            turn_breakpoint: 640.0,
-            fold_wide_ranks: execution.fold_wide_ranks,
-        }
+        WidthPolicy::fit_width_for_host(
+            host_width,
+            content_budget,
+            locked_direction.is_none() && constraints.allow_turn,
+            640.0,
+            execution.fold_wide_ranks,
+        )
     } else {
         WidthPolicy::Natural
     };
@@ -323,6 +338,20 @@ fn spacing_for(
 ) -> Option<LayoutSpacing> {
     let config = execution.presentation_config?;
     let family = execution.family_id();
+    if let Some([node, rank]) = constraints.resolved_spacing {
+        let component = match family {
+            DiagramFamilyId::FLOWCHART | DiagramFamilyId::AGENTFLOW => node.value,
+            DiagramFamilyId::SWIMLANE => graph.component_spacing,
+            _ => node.value.max(rank.value),
+        };
+        return Some(LayoutSpacing {
+            gaps: (node.value, rank.value, component),
+            preserve_node_spacing: node.explicit,
+            preserve_rank_spacing: rank.explicit,
+            preserve_group_padding: owns_group_padding(config, family),
+            turned_vertical_rank_spacing: None,
+        });
+    }
     let sections: &[&str] = match family {
         DiagramFamilyId::FLOWCHART | DiagramFamilyId::AGENTFLOW => &["flowchart"],
         DiagramFamilyId::CLASS | DiagramFamilyId::STATE | DiagramFamilyId::REQUIREMENT => {
@@ -343,7 +372,9 @@ fn spacing_for(
         }
     });
     let keys = ["nodeSpacing", "rankSpacing"];
-    let [node, rank] = if native.is_none() && execution.adaptation == LayoutAdaptation::None {
+    let [node, rank] = if let Some(authored) = constraints.authored_spacing {
+        authored
+    } else if native.is_none() && execution.adaptation == LayoutAdaptation::None {
         // Keep the measured compatibility values for the exact Classic path.
         std::array::from_fn(|i| {
             sections
@@ -352,9 +383,7 @@ fn spacing_for(
                 .then_some([graph.node_spacing, graph.rank_spacing][i])
         })
     } else {
-        constraints
-            .authored_spacing
-            .unwrap_or_else(|| keys.map(|key| authored_gap(config, family, key)))
+        keys.map(|key| authored_gap(config, family, key))
     };
     let vertical_default = constraints
         .default_vertical_rank_spacing

@@ -313,7 +313,10 @@ fn render_er_subgraph_cluster(
             let metrics = text::measure_xhtml_label_fragment_with_terminal_fonts(
                 context.measurer,
                 prepared.fragment(),
-                context.label_style,
+                context
+                    .theme
+                    .html_subgraph_title_style(&subgraph.id)
+                    .unwrap_or(context.label_style),
                 Some(width),
                 super::labels::HTML_DOCUMENT_ROOT_FONT_SIZE_PX,
             );

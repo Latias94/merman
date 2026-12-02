@@ -12,10 +12,12 @@ use merman_model::families::state::{
     StateStatementNote, StateStatementState, StateStyleClass,
 };
 use merman_model::text::is_ecmascript_whitespace;
-use merman_model::{MermaidConfig, OperationCancelled, OperationControl, OperationControlResult};
+use merman_model::{
+    ContainmentForest, MermaidConfig, OperationCancelled, OperationControl, OperationControlResult,
+};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 
 /// Database/model construction failures after State syntax has been accepted.
 #[derive(Debug)]
@@ -721,7 +723,6 @@ struct NodeScratch {
     dir: Option<String>,
     explicit_dir: Option<bool>,
     is_group: bool,
-    parent_id: Option<String>,
     #[cfg(feature = "presentation")]
     color_index: Option<usize>,
 }
@@ -851,12 +852,12 @@ fn insert_generated_node_typed(
     nodes: &mut Vec<StateNode>,
     #[cfg(feature = "presentation")] presentation: &mut Vec<StateNodePresentation>,
     index: &mut HashMap<String, usize>,
-    authored_states: &HashMap<String, StateDbRecord>,
+    reserved_ids: &HashSet<&str>,
     node: ConstructedStateNode,
     generated_kind: &str,
     owner_id: &str,
 ) -> std::result::Result<(), String> {
-    if authored_states.contains_key(&node.model.id) {
+    if reserved_ids.contains(node.model.id.as_str()) {
         return Err(format!(
             "Authored state id `{}` conflicts with generated {generated_kind} id for state `{owner_id}`",
             node.model.id
@@ -913,6 +914,53 @@ fn build_state_graph(
     #[cfg(feature = "presentation")] collect_presentation: bool,
     control: &OperationControl,
 ) -> std::result::Result<StateGraphConstruction, StateBuildError> {
+    let identity_allocation_failed = |_| String::from("Unable to allocate State graph identities");
+    let mut reserved_ids = HashSet::new();
+    reserved_ids
+        .try_reserve(states.len())
+        .map_err(identity_allocation_failed)?;
+    for (index, id) in states.keys().enumerate() {
+        if index.is_multiple_of(128) {
+            control.checkpoint()?;
+        }
+        reserved_ids.insert(id.as_str());
+    }
+    let mut pending = Vec::new();
+    pending.try_reserve(1).map_err(identity_allocation_failed)?;
+    pending.extend(document.root);
+    while let Some(doc) = pending.pop() {
+        control.checkpoint()?;
+        for (index, statement) in document
+            .get(doc)
+            .expect("scratch document exists")
+            .iter()
+            .enumerate()
+        {
+            if index.is_multiple_of(128) {
+                control.checkpoint()?;
+            }
+            match statement {
+                StateStatement::State(state) => {
+                    reserved_ids
+                        .try_reserve(1)
+                        .map_err(identity_allocation_failed)?;
+                    reserved_ids.insert(&state.id);
+                    if let Some(doc) = state.doc {
+                        pending.try_reserve(1).map_err(identity_allocation_failed)?;
+                        pending.push(doc);
+                    }
+                }
+                StateStatement::Relation(relation) => {
+                    reserved_ids
+                        .try_reserve(2)
+                        .map_err(identity_allocation_failed)?;
+                    reserved_ids.insert(&relation.state1.id);
+                    reserved_ids.insert(&relation.state2.id);
+                }
+                _ => {}
+            }
+        }
+    }
     let mut nodes: Vec<StateNode> = Vec::new();
     let mut edges: Vec<StateEdge> = Vec::new();
     #[cfg(feature = "presentation")]
@@ -926,6 +974,8 @@ fn build_state_graph(
         document: &'a StateDocumentScratch,
         control: &'a OperationControl,
         states: &'a HashMap<String, StateDbRecord>,
+        reserved_ids: &'a HashSet<&'a str>,
+        parents: ContainmentForest<'a>,
         classes: &'a IndexMap<String, StyleClass>,
         config: &'a MermaidConfig,
         #[cfg(feature = "presentation")]
@@ -943,9 +993,9 @@ fn build_state_graph(
         container_color_index: HashMap<String, Option<usize>>,
     }
 
-    fn setup_doc(
-        ctx: &mut StateGraphContext<'_>,
-        parent: Option<&StateStatementState>,
+    fn setup_doc<'a>(
+        ctx: &mut StateGraphContext<'a>,
+        parent: Option<&'a StateStatementState>,
         doc: StateDocumentId,
         alt_flag: bool,
     ) -> std::result::Result<(), StateBuildError> {
@@ -963,14 +1013,14 @@ fn build_state_graph(
             alt_flag,
         }];
 
+        let document = ctx.document;
         let mut inspected = 0usize;
         while let Some(frame) = stack.last_mut() {
             if inspected.is_multiple_of(128) {
                 ctx.control.checkpoint()?;
             }
             inspected = inspected.saturating_add(1);
-            let Some(item) = ctx
-                .document
+            let Some(item) = document
                 .get(frame.doc)
                 .expect("scratch document exists")
                 .get(frame.index)
@@ -1050,10 +1100,10 @@ fn build_state_graph(
         effective
     }
 
-    fn data_fetcher(
-        ctx: &mut StateGraphContext<'_>,
-        parent: Option<&StateStatementState>,
-        parsed_item: &StateStatementState,
+    fn data_fetcher<'a>(
+        ctx: &mut StateGraphContext<'a>,
+        parent: Option<&'a StateStatementState>,
+        parsed_item: &'a StateStatementState,
         alt_flag: bool,
     ) -> std::result::Result<(), StateBuildError> {
         let item_id = parsed_item.id.clone();
@@ -1113,7 +1163,6 @@ fn build_state_graph(
                 dir: None,
                 explicit_dir: None,
                 is_group: false,
-                parent_id: None,
                 #[cfg(feature = "presentation")]
                 color_index: None,
             }
@@ -1164,38 +1213,13 @@ fn build_state_graph(
             entry.css_classes = css;
         }
 
-        let _ = entry;
         if let Some(p) = parent
             && p.id != "root"
         {
-            let mut visited = std::collections::HashSet::new();
-            let creates_cycle = merman_model::try_would_create_containment_cycle(
-                &item_id,
-                &p.id,
-                &mut visited,
-                |id| {
-                    ctx.node_index
-                        .get(id)
-                        .and_then(|&idx| ctx.nodes[idx].parent_id.as_deref())
-                        .or_else(|| {
-                            ctx.node_db
-                                .get(id)
-                                .and_then(|node| node.parent_id.as_deref())
-                        })
-                },
-                || ctx.control.checkpoint(),
-            )?;
-            if !creates_cycle {
-                ctx.node_db
-                    .get_mut(&item_id)
-                    .expect("state node inserted before parent assignment")
-                    .parent_id = Some(p.id.clone());
-            }
+            let control = ctx.control;
+            ctx.parents
+                .try_set_parent(&parsed_item.id, &p.id, || control.checkpoint())?;
         }
-        let entry = ctx
-            .node_db
-            .get_mut(&item_id)
-            .expect("state node inserted before color assignment");
 
         #[cfg(feature = "presentation")]
         let entry = if needs_color_slot {
@@ -1230,7 +1254,7 @@ fn build_state_graph(
             description: None,
             is_group: entry.is_group,
             node_type: entry.node_type.clone(),
-            parent_id: entry.parent_id.clone(),
+            parent_id: ctx.parents.parent_of(&item_id).map(str::to_owned),
             css_classes: entry.css_classes.clone(),
             css_compiled_styles: Vec::new(),
             css_styles: entry.css_styles.clone(),
@@ -1276,7 +1300,7 @@ fn build_state_graph(
             let note_id = format!("{item_id}{NOTE_ID}-{}", *ctx.graph_item_count);
             let parent_base_id = format!("{item_id}{PARENT_ID}");
             let parent_node_id = if ctx.node_index.contains_key(&parent_base_id)
-                || ctx.states.contains_key(&parent_base_id)
+                || ctx.reserved_ids.contains(parent_base_id.as_str())
             {
                 format!("{parent_base_id}-{}", *ctx.graph_item_count)
             } else {
@@ -1318,30 +1342,12 @@ fn build_state_graph(
                 #[cfg(feature = "presentation")]
                 ctx.presentation,
                 ctx.node_index,
-                ctx.states,
+                ctx.reserved_ids,
                 group_node,
                 "note group",
                 &item_id,
             )?;
 
-            let mut visited = std::collections::HashSet::new();
-            let note_parent_id = (!merman_model::try_would_create_containment_cycle(
-                &note_id,
-                &parent_node_id,
-                &mut visited,
-                |id| {
-                    ctx.node_index
-                        .get(id)
-                        .and_then(|&idx| ctx.nodes[idx].parent_id.as_deref())
-                        .or_else(|| {
-                            ctx.node_db
-                                .get(id)
-                                .and_then(|node| node.parent_id.as_deref())
-                        })
-                },
-                || ctx.control.checkpoint(),
-            )?)
-            .then(|| parent_node_id.clone());
             let mut note_model = StateNode {
                 id: note_id.clone(),
                 label: Some(Value::String(n.text.clone())),
@@ -1350,7 +1356,7 @@ fn build_state_graph(
                 // annotated state is a composite.
                 is_group: false,
                 node_type: Some("node".to_string()),
-                parent_id: note_parent_id,
+                parent_id: Some(parent_node_id),
                 css_classes: CSS_DIAGRAM_NOTE.to_string(),
                 css_compiled_styles: Vec::new(),
                 css_styles: Vec::new(),
@@ -1380,7 +1386,7 @@ fn build_state_graph(
                 #[cfg(feature = "presentation")]
                 ctx.presentation,
                 ctx.node_index,
-                ctx.states,
+                ctx.reserved_ids,
                 note_node,
                 "note",
                 &item_id,
@@ -1424,6 +1430,8 @@ fn build_state_graph(
             document,
             control,
             states,
+            reserved_ids: &reserved_ids,
+            parents: ContainmentForest::new(),
             classes,
             config,
             #[cfg(feature = "presentation")]

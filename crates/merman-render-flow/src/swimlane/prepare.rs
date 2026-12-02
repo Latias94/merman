@@ -35,8 +35,8 @@ use crate::{
         ProjectedFlowchartEdge,
     },
     style::{
-        FlowchartEdgeStylePlan, flowchart_effective_text_style_for_classes_with_provenance,
-        flowchart_node_layout_style,
+        FlowchartEdgeStylePlan, flowchart_apply_html_node_class_box_metrics,
+        flowchart_effective_text_style_for_classes_with_provenance, flowchart_node_layout_style,
     },
     svg_label::{
         FlowchartSvgLabelOwner, FlowchartSvgLabelSidecarBuilder,
@@ -134,6 +134,7 @@ struct MeasureContext<'a> {
     direction: SwimlaneDirection,
     settings: &'a FlowchartLayoutSettings,
     minimum: LabelMinimum,
+    canonical: bool,
     native: bool,
     title_html_labels: bool,
     svg_label_sidecar: Option<&'a FlowchartSvgLabelSidecarBuilder>,
@@ -183,7 +184,7 @@ fn measure_content_node(
         wrap_mode,
         node.layout_shape.as_deref().unwrap_or("squareRect"),
     );
-    let metrics = measure_flowchart_svg_label_for_layout_with_source_style(
+    let mut metrics = measure_flowchart_svg_label_for_layout_with_source_style(
         ctx.svg_label_sidecar,
         owner,
         owner.map(|_| node.id.as_str()),
@@ -199,8 +200,18 @@ fn measure_content_node(
         },
         Some(&style),
         svg_width_mode,
-    )
-    .with_label_min_width(
+    );
+    if wrap_mode == WrapMode::HtmlLike && ctx.settings.edge_html_labels {
+        flowchart_apply_html_node_class_box_metrics(
+            &mut metrics,
+            label,
+            label_type,
+            style.as_ref(),
+            &ctx.model.class_defs,
+            &node.classes,
+        );
+    }
+    let metrics = metrics.with_label_min_width(
         label,
         label_min_width_with_value(
             label,
@@ -213,6 +224,7 @@ fn measure_content_node(
                     && crate::shapes::is_flowchart_process_shape(
                         node.layout_shape.as_deref().unwrap_or("squareRect"),
                     ),
+                false,
             ),
             ctx.minimum,
         ),
@@ -404,15 +416,30 @@ fn measure_group_title(
     declaration_ordinal: usize,
     subgraph: &FlowSubgraph,
     render_title: &str,
+    lane_shell: bool,
     ctx: &MeasureContext<'_>,
 ) -> (f64, f64) {
     // The dedicated Mermaid Swimlane cluster renderer reads `flowchart.htmlLabels` directly.
     // This deliberately differs from ordinary Flowchart clusters, which use the effective
     // root-first compatibility setting.
-    let wrap_mode = if ctx.title_html_labels {
-        WrapMode::HtmlLike
+    let legacy_title =
+        !ctx.canonical && !merman_render_core::math::contains_delimited_math(render_title);
+    let (owner, wrap_mode, render_label_type) = if lane_shell || legacy_title {
+        (
+            FlowchartSvgLabelOwner::SwimlaneGroupTitle(declaration_ordinal),
+            if ctx.title_html_labels {
+                WrapMode::HtmlLike
+            } else {
+                WrapMode::SvgLike
+            },
+            "markdown",
+        )
     } else {
-        WrapMode::SvgLike
+        (
+            FlowchartSvgLabelOwner::SubgraphTitle(declaration_ordinal),
+            ctx.settings.cluster_wrap_mode,
+            subgraph.label_type.as_deref().unwrap_or("text"),
+        )
     };
     let base_style = if wrap_mode == WrapMode::HtmlLike {
         &ctx.settings.html_label_text_style
@@ -428,14 +455,9 @@ fn measure_group_title(
         classes,
         styles,
     );
-    // Mermaid 11.16's dedicated Swimlane renderer omits createText's `markdown` option, so the
-    // default `true` applies independently of FlowDB's public subgraph labelType.
-    let render_label_type = "markdown";
     let metrics = measure_flowchart_svg_label_for_layout_with_source_style(
         ctx.svg_label_sidecar,
-        Some(FlowchartSvgLabelOwner::SwimlaneGroupTitle(
-            declaration_ordinal,
-        )),
+        Some(owner),
         Some(subgraph.id.as_str()),
         FlowchartLabelMetricsRequest {
             measurer: ctx.measurer,
@@ -478,7 +500,7 @@ pub fn prepare_working_layout(
     let swimlane_title_html_labels = config_view.swimlane_title_html_labels();
     let settings = svg_label_sidecar.map_or_else(
         || config_view.layout_settings(),
-        |sidecar| sidecar.layout_settings(effective_config.as_value()),
+        |sidecar| sidecar.layout_settings(effective_config),
     );
     let native =
         canonical && svg_label_sidecar.is_some_and(|sidecar| sidecar.native_density().is_some());
@@ -500,6 +522,7 @@ pub fn prepare_working_layout(
         } else {
             LabelMinimum::Mermaid
         },
+        canonical,
         native,
         title_html_labels: swimlane_title_html_labels,
         svg_label_sidecar,
@@ -524,7 +547,6 @@ pub fn prepare_working_layout(
         if model.collapsed_replacement(&subgraph.id).is_some() {
             continue;
         }
-        let render_title = model.subgraph_title_for_render(subgraph_index, subgraph);
         if model.is_subgraph_collapsed(&subgraph.id) {
             if group_indices.get(subgraph.id.as_str()) != Some(&subgraph_index) {
                 continue;
@@ -540,14 +562,13 @@ pub fn prepare_working_layout(
             node.styles.extend_from_slice(styles);
             // The node owner range for collapsed groups follows the authored node range.
             let owner = FlowchartSvgLabelOwner::SwimlaneNode(model.nodes.len() + subgraph_index);
+            let render_title = model.subgraph_title_for_render(subgraph_index, subgraph);
             let mut measured =
                 measure_content_node(&node, render_title, Some(owner), false, &measure_ctx)?;
             measured.parent_id = parent_id(&subgraph.id);
             nodes.insert(node.id, measured);
             continue;
         }
-        let (label_width, label_height) =
-            measure_group_title(subgraph_index, subgraph, render_title, &measure_ctx);
         let producer_lane_role = match subgraph
             .metadata
             .as_ref()
@@ -584,8 +605,8 @@ pub fn prepare_working_layout(
                 y: 0.0,
                 width: 0.0,
                 height: 0.0,
-                label_width,
-                label_height,
+                label_width: 0.0,
+                label_height: 0.0,
                 layer: 0,
                 order: 0,
                 content_top: None,
@@ -724,6 +745,23 @@ pub fn prepare_working_layout(
                 node.parent_id = Some(lane_id.to_owned());
             }
         }
+    }
+
+    for (subgraph_index, subgraph) in model.subgraphs.iter().enumerate() {
+        if group_indices.get(subgraph.id.as_str()) != Some(&subgraph_index) {
+            continue;
+        }
+        let Some(group) = nodes.get_mut(&subgraph.id).filter(|node| node.is_group()) else {
+            continue;
+        };
+        let render_title = model.subgraph_title_for_render(subgraph_index, subgraph);
+        (group.label_width, group.label_height) = measure_group_title(
+            subgraph_index,
+            subgraph,
+            render_title,
+            matches!(group.shape.as_str(), "swimlane" | "pool"),
+            &measure_ctx,
+        );
     }
 
     let mut original_edges = Vec::with_capacity(visible_edges.len());

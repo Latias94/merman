@@ -224,7 +224,11 @@ fn measure<'a>(
         let metrics = super::er_subgraph_title_metrics(
             subgraph,
             measurer,
-            &settings.label_style,
+            prepared_labels.subgraph_title_style(
+                &subgraph.id,
+                &settings.label_style,
+                settings.relationship_html_labels,
+            ),
             settings.relationship_html_labels,
         );
         work.charge_adapter(0)?;
@@ -297,7 +301,7 @@ fn measure<'a>(
         entity_by_name.insert(name.as_str(), node);
     }
 
-    let mut group_child_counts = vec![0usize; graph.groups.len()];
+    let mut group_child_counts = work.try_filled(graph.groups.len(), 0usize)?;
     for (ordinal, subgraph) in groups.iter().enumerate() {
         let parent = index(ordinal, work)?;
         for member in &subgraph.nodes {

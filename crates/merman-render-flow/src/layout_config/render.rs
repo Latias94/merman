@@ -48,7 +48,10 @@ impl FlowchartRenderConfig {
         config: &PresentationConfig,
         uses_elk: bool,
     ) {
-        self.node_padding *= density_scales(native.form.density).0;
+        self.node_padding = FlowchartConfigView::new(config)
+            .resolved_node_padding()
+            .scaled(density_scales(native.form.density).0)
+            .value;
         self.cluster_fill_color = native.container.to_string();
         if !uses_elk && let Some(curve) = default_curve(native.form.edge_style, model, config) {
             self.default_edge_interpolate = curve.to_owned();
@@ -62,10 +65,14 @@ impl FlowchartRenderConfig {
         &mut self,
         native: &FlowchartNativeStyle,
         model: &FlowchartModel,
+        config: &PresentationConfig,
         root: &ResolvedRootConfig,
         uses_elk: bool,
     ) {
-        self.node_padding *= density_scales(native.form.density).0;
+        self.node_padding = FlowchartConfigView::with_root(config, root)
+            .resolved_node_padding()
+            .scaled(density_scales(native.form.density).0)
+            .value;
         self.cluster_fill_color = native.container.to_string();
         if !uses_elk
             && let Some(curve) = default_curve_with_root(native.form.edge_style, model, root)

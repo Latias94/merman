@@ -25,6 +25,7 @@ use merman_model::{
 };
 use merman_render_core::{
     Error, Result,
+    graph_layout::ResolvedMetric,
     math::MathRenderer,
     resources::OperationWorkMeter,
     swimlane::{admit_layout_work, project_layout, source_layout_work_units},
@@ -71,23 +72,33 @@ pub struct CanonicalFlowSwimlaneInput<'layout, 'source> {
     pub visible_edges: &'layout [(FlowchartEdgeKey, ProjectedFlowchartEdge<'source>)],
     /// Invisible relationships that participate only in rank and ordering.
     pub rank_edges: &'layout [(FlowchartEdgeKey, ProjectedFlowchartEdge<'source>)],
-    pub config: SwimlaneConfig,
+    pub spacing: [ResolvedMetric; 2],
     pub default_curve: &'source str,
 }
 
 #[cfg(feature = "layout-shoal")]
 pub fn layout_canonical_flow_swimlane<'source, Routes>(
     request: FlowSwimlaneLayoutRequest<'source>,
-    edge_style: Option<EdgeStyle>,
+    theme: &crate::theme::FlowchartPreparedTheme,
     solve: impl FnOnce(CanonicalFlowSwimlaneInput<'_, 'source>) -> Result<Routes>,
 ) -> Result<(FlowSwimlaneLayout, Routes)> {
+    let edge_style = theme.native.as_ref().map(|native| native.form.edge_style);
     let mut prepared = PreparedFlowSwimlane::new(&request, SourceRouting::Canonical(edge_style))?;
+    request.work_meter.charge(prepared.visible_edges.len())?;
+    for (key, _) in &prepared.visible_edges {
+        crate::style::bind_swimlane_edge_path_sources(
+            request.edge_style_plan,
+            *key,
+            &theme.compatibility,
+            &request.work_meter,
+        )?;
+    }
     let routes = solve(CanonicalFlowSwimlaneInput {
         working: &mut prepared.working,
         render_model: prepared.render_model,
         visible_edges: &prepared.visible_edges,
         rank_edges: &prepared.rank_edges,
-        config: prepared.config,
+        spacing: prepared.spacing,
         default_curve: prepared.default_curve,
     })?;
     Ok((prepared.project()?, routes))
@@ -103,6 +114,8 @@ enum SourceRouting {
 struct PreparedFlowSwimlane<'a> {
     working: WorkingLayout,
     config: SwimlaneConfig,
+    #[cfg(feature = "layout-shoal")]
+    spacing: [ResolvedMetric; 2],
     #[cfg(feature = "layout-shoal")]
     render_model: FlowchartRenderModelRef<'a>,
     visible_edges: Vec<(FlowchartEdgeKey, ProjectedFlowchartEdge<'a>)>,
@@ -151,15 +164,19 @@ impl<'a> PreparedFlowSwimlane<'a> {
                 .iter()
                 .map(|(key, edge)| (*key, edge.semantic)),
         );
-        let mut config = SwimlaneConfig::from_config(effective_config);
-        if let Some(density) = request
+        let spacing_scale = request
             .svg_label_sidecar
             .and_then(|labels| labels.native_density())
-        {
-            let (_, spacing) = density_scales(density);
-            config.node_gap *= spacing;
-            config.layer_gap *= spacing;
-        }
+            .map_or(1.0, |density| density_scales(density).1);
+        let (mut config, [node_explicit, rank_explicit]) =
+            SwimlaneConfig::from_config_with_spacing_provenance(effective_config);
+        let spacing = [
+            ResolvedMetric::new(config.node_gap, node_explicit),
+            ResolvedMetric::new(config.layer_gap, rank_explicit),
+        ]
+        .map(|metric| metric.scaled(spacing_scale));
+        config.node_gap = spacing[0].value;
+        config.layer_gap = spacing[1].value;
         let config_curve = config_view.render_curve();
         let source_curve = model
             .edge_defaults
@@ -205,6 +222,8 @@ impl<'a> PreparedFlowSwimlane<'a> {
         Ok(Self {
             working,
             config,
+            #[cfg(feature = "layout-shoal")]
+            spacing,
             #[cfg(feature = "layout-shoal")]
             render_model,
             visible_edges,

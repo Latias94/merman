@@ -3684,6 +3684,132 @@ fn usecase_native_theme_paints_sketch_with_a_cutout_on_the_labeled_edge() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_usecase_reserves_ink_clearance_for_parallel_styled_shafts() {
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+
+    let source = r#"usecase-beta
+direction TB
+A[Source]
+B[Target]
+A wide@-- B
+A narrow@-- B
+classDef heavy stroke-width:32px !important
+class wide heavy
+style wide stroke-width:2px
+style narrow stroke-width:24px
+"#;
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::PaperCut, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let (projection, svg) = render_config_with_session(
+        source,
+        json!({"layout":"shoal", "htmlLabels":false, "flowchart":{"curve":"linear"}}),
+        session,
+    );
+    let edges = projection["layout"]["UsecaseDiagram"]["edges"]
+        .as_array()
+        .unwrap();
+    let points = |id| {
+        edges.iter().find(|edge| edge["id"] == id).unwrap()["points"]
+            .as_array()
+            .unwrap()
+    };
+    let (wide, narrow) = (points("wide"), points("narrow"));
+    for (one, other) in [
+        (&wide[0], &narrow[0]),
+        (wide.last().unwrap(), narrow.last().unwrap()),
+    ] {
+        let clearance = (one["x"].as_f64().unwrap() - other["x"].as_f64().unwrap()).abs();
+        assert!(
+            clearance > 28.0,
+            "shaft ink overlaps at a port: {clearance}"
+        );
+    }
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    for (id, width) in [("wide", 32), ("narrow", 24)] {
+        let edge = document
+            .descendants()
+            .find(|node| node.has_tag_name("path") && node.attribute("data-id") == Some(id))
+            .unwrap();
+        assert!(
+            edge.attribute("style")
+                .unwrap()
+                .contains(&format!("stroke-width:{width}px"))
+        );
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_usecase_caption_uses_its_enclosing_panel_fill_on_a_transparent_canvas() {
+    use merman_render::theme::{Color, NativeTheme};
+    use merman_theme_contract::v2::ThemeCompiler;
+
+    let source = r#"usecase-beta
+direction TB
+systemBoundary Payments("Payments")
+  A[Authorize]
+  B[Capture]
+end
+systemBoundary Orders("Orders")
+  C[Select]
+  D[Confirm]
+end
+A -- payment --> B
+C -- order --> D
+classDef local fill:#DACCFF
+class Payments local
+style Orders fill:#BDDCEE
+"#;
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"paper-cut","form":{"edge_label_bg":"auto"}}"#,
+            None,
+        )
+        .unwrap();
+    for html in [false, true] {
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap()
+            .with_canvas_background(Color::TRANSPARENT);
+        let (_, svg) = render_config_with_session(
+            source,
+            json!({"layout":"shoal", "htmlLabels":html}),
+            session,
+        );
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        for (id, fill) in [("edge-0", "#DACCFF"), ("edge-1", "#BDDCEE")] {
+            let caption = document
+                .descendants()
+                .find(|node| {
+                    node.attribute("class") == Some("label")
+                        && node.attribute("data-id") == Some(id)
+                })
+                .unwrap();
+            let plate = caption
+                .prev_sibling_element()
+                .expect("automatic caption backplate");
+            assert_eq!(
+                plate.attribute("class"),
+                Some("merman-edge-label-background")
+            );
+            assert_eq!(
+                plate
+                    .attribute("fill")
+                    .and_then(|fill| Color::parse(fill).ok()),
+                Color::parse(fill).ok(),
+                "{id}, html={html}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_usecase_cuts_panel_captions_on_an_opaque_canvas() {
     use merman_render::theme::{Appearance, Color, NativeTheme};
     use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};

@@ -290,9 +290,10 @@ impl Columns {
         &self,
         solved: &mut SolvedGraph,
         work: &mut OperationLayoutWorkControl,
-    ) -> Result<()> {
+    ) -> Result<[f64; 2]> {
+        let mut horizontal_extent = [0.0_f64, solved.bounds.width];
         if !self.has_expanded_shells() {
-            return Ok(());
+            return Ok(horizontal_extent);
         }
         work.charge_adapter(solved.groups.len())?;
         let mut children: Vec<Option<Rect>> = work.try_filled(solved.groups.len(), None)?;
@@ -342,12 +343,14 @@ impl Columns {
                 group.rect.y = shell.y0;
                 group.rect.width = shell.width();
                 group.rect.height = shell.height();
+                horizontal_extent[0] = horizontal_extent[0].min(shell.x0);
+                horizontal_extent[1] = horizontal_extent[1].max(shell.x1);
             }
             if let Some(parent) = self.parents[id] {
                 let current = &mut children[parent as usize];
                 *current = Some(current.map_or(shell, |bounds| bounds.union(shell)));
             }
         }
-        Ok(())
+        Ok(horizontal_extent)
     }
 }

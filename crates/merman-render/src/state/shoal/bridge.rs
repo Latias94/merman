@@ -1,13 +1,12 @@
 use super::MeasuredState;
-use crate::graph_layout::ir::{MeasuredGraph, SolvedGraph};
+use crate::graph_layout::ir::SolvedGraph;
 use crate::graph_layout::placement::{layered, placement_for_solved, previous_order_hints};
 use crate::graph_layout::shoal_bridge::{self, Placement, ScopeHints};
 use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::{LayoutExecution, Result};
-use merman_layout_shoal::{LayoutScratch, Spacing};
+use merman_layout_shoal::LayoutScratch;
 use merman_render_core::graph_layout::shoal::Constraints;
-use merman_theme_contract::v2::Density;
 
 pub(super) fn solve(
     input: &MeasuredState<'_>,
@@ -26,6 +25,7 @@ pub(super) fn solve(
                 flow_relative_nodes: &input.flow_relative_nodes,
                 width_turn_groups: &input.width_turn_groups,
                 fixed_group_padding: &input.fixed_group_padding,
+                resolved_spacing: Some(input.spacing),
                 allow_turn: true,
                 viewport_x_outset,
                 ..Default::default()
@@ -46,7 +46,7 @@ pub(super) fn solve(
     )?;
     let capture = execution.capture_shoal_frame;
     let placement = Placement {
-        spacing: spacing(&input.graph, execution),
+        spacing: None,
         capture_ranks: capture,
         hints: &hints,
         constraints: Constraints {
@@ -73,37 +73,4 @@ pub(super) fn solve(
     let placement =
         placement_for_solved(&input.graph, &solved, node_ids, group_ids, execution, work)?;
     Ok((solved, placement))
-}
-
-fn spacing(graph: &MeasuredGraph, execution: &LayoutExecution<'_>) -> Option<(f64, f64, f64)> {
-    let config = execution.presentation_config?;
-    let defaults = Spacing::default();
-    let scale = execution
-        .native_family_theme()
-        .map_or(1.0, |theme| match theme.form.density {
-            Density::Compact => 0.85,
-            Density::Balanced => 1.0,
-            Density::Airy => 1.2,
-        });
-    let resolve = |paths: [&str; 3], measured, default| {
-        if paths
-            .iter()
-            .any(|path| config.explicit_config_owns_path(path))
-        {
-            measured
-        } else {
-            default * scale
-        }
-    };
-    let node = resolve(
-        ["nodeSpacing", "state.nodeSpacing", "flowchart.nodeSpacing"],
-        graph.node_spacing,
-        defaults.node,
-    );
-    let rank = resolve(
-        ["rankSpacing", "state.rankSpacing", "flowchart.rankSpacing"],
-        graph.rank_spacing,
-        defaults.rank,
-    );
-    Some((node, rank, node.max(rank)))
 }

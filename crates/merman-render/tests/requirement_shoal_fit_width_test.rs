@@ -4,8 +4,8 @@ use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
 use merman_render::model::RequirementDiagramLayout;
 use merman_render::svg::{SvgDebugOptions, SvgPipeline, SvgRenderOptions};
-use merman_render::theme::{Appearance, NativeTheme};
-use merman_render::{LayoutAdaptation, LayoutOptions, family};
+use merman_render::theme::{Appearance, NativeTheme, ThemePortabilityRequirement};
+use merman_render::{LayoutAdaptation, LayoutAdaptationObservation, LayoutOptions, family};
 use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 use roxmltree::{Document, Node};
 use serde_json::json;
@@ -49,7 +49,7 @@ fn render(
     html: bool,
     adaptation: LayoutAdaptation,
 ) -> (RequirementDiagramLayout, String) {
-    let (layout, svg) = render_family(source, html, adaptation);
+    let (layout, svg, _) = render_family(source, html, adaptation);
     (layout, svg.svg().to_owned())
 }
 
@@ -57,7 +57,11 @@ fn render_family(
     source: &str,
     html: bool,
     adaptation: LayoutAdaptation,
-) -> (RequirementDiagramLayout, family::RenderedFamilySvg) {
+) -> (
+    RequirementDiagramLayout,
+    family::RenderedFamilySvg,
+    Option<LayoutAdaptationObservation>,
+) {
     let diagram = MermaidEngine::new()
         .with_site_config(
             merman_core::presentation::SourcePresentationConfig::from_value(json!({
@@ -82,10 +86,11 @@ fn render_family(
         artifact.layout_json().unwrap()["layout"]["RequirementDiagram"].clone(),
     )
     .unwrap();
+    let observation = artifact.layout_adaptation();
     let svg = artifact
         .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
         .unwrap();
-    (layout, svg)
+    (layout, svg, observation)
 }
 
 fn view_box_width(document: &Document<'_>) -> f64 {
@@ -127,6 +132,7 @@ fn shoal_requirement_marks_only_used_ends_with_full_width_open_shapes() {
             .unwrap()
             .unwrap();
         let session = RenderEnvironment::deterministic()
+            .with_theme_portability_requirement(ThemePortabilityRequirement::RequirePortable)
             .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
             .unwrap();
         let rendered = family::prepare(diagram.presentation(), &LayoutOptions::default(), session)
@@ -157,6 +163,21 @@ fn shoal_requirement_marks_only_used_ends_with_full_width_open_shapes() {
             assert_eq!(path.attribute("stroke-linejoin"), Some("round"));
         }
     }
+}
+
+#[test]
+fn empty_requirement_fit_width_observes_zero_geometry() {
+    let (layout, _, observation) = render_family(
+        "---\nconfig: {layout: shoal}\n---\nrequirementDiagram\n",
+        false,
+        LayoutAdaptation::FitWidth,
+    );
+    assert!(layout.nodes.is_empty() && layout.edges.is_empty() && layout.bounds.is_none());
+    let observation = observation.expect("FitWidth observation");
+    assert_eq!(observation.mode(), LayoutAdaptation::FitWidth);
+    assert_eq!(observation.requested_width(), 420.0);
+    assert_eq!(observation.actual_width(), 0.0);
+    assert!(!observation.overflowed());
 }
 
 fn node_by_id<'a, 'input>(document: &'a Document<'input>, id: &str) -> Node<'a, 'input> {
@@ -476,7 +497,7 @@ fn studio_requirement_rank_gap_respects_explicit_spacing() {
 
 #[test]
 fn requirement_shoal_wrapped_html_rows_keep_their_start_anchor_in_resvg() {
-    let (_, rendered) = render_family(SOURCE, true, LayoutAdaptation::FitWidth);
+    let (_, rendered, _) = render_family(SOURCE, true, LayoutAdaptation::FitWidth);
     let portable = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();
     let doc = Document::parse(portable.svg().as_str()).unwrap();
     let first = label(doc.root_element(), "text", "Text: Must enforce");

@@ -204,7 +204,7 @@ fn svg_literal_node_wrap_keeps_classic_backends_and_shoal_swimlane() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
-fn native_shoal_decisions_honor_explicit_flowchart_minimum_in_layout_and_svg() {
+fn native_shoal_processes_and_decisions_honor_author_minimum_in_layout_and_svg() {
     use merman_render::theme::NativeTheme;
     use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
@@ -286,16 +286,12 @@ fn native_shoal_decisions_honor_explicit_flowchart_minimum_in_layout_and_svg() {
             for minimum in [120, 300] {
                 let (decision, process, label) = render(Some(minimum));
                 assert!(process[0] > natural_process[0]);
-                if kind == "flowchart" {
-                    assert!(decision[0] > f64::from(minimum));
-                    assert!(decision[0] > previous_width);
-                    previous_width = decision[0];
-                    if html {
-                        assert_eq!(label, Some(f64::from(minimum)));
-                    }
-                } else {
-                    assert_eq!(decision, natural, "html={html}");
-                    assert_eq!(label, natural_label, "html={html}");
+                assert!(process[0] >= f64::from(minimum));
+                assert!(decision[0] > f64::from(minimum));
+                assert!(decision[0] > previous_width);
+                previous_width = decision[0];
+                if html {
+                    assert_eq!(label, Some(f64::from(minimum)));
                 }
             }
         }
@@ -305,51 +301,186 @@ fn native_shoal_decisions_honor_explicit_flowchart_minimum_in_layout_and_svg() {
 #[cfg(all(feature = "layout-shoal", feature = "diagram-flowchart"))]
 #[test]
 fn shoal_triangles_route_to_the_measured_paint_outline() {
-    use kurbo::{BezPath, Shape};
+    use kurbo::{Affine, BezPath, ParamCurve, ParamCurveNearest, Shape};
+    use merman_render::model::FlowchartLayout;
     use merman_render::theme::NativeTheme;
     use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
+    let transform = |element: roxmltree::Node<'_, '_>| {
+        element
+            .ancestors()
+            .filter_map(|ancestor| ancestor.attribute("transform"))
+            .map(|value| {
+                let transform = value.parse::<svgtypes::Transform>().unwrap();
+                Affine::new([
+                    transform.a,
+                    transform.b,
+                    transform.c,
+                    transform.d,
+                    transform.e,
+                    transform.f,
+                ])
+            })
+            .fold(Affine::IDENTITY, |child, parent| parent * child)
+    };
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, None)
         .unwrap();
     for html in [false, true] {
         let parsed = parse(&format!(
-            "---\nconfig:\n  layout: shoal\n  look: classic\n  htmlLabels: {html}\n  flowchart:\n    minNodeWidth: 120\n---\nflowchart LR\nA[Start] --> T@{{shape: tri, label: Tri}} --> F@{{shape: flip-tri, label: Flip}}"
+            "---\nconfig:\n  layout: shoal\n  look: classic\n  htmlLabels: {html}\n  flowchart:\n    minNodeWidth: 120\n    curve: linear\n---\nflowchart LR\nA[Start] into_tri@--- T@{{shape: tri, label: Tri}} between@--- F@{{shape: flip-tri, label: Flip}} out_flip@--- B[End]"
         ));
         let session = RenderEnvironment::deterministic()
             .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
             .unwrap();
         let artifact = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
-        let layout = artifact.layout_json().unwrap();
-        let nodes = layout["layout"]["FlowchartV2"]["nodes"].as_array().unwrap();
-        let size = |id| {
-            nodes.iter().find(|node| node["id"] == id).unwrap()["width"]
-                .as_f64()
-                .unwrap()
-        };
-        assert!(size("A") >= 120.0);
+        let layout: FlowchartLayout = serde_json::from_value(
+            artifact.layout_geometry_json().unwrap()["layout"]["FlowchartV2"].clone(),
+        )
+        .unwrap();
+        let measured = |id| layout.nodes.iter().find(|node| node.id == id).unwrap();
+        assert!(measured("A").width >= 120.0);
         let svg = artifact
             .render_svg(&Default::default(), &Default::default())
             .unwrap();
         let document = roxmltree::Document::parse(svg.svg()).unwrap();
-        for id in ["T", "F"] {
+        for (id, incoming, outgoing) in [("T", "into_tri", "between"), ("F", "between", "out_flip")]
+        {
             let node = document
                 .descendants()
                 .find(|node| node.attribute("data-id") == Some(id))
                 .unwrap();
             let outline = node
                 .descendants()
-                .find(|child| child.attribute("class") == Some("outer-path"))
+                .find(|child| {
+                    child.attribute("class").is_some_and(|classes| {
+                        classes
+                            .split_whitespace()
+                            .any(|class| class == "outer-path")
+                    })
+                })
                 .unwrap();
-            let d = outline
-                .attribute("d")
-                .or_else(|| outline.descendants().find_map(|path| path.attribute("d")));
-            let painted = BezPath::from_svg(d.unwrap()).unwrap().bounding_box();
-            assert!(size(id) < 120.0, "{id}: {html}, {painted:?}");
+            let body = outline
+                .descendants()
+                .find(|path| path.attribute("d").is_some())
+                .unwrap();
+            let mut painted = BezPath::from_svg(body.attribute("d").unwrap()).unwrap();
+            painted.apply_affine(transform(body));
+            let bounds = painted.bounding_box();
+            let size = measured(id);
+            assert!(size.width > 120.0, "{id}: {html}, {bounds:?}");
             assert!(
-                (painted.width() - size(id)).abs() <= 1.0,
-                "{id}: {painted:?}"
+                (bounds.width() - size.width).abs() <= 1.0,
+                "{id}: {bounds:?}"
             );
+            assert!(
+                (bounds.height() - size.height).abs() <= 1.0,
+                "{id}: {bounds:?}"
+            );
+            for (edge_id, incoming) in [(incoming, true), (outgoing, false)] {
+                let edge = document
+                    .descendants()
+                    .find(|path| {
+                        path.attribute("data-edge") == Some("true")
+                            && path.attribute("data-id") == Some(edge_id)
+                    })
+                    .unwrap();
+                let route = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
+                let contact = transform(edge)
+                    * if incoming {
+                        route.segments().last().unwrap().end()
+                    } else {
+                        route.segments().next().unwrap().start()
+                    };
+                let distance_sq = painted
+                    .segments()
+                    .map(|segment| segment.nearest(contact, 1e-6).distance_sq)
+                    .fold(f64::INFINITY, f64::min);
+                assert!(
+                    distance_sq < 1.0,
+                    "{id}, {edge_id}, html={html}: {contact:?} vs {bounds:?}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
+fn shoal_density_changes_only_implicit_flowchart_padding() {
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{Density, ThemeCompiler};
+
+    let measure = |density, padding: &str| {
+        let theme = ThemeCompiler::new()
+            .compile_json(
+                format!(
+                    r#"{{"schema_version":2,"extends":"studio","form":{{"density":"{density}"}}}}"#
+                )
+                .as_bytes(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            theme.family("flowchart").form.density,
+            if density == "airy" {
+                Density::Airy
+            } else {
+                Density::Balanced
+            }
+        );
+        let source = format!(
+            "---\nconfig:\n  layout: shoal\n  look: classic\n  htmlLabels: false\n  flowchart:\n    minNodeWidth: 0\n{padding}---\nflowchart LR\nA[Pad]"
+        );
+        let parsed = parse(&source);
+        let config = &parsed.metadata().effective_config;
+        assert_eq!(config.as_value()["look"], "classic");
+        assert_eq!(
+            config.explicit_config_owns_path("flowchart.padding"),
+            !padding.is_empty()
+        );
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme))
+            .unwrap();
+        let artifact = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
+        let layout = artifact.layout_geometry_json().unwrap();
+        let node = &layout["layout"]["FlowchartV2"]["nodes"][0];
+        let size = ["width", "height"].map(|axis| node[axis].as_f64().unwrap());
+        let svg = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+        let rect = doc
+            .descendants()
+            .find(|node| node.attribute("data-id") == Some("A"))
+            .unwrap()
+            .children()
+            .find(|child| child.has_tag_name("rect"))
+            .unwrap();
+        for (axis, expected) in ["width", "height"].into_iter().zip(size) {
+            let painted = rect.attribute(axis).unwrap().parse::<f64>().unwrap();
+            assert!((painted - expected).abs() < 1e-6);
+        }
+        size
+    };
+    let zero = measure("balanced", "    padding: '0'\n");
+    assert_eq!(measure("airy", "    padding: '0'\n"), zero);
+    for (density, scale) in [("balanced", 1.0), ("airy", 1.25)] {
+        for (padding, effective) in [
+            ("", 15.0 * scale),
+            ("    padding: 0\n", 8.0 * scale),
+            ("    padding: 20\n", 20.0),
+        ] {
+            let actual = measure(density, padding);
+            for (size, expected) in actual
+                .into_iter()
+                .zip([zero[0] + 4.0 * effective, zero[1] + 2.0 * effective])
+            {
+                assert!(
+                    (size - expected).abs() < 1e-6,
+                    "{density}, {padding}: {actual:?}"
+                );
+            }
         }
     }
 }
@@ -694,6 +825,40 @@ fn shoal_reserves_parallel_shaft_widths_at_subgraph_endpoints() {
 
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
 #[test]
+fn shoal_fit_width_uses_the_host_for_turning_and_reserves_canvas_margin_once() {
+    use merman_render::{LayoutAdaptation, model::FlowchartLayout};
+
+    let parsed = parse(
+        "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n\
+           flowchart: {diagramPadding: 20, minNodeWidth: 180}\n---\n\
+         flowchart LR\nA --> B --> C --> D\n",
+    );
+    for (host_width, must_turn) in [(650.0, false), (630.0, true)] {
+        let options = LayoutOptions::headless_svg_defaults()
+            .with_adaptation(LayoutAdaptation::FitWidth)
+            .with_container_size(host_width, 800.0);
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let artifact = family::prepare(&parsed, &options, session).unwrap();
+        let layout: FlowchartLayout = serde_json::from_value(
+            artifact.layout_geometry_json().unwrap()["layout"]["FlowchartV2"].clone(),
+        )
+        .unwrap();
+        let node = |id| layout.nodes.iter().find(|node| node.id == id).unwrap();
+        let (start, finish) = (node("A"), node("D"));
+        assert_eq!((finish.x - start.x).abs() < 1e-6, must_turn);
+        let observation = artifact.layout_adaptation().unwrap();
+        assert_eq!(observation.requested_width(), host_width);
+        assert_eq!(observation.overflowed(), !must_turn);
+        let bounds = layout.bounds.unwrap();
+        assert!(
+            (observation.actual_width() - (bounds.max_x - bounds.min_x) - 40.0).abs() < 1e-6,
+            "{observation:?}, {bounds:?}"
+        );
+    }
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
 fn shoal_fit_width_keeps_authored_flowchart_gaps_through_a_turn() {
     use merman_render::{LayoutAdaptation, model::FlowchartLayout, theme::NativeTheme};
     use merman_theme_contract::v2::ThemeCompiler;
@@ -725,6 +890,126 @@ fn shoal_fit_width_keeps_authored_flowchart_gaps_through_a_turn() {
     assert!(((c.x - d.x).abs() - (c.width + d.width) / 2.0 - 64.0).abs() < 1e-6);
     assert!((b.y - a.y - (a.height + b.height) / 2.0 - 82.0).abs() < 1e-6);
     assert!(artifact.layout_adaptation().unwrap().overflowed());
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
+fn shoal_fit_width_accounts_for_explicit_group_frame_and_classic_diagram_padding() {
+    use merman_render::LayoutAdaptation;
+
+    let fit = |config: &str, body: &str, size| {
+        let parsed = parse(&format!(
+            "---\nconfig:\n  layout: shoal\n{config}---\n{body}"
+        ));
+        let options = LayoutOptions::default()
+            .with_adaptation(LayoutAdaptation::FitWidth)
+            .with_container_size(size, 800.0);
+        family::prepare(
+            &parsed,
+            &options,
+            RenderEnvironment::deterministic().begin_session().unwrap(),
+        )
+        .unwrap()
+        .layout_adaptation()
+        .unwrap()
+    };
+    let implicit = fit("", "flowchart TB\nA", 320.0);
+    let authored = fit(
+        "  flowchart: {diagramPadding: 45}\n",
+        "flowchart TB\nA",
+        320.0,
+    );
+    assert_eq!(authored.requested_width(), 320.0);
+    assert!((authored.actual_width() - implicit.actual_width() - 90.0).abs() < 1e-6);
+    let fixed = fit(
+        "  flowchart: {diagramPadding: 18}\n",
+        "flowchart TB\nsubgraph G\nA\nend\nstyle G width:380px,height:640px",
+        400.0,
+    );
+    assert_eq!(fixed.requested_width(), 400.0);
+    assert!(fixed.overflowed());
+    assert!(fixed.actual_width() >= 416.0);
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_fit_width_observes_the_top_level_title_ink() {
+    use merman_render::LayoutAdaptation;
+
+    for (family, keyword) in [
+        #[cfg(feature = "diagram-flowchart")]
+        ("flowchart", "flowchart"),
+        #[cfg(feature = "diagram-agentflow")]
+        ("agentflow", "agentflow-beta"),
+    ] {
+        let fit = |title: &str| {
+            let parsed = parse(&format!(
+                "---\n{title}config:\n  layout: shoal\n  htmlLabels: false\n  {family}: {{diagramPadding: 10, minNodeWidth: 0}}\n---\n{keyword} TB\nA[Q]"
+            ));
+            let options = LayoutOptions::default()
+                .with_adaptation(LayoutAdaptation::FitWidth)
+                .with_container_size(320.0, 700.0);
+            let artifact = family::prepare(
+                &parsed,
+                &options,
+                RenderEnvironment::deterministic().begin_session().unwrap(),
+            )
+            .unwrap();
+            let observation = artifact.layout_adaptation().unwrap();
+            let svg = artifact
+                .render_svg(&Default::default(), &Default::default())
+                .unwrap();
+            let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+            let svg_width = doc
+                .root_element()
+                .attribute("viewBox")
+                .unwrap()
+                .split_whitespace()
+                .nth(2)
+                .unwrap()
+                .parse::<f64>()
+                .unwrap();
+            (observation, svg_width)
+        };
+        let (body, _) = fit("");
+        let (with_title, width) = fit("title: The long control room heading for a tiny node\n");
+        assert_eq!(with_title.requested_width(), 320.0);
+        assert!(with_title.actual_width() > body.actual_width());
+        assert!((with_title.actual_width() - width).abs() < 1e-6, "{family}");
+    }
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
+fn shoal_containment_reuses_the_accepted_parent_order_for_svg() {
+    use kurbo::Rect;
+
+    let (layout, svg) = render(
+        "---\nconfig: {layout: shoal, htmlLabels: false}\n---\n\
+         flowchart TD\nsubgraph C\nD\nInnerLeaf\nend\n\
+         subgraph D\nC\nOuterLeaf\nend\nstyle C fill:#eebb77\nstyle D fill:#ddeeff\n",
+        "FlowchartV2",
+    );
+    let group = |id| {
+        let group = layout.clusters.iter().find(|group| group.id == id).unwrap();
+        Rect::from_center_size((group.x, group.y), (group.width, group.height))
+    };
+    let leaf = |id| {
+        let node = layout.nodes.iter().find(|node| node.id == id).unwrap();
+        kurbo::Point::new(node.x, node.y)
+    };
+    assert_eq!(layout.nodes.len(), 2);
+    assert!(group("D").contains(group("C").center()));
+    assert!(group("C").contains(leaf("InnerLeaf")));
+    assert!(group("D").contains(leaf("OuterLeaf")));
+    assert!(!group("C").contains(leaf("OuterLeaf")));
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let ordered = doc
+        .descendants()
+        .filter(|node| node.attribute("data-et") == Some("cluster"))
+        .filter_map(|node| node.attribute("data-id"))
+        .collect::<Vec<_>>();
+    assert_eq!(ordered, ["D", "C"]);
 }
 
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
@@ -2552,25 +2837,79 @@ fn collapsed_agentflow_redirects_edges_and_keeps_semantic_markers() {
 #[cfg(all(feature = "diagram-agentflow", feature = "layout-shoal"))]
 #[test]
 fn agentflow_shoal_consumes_its_family_spacing() {
-    let extents = |spacing| {
-        let (layout, _) = render(
-            &format!(
-                "---\nconfig:\n  layout: shoal\n  flowchart:\n    nodeSpacing: 17\n    rankSpacing: 17\n  agentflow:\n    nodeSpacing: {spacing}\n    rankSpacing: {spacing}\n---\nagentflow-beta TB\nA --> B\nA --> C"
-            ),
-            "AgentflowDiagram",
-        );
-        let node = |id: &str| layout.nodes.iter().find(|n| n.id == id).unwrap();
-        (
-            (node("B").x - node("C").x).abs(),
-            (node("A").y - node("B").y).abs(),
+    use merman_core::presentation::SourcePresentationConfig;
+    use merman_render::model::FlowchartLayout;
+    use serde_json::json;
+
+    let gaps = |config: &str, root: [Option<u32>; 2]| {
+        let keys = ["nodeSpacing", "rankSpacing"];
+        let site = keys
+            .into_iter()
+            .zip(root)
+            .filter_map(|(key, value)| value.map(|value| (key.to_owned(), json!(value))))
+            .collect::<serde_json::Map<_, _>>();
+        let parsed = MermaidEngine::new()
+            .with_site_config(SourcePresentationConfig::from_value(site.into()))
+            .parse_diagram_for_render_model_sync(
+                &format!(
+                    "---\nconfig:\n  layout: shoal\n{config}---\nagentflow-beta TB\nA --> B\nA --> C"
+                ),
+                ParseOptions::strict(),
+            )
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let effective = &parsed.metadata().effective_config;
+        for (key, value) in keys.into_iter().zip(root) {
+            assert_eq!(effective.explicit_config_owns_path(key), value.is_some());
+            assert_eq!(
+                effective.as_value().get(key),
+                value.map(|value| json!(value)).as_ref()
+            );
+        }
+        let artifact = family::prepare(
+            &parsed,
+            &LayoutOptions::default(),
+            RenderEnvironment::deterministic().begin_session().unwrap(),
         )
+        .unwrap();
+        let layout: FlowchartLayout = serde_json::from_value(
+            artifact.layout_geometry_json().unwrap()["layout"]["AgentflowDiagram"].clone(),
+        )
+        .unwrap();
+        let node = |id: &str| layout.nodes.iter().find(|n| n.id == id).unwrap();
+        let (source, left, right) = (node("A"), node("B"), node("C"));
+        [
+            (left.x - right.x).abs() - (left.width + right.width) / 2.0,
+            (source.y - left.y).abs() - (source.height + left.height) / 2.0,
+        ]
     };
-    let small = extents(35);
-    let large = extents(135);
-    assert!(
-        large.0 > small.0 && large.1 > small.1,
-        "{small:?} -> {large:?}"
-    );
+    let scoped = "  agentflow: {nodeSpacing: 64, rankSpacing: 82}\n";
+    for (config, root, expected) in [
+        ("", [None, None], [44.0, 48.0]),
+        (
+            "  flowchart: {nodeSpacing: 91, rankSpacing: 101}\n",
+            [None, None],
+            [44.0, 48.0],
+        ),
+        (scoped, [None, None], [64.0, 82.0]),
+        (
+            "  nodeSpacing: 94\n  rankSpacing: 115\n  agentflow: {nodeSpacing: 64, rankSpacing: 82}\n",
+            [None, None],
+            [64.0, 82.0],
+        ),
+        (scoped, [Some(94), Some(115)], [94.0, 115.0]),
+        (scoped, [Some(94), None], [94.0, 82.0]),
+        (scoped, [None, Some(115)], [64.0, 115.0]),
+    ] {
+        let actual = gaps(config, root);
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "{config}, {root:?}: {actual}"
+            );
+        }
+    }
 }
 
 #[cfg(feature = "layout-shoal")]

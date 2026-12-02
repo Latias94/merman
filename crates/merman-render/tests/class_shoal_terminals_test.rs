@@ -371,6 +371,50 @@ fn shoal_class_budgets_both_faces_for_captionless_multiplicities() {
 }
 
 #[test]
+fn shoal_class_ports_and_multiplicities_clear_the_authored_relation_stroke() {
+    let source = r#"---
+config:
+  layout: shoal
+  look: classic
+  htmlLabels: false
+  themeVariables: {strokeWidth: 12px}
+---
+classDiagram
+direction LR
+A "1" -- "1" B
+A "2" -- "2" B
+A "3" -- "3" B
+"#;
+    let (layout, svg) = render_class(source, 125_000);
+    assert!(svg.contains(".relation{") && svg.contains("stroke-width:12px;fill:none;"));
+    assert_eq!(layout.edges.len(), 3);
+    let mut ports = layout
+        .edges
+        .iter()
+        .map(|edge| edge.points.first().unwrap().y)
+        .collect::<Vec<_>>();
+    ports.sort_unstable_by(f64::total_cmp);
+    for pair in ports.windows(2) {
+        assert!(pair[1] - pair[0] >= 12.0 - 1e-6, "{ports:?}");
+    }
+    for edge in &layout.edges {
+        let label = edge
+            .start_label_right
+            .as_ref()
+            .expect("source multiplicity");
+        let shaft_clearance_box = label_rect(label).inflate(6.0 - 1e-6, 6.0 - 1e-6);
+        assert!(
+            layout
+                .edges
+                .iter()
+                .all(|shaft| !hits(shaft_clearance_box, shaft)),
+            "{} multiplicity overlaps a 12 px shaft",
+            edge.id
+        );
+    }
+}
+
+#[test]
 fn shoal_class_keeps_namespace_leads_and_multiplicities_clear() {
     let namespaces = "namespace World {\n  namespace LeftGroup {\n    class A\n  }\n\
                       namespace RightGroup {\n    class B\n  }\n}\n";

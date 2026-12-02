@@ -1,6 +1,8 @@
 use super::*;
 use indexmap::IndexMap;
+use merman_render_core::theme_svg::edge_label_background::{literal_fill, literal_opacity};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
 #[derive(Debug)]
@@ -16,6 +18,7 @@ pub(crate) struct RequirementNodeVisual {
     pub(crate) fill: String,
     pub(crate) stroke: String,
     pub(crate) stroke_width: f64,
+    pub(crate) native_stroke_outset: f64,
     pub(crate) fill_style_attr: String,
     pub(crate) stroke_style_attr: String,
     pub(crate) opacity: Option<String>,
@@ -31,6 +34,7 @@ struct NodeStyleOverrides {
     color: Option<String>,
     stroke: Option<String>,
     stroke_width: Option<f64>,
+    stroke_is_hidden: bool,
     opacity: Option<String>,
     fill_opacity_is_full: bool,
 }
@@ -127,6 +131,17 @@ fn parse_node_style_overrides(css_styles: &[String], html_labels: bool) -> NodeS
     let stroke_width = styles
         .get("stroke-width")
         .and_then(|v| v.trim_end_matches("px").trim().parse::<f64>().ok());
+    let stroke_is_hidden = ["opacity", "stroke-opacity"].iter().any(|property| {
+        styles
+            .get(*property)
+            .and_then(|value| literal_opacity(value))
+            == Some(0.0)
+    }) || styles
+        .get("display")
+        .is_some_and(|value| value.eq_ignore_ascii_case("none"))
+        || styles.get("visibility").is_some_and(|value| {
+            value.eq_ignore_ascii_case("hidden") || value.eq_ignore_ascii_case("collapse")
+        });
 
     NodeStyleOverrides {
         label_styles,
@@ -137,11 +152,11 @@ fn parse_node_style_overrides(css_styles: &[String], html_labels: bool) -> NodeS
         color,
         stroke,
         stroke_width,
+        stroke_is_hidden,
         opacity,
-        fill_opacity_is_full: styles.get("fill-opacity").is_none_or(|value| {
-            merman_render_core::theme_svg::edge_label_background::literal_opacity(value)
-                == Some(1.0)
-        }),
+        fill_opacity_is_full: styles
+            .get("fill-opacity")
+            .is_none_or(|value| literal_opacity(value) == Some(1.0)),
     }
 }
 
@@ -191,6 +206,23 @@ impl RequirementPaintThemePlan {
                 .as_deref()
                 .unwrap_or(&self.css.default_stroke)
                 .to_owned();
+            let stroke_width = source.stroke_width.unwrap_or_else(|| {
+                self.css
+                    .native
+                    .as_ref()
+                    .map_or(1.3, |native| native.border_width)
+            });
+            let native_stroke_outset = if self.css.native.is_some()
+                && !hand_drawn
+                && stroke_width.is_finite()
+                && stroke_width > 0.0
+                && !source.stroke_is_hidden
+                && !literal_fill(&stroke).is_some_and(|color| color.channels()[3] == 0)
+            {
+                stroke_width / 2.0
+            } else {
+                0.0
+            };
             let path_style = if !hand_drawn && self.css.source_path_style_active {
                 if canonical && source.opacity.is_some() {
                     let mut path_style = String::new();
@@ -256,19 +288,15 @@ impl RequirementPaintThemePlan {
                 source_owns_fill,
                 source_fill_is_opaque: source_owns_fill
                     && source.fill_opacity_is_full
-                    && source.opacity.as_deref().is_none_or(|value| {
-                        merman_render_core::theme_svg::edge_label_background::literal_opacity(value)
-                            == Some(1.0)
-                    }),
+                    && source
+                        .opacity
+                        .as_deref()
+                        .is_none_or(|value| literal_opacity(value) == Some(1.0)),
                 source_owns_stroke,
                 fill,
                 stroke,
-                stroke_width: source.stroke_width.unwrap_or_else(|| {
-                    self.css
-                        .native
-                        .as_ref()
-                        .map_or(1.3, |native| native.border_width)
-                }),
+                stroke_width,
+                native_stroke_outset,
                 fill_style_attr,
                 stroke_style_attr,
                 opacity: canonical.then_some(source.opacity).flatten(),
@@ -290,7 +318,7 @@ impl RequirementPaintThemePlan {
                     .saturating_add(visual.source_text_color.as_deref().map_or(0, str::len))
                     .saturating_add(visual.opacity.as_deref().map_or(0, str::len)),
             )?;
-            self.node_visuals.insert(source_ordinal, visual);
+            self.css.node_visuals.insert(source_ordinal, visual);
         }
         Ok(self)
     }

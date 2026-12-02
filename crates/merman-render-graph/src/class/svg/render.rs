@@ -4,7 +4,7 @@ use super::nodes::{
     ClassNodesRenderContext, ClassNodesRenderState, render_class_flat_adapter_dom,
     render_class_render_tree,
 };
-use super::root::{CLASS_GRAPH_MARGIN_PX, write_class_svg_document};
+use super::root::{CLASS_GRAPH_MARGIN_PX, ClassAccessibility, write_class_svg_document};
 use super::viewbox::{ClassViewBoxContext, class_viewbox};
 use super::*;
 use crate::class::{ClassRenderPlan, ClassRoutePlan};
@@ -116,6 +116,7 @@ pub fn render_class_diagram_svg_with_title_cutouts(
     let emit = ClassEmitCheckpoint {
         work_meter: options.work_meter,
     };
+    let accessibility = ClassAccessibility::prepare(model, diagram_id, options.work_meter)?;
     let aria_roledescription = model.model().diagram_type.as_str();
 
     let build_ctx_guard = timing.section(&mut timings.build_ctx);
@@ -384,13 +385,16 @@ pub fn render_class_diagram_svg_with_title_cutouts(
     let mut edge_dom_ids = Vec::new();
     if !layout.clusters.is_empty() {
         options.work_meter.charge(layout.edges.len())?;
+        edge_dom_ids
+            .try_reserve_exact(layout.edges.len())
+            .map_err(super::namespace::class_dom_id_allocation_error)?;
         for edge in &layout.edges {
             let mut id = String::new();
             super::edge::class_edge_dom_id_into(&mut id, edge, &relation_index_by_id);
             edge_dom_ids.push(id);
         }
     }
-    let namespace_ids = super::namespace::class_namespace_ids(
+    let dom_ids = super::namespace::class_dom_id_overrides(
         &layout.clusters,
         class_nodes_by_id
             .values()
@@ -398,11 +402,14 @@ pub fn render_class_diagram_svg_with_title_cutouts(
             .chain(note_by_id.keys().copied())
             .chain(iface_by_id.keys().copied())
             .chain(edge_dom_ids.iter().map(String::as_str)),
-    );
+        accessibility.reserved_suffixes(diagram_id),
+        options.work_meter,
+    )?;
 
     let nodes_ctx = ClassNodesRenderContext {
         layout,
-        namespace_ids: &namespace_ids,
+        namespace_ids: &dom_ids.namespaces,
+        element_ids: &dom_ids.elements,
         prepared_labels,
         prepared_svg_titles: &prepared_labels.titles_by_id,
         class_nodes_by_id: &class_nodes_by_id,
@@ -536,7 +543,7 @@ pub fn render_class_diagram_svg_with_title_cutouts(
     let extra_attrs = &[];
     let root_document = write_class_svg_document(
         &mut prefix,
-        model,
+        &accessibility,
         diagram_id,
         aria_roledescription,
         root_context,

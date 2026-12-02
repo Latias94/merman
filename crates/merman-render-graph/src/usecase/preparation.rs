@@ -87,14 +87,13 @@ impl UsecasePreparation<'_> {
             backend
         };
 
-        let model = self.model;
-        let config = self.config.as_value();
         OperationLayoutWorkControl::scope(Arc::clone(&self.work_meter), |work| {
             let measured = self.measure_for(backend, work)?;
-            match (backend, providers) {
+            match (backend, providers, measured) {
                 #[cfg(feature = "layout-dagre")]
-                (GraphLayoutBackend::Dagre, providers) if providers.dagre => {
-                    let prepared = super::prepare_dagre(model, config, measured, work)?;
+                (GraphLayoutBackend::Dagre, providers, measured) if providers.dagre => {
+                    let prepared =
+                        super::prepare_dagre(self.model, self.config.as_value(), measured, work)?;
                     #[cfg(feature = "layout-layered")]
                     let prepared = {
                         let mut prepared = prepared;
@@ -106,10 +105,10 @@ impl UsecasePreparation<'_> {
                     Ok(prepared)
                 }
                 #[cfg(feature = "layout-elk")]
-                (GraphLayoutBackend::Elk(algorithm), providers) if providers.elk => {
+                (GraphLayoutBackend::Elk(algorithm), providers, measured) if providers.elk => {
                     super::elk::prepare(
-                        model,
-                        config,
+                        self.model,
+                        self.config.as_value(),
                         measured,
                         work,
                         algorithm.algorithm(),
@@ -118,7 +117,7 @@ impl UsecasePreparation<'_> {
                         ),
                     )
                 }
-                (backend, _) => Err(backend.unavailable_for(diagram_type)),
+                (backend, _, _) => Err(backend.unavailable_for(diagram_type)),
             }
         })
     }

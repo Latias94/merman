@@ -14,9 +14,7 @@ use merman_model::families::usecase::{
 };
 use merman_model::runtime::OperationContext;
 #[cfg(feature = "layout-shoal")]
-use merman_render_core::theme_svg::edge_label_background::{
-    TransparentCanvasCaption, literal_fill,
-};
+use merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption;
 use merman_render_core::{
     Bounds, Error, LayoutLabel, LayoutNode, Result,
     config::{config_f64, config_string, json_bool, value_at},
@@ -75,7 +73,8 @@ pub struct UsecaseCanonicalSvg<'a> {
     /// Title placement and whether a solved relationship still crosses its box.
     pub titles: &'a HashMap<String, (LayoutLabel, bool)>,
     pub boundary_order: &'a [(usize, usize)],
-    pub panel_captions: &'a [bool],
+    /// For each caption, the boundary paint index of its panel, if any.
+    pub panel_captions: &'a [Option<usize>],
     pub paint_edges: &'a UsecaseEdgePainter<'a>,
 }
 
@@ -1168,6 +1167,35 @@ pub fn render_usecase_diagram_svg_model(
     #[cfg(feature = "layout-shoal")]
     let mut panel_surfaces =
         paint::PanelSurfaces::new(native, css_binding.canvas_background, options.work_meter);
+    let transparent = cutout::is_transparent_paint(css_binding.edge_background.css());
+    #[cfg(feature = "layout-shoal")]
+    let auto_background = uses_canonical
+        && native.is_none_or(|theme| theme.form.edge_label_bg == EdgeLabelBackground::Auto)
+        && !config.explicit_config_owns_path("themeVariables.edgeLabelBackground");
+    #[cfg(feature = "layout-shoal")]
+    let panel_captions = options
+        .canonical
+        .as_ref()
+        .filter(|_| auto_background)
+        .map_or(&[][..], |canonical| canonical.panel_captions);
+    #[cfg(feature = "layout-shoal")]
+    let automatic_caption = native
+        .filter(|_| auto_background && transparent)
+        .and_then(|theme| {
+            TransparentCanvasCaption::for_theme(theme, css_binding.canvas_background)
+        });
+    #[cfg(feature = "layout-shoal")]
+    let retain_panel_fills = automatic_caption.is_some() && !panel_captions.is_empty();
+    #[cfg(feature = "layout-shoal")]
+    let mut panel_fills = Vec::new();
+    #[cfg(feature = "layout-shoal")]
+    if retain_panel_fills {
+        let panel_count = canonical_boundaries.as_ref().map_or(0, |order| order.len());
+        options.work_meter.charge_emit_work(panel_count)?;
+        panel_fills
+            .try_reserve(panel_count)
+            .map_err(|_| Error::LayoutAllocationFailed { backend: "usecase" })?;
+    }
     #[cfg(feature = "layout-shoal")]
     let default_title_ink = uses_canonical
         .then(|| paint::unowned_ink(&css_binding.title, config))
@@ -1304,6 +1332,9 @@ pub fn render_usecase_diagram_svg_model(
                 css_binding.palette_background(color_index),
                 config,
             );
+            if retain_panel_fills {
+                panel_fills.push(fill.map(|fill| fill.over(Color::TRANSPARENT)));
+            }
             panel_surfaces.push(
                 Rect::from_origin_size((left, top), (node.width, height)),
                 plan.package
@@ -1411,47 +1442,30 @@ pub fn render_usecase_diagram_svg_model(
             out.checkpoint()?;
         }
     }
-    let transparent = cutout::is_transparent_paint(css_binding.edge_background.css());
-    // Mermaid's derived background follows the same automatic panel policy.
     #[cfg(feature = "layout-shoal")]
-    let auto_background = uses_canonical
-        && native.is_none_or(|theme| theme.form.edge_label_bg == EdgeLabelBackground::Auto)
-        && !config.explicit_config_owns_path("themeVariables.edgeLabelBackground");
+    let panel_for_caption = |index: usize| panel_captions.get(index).copied().flatten();
     #[cfg(feature = "layout-shoal")]
-    let panel_captions = options
-        .canonical
-        .as_ref()
-        .filter(|_| auto_background)
-        .map_or(&[][..], |canonical| canonical.panel_captions);
-    #[cfg(feature = "layout-shoal")]
-    let panel_background_override =
-        |index: usize| panel_captions.get(index).copied().unwrap_or(false);
+    let panel_background_override = |index| panel_for_caption(index).is_some();
     #[cfg(not(feature = "layout-shoal"))]
     let panel_background_override = |_: usize| false;
-    #[cfg(feature = "layout-shoal")]
-    let automatic_caption = native
-        .filter(|_| auto_background && transparent)
-        .and_then(|theme| {
-            TransparentCanvasCaption::for_theme(theme, css_binding.canvas_background)
-        });
     #[cfg(feature = "layout-shoal")]
     let caption_plate = |index, label: &UsecaseLabelPlan| {
         if label.text.trim().is_empty() {
             return None;
         }
         automatic_caption.map(|plate| {
-            if panel_background_override(index) {
-                plate.with_surface(
-                    literal_fill(css_binding.boundary.css()).unwrap_or(Color::TRANSPARENT),
-                )
-            } else {
-                plate
-            }
+            panel_for_caption(index)
+                .and_then(|panel| panel_fills.get(panel).copied().flatten())
+                .map_or(plate, |fill| plate.with_surface(fill))
         })
     };
     #[cfg(feature = "layout-shoal")]
     let caption_cutouts = {
-        let edge_captions = if uses_canonical && (transparent || panel_captions.contains(&true)) {
+        let edge_captions = if uses_canonical
+            && (transparent || {
+                options.work_meter.charge_emit_work(panel_captions.len())?;
+                panel_captions.iter().any(Option::is_some)
+            }) {
             prepared.measured.edges.as_slice()
         } else {
             &[]

@@ -138,34 +138,22 @@ pub fn class_requires_math(model: &ClassDiagramModel) -> bool {
             .any(merman_render_core::math::contains_delimited_math)
 }
 
-/// Estimates the source-backed graph preparation work shared by Class Dagre and ELK layouts.
-///
-/// Both backends share source measurements. The conservative family allowance also covers Dagre
-/// namespace extraction, which scans edges while copying nested descendants, in addition to the
-/// linear measurement and projection baseline.
+/// Estimates the source measurement and projection work shared by Class providers.
 pub fn class_layout_work_units(
     model: &ClassDiagramModel,
     work_control: &OperationLayoutWorkControl,
 ) -> Result<usize> {
-    let complexity = merman_model::resources::ClassComplexity::from_model(model);
-    let baseline = work_control.checked_mul(
-        work_control.checked_add(complexity.nodes, complexity.edges)?,
-        4,
+    let nodes = work_control.checked_add(model.classes().len(), model.namespaces().len())?;
+    let nodes = work_control.checked_add(nodes, model.notes().len())?;
+    let nodes = work_control.checked_add(nodes, model.interfaces().len())?;
+    let edges = work_control.checked_add(
+        model.relations().len(),
+        model
+            .notes()
+            .filter(|note| note.note.class_id.is_some())
+            .count(),
     )?;
-    if complexity.namespaces == 0 || complexity.edges == 0 {
-        return Ok(baseline);
-    }
-
-    let depth = complexity.namespace_depth.max(1);
-    let namespace_edge_scans = work_control.checked_mul(
-        work_control.checked_mul(complexity.namespaces, complexity.edges)?,
-        depth,
-    )?;
-    let extraction_edge_scans = work_control.checked_mul(complexity.nodes, complexity.edges)?;
-    work_control.checked_add(
-        work_control.checked_add(baseline, namespace_edge_scans)?,
-        extraction_edge_scans,
-    )
+    work_control.checked_mul(work_control.checked_add(nodes, edges)?, 4)
 }
 
 pub(crate) fn class_member_display_text(

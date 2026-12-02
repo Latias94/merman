@@ -43,6 +43,62 @@ fn render_classic_cluster(config: Value, source_style: &str) -> merman_render::R
 }
 
 #[test]
+fn er_html_group_title_reserves_space_at_the_winning_source_font_size() {
+    for backend in [
+        #[cfg(feature = "layout-dagre")]
+        "dagre",
+        #[cfg(feature = "layout-elk")]
+        "elk",
+        #[cfg(feature = "layout-grid")]
+        "grid",
+        #[cfg(feature = "layout-layered")]
+        "layered",
+        #[cfg(feature = "layout-shoal")]
+        "shoal",
+        "swimlane",
+    ] {
+        let config = json!({
+            "layout": backend,
+            "htmlLabels": true,
+            "flowchart": {"htmlLabels": true},
+            "themeVariables": {"fontSize": "16px", "titleColor": "#112233"}
+        });
+        let bounds = |source_style, expected| {
+            let svg = render_classic_cluster(config.clone(), source_style).unwrap();
+            let doc = roxmltree::Document::parse(&svg).unwrap();
+            let cluster = doc
+                .descendants()
+                .find(|node| node.attribute("id") == Some("merman-Orders"))
+                .unwrap();
+            let label = cluster
+                .descendants()
+                .find(|node| node.has_tag_name("foreignObject"))
+                .unwrap();
+            let style = label
+                .descendants()
+                .find(|node| node.attribute("class") == Some("nodeLabel"))
+                .unwrap()
+                .attribute("style")
+                .unwrap_or_default();
+            assert_eq!(
+                style.contains("font-size:30px !important"),
+                expected,
+                "{backend}"
+            );
+            assert!(!style.contains("font-size:22px"), "{backend}");
+            let dimension = |name| label.attribute(name).unwrap().parse::<f64>().unwrap();
+            (dimension("width"), dimension("height"))
+        };
+        let normal = bounds("", false);
+        let styled = bounds("style Orders font-size:22px,font-size:30px", true);
+        assert!(
+            styled.0 > normal.0 && styled.1 > 1.5 * normal.1,
+            "{backend}: {normal:?} -> {styled:?}"
+        );
+    }
+}
+
+#[test]
 fn er_html_cluster_titles_use_er_ink_and_colliding_ids_keep_their_references() {
     for &layout in LAYOUTS {
         let source = format!(

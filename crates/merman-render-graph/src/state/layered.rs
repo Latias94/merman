@@ -25,9 +25,8 @@ use super::{
     flat_input::{
         FlatStateInput, charge_node_label, layout_bounds, resolve_directions, state_input,
     },
-    state_fork_join_painted_dimensions, state_hidden_prefixes, state_node_dimensions,
-    state_node_is_effective_group, state_node_label_text, title_label_metrics,
-    validate_state_parent_cycles,
+    state_fork_join_painted_dimensions, state_node_dimensions, state_node_is_effective_group,
+    state_node_label_text, title_label_metrics,
 };
 
 const GROUP_PADDING: f64 = 20.0;
@@ -126,7 +125,6 @@ pub fn layout(
     work: &OperationWorkMeter,
 ) -> std::result::Result<(StateDiagramLayout, StateLayeredPaint), StateLayeredError> {
     work.checkpoint(OperationPhase::Layout)?;
-    validate_state_parent_cycles(model)?;
     let measurements = Measurements {
         config,
         settings: StateConfigView::new(config)
@@ -167,8 +165,12 @@ impl Measurements<'_> {
         model: &'a StateDiagramRenderModel,
     ) -> std::result::Result<MeasuredState<'a>, StateLayeredError> {
         let work = self.work;
-        let hidden = state_hidden_prefixes(model);
-        let input = state_input(model, &hidden, work, "layered")?;
+        let containment = self
+            .style
+            .containment()
+            .expect("State containment is prepared");
+        let hidden = containment.hidden();
+        let input = state_input(model, containment, work, "layered")?;
         let node_count = input.nodes.len();
         let mut endpoints = buffer(node_count, work)?;
         let mut groups = 0;

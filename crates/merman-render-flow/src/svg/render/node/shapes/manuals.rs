@@ -170,13 +170,13 @@ fn prepare_manual_file_geometry(
         common.node_styles,
     );
     let p = ctx.node_padding;
-    let w = metrics.width + if common.look_is_neo() { 2.0 * p } else { p };
-    let h = (w + metrics.height).max(1.0);
-    let pts = vec![
-        (0.0, -h),
-        (w + metrics.height, -h),
-        ((w + metrics.height) / 2.0, 0.0),
-    ];
+    let (width, h) = if common.canonical_axis {
+        (common.layout_node.width, common.layout_node.height)
+    } else {
+        let width = metrics.width + if common.look_is_neo() { 2.0 * p } else { p } + metrics.height;
+        (width, width.max(1.0))
+    };
+    let pts = vec![(0.0, -h), (width, -h), (width / 2.0, 0.0)];
     let path_data = path_from_points(&pts);
     (metrics, p, h, path_data)
 }

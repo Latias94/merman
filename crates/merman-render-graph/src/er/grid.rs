@@ -71,7 +71,11 @@ pub fn layout(
         let metrics = er_subgraph_title_metrics(
             group,
             measurer,
-            &settings.label_style,
+            prepared_labels.subgraph_title_style(
+                &group.id,
+                &settings.label_style,
+                settings.relationship_html_labels,
+            ),
             settings.relationship_html_labels,
         );
         work.checkpoint(OperationPhase::Layout)?;

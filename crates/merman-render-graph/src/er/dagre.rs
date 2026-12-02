@@ -141,8 +141,14 @@ pub fn layout(
     // Insert groups in reverse declaration order, matching Mermaid's `getData()` projection and
     // keeping nested group order deterministic for Dagre's compound ranking.
     for subgraph in model.subgraphs.iter().rev() {
+        let style = prepared_labels.subgraph_title_style(
+            &subgraph.id,
+            &label_style,
+            relationship_html_labels,
+        );
         let metrics =
-            er_subgraph_title_metrics(subgraph, measurer, &label_style, relationship_html_labels);
+            er_subgraph_title_metrics(subgraph, measurer, style, relationship_html_labels);
+        work_control.charge_adapter(0)?;
         let has_children = parent_forest.has_children(subgraph.id.as_str());
         let node_label = if has_children {
             NodeLabel::default()

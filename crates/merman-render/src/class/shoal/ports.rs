@@ -72,7 +72,7 @@ impl Footprint {
         };
         spacing
             .min_port_pitch
-            .max(self.marker_half + next.marker_half + 2.0)
+            .max(self.marker_half.max(shaft_outset) + next.marker_half.max(shaft_outset) + 2.0)
             .max(gutter(self.label_width, next.marker_half))
             .max(gutter(next.label_width, self.marker_half))
     }
@@ -109,14 +109,17 @@ pub(super) fn reserve_dense_terminal_faces(
     if graph.edges.len() < 3 {
         return Ok(resized);
     }
+    let spacing = Spacing::default();
+    let wide_shaft = 2.0 * shaft_outset + 2.0 > spacing.min_port_pitch;
     work.charge_adapter(graph.edges.len())?;
-    if graph
-        .edges
-        .iter()
-        .filter(|edge| edge.start_label.is_some() || edge.end_label.is_some())
-        .take(2)
-        .count()
-        < 2
+    if !wide_shaft
+        && graph
+            .edges
+            .iter()
+            .filter(|edge| edge.start_label.is_some() || edge.end_label.is_some())
+            .take(2)
+            .count()
+            < 2
     {
         return Ok(resized);
     }
@@ -135,7 +138,6 @@ pub(super) fn reserve_dense_terminal_faces(
     work.charge_adapter(work.checked_mul(node_count, 2)?)?;
     work.charge_adapter(work.checked_mul(graph.edges.len(), 2)?)?;
     let mut demands = work.try_filled(node_count, [FaceDemand::default(); 2])?;
-    let spacing = Spacing::default();
     for edge in &graph.edges {
         work.checkpoint()?;
         if edge.source == edge.target {
@@ -171,10 +173,9 @@ pub(super) fn reserve_dense_terminal_faces(
         // Opposite faces share the same box dimension. Sparse faces and single-peer bundles
         // keep their measured size until routing reveals the room available at their contacts.
         let mut span = 0.0_f64;
-        for demand in ends
-            .into_iter()
-            .filter(|demand| demand.contacts >= 3 && demand.labels >= 2 && demand.multiple_peers)
-        {
+        for demand in ends.into_iter().filter(|demand| {
+            demand.contacts >= 3 && demand.multiple_peers && (wide_shaft || demand.labels >= 2)
+        }) {
             if !demand.span.is_finite() {
                 return Err(work.record_arithmetic_overflow().into());
             }
@@ -201,6 +202,7 @@ pub(super) fn parallel_ports(
     graph: &MeasuredGraph,
     profiles: &[ShapePortProfile],
     solved: &SolvedGraph,
+    shaft_outset: f64,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Vec<PortHints>> {
     work.charge_adapter(graph.edges.len())?;
@@ -261,7 +263,9 @@ pub(super) fn parallel_ports(
             edge: index,
             reversed,
             ports,
-            ink_width: label_width.max(spec.start_marker.width.max(spec.end_marker.width)),
+            ink_width: label_width
+                .max(spec.start_marker.width.max(spec.end_marker.width))
+                .max(2.0 * shaft_outset),
         });
     }
 
@@ -358,11 +362,14 @@ pub(super) fn reserve_terminal_faces(
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
     let edges = &measured.graph.edges;
+    let spacing = Spacing::default();
+    let wide_shaft = 2.0 * shaft_outset + 2.0 > spacing.min_port_pitch;
     work.charge_adapter(edges.len())?;
     if edges.len() < 2
-        || !edges
-            .iter()
-            .any(|edge| edge.start_label.is_some() || edge.end_label.is_some())
+        || (!wide_shaft
+            && !edges
+                .iter()
+                .any(|edge| edge.start_label.is_some() || edge.end_label.is_some()))
     {
         return Ok(());
     }
@@ -419,13 +426,13 @@ pub(super) fn reserve_terminal_faces(
             .then(a.edge.cmp(&b.edge))
             .then(a.start.cmp(&b.start))
     });
-    let spacing = Spacing::default();
     for face in contacts.chunk_by(|a, b| a.face() == b.face()) {
         work.charge_adapter(work.checked_mul(face.len(), 5)?)?;
         if face.len() < 2
-            || !face
-                .iter()
-                .any(|contact| contact.footprint.label_width.is_some())
+            || (!wide_shaft
+                && !face
+                    .iter()
+                    .any(|contact| contact.footprint.label_width.is_some()))
         {
             continue;
         }
@@ -456,7 +463,8 @@ pub(super) fn reserve_terminal_faces(
                 .any(|contact| seats[contact.edge][usize::from(contact.start)].crowded)
             && face.windows(2).all(|pair| {
                 let [a, b] = [&pair[0], &pair[1]];
-                let ink = a.footprint.marker_half + b.footprint.marker_half;
+                let ink = a.footprint.marker_half.max(shaft_outset)
+                    + b.footprint.marker_half.max(shaft_outset);
                 b.cross - a.cross + 1e-6 >= spacing.min_port_pitch.max(ink)
             })
         {
@@ -689,6 +697,7 @@ mod tests {
             &graph,
             &[profile.clone(), profile.clone()],
             &solved,
+            0.5,
             &mut work,
         )
         .unwrap();
@@ -702,7 +711,7 @@ mod tests {
                 let mut profiles = [profile.clone(), profile.clone()];
                 profiles[end] = profile.clone().with_port_span(side, span);
                 assert!(
-                    parallel_ports(&graph, &profiles, &solved, &mut work)
+                    parallel_ports(&graph, &profiles, &solved, 0.5, &mut work)
                         .unwrap()
                         .is_empty()
                 );
@@ -799,7 +808,7 @@ mod tests {
             RenderResourcePolicy::unbounded_for_trusted_input(),
         ));
         let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
-        let hints = parallel_ports(&graph, &profiles, &solved, &mut work).unwrap();
+        let hints = parallel_ports(&graph, &profiles, &solved, 0.5, &mut work).unwrap();
         work.finish().unwrap();
         assert_eq!(hints.len(), 7);
         assert_eq!(meter.used(), 40);
@@ -811,7 +820,7 @@ mod tests {
         let meter = Arc::new(OperationWorkMeter::new(policy));
         let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
         let crate::Error::ResourceLimitExceeded(error) =
-            parallel_ports(&graph, &profiles, &solved, &mut work).unwrap_err()
+            parallel_ports(&graph, &profiles, &solved, 0.5, &mut work).unwrap_err()
         else {
             panic!("expected deterministic ceiling error on first sorted bundle");
         };

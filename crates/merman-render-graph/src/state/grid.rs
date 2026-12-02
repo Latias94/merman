@@ -24,11 +24,11 @@ use super::flat_input::{
     FlatStateNode, charge_node_label, layout_bounds, resolve_directions, state_input,
 };
 use super::{
-    StateConfigView, StateDiagramLayout, StateLabelOwner, StateLabelSidecarBuilder,
-    StateLayoutSettings, StateNode, StateNodeStylePlan, StateStylePlan,
+    StateConfigView, StateContainment, StateDiagramLayout, StateLabelOwner,
+    StateLabelSidecarBuilder, StateLayoutSettings, StateNode, StateNodeStylePlan, StateStylePlan,
     measure_state_markdown_label, normalize_dir, state_fork_join_painted_dimensions,
-    state_hidden_prefixes, state_node_dimensions, state_node_is_effective_group,
-    state_node_label_text, title_label_metrics, transition_end_barb, validate_state_parent_cycles,
+    state_node_dimensions, state_node_is_effective_group, state_node_label_text,
+    title_label_metrics, transition_end_barb,
 };
 use crate::label_rect::LabelRect;
 
@@ -64,9 +64,15 @@ pub fn layout(
     work: &Arc<OperationWorkMeter>,
 ) -> Result<(StateDiagramLayout, GridPaint)> {
     work.checkpoint(OperationPhase::Layout)?;
-    validate_state_parent_cycles(model)?;
     let config = effective_config.as_config();
-    let hidden = state_hidden_prefixes(model);
+    let fallback;
+    let containment = if let Some(containment) = style.containment() {
+        containment
+    } else {
+        fallback = StateContainment::build(model, false, work, OperationPhase::Layout)?;
+        &fallback
+    };
+    let hidden = containment.hidden();
     let measurements = Measurements {
         config,
         settings: StateConfigView::new(config)
@@ -81,7 +87,7 @@ pub fn layout(
             .unwrap_or(120.0),
     };
 
-    let input = state_input(model, &hidden, work, "grid")?;
+    let input = state_input(model, containment, work, "grid")?;
     let nodes = &input.nodes;
     let directions = resolve_directions(
         nodes,

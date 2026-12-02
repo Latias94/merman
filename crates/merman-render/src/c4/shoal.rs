@@ -1149,8 +1149,9 @@ mod tests {
             .unwrap();
         let (_, report) = svg.into_completion().into_output_and_report();
         let units = report.session_report().layout_work_units();
+        // Matches the constrained layout ceiling including metered Clearance BVH paint queries.
         assert!(
-            units <= 115_000,
+            units <= 125_000,
             "64-card C4 used {units} layout work units"
         );
     }

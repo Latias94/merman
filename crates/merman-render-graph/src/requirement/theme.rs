@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use merman_model::families::requirement::RequirementDiagramModel;
 use merman_model::presentation::PresentationConfig;
 
@@ -8,9 +6,10 @@ use merman_theme_contract::v2::{Color, FamilyTheme};
 
 mod node_visual;
 
+pub(super) use node_visual::RequirementNodeVisual;
+
 #[derive(Debug)]
 pub struct RequirementPaintThemePlan {
-    node_visuals: BTreeMap<usize, node_visual::RequirementNodeVisual>,
     css: super::RequirementCssBinding,
 }
 
@@ -25,21 +24,14 @@ impl RequirementPaintThemePlan {
             || super::RequirementCssBinding::resolve(config.as_value(), None, None),
             |(theme, canvas)| super::RequirementCssBinding::resolve_native(theme, config, canvas),
         );
-        Self {
-            css,
-            node_visuals: BTreeMap::new(),
-        }
-        .prepare_node_visuals(model, config, work)
+        Self { css }.prepare_node_visuals(model, config, work)
     }
 
     pub fn css(&self) -> &super::RequirementCssBinding {
         &self.css
     }
 
-    pub(crate) fn node_visual(
-        &self,
-        source_ordinal: usize,
-    ) -> Option<&node_visual::RequirementNodeVisual> {
-        self.node_visuals.get(&source_ordinal)
+    pub(crate) fn node_visual(&self, source_ordinal: usize) -> Option<&RequirementNodeVisual> {
+        self.css.node_visuals.get(&source_ordinal)
     }
 }

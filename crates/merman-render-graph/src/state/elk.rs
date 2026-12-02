@@ -4,9 +4,6 @@
 //! cyclic-special nodes belong only to its own adapter.
 
 use super::config::{StateConfigView, normalize_dir, state_node_is_effective_group};
-use super::layout_input::{
-    note_group_owner_id, state_hidden_prefixes, validate_state_parent_cycles,
-};
 use super::measure::{
     edge_label_metrics, state_fork_join_painted_dimensions, state_node_dimensions,
     title_label_metrics,
@@ -66,41 +63,34 @@ pub fn layout(
     operation_seed: elk::ElkOperationSeed,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<StateDiagramLayout> {
-    validate_state_parent_cycles(model)?;
-    let hidden = state_hidden_prefixes(model);
+    let containment = style_plan
+        .containment()
+        .expect("State containment is prepared");
+    let hidden = containment.hidden();
     let settings =
         StateConfigView::new(config).layout_settings(&model.direction, style_plan.compatibility());
     let root_direction = elk_direction(settings.direction);
     let requested_direction = |value: &str| elk_direction(direction_from_rank(value));
     // The parser retains each note declaration, while StateDB overwrites the physical
     // note-group metadata. Preserve the final group identity without orphaning earlier notes.
-    let mut note_groups = HashMap::new();
-    for node in &model.nodes {
-        if node.shape == "noteGroup"
-            && let Some(owner) = note_group_owner_id(&node.id)
-        {
-            note_groups.insert(owner, node.id.as_str());
+    let mut canonical_groups = HashMap::new();
+    canonical_groups
+        .try_reserve(model.nodes.len())
+        .map_err(|_| super::containment::allocation_failed())?;
+    for (slot, node) in model.nodes.iter().enumerate() {
+        work.charge_adapter(1)?;
+        let canonical = containment.canonical_slot(slot);
+        if slot != canonical {
+            canonical_groups.insert(node.id.as_str(), model.nodes[canonical].id.as_str());
         }
     }
-    let canonical_groups: HashMap<_, _> = model
-        .nodes
-        .iter()
-        .filter(|node| node.shape == "noteGroup")
-        .filter_map(|node| {
-            note_group_owner_id(&node.id)
-                .and_then(|owner| note_groups.get(owner).copied())
-                .map(|canonical| (node.id.as_str(), canonical))
-        })
-        .collect();
     let canonical =
         |id: &str| -> String { canonical_groups.get(id).copied().unwrap_or(id).to_owned() };
     let resolved_directions = elk_adapter::resolved_node_directions(
-        model.nodes.iter().map(|node| {
+        model.nodes.iter().enumerate().map(|(slot, node)| {
             (
                 node.id.as_str(),
-                node.parent_id
-                    .as_deref()
-                    .map(|id| canonical_groups.get(id).copied().unwrap_or(id)),
+                containment.parent(model, slot),
                 node.dir.as_deref().map(requested_direction),
             )
         }),
@@ -111,8 +101,8 @@ pub fn layout(
     let mut nodes = Vec::with_capacity(model.nodes.len());
     let mut source_nodes = HashMap::new();
     let mut painted_group_labels = HashMap::new();
-    for node in &model.nodes {
-        if hidden.is_hidden(&node.id) || canonical(&node.id) != node.id {
+    for (slot, node) in model.nodes.iter().enumerate() {
+        if hidden.is_hidden(&node.id) || containment.canonical_slot(slot) != slot {
             continue;
         }
         let group = state_node_is_effective_group(node);
@@ -181,11 +171,7 @@ pub fn layout(
             label_text: group.then_some(title),
             width,
             height,
-            parent: node
-                .parent_id
-                .as_deref()
-                .filter(|id| !hidden.is_hidden(id))
-                .map(canonical),
+            parent: containment.parent(model, slot).map(str::to_owned),
             direction: node
                 .dir
                 .as_deref()

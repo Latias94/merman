@@ -24,6 +24,7 @@ use merman_model::families::flowchart::{
     FlowEdgeStroke, FlowEdgeVisibility, FlowNode, FlowchartModel, FlowchartRenderContext,
 };
 use merman_model::presentation::PresentationConfig;
+use merman_render_core::graph_layout::ResolvedMetric;
 use merman_render_core::graph_layout::shoal::project_endpoint;
 use merman_render_flow::edge_labels::HTML_EDGE_LABEL_INSET_PX;
 use merman_render_flow::node_geometry::contour as flow_contour;
@@ -132,26 +133,6 @@ impl BundleDemand {
     }
 }
 
-fn admit_paint_clearance(
-    nodes: usize,
-    clusters: usize,
-    edges: usize,
-    labels: usize,
-    work: &mut OperationLayoutWorkControl,
-) -> Result<()> {
-    if edges == 0 {
-        return Ok(());
-    }
-    let shapes = work.checked_add(nodes, clusters)?;
-    work.charge_adapter(work.checked_add(shapes, edges)?)?;
-    let boxes = work.checked_add(
-        work.checked_add(shapes, labels)?,
-        work.checked_mul(edges, 2)?,
-    )?;
-    let levels = boxes.checked_ilog2().unwrap_or(0) as usize + 1;
-    work.charge_adapter(work.checked_mul(boxes, levels)?)
-}
-
 #[allow(
     clippy::too_many_arguments,
     reason = "The adapter receives prepared measurement inputs and the family output purpose."
@@ -167,9 +148,56 @@ pub(crate) fn layout(
     prepared_theme: &FlowchartPreparedTheme,
     prepare_for_svg: bool,
 ) -> Result<FlowchartLayout> {
+    layout_with_title(
+        model,
+        render_context,
+        class_defs,
+        config,
+        execution,
+        labels,
+        edge_styles,
+        prepared_theme,
+        None,
+        prepare_for_svg,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The adapter receives prepared measurement inputs and the family output purpose."
+)]
+pub(crate) fn layout_with_title(
+    model: &FlowchartModel,
+    render_context: &FlowchartRenderContext,
+    class_defs: &super::FlowchartClassDefinitions<'_>,
+    config: &PresentationConfig,
+    execution: &LayoutExecution<'_>,
+    labels: Option<&FlowchartSvgLabelSidecarBuilder>,
+    edge_styles: &crate::svg::FlowchartEdgeStylePlan,
+    prepared_theme: &FlowchartPreparedTheme,
+    diagram_title: Option<&str>,
+    prepare_for_svg: bool,
+) -> Result<FlowchartLayout> {
     OperationLayoutWorkControl::scope(execution.work_meter(), |work| {
         work.charge_adapter(0)?;
         let config_view = FlowchartConfigView::new(config);
+        let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
+        let agentflow = model.keyword == "agentflow-beta";
+        let defaults = merman_layout_shoal::Spacing::default();
+        let native = prepared_theme.native.as_ref();
+        let spacing_scale = native.map_or(1.0, |theme| {
+            merman_render_flow::layout_config::density_scales(theme.form.density).1
+        });
+        let authored =
+            config_view.shoal_authored_spacing(agentflow, native.is_none() && !fit_width);
+        let resolved_spacing = std::array::from_fn(|index| {
+            let fallback = [defaults.node, defaults.rank][index];
+            ResolvedMetric::new(
+                authored[index].unwrap_or(fallback),
+                authored[index].is_some(),
+            )
+            .scaled(spacing_scale)
+        });
         let view = FlowchartRenderModelRef::new(model, render_context).with_shoal_svg_text(
             config_view.node_html_labels(),
             config_view.effective_html_labels(),
@@ -184,7 +212,6 @@ pub(crate) fn layout(
             edge_styles,
         )
         .with_shoal_svg_node_wrapping();
-        let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
         if prepared_theme.native.is_some() {
             edge_styles.bind_shoal_path_sources(&prepared_theme.compatibility, work)?;
         }
@@ -197,17 +224,23 @@ pub(crate) fn layout(
             fit_width,
             work,
         )?;
+        let canvas_padding = execution
+            .family
+            .session()
+            .native_theme()
+            .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
+        let diagram_padding = config_view.render_diagram_padding();
         let viewport_x_outset = if fit_width {
-            let canvas_padding = execution
-                .family
-                .session()
-                .native_theme()
-                .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
-            let insets = merman_render_flow::document::shoal_viewport_x_insets(
-                prepared_theme,
-                config_view.render_diagram_padding(),
-                bindings.edge_stroke_outset,
-            );
+            let insets = if native.is_none() && config_view.has_authored_diagram_padding(agentflow)
+            {
+                [diagram_padding; 2]
+            } else {
+                merman_render_flow::document::shoal_viewport_x_insets(
+                    prepared_theme,
+                    diagram_padding,
+                    bindings.edge_stroke_outset,
+                )
+            };
             work.charge_adapter(bindings.node_stroke_outsets.len())?;
             let mut has_outset = false;
             for stroke in &mut bindings.node_stroke_outsets {
@@ -239,6 +272,7 @@ pub(crate) fn layout(
                     allow_turn: true,
                     viewport_x_outset,
                     fit_width_node_outsets: &bindings.node_stroke_outsets,
+                    resolved_spacing: Some(resolved_spacing),
                     ..Default::default()
                 },
                 work,
@@ -251,8 +285,37 @@ pub(crate) fn layout(
         {
             (solved, placement) = candidate;
         }
-        drop(graph);
-        bindings.project(view, &measurement, solved, placement, prepare_for_svg, work)
+        if let (Some(observation), Some(title)) = (
+            placement.adaptation,
+            diagram_title
+                .map(str::trim)
+                .filter(|title| !title.is_empty()),
+        ) {
+            let title_style = merman_render_flow::document::diagram_title_style(
+                native,
+                &config_view.font_family(),
+            );
+            let width = merman_render_flow::document::shoal_title_viewport_width(
+                title,
+                &title_style,
+                observation.requested_width(),
+                diagram_padding + canvas_padding,
+                execution.text_measurer(),
+                work,
+            )?;
+            placement.adaptation = Some(crate::LayoutAdaptationObservation::fit_width(
+                observation.requested_width(),
+                observation.actual_width().max(width),
+            ));
+        }
+        bindings.project(
+            view,
+            &measurement,
+            graph.nodes,
+            (solved, placement),
+            prepare_for_svg,
+            work,
+        )
     })
 }
 
@@ -348,7 +411,15 @@ fn measure(
     };
     let mut endpoints =
         work.try_hash_map(work.checked_add(view.nodes.len(), view.subgraphs.len())?)?;
-    let groups = groups::measure(view, measurement, config, &mut graph, &mut endpoints, work)?;
+    let groups = groups::measure(
+        view,
+        measurement,
+        config,
+        prepared_theme,
+        &mut graph,
+        &mut endpoints,
+        work,
+    )?;
     let mut bindings = FlowchartBindings {
         nodes: work.try_vec_with_capacity(view.nodes.len())?,
         profiles: work.try_vec_with_capacity(view.nodes.len())?,
@@ -847,8 +918,8 @@ impl FlowchartBindings {
         mut self,
         model: FlowchartRenderModelRef<'_>,
         measurement: &FlowchartMeasurement<'_>,
-        solved: SolvedGraph,
-        placement: GraphPlacement,
+        measured_nodes: Vec<MeasuredNode>,
+        (solved, placement): (SolvedGraph, GraphPlacement),
         prepare_for_svg: bool,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<FlowchartLayout> {
@@ -867,15 +938,19 @@ impl FlowchartBindings {
             self.profiles[index] = flow_contour::fork_join(rect.width, rect.height);
         }
         work.charge_adapter(self.nodes.len())?;
-        for (node, rect) in self.nodes.iter_mut().zip(solved.nodes) {
+        let mut node_parents = work.try_vec_with_capacity(self.nodes.len())?;
+        for ((node, rect), measured) in self.nodes.iter_mut().zip(solved.nodes).zip(measured_nodes)
+        {
             let center = rect.center();
             node.x = center.x;
             node.y = center.y;
             node.width = rect.width;
             node.height = rect.height;
+            node_parents.push(measured.parent);
         }
         work.charge_adapter(self.groups.len())?;
-        let group_parents = solved.groups.iter().map(|group| group.parent).collect();
+        let mut group_parents = work.try_vec_with_capacity(self.groups.len())?;
+        group_parents.extend(solved.groups.iter().map(|group| group.parent));
         let (clusters, struck_group_titles) =
             groups::project(&self.groups, solved.groups, model, &measurement.settings);
         work.charge_adapter(model.edges.len())?;
@@ -885,10 +960,8 @@ impl FlowchartBindings {
             .then(|| work.try_vec_with_capacity(edge_count))
             .transpose()?;
         let mut edges = work.try_vec_with_capacity(if prepare_for_svg { 0 } else { edge_count })?;
-        let mut label_count = 0;
         for (&key, route) in self.edge_keys.iter().zip(solved.edges) {
             work.charge_adapter(route.points.len())?;
-            label_count += usize::from(route.label.is_some());
             let mut points = work.try_vec_with_capacity(route.points.len())?;
             let mut knots = work.try_vec_with_capacity(route.points.len())?;
             for point in route.points {
@@ -936,18 +1009,12 @@ impl FlowchartBindings {
                 self.nodes.iter().map(|node| node.id.clone()).collect(),
             );
         }
-        admit_paint_clearance(
-            self.nodes.len(),
-            clusters.len(),
-            edge_count,
-            label_count,
-            work,
-        )?;
         Ok(FlowchartLayout {
             nodes: self.nodes,
             edges,
             clusters,
-            edge_owners: FlowchartEdgeOwners::new(self.edge_keys),
+            edge_owners: FlowchartEdgeOwners::new(self.edge_keys)
+                .with_solved_node_parents(node_parents),
             bounds,
             dom_node_order_by_root,
             uses_elk_adapter_dom: false,

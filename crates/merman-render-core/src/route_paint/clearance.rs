@@ -1,4 +1,4 @@
-use super::RoutePaintError;
+use super::{PaintCharge, RoutePaintError};
 use crate::route_types::{Endpoint, RoutePoint, Side};
 use kurbo::{CubicBez, Line, ParamCurve, PathSeg, Point, Rect, Vec2};
 #[cfg(feature = "layout-shoal")]
@@ -12,22 +12,24 @@ use std::sync::Arc;
 
 const DETOUR_WORK_LIMIT: usize = 4096;
 
-pub(super) struct DetourBudget {
+pub(super) struct DetourBudget<'a> {
     remaining: usize,
     allow_shortcuts: bool,
+    pub(super) work: PaintCharge<'a>,
 }
 
-impl Default for DetourBudget {
+impl Default for DetourBudget<'_> {
     fn default() -> Self {
-        Self::new(false)
+        Self::new(false, PaintCharge::default())
     }
 }
 
-impl DetourBudget {
-    pub(super) fn new(allow_shortcuts: bool) -> Self {
+impl<'a> DetourBudget<'a> {
+    pub(super) fn new(allow_shortcuts: bool, work: PaintCharge<'a>) -> Self {
         Self {
             remaining: DETOUR_WORK_LIMIT,
             allow_shortcuts,
+            work,
         }
     }
 
@@ -40,10 +42,15 @@ impl DetourBudget {
         if !self.can_try_shortcut() {
             return Err(RoutePaintError::DetourBudgetExceeded);
         }
-        self.visit()
+        self.visit_local()
     }
 
     fn visit(&mut self) -> Result<(), RoutePaintError> {
+        self.visit_local()?;
+        self.work.charge(1)
+    }
+
+    fn visit_local(&mut self) -> Result<(), RoutePaintError> {
         self.remaining = self
             .remaining
             .checked_sub(1)
@@ -173,8 +180,7 @@ impl Clearance {
             stroke_outset,
             node_outset: stroke_outset,
             recovery: Recovery::None,
-            #[cfg(feature = "layout-shoal")]
-            charge_visit: None,
+            work: PaintCharge::default(),
         }
     }
 }
@@ -197,8 +203,7 @@ pub struct EdgeClearance<'a> {
     stroke_outset: f64,
     node_outset: f64,
     recovery: Recovery,
-    #[cfg(feature = "layout-shoal")]
-    charge_visit: Option<&'a dyn Fn() -> Result<(), RoutePaintError>>,
+    work: PaintCharge<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -215,12 +220,8 @@ impl<'a> EdgeClearance<'a> {
         self
     }
 
-    #[cfg(feature = "layout-shoal")]
-    pub(super) fn with_visit_charge(
-        mut self,
-        charge: &'a dyn Fn() -> Result<(), RoutePaintError>,
-    ) -> Self {
-        self.charge_visit = Some(charge);
+    pub(super) fn with_visit_charge(mut self, work: PaintCharge<'a>) -> Self {
+        self.work = work;
         self
     }
 
@@ -290,10 +291,7 @@ impl<'a> EdgeClearance<'a> {
             if let Some(charge) = detour_visit.as_deref_mut() {
                 charge()?;
             }
-            #[cfg(feature = "layout-shoal")]
-            if let Some(charge) = self.charge_visit {
-                charge()?;
-            }
+            self.work.charge(1)?;
             if !overlaps(rect, query) {
                 return Ok(Continue(false));
             }
@@ -385,11 +383,13 @@ impl<'a> EdgeClearance<'a> {
     pub(super) fn allows_sweep_shortcut(
         self,
         curve: CubicBez,
-        budget: &mut DetourBudget,
+        budget: &mut DetourBudget<'_>,
     ) -> Result<bool, RoutePaintError> {
         let (from, to) = (curve.p0, curve.p3);
+        let budget_work = budget.work;
         let mut charge_visit = || budget.visit_shortcut();
         let mut attempt = || {
+            budget_work.charge(1)?;
             charge_visit()?;
             Ok(!self.query_line(from, to, Some(&mut charge_visit))?
                 && (super::aligned(from, to)
@@ -456,8 +456,33 @@ impl<'a> EdgeClearance<'a> {
     }
 
     pub(super) fn blocks_path(self, points: &[Point]) -> Result<bool, RoutePaintError> {
-        for leg in points.windows(2) {
-            if self.blocks_line(leg[0], leg[1])? {
+        const LEGS: usize = 4;
+        for (index, rest) in points.get(1..).unwrap_or_default().chunks(LEGS).enumerate() {
+            let start = index * LEGS;
+            let path = &points[start..start + rest.len() + 1];
+            if path.len() == 2 {
+                if self.blocks_line(path[0], path[1])? {
+                    return Ok(true);
+                }
+                continue;
+            }
+            let mut legs = [Rect::ZERO; LEGS];
+            let legs = &mut legs[..rest.len()];
+            let mut bounds = Rect::from_points(path[0], path[0]);
+            for (leg, pair) in legs.iter_mut().zip(path.windows(2)) {
+                let extent = Rect::from_points(pair[0], pair[1]);
+                bounds = bounds.union(extent);
+                *leg = (extent + self.paint_to_layout).inflate(self.node_outset, self.node_outset);
+            }
+            if self.query(
+                bounds,
+                None,
+                |rect| legs.iter().any(|&leg| overlaps(rect, leg)),
+                |rect| {
+                    path.windows(2)
+                        .any(|pair| line_enters(pair[0], pair[1], rect))
+                },
+            )? {
                 return Ok(true);
             }
         }
@@ -482,17 +507,17 @@ impl<'a> EdgeClearance<'a> {
         self,
         from: Point,
         to: Point,
-        budget: &mut DetourBudget,
+        budget: &mut DetourBudget<'_>,
     ) -> Result<bool, RoutePaintError> {
         budget.visit()?;
-        self.query_line(from, to, Some(&mut || budget.visit()))
+        self.query_line(from, to, Some(&mut || budget.visit_local()))
     }
 
     fn clear_elbow(
         self,
         from: Point,
         to: Point,
-        budget: &mut DetourBudget,
+        budget: &mut DetourBudget<'_>,
     ) -> Result<Option<Point>, RoutePaintError> {
         if super::aligned(from, to) {
             return Ok(None);
@@ -512,26 +537,36 @@ impl<'a> EdgeClearance<'a> {
         from: Point,
         to: Point,
         orthogonal: bool,
-        budget: &mut DetourBudget,
+        budget: &mut DetourBudget<'_>,
     ) -> Result<Vec<Point>, RoutePaintError> {
+        let work = budget.work;
         if let Some(elbow) = self.clear_elbow(from, to, budget)? {
-            return Ok(vec![elbow, to]);
+            let mut path = Vec::new();
+            work.reserve(&mut path, 2)?;
+            path.extend([elbow, to]);
+            return Ok(path);
         }
         let mut bounds = Rect::from_points(from, to);
         let mut points = Vec::new();
         loop {
             points.clear();
+            work.reserve(&mut points, 1)?;
             points.push(from);
             let mut expanded = bounds;
+            let mut allocation = Ok(());
             let occupied = self.query(
                 bounds,
-                Some(&mut || budget.visit()),
+                Some(&mut || budget.visit_local()),
                 |_| true,
                 |rect| {
                     if line_enters(from, from, rect) || line_enters(to, to, rect) {
                         return true;
                     }
                     expanded = expanded.union(rect);
+                    allocation = work.reserve(&mut points, 4);
+                    if allocation.is_err() {
+                        return true;
+                    }
                     points.extend([
                         Point::new(rect.x0, rect.y0),
                         Point::new(rect.x0, rect.y1),
@@ -541,6 +576,7 @@ impl<'a> EdgeClearance<'a> {
                     false
                 },
             )?;
+            allocation?;
             if occupied {
                 return Err(RoutePaintError::NoClearDetour);
             }
@@ -559,7 +595,7 @@ impl<'a> EdgeClearance<'a> {
         points: &[Point],
         to: Point,
         orthogonal: bool,
-        budget: &mut DetourBudget,
+        budget: &mut DetourBudget<'_>,
     ) -> Result<Option<Vec<Point>>, RoutePaintError> {
         // Rectilinear visibility can use either elbow between obstacle corners. Store
         // the chosen elbow with the parent so the final path uses the checked legs.
@@ -570,17 +606,29 @@ impl<'a> EdgeClearance<'a> {
                 Ok((!self.blocks_detour_leg(from, to, budget)?).then_some(to))
             }
         };
-        let mut pending = VecDeque::from([0]);
-        let mut parents = vec![None; points.len()];
+        let work = budget.work;
+        work.charge(points.len())?;
+        let mut pending = VecDeque::new();
+        pending
+            .try_reserve(points.len())
+            .map_err(|_| RoutePaintError::ShaftAllocationFailed)?;
+        pending.push_back(0);
+        let mut parents = Vec::new();
+        work.reserve(&mut parents, points.len())?;
+        parents.resize(points.len(), None);
         while let Some(index) = pending.pop_front() {
             let from = points[index];
             if let Some(elbow) = connect(from, to, budget)? {
-                let mut path = vec![to];
+                let mut path = Vec::new();
+                work.reserve(&mut path, 2)?;
+                path.push(to);
                 if elbow != to {
                     path.push(elbow);
                 }
                 let mut current = index;
                 while let Some((parent, elbow)) = parents[current] {
+                    work.charge(1)?;
+                    work.reserve(&mut path, 2)?;
                     let point = points[current];
                     path.push(point);
                     if elbow != point {

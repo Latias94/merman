@@ -50,6 +50,7 @@ pub(super) struct ClassNodesRenderState<'a, O: SvgOutput> {
 pub(super) struct ClassNodesRenderContext<'a> {
     pub(super) layout: &'a ClassDiagramLayout,
     pub(super) namespace_ids: &'a HashMap<&'a str, String>,
+    pub(super) element_ids: &'a HashMap<&'a str, String>,
     pub(super) prepared_labels: &'a crate::class::ClassPreparedLabels,
     pub(super) prepared_svg_titles: &'a FxHashMap<String, crate::class::ClassPreparedSvgTitle>,
     pub(super) class_nodes_by_id: &'a FxHashMap<&'a str, ClassSvgNode<'a>>,
@@ -75,6 +76,10 @@ pub(super) struct ClassNodesRenderContext<'a> {
 }
 
 impl<'a> ClassNodesRenderContext<'a> {
+    fn element_dom_id<'id>(&'id self, suffix: &'id str) -> &'id str {
+        self.element_ids.get(suffix).map_or(suffix, String::as_str)
+    }
+
     fn relation_ink(&self) -> Result<Option<ClassRelationInk<'a>>> {
         if self.layout.clusters.is_empty()
             || !(self.uses_canonical_routes || self.settings.native_style.is_some())
@@ -354,13 +359,12 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
 
     // Mermaid 12 paints clusters before paths so namespace fills cannot cover relations.
     let mut relation_ink = ctx.relation_ink()?;
-    let clusters = &ctx.layout.clusters;
-    let paint_clusters = (0..clusters.len()).map(|index| {
+    let paint_clusters = root.cluster_ids.iter().enumerate().map(|(_index, id)| {
         #[cfg(feature = "layout-layered")]
-        let index = edge_ctx
-            .layered
-            .map_or(index, |layered| layered.cluster_order[index]);
-        &clusters[index]
+        if let Some(layered) = edge_ctx.layered {
+            return &ctx.layout.clusters[layered.cluster_order[_index]];
+        }
+        clusters_by_id[id.as_str()]
     });
     detail.clusters += render_class_namespace_cluster_group(
         out,
@@ -748,6 +752,7 @@ fn render_class_node_id<O: SvgOutput>(
             position,
             &ClassNoteRenderContext {
                 diagram_id: ctx.diagram_id,
+                dom_id: ctx.element_dom_id(note.id),
                 measurer: ctx.measurer,
                 text_style: settings.text_style(),
                 line_height: settings.line_height,
@@ -791,6 +796,7 @@ fn render_class_node_id<O: SvgOutput>(
             position,
             &ClassInterfaceRenderContext {
                 diagram_id: ctx.diagram_id,
+                dom_id: ctx.element_dom_id(iface.id),
                 measurer: ctx.measurer,
                 text_style: settings.text_style(),
                 use_html_labels: settings.diagram_use_html_labels || prepared_math.is_some(),
@@ -872,6 +878,7 @@ fn render_class_node_id<O: SvgOutput>(
         position,
         &ClassNodeShellContext {
             diagram_id: ctx.diagram_id,
+            dom_id: ctx.element_dom_id(node.dom_id),
             emit: ctx.emit,
             look: settings.look.as_str(),
             security_level_loose: settings.security_level_loose,

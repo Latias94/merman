@@ -519,7 +519,7 @@ fn append_linear_route(
 fn append_shoal_command(
     command: RouteCommand,
     commands: &mut Vec<ScenePathCommand>,
-    meter: &OperationWorkMeter,
+    work: merman_render_core::route_paint::RoutePaintWork<'_>,
     translation: Vec2,
 ) -> Result<()> {
     let project = |point: kurbo::Point| [point.x + translation.x, point.y + translation.y];
@@ -546,8 +546,8 @@ fn append_shoal_command(
             end: project(end),
         },
     };
-    meter.charge_emit_work(1)?;
-    reserve(commands, 1)?;
+    work.charge(1)?;
+    work.reserve(commands, 1)?;
     commands.push(command);
     Ok(())
 }
@@ -777,7 +777,13 @@ fn render_scene(
                     axis,
                     &mut scratch,
                     &mut commands,
-                    |command, commands| append_shoal_command(command, commands, meter, translation),
+                    |command, commands| {
+                        let work = merman_render_core::route_paint::RoutePaintWork::new(
+                            meter,
+                            merman_model::OperationPhase::Emit,
+                        );
+                        append_shoal_command(command, commands, work, translation)
+                    },
                 )?
                 .ok_or_else(|| invalid("missing Flowchart canonical route"))?;
                 if commands.len() - start < 2 {
@@ -1190,8 +1196,10 @@ mod tests {
         };
         let render = |meter: &OperationWorkMeter, cancel: bool| {
             let mut commands = Vec::new();
+            let work =
+                merman_render_core::route_paint::RoutePaintWork::new(meter, OperationPhase::Emit);
             let result = route().paint_commands(&mut Default::default(), |command| {
-                append_shoal_command(command, &mut commands, meter, Vec2::ZERO)?;
+                append_shoal_command(command, &mut commands, work, Vec2::ZERO)?;
                 if cancel {
                     meter.control().cancel();
                 }
@@ -1207,32 +1215,32 @@ mod tests {
             )
         };
 
-        let exact = meter(2);
+        let exact = meter(3);
         let (result, commands) = render(&exact, false);
         assert!(result.is_ok());
-        assert_eq!((commands, exact.used()), (2, 2));
+        assert_eq!((commands, exact.used()), (2, 3));
 
-        let limited = meter(1);
+        let limited = meter(2);
         let (result, commands) = render(&limited, false);
         assert!(matches!(
             result,
             Err(RouteCommandError::Sink(Error::ResourceLimitExceeded(limit)))
-                if limit.limit == "max_layout_work_units" && limit.actual == 2 && limit.max == 1
+                if limit.limit == "max_layout_work_units" && limit.actual == 3 && limit.max == 2
         ));
-        assert_eq!((commands, limited.used()), (1, 1));
+        assert_eq!((commands, limited.used()), (1, 2));
         assert!(matches!(
             limited.control().terminal_checkpoint_at(OperationPhase::Layout),
             Err(OperationLedgerError::ResourceLimitExceeded(error))
                 if error.phase == OperationPhase::Emit
         ));
 
-        let cancelled = meter(2);
+        let cancelled = meter(3);
         let (result, commands) = render(&cancelled, true);
         assert!(matches!(
             result,
             Err(RouteCommandError::Sink(Error::Cancelled(error))) if error.phase == OperationPhase::Emit
         ));
-        assert_eq!((commands, cancelled.used()), (1, 1));
+        assert_eq!((commands, cancelled.used()), (1, 2));
         assert!(matches!(
             cancelled.control().terminal_checkpoint_at(OperationPhase::Layout),
             Err(OperationLedgerError::Cancelled(error)) if error.phase == OperationPhase::Emit

@@ -325,9 +325,11 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             ctx.relations_by_id.get(e.id.as_str()).copied()
         };
         let width_binding = ctx.relation_theme.relation_width();
-        let relation_stroke_width = relation
-            .and(width_binding.paint_width())
-            .or(uses_canonical_routes.then_some(1.0));
+        let relation_stroke_width = if uses_canonical_routes {
+            Some(width_binding.canonical_width())
+        } else {
+            relation.and(width_binding.paint_width())
+        };
         let stroke_outset = relation_stroke_width.map_or(0.0, |width| f64::from(width) / 2.0);
         let mut shaft_markers = [
             relation.and_then(|relation| class_marker_name(relation.relation.type1, true)),

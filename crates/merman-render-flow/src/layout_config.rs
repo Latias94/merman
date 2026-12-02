@@ -12,10 +12,12 @@ pub use typography::{FlowchartBaseTypographyPlan, FlowchartBaseTypographyStyles}
 use std::borrow::Cow;
 
 use merman_model::families::flowchart::FlowchartModel;
+use merman_model::presentation::PresentationConfig;
 use merman_render_core::config::{
     self, ConfigLookup, FontFamilyPolicy, HtmlLabelsPolicy, ResolvedRootConfig, config_bool,
     config_f64, config_string,
 };
+use merman_render_core::graph_layout::ResolvedMetric;
 use merman_render_core::text::{self, TextStyle, WrapMode};
 use merman_theme_contract::v2::Density;
 use serde_json::Value;
@@ -293,6 +295,82 @@ impl<'a, C: ConfigLookup + ?Sized> FlowchartConfigView<'a, C> {
     }
 }
 
+impl FlowchartConfigView<'_, PresentationConfig> {
+    fn resolved_node_padding(&self) -> ResolvedMetric {
+        let explicit = self
+            .effective_config
+            .explicit_config_owns_path("flowchart.padding")
+            && self
+                .flowchart_config
+                .get("padding")
+                .filter(|raw| raw.as_f64() != Some(0.0))
+                .and_then(config::json_f64)
+                .is_some();
+        ResolvedMetric::new(self.render_node_padding(), explicit)
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    #[doc(hidden)]
+    pub fn has_authored_diagram_padding(&self, agentflow: bool) -> bool {
+        let owner = if agentflow { "agentflow" } else { "flowchart" };
+        let path = if agentflow {
+            "agentflow.diagramPadding"
+        } else {
+            "flowchart.diagramPadding"
+        };
+        self.effective_config.explicit_config_owns_path(path)
+            && self
+                .effective_config
+                .as_value()
+                .get(owner)
+                .and_then(|section| section.get("diagramPadding"))
+                .and_then(config::json_f64)
+                .is_some()
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    #[doc(hidden)]
+    pub fn shoal_authored_spacing(&self, agentflow: bool, exact_classic: bool) -> [Option<f64>; 2] {
+        let config = self.effective_config;
+        ["nodeSpacing", "rankSpacing"].map(|key| {
+            let (flow_path, agent_path, default) = if key == "nodeSpacing" {
+                (
+                    "flowchart.nodeSpacing",
+                    "agentflow.nodeSpacing",
+                    DEFAULT_NODE_SPACING,
+                )
+            } else {
+                (
+                    "flowchart.rankSpacing",
+                    "agentflow.rankSpacing",
+                    DEFAULT_RANK_SPACING,
+                )
+            };
+            #[cfg(feature = "diagram-agentflow")]
+            if agentflow {
+                let (root, raw) = agentflow::agentflow_spacing_source(config.as_value(), key)?;
+                return config
+                    .explicit_config_owns_path(if root { key } else { agent_path })
+                    .then(|| config::json_f64(raw))
+                    .flatten();
+            }
+            #[cfg(not(feature = "diagram-agentflow"))]
+            let _ = (agentflow, agent_path);
+            if !config.explicit_config_owns_path(flow_path) {
+                return None;
+            }
+            if exact_classic {
+                Some(self.dagre_spacing_or_default(key, default))
+            } else {
+                self.flowchart_config
+                    .get(key)
+                    .filter(|raw| raw.as_f64() != Some(0.0))
+                    .and_then(config::json_f64)
+            }
+        })
+    }
+}
+
 pub struct FlowchartLayoutSettings {
     pub nodesep: f64,
     pub ranksep: f64,
@@ -320,7 +398,7 @@ pub struct FlowchartLayoutSettings {
 
 impl FlowchartLayoutSettings {
     pub fn resolve(
-        effective_config: &(impl ConfigLookup + ?Sized),
+        effective_config: &PresentationConfig,
         typography: Option<&FlowchartBaseTypographyPlan>,
         density: Option<Density>,
     ) -> Self {
@@ -329,7 +407,13 @@ impl FlowchartLayoutSettings {
             |plan| plan.layout_settings(effective_config),
         );
         if let Some(density) = density {
-            apply_density(&mut settings, density);
+            let (padding, spacing) = density_scales(density);
+            settings.node_padding = FlowchartConfigView::new(effective_config)
+                .resolved_node_padding()
+                .scaled(padding)
+                .value;
+            settings.nodesep *= spacing;
+            settings.ranksep *= spacing;
         }
         settings
     }
@@ -341,13 +425,6 @@ pub fn density_scales(density: Density) -> (f64, f64) {
         Density::Balanced => (1.0, 1.0),
         Density::Airy => (1.25, 1.2),
     }
-}
-
-fn apply_density(settings: &mut FlowchartLayoutSettings, density: Density) {
-    let (padding, spacing) = density_scales(density);
-    settings.node_padding *= padding;
-    settings.nodesep *= spacing;
-    settings.ranksep *= spacing;
 }
 
 fn flowchart_wrap_mode(html_labels: bool) -> WrapMode {

@@ -2,8 +2,10 @@
 
 #[cfg(feature = "layout-shoal")]
 use super::StateNode;
+use merman_model::OperationPhase;
 use merman_model::families::state::StateDiagramRenderModel as StateDiagramModel;
 use merman_render_core::layout_work::OperationLayoutWorkControl;
+use merman_render_core::resources::OperationWorkMeter;
 use merman_render_core::{Error, Result};
 use std::collections::HashMap;
 
@@ -68,41 +70,78 @@ pub(super) fn state_layout_adapter_work(
     )
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct HiddenPrefixTrieNode {
     children: HashMap<char, usize>,
     terminal: bool,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct HiddenPrefixMatcher {
     nodes: Vec<HiddenPrefixTrieNode>,
 }
 
 impl HiddenPrefixMatcher {
     fn from_prefixes(prefixes: impl IntoIterator<Item = String>) -> Self {
-        let mut matcher = Self {
-            nodes: vec![HiddenPrefixTrieNode::default()],
-        };
+        let mut matcher = Self::default();
         for prefix in prefixes {
-            let mut node_idx = 0usize;
-            for ch in prefix.chars() {
-                let next = if let Some(&next) = matcher.nodes[node_idx].children.get(&ch) {
-                    next
-                } else {
-                    let next = matcher.nodes.len();
-                    matcher.nodes.push(HiddenPrefixTrieNode::default());
-                    matcher.nodes[node_idx].children.insert(ch, next);
-                    next
-                };
-                node_idx = next;
-            }
-            matcher.nodes[node_idx].terminal = true;
+            matcher
+                .insert(&prefix)
+                .expect("allocate State hidden-note prefixes");
         }
         matcher
     }
 
+    pub(super) fn for_model(
+        model: &StateDiagramModel,
+        work: &OperationWorkMeter,
+        phase: OperationPhase,
+    ) -> Result<Self> {
+        let mut matcher = Self::default();
+        for (id, state) in &model.states {
+            let Some(note) = state.note.as_ref().filter(|note| note.position.is_none()) else {
+                work.checkpoint(phase)?;
+                continue;
+            };
+            work.charge_work(note.text.len(), phase)?;
+            if !note.text.trim().is_empty() {
+                work.charge_work(id.len(), phase)?;
+                matcher.insert(id)?;
+            }
+        }
+        Ok(matcher)
+    }
+
+    fn insert(&mut self, prefix: &str) -> Result<()> {
+        use super::containment::allocation_failed;
+        if self.nodes.is_empty() {
+            self.nodes.try_reserve(1).map_err(|_| allocation_failed())?;
+            self.nodes.push(HiddenPrefixTrieNode::default());
+        }
+        let mut node_idx = 0;
+        for ch in prefix.chars() {
+            if let Some(&next) = self.nodes[node_idx].children.get(&ch) {
+                node_idx = next;
+                continue;
+            }
+            self.nodes.try_reserve(1).map_err(|_| allocation_failed())?;
+            self.nodes[node_idx]
+                .children
+                .try_reserve(1)
+                .map_err(|_| allocation_failed())?;
+            let next = self.nodes.len();
+            self.nodes.push(HiddenPrefixTrieNode::default());
+            self.nodes[node_idx].children.insert(ch, next);
+            node_idx = next;
+        }
+        self.nodes[node_idx].terminal = true;
+        Ok(())
+    }
+
     pub fn is_hidden(&self, id: &str) -> bool {
+        if self.nodes.is_empty() {
+            return false;
+        }
         let mut node_idx = 0usize;
         for (byte_idx, ch) in id.char_indices() {
             let Some(&next) = self.nodes[node_idx].children.get(&ch) else {

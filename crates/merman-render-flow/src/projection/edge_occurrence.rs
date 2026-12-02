@@ -9,28 +9,44 @@ use std::collections::HashMap;
 /// Keeping the typed keys behind this family-owned seam prevents public Mermaid ids and naked
 /// `usize` sidecars from becoming competing sources of occurrence identity.
 #[derive(Debug, Clone, Default)]
-pub struct FlowchartEdgeOwners(Vec<FlowchartEdgeKey>);
+pub struct FlowchartEdgeOwners {
+    keys: Vec<FlowchartEdgeKey>,
+    solved_node_parents: Option<Vec<Option<u32>>>,
+}
 
 impl FlowchartEdgeOwners {
     pub fn new(keys: Vec<FlowchartEdgeKey>) -> Self {
-        Self(keys)
+        Self {
+            keys,
+            solved_node_parents: None,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn with_solved_node_parents(mut self, parents: Vec<Option<u32>>) -> Self {
+        self.solved_node_parents = Some(parents);
+        self
+    }
+
+    pub(crate) fn solved_node_parents(&self) -> Option<&[Option<u32>]> {
+        self.solved_node_parents.as_deref()
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_semantic_indices(indices: impl IntoIterator<Item = usize>) -> Self {
-        Self(indices.into_iter().map(FlowchartEdgeKey::new).collect())
+        Self::new(indices.into_iter().map(FlowchartEdgeKey::new).collect())
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.keys.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.keys.is_empty()
     }
 
     pub fn iter(&self) -> impl ExactSizeIterator<Item = FlowchartEdgeKey> + '_ {
-        self.0.iter().copied()
+        self.keys.iter().copied()
     }
 
     /// Returns `None` for complete, ordered regular ownership. Otherwise the

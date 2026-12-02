@@ -192,8 +192,42 @@ pub(super) fn text_style(config: &Value, actor: Option<bool>) -> TextStyle {
 
 type StyleValues<'a> = indexmap::IndexMap<&'a str, &'a str>;
 
-fn styles<'a>(
+pub(super) struct ModelIndices<'a> {
     model: &'a UsecaseDiagramModel,
+    class_defs: HashMap<&'a str, &'a [String]>,
+    boundary_ids: HashSet<&'a str>,
+}
+
+impl<'a> ModelIndices<'a> {
+    pub(super) fn new(
+        model: &'a UsecaseDiagramModel,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<Self> {
+        work.charge_adapter(work.checked_add(model.class_defs.len(), model.boundaries.len())?)?;
+        let mut class_defs = HashMap::new();
+        check_style_allocation(class_defs.try_reserve(model.class_defs.len()), work)?;
+        for definition in &model.class_defs {
+            work.charge_adapter(definition.id.len().div_ceil(16))?;
+            class_defs
+                .entry(definition.id.as_str())
+                .or_insert(definition.styles.as_slice());
+        }
+        let mut boundary_ids = HashSet::new();
+        check_style_allocation(boundary_ids.try_reserve(model.boundaries.len()), work)?;
+        for boundary in &model.boundaries {
+            work.charge_adapter(boundary.id.len().div_ceil(16))?;
+            boundary_ids.insert(boundary.id.as_str());
+        }
+        Ok(Self {
+            model,
+            class_defs,
+            boundary_ids,
+        })
+    }
+}
+
+fn styles<'a>(
+    indices: &ModelIndices<'a>,
     classes: &[String],
     inline: &'a [String],
     mut shape_css: Option<&mut OrderedShapeStyle<'a>>,
@@ -201,17 +235,9 @@ fn styles<'a>(
 ) -> Result<StyleValues<'a>> {
     let mut values = StyleValues::new();
     for name in std::iter::once("default").chain(classes.iter().map(String::as_str)) {
-        if let Some(definition) = model
-            .class_defs
-            .iter()
-            .find(|definition| definition.id == name)
-        {
-            apply_inline_styles(
-                &mut values,
-                &definition.styles,
-                shape_css.as_deref_mut(),
-                work,
-            )?;
+        work.charge_adapter(1 + name.len().div_ceil(16))?;
+        if let Some(&declarations) = indices.class_defs.get(name) {
+            apply_inline_styles(&mut values, declarations, shape_css.as_deref_mut(), work)?;
         }
     }
     apply_inline_styles(&mut values, inline, shape_css, work)?;
@@ -226,18 +252,16 @@ fn apply_inline_styles<'a>(
 ) -> Result<()> {
     use merman_render_core::mermaid_style::{is_label_style_key, parse_style_declaration};
     for item in inline {
-        if shape_css.is_some() {
-            work.charge_adapter(1 + item.len().div_ceil(64))?;
-        }
+        work.charge_adapter(1 + item.len().div_ceil(64))?;
         if let Some(declaration) = parse_style_declaration(item) {
             let property = declaration.property_source();
-            if let Some(css) = shape_css.as_deref_mut() {
-                if !is_label_style_key(declaration.property()) {
-                    css.push(&declaration, work)?;
-                }
-                if values.len() == values.capacity() && !values.contains_key(property) {
-                    check_style_allocation(values.try_reserve(1), work)?;
-                }
+            if let Some(css) = shape_css.as_deref_mut()
+                && !is_label_style_key(declaration.property())
+            {
+                css.push(&declaration, work)?;
+            }
+            if values.len() == values.capacity() && !values.contains_key(property) {
+                check_style_allocation(values.try_reserve(1), work)?;
             }
             values.insert(property, declaration.source_value());
         }
@@ -720,8 +744,9 @@ pub(super) fn measure(
     work: &mut OperationLayoutWorkControl,
     #[cfg(feature = "layout-grid")] grid_labels: Option<&mut super::grid::GridLabels<'_>>,
 ) -> Result<(Vec<UsecaseNodePlan>, Vec<UsecaseEdgePlan>)> {
+    let indices = ModelIndices::new(model, work)?;
     measure_pass(
-        model,
+        &indices,
         MeasureInputs {
             config,
             css,
@@ -737,7 +762,7 @@ pub(super) fn measure(
 
 #[cfg(feature = "layout-layered")]
 pub(super) fn measure_layered(
-    model: &UsecaseDiagramModel,
+    indices: &ModelIndices<'_>,
     config: &PresentationConfig,
     css: &UsecaseCssBinding,
     measurer: &dyn TextMeasurer,
@@ -745,7 +770,7 @@ pub(super) fn measure_layered(
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(Vec<UsecaseNodePlan>, Vec<UsecaseEdgePlan>)> {
     measure_pass(
-        model,
+        indices,
         MeasureInputs {
             config,
             css,
@@ -761,7 +786,7 @@ pub(super) fn measure_layered(
 
 #[cfg(feature = "layout-layered")]
 pub(super) fn prepare_layered_boundary_labels(
-    model: &UsecaseDiagramModel,
+    indices: &ModelIndices<'_>,
     config: &PresentationConfig,
     css_binding: &UsecaseCssBinding,
     measurer: &dyn TextMeasurer,
@@ -780,9 +805,9 @@ pub(super) fn prepare_layered_boundary_labels(
     };
     let boundaries = nodes.iter_mut().filter(|plan| plan.is_boundary);
     let formula_counter = Cell::new(0);
-    for (plan, boundary) in boundaries.zip(&model.boundaries) {
+    for (plan, boundary) in boundaries.zip(&indices.model.boundaries) {
         work.charge_adapter(plan.source_label.len().max(1))?;
-        let css = styles(model, &boundary.classes, &boundary.styles, None, work)?;
+        let css = styles(indices, &boundary.classes, &boundary.styles, None, work)?;
         let style = styled(&css_binding.generic_font, None, &css, root_font_size);
         // The solver reserved the unwrapped plain title. The cluster painter uses a new
         // createText call at its default width and Markdown mode for every title.
@@ -810,12 +835,13 @@ pub(super) fn prepare_layered_boundary_labels(
 }
 
 fn measure_pass(
-    model: &UsecaseDiagramModel,
+    indices: &ModelIndices<'_>,
     inputs: MeasureInputs<'_>,
     work: &mut OperationLayoutWorkControl,
     layered: bool,
     #[cfg(feature = "layout-grid")] mut grid_labels: Option<&mut super::grid::GridLabels<'_>>,
 ) -> Result<(Vec<UsecaseNodePlan>, Vec<UsecaseEdgePlan>)> {
+    let model = indices.model;
     let MeasureInputs {
         config: full_config,
         css: css_binding,
@@ -858,7 +884,13 @@ fn measure_pass(
     } else {
         css_binding.root_font.font_size
     };
+    let node_count = work.checked_add(
+        work.checked_add(model.nodes.len(), model.notes.len())?,
+        work.checked_add(model.json_nodes.len(), model.boundaries.len())?,
+    )?;
+    work.charge_adapter(node_count)?;
     let mut nodes = Vec::new();
+    check_style_allocation(nodes.try_reserve(node_count), work)?;
     for actor in [true, false] {
         let canonical_node_font = canonical_font.as_ref().filter(|_| !actor);
         for node in model
@@ -870,7 +902,13 @@ fn measure_pass(
             let mut shape_css = css_binding
                 .source_css_cascade
                 .then(OrderedShapeStyle::default);
-            let css = styles(model, &node.classes, &node.styles, shape_css.as_mut(), work)?;
+            let css = styles(
+                indices,
+                &node.classes,
+                &node.styles,
+                shape_css.as_mut(),
+                work,
+            )?;
             let role_font = if actor {
                 &css_binding.actor_font
             } else {
@@ -1037,7 +1075,7 @@ fn measure_pass(
         let mut shape_css = css_binding
             .source_css_cascade
             .then(OrderedShapeStyle::default);
-        let css = styles(model, &[], &[], shape_css.as_mut(), work)?;
+        let css = styles(indices, &[], &[], shape_css.as_mut(), work)?;
         let style = styled(generic, None, &css, root_font_size);
         let label_context = LabelContext {
             config: full_config,
@@ -1085,7 +1123,13 @@ fn measure_pass(
         let mut shape_css = css_binding
             .source_css_cascade
             .then(OrderedShapeStyle::default);
-        let css = styles(model, &node.classes, &node.styles, shape_css.as_mut(), work)?;
+        let css = styles(
+            indices,
+            &node.classes,
+            &node.styles,
+            shape_css.as_mut(),
+            work,
+        )?;
         let style = styled(generic, None, &css, root_font_size);
         let label_context = LabelContext {
             config: full_config,
@@ -1186,7 +1230,7 @@ fn measure_pass(
             .source_css_cascade
             .then(OrderedShapeStyle::default);
         let css = styles(
-            model,
+            indices,
             &boundary.classes,
             &boundary.styles,
             shape_css.as_mut(),
@@ -1241,7 +1285,10 @@ fn measure_pass(
             dagre_helper: false,
         });
     }
+    let edge_count = work.checked_add(model.relationships.len(), model.notes.len())?;
+    work.charge_adapter(edge_count)?;
     let mut edges = Vec::new();
+    check_style_allocation(edges.try_reserve(edge_count), work)?;
     for edge in &model.relationships {
         work.charge_adapter(1)?;
         #[cfg(feature = "layout-grid")]
@@ -1249,7 +1296,7 @@ fn measure_pass(
         let mut shape_css = css_binding
             .source_css_cascade
             .then(OrderedShapeStyle::default);
-        let mut css = styles(model, &edge.classes, &[], shape_css.as_mut(), work)?;
+        let mut css = styles(indices, &edge.classes, &[], shape_css.as_mut(), work)?;
         // Mermaid selects Neo marker margins from class styles before inline edge styles.
         let source_animated = css
             .iter()
@@ -1418,25 +1465,29 @@ fn measure_pass(
             internal: true,
         });
     }
-    let ids: HashSet<_> = nodes.iter().map(|node| node.id.as_str()).collect();
-    if ids.len() != nodes.len() {
-        return Err(Error::InvalidModel {
-            message: "duplicate Usecase node id".into(),
-        });
-    }
+    let mut ids = HashSet::new();
+    check_style_allocation(ids.try_reserve(nodes.len()), work)?;
     for node in &nodes {
-        if let Some(parent) = &node.parent
-            && !model
-                .boundaries
-                .iter()
-                .any(|boundary| &boundary.id == parent)
-        {
+        work.charge_adapter(1 + node.id.len().div_ceil(16))?;
+        if !ids.insert(node.id.as_str()) {
             return Err(Error::InvalidModel {
-                message: format!("missing Usecase boundary {parent}"),
+                message: "duplicate Usecase node id".into(),
             });
         }
     }
+    for node in &nodes {
+        work.charge_adapter(1)?;
+        if let Some(parent) = &node.parent {
+            work.charge_adapter(parent.len().div_ceil(16))?;
+            if !indices.boundary_ids.contains(parent.as_str()) {
+                return Err(Error::InvalidModel {
+                    message: format!("missing Usecase boundary {parent}"),
+                });
+            }
+        }
+    }
     for edge in &edges {
+        work.charge_adapter(1 + edge.source.len().div_ceil(16) + edge.target.len().div_ceil(16))?;
         if !ids.contains(edge.source.as_str()) || !ids.contains(edge.target.as_str()) {
             return Err(Error::InvalidModel {
                 message: format!(
@@ -1541,6 +1592,10 @@ mod tests {
     #[test]
     fn source_styles_are_prepared_for_shapes_boundaries_and_unlabelled_edges() {
         let mut model = styled_model();
+        model.class_defs.push(UsecaseClassDef {
+            id: "accent".into(),
+            styles: vec!["stroke:#ff0000".into()],
+        });
         model.nodes[0].parent_id = Some("boundary".into());
         model.boundaries.push(UsecaseBoundary {
             id: "boundary".into(),
@@ -1618,6 +1673,39 @@ mod tests {
             assert!(note_edge.source_style.is_empty());
             assert!(note_edge.dotted);
         }
+    }
+
+    #[test]
+    fn unused_class_definitions_consume_preparation_work() {
+        use merman_render_core::resources::ResourceLimitId;
+
+        let mut model = model();
+        model.class_defs = (0..32)
+            .map(|index| UsecaseClassDef {
+                id: format!("unused-{index}"),
+                styles: Vec::new(),
+            })
+            .collect();
+        let policy = RenderResourcePolicy::constrained()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 16)
+            .unwrap();
+        let meter = Arc::new(OperationWorkMeter::new(policy));
+        assert!(matches!(
+            measure_native_styles(&model, &meter),
+            Err(Error::ResourceLimitExceeded(limit))
+                if limit.limit == ResourceLimitId::MaxLayoutWorkUnits.as_str()
+        ));
+    }
+
+    #[test]
+    fn usecase_parent_must_name_a_boundary() {
+        let mut model = styled_model();
+        model.nodes[0].parent_id = Some("B".into());
+        let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::default()));
+        assert!(matches!(
+            measure_native_styles(&model, &meter),
+            Err(Error::InvalidModel { message }) if message == "missing Usecase boundary B"
+        ));
     }
 
     fn shared_style_model(declarations: Vec<String>) -> UsecaseDiagramModel {

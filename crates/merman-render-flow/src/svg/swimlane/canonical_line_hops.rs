@@ -226,24 +226,34 @@ fn write_line_hops(
 ) {
     let delta = end - start;
     let unit = delta / length;
-    let sweep = u8::from(if delta.x == 0.0 {
-        delta.y > 0.0
+    let normal = if delta.x == 0.0 {
+        Vec2::new(1.0, 0.0)
     } else {
-        delta.x > 0.0
-    });
+        Vec2::new(0.0, -1.0)
+    };
     for &(center, radius) in intervals {
         let before = start + unit * (center - radius);
         let after = start + unit * (center + radius);
         let _ = write!(out, "L{},{}", fmt_display(before.x), fmt_display(before.y));
         match style {
             LineHopStyle::Arc => {
-                let _ = write!(
-                    out,
-                    "A{0},{0} 0 0 {sweep} {1},{2}",
-                    fmt_display(radius),
-                    fmt_display(after.x),
-                    fmt_display(after.y)
-                );
+                let peak = start + unit * center + normal * radius;
+                let handle = unit * (radius / 2.0);
+                for (first, second, end) in [
+                    (before + handle, peak - handle, peak),
+                    (peak + handle, after - handle, after),
+                ] {
+                    let _ = write!(
+                        out,
+                        "C{},{} {},{} {},{}",
+                        fmt_display(first.x),
+                        fmt_display(first.y),
+                        fmt_display(second.x),
+                        fmt_display(second.y),
+                        fmt_display(end.x),
+                        fmt_display(end.y),
+                    );
+                }
             }
             LineHopStyle::Gap => {
                 let _ = write!(out, "M{},{}", fmt_display(after.x), fmt_display(after.y));

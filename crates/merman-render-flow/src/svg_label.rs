@@ -50,6 +50,8 @@ use crate::shapes::FlowchartShape;
 
 pub const FLOWCHART_PREPARED_OWNER_SLOT_BYTES: usize = 192;
 
+pub(crate) type FlowchartSvgMarkdownLine = Vec<(String, MermaidMarkdownWordType)>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlowchartSvgWrapping {
     Mermaid { break_long_words: bool },

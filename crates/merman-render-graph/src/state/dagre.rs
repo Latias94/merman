@@ -2,7 +2,7 @@
 
 use super::config::{StateConfigView, normalize_dir, state_node_is_effective_group};
 use super::layout_input::{
-    HiddenPrefixMatcher, note_group_owner_id, state_hidden_prefixes, validate_state_parent_cycles,
+    note_group_owner_id, state_hidden_prefixes, validate_state_parent_cycles,
 };
 use super::measure::{edge_label_metrics, state_node_dimensions, title_label_metrics};
 use super::{StateDiagramLayout, StateNode, state_value_to_label_text};
@@ -95,7 +95,6 @@ struct StateDagreInput<'model> {
     graph: Graph<NodeLabel, EdgeLabel, GraphLabel>,
     edge_metadata: StateDagreEdgeMetadataTable<'model>,
     rankdir: RankDir,
-    hidden_prefixes: HiddenPrefixMatcher,
     dagre_id_by_semantic_id: HashMap<String, String>,
     note_group_canonical_by_semantic_id: HashMap<String, String>,
     dir_by_dagre_id: HashMap<String, Option<RankDir>>,
@@ -1173,27 +1172,38 @@ fn build_state_diagram_dagre_input<'model>(
     // Mermaid accepts some historical "floating note" syntaxes in the parser but does not render them.
     // Keep them in the semantic model/snapshots, but exclude them from layout so they do not shift
     // visible nodes/edges (and therefore do not affect root viewBox/max-width parity).
-    let hidden_prefixes = state_hidden_prefixes(model);
+    let containment = style_plan.containment();
+    let fallback_hidden;
+    let hidden_prefixes = if let Some(forest) = containment {
+        forest.hidden()
+    } else {
+        fallback_hidden = state_hidden_prefixes(model);
+        &fallback_hidden
+    };
 
     // The semantic model keeps one generated note group per note so side-specific note metadata
     // remains observable. Mermaid's layout graph, however, uses one physical parent cluster per
     // state and lets the last note declaration replace that cluster's metadata. Keep both layers
     // explicit: map all generated groups for an owner to the last declaration's layout identity.
-    let mut last_note_group_by_owner: HashMap<String, String> = HashMap::new();
-    for n in &model.nodes {
-        if n.shape == "noteGroup"
-            && let Some(owner) = note_group_owner_id(&n.id)
-        {
-            last_note_group_by_owner.insert(owner.to_string(), n.id.clone());
-        }
-    }
     let mut note_group_canonical_by_semantic_id: HashMap<String, String> = HashMap::new();
-    for n in &model.nodes {
-        if n.shape == "noteGroup"
-            && let Some(owner) = note_group_owner_id(&n.id)
-            && let Some(canonical) = last_note_group_by_owner.get(owner)
-        {
-            note_group_canonical_by_semantic_id.insert(n.id.clone(), canonical.clone());
+    if let Some(forest) = containment {
+        for (slot, node) in model.nodes.iter().enumerate() {
+            if node.shape == "noteGroup" {
+                let canonical = &model.nodes[forest.canonical_slot(slot)];
+                note_group_canonical_by_semantic_id.insert(node.id.clone(), canonical.id.clone());
+            }
+        }
+    } else {
+        let groups = model.nodes.iter().filter_map(|node| {
+            if node.shape == "noteGroup" {
+                note_group_owner_id(&node.id).map(|owner| (owner, &node.id))
+            } else {
+                None
+            }
+        });
+        let last_by_owner: HashMap<_, _> = groups.clone().collect();
+        for (owner, id) in groups {
+            note_group_canonical_by_semantic_id.insert(id.clone(), last_by_owner[owner].clone());
         }
     }
 
@@ -1281,7 +1291,7 @@ fn build_state_diagram_dagre_input<'model>(
     // IDs (including intentional note-group merges) and helper nodes form one checked forest.
     let mut parent_assignments = Vec::new();
     let mut last_parent_assignment = HashMap::new();
-    for n in &model.nodes {
+    for (slot, n) in model.nodes.iter().enumerate() {
         if hidden_prefixes.is_hidden(n.id.as_str()) {
             continue;
         }
@@ -1306,15 +1316,14 @@ fn build_state_diagram_dagre_input<'model>(
         };
 
         graph.set_node(dagre_id.clone(), node_label);
-        if let Some(parent) = n
-            .parent_id
-            .as_ref()
+        if let Some(parent) = containment
+            .map_or(n.parent_id.as_deref(), |forest| forest.parent(model, slot))
             .filter(|parent| !hidden_prefixes.is_hidden(parent))
         {
             let parent_id = dagre_id_by_semantic_id
                 .get(parent)
                 .cloned()
-                .unwrap_or_else(|| parent.clone());
+                .unwrap_or_else(|| parent.to_owned());
             graph.ensure_node_ref(&parent_id);
             if let (Some(child), Some(parent)) =
                 (graph.node_ix(&dagre_id), graph.node_ix(&parent_id))
@@ -1497,7 +1506,6 @@ fn build_state_diagram_dagre_input<'model>(
         graph,
         edge_metadata,
         rankdir: diagram_dir,
-        hidden_prefixes,
         dagre_id_by_semantic_id,
         note_group_canonical_by_semantic_id,
         dir_by_dagre_id,
@@ -1515,13 +1523,18 @@ pub fn layout(
     label_sidecar: Option<&super::StateLabelSidecarBuilder>,
     work_control: &mut OperationLayoutWorkControl,
 ) -> Result<StateDiagramLayout> {
-    // Parent validation is covered by the adapter reservation charged before entering this call.
-    validate_state_parent_cycles(model)?;
+    let fallback_hidden;
+    let hidden_prefixes = if let Some(forest) = style_plan.containment() {
+        forest.hidden()
+    } else {
+        validate_state_parent_cycles(model)?;
+        fallback_hidden = state_hidden_prefixes(model);
+        &fallback_hidden
+    };
     let StateDagreInput {
         graph,
         mut edge_metadata,
         rankdir,
-        hidden_prefixes,
         dagre_id_by_semantic_id,
         note_group_canonical_by_semantic_id,
         dir_by_dagre_id,

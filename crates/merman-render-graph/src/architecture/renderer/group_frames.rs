@@ -17,6 +17,7 @@ struct Scope {
 #[derive(Debug, Default)]
 pub(super) struct ArchitectureGroupFrames {
     pub(super) bounds: FxHashMap<String, Bounds>,
+    #[cfg_attr(not(feature = "layout-cytoscape"), allow(dead_code))]
     pub(super) has_empty: bool,
 }
 

@@ -65,9 +65,14 @@ pub fn layout(
         let metrics = er_subgraph_title_metrics(
             subgraph,
             measurer,
-            &settings.label_style,
+            prepared_labels.subgraph_title_style(
+                &subgraph.id,
+                &settings.label_style,
+                settings.relationship_html_labels,
+            ),
             settings.relationship_html_labels,
         );
+        work_control.charge_adapter(0)?;
         subgraph_title_metrics.insert(
             subgraph.id.as_str(),
             (metrics.width.max(0.0), metrics.height.max(0.0)),
@@ -313,9 +318,16 @@ fn er_elk_graph(
         let metrics = er_subgraph_title_metrics(
             subgraph,
             measurer,
-            &settings.label_style,
+            prepared_labels.subgraph_title_style(
+                &subgraph.id,
+                &settings.label_style,
+                settings.relationship_html_labels,
+            ),
             settings.relationship_html_labels,
         );
+        if let Some(work) = work_control.as_deref_mut() {
+            work.charge_adapter(0)?;
+        }
         let has_children = subgraph.nodes.iter().any(|member| {
             subgraph_ids.contains(member.as_str())
                 || entity_id_by_name.contains_key(member.as_str())

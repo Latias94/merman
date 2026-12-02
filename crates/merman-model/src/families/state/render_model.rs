@@ -68,7 +68,78 @@ impl StateDiagramRenderModel {
                 result.nesting_depth = result.nesting_depth.max(2usize.saturating_add(doc.depth));
             }
         }
+        result.nesting_depth = result.nesting_depth.max(self.authored_parent_depth());
         result
+    }
+
+    fn authored_parent_depth(&self) -> usize {
+        if !self.nodes.iter().any(|node| node.parent_id.is_some()) {
+            return 0;
+        }
+        let mut slots = HashMap::new();
+        let mut parents = Vec::new();
+        if slots.try_reserve(self.nodes.len()).is_err()
+            || parents.try_reserve_exact(self.nodes.len()).is_err()
+        {
+            return usize::MAX;
+        }
+        for (slot, node) in self.nodes.iter().enumerate() {
+            slots.insert(node.id.as_str(), slot);
+        }
+        parents.extend(self.nodes.iter().map(|node| {
+            node.parent_id
+                .as_deref()
+                .and_then(|id| slots.get(id).copied())
+        }));
+        Self::effective_parent_depth(&parents, || Ok(()), || usize::MAX, |_| 0)
+            .unwrap_or_else(|depth| depth)
+    }
+
+    /// Validates the final ordinal forest and returns the largest number of parent links.
+    #[doc(hidden)]
+    pub fn effective_parent_depth<E>(
+        parents: &[Option<usize>],
+        mut on_step: impl FnMut() -> Result<(), E>,
+        allocation_failure: impl Fn() -> E,
+        invalid_parent: impl Fn(usize) -> E,
+    ) -> Result<usize, E> {
+        const VISITING: usize = usize::MAX;
+        on_step()?;
+        let mut depths = Vec::new();
+        depths
+            .try_reserve_exact(parents.len())
+            .map_err(|_| allocation_failure())?;
+        depths.resize(parents.len(), 0);
+        let mut path = Vec::new();
+        let mut maximum = 0;
+        for start in 0..parents.len() {
+            on_step()?;
+            let mut next = Some(start);
+            let mut depth = loop {
+                let Some(slot) = next else { break 0 };
+                match depths[slot] {
+                    VISITING => return Err(invalid_parent(slot)),
+                    0 => {
+                        on_step()?;
+                        path.try_reserve(1).map_err(|_| allocation_failure())?;
+                        path.push(slot);
+                        depths[slot] = VISITING;
+                        next = parents[slot];
+                        if next.is_some_and(|parent| parent >= parents.len()) {
+                            return Err(invalid_parent(slot));
+                        }
+                    }
+                    depth => break depth,
+                }
+            };
+            while let Some(slot) = path.pop() {
+                on_step()?;
+                depth += 1;
+                depths[slot] = depth;
+            }
+            maximum = maximum.max(depth);
+        }
+        Ok(maximum.saturating_sub(1))
     }
 }
 

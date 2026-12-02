@@ -184,13 +184,17 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
         }
     }
 
-    let mut parent: FxHashMap<&str, &str> = model.visible_memberships().collect();
-    apply_solved_group_parents(
-        layout.clusters,
-        layout.route_contract.group_parents(),
-        &mut parent,
+    let mut parent = crate::hierarchy::flowchart_physical_parents(
+        *model,
+        (layout.nodes, layout.clusters),
+        (
+            layout.edge_owners.solved_node_parents(),
+            layout.route_contract.group_parents(),
+        ),
         &mut subgraph_ids_with_children,
-    );
+        services.work_meter,
+        work_phase,
+    )?;
     if let Some(swimlane) = swimlane_layout.filter(|layout| layout.has_canonical_routes) {
         for node in swimlane.nodes {
             if let Some(owner) = &node.parent_id {
@@ -479,7 +483,12 @@ pub fn prepare_edge_routes(
 ) -> Result<FxHashMap<crate::projection::FlowchartEdgeKey, FlowchartEdgePathCacheEntry>> {
     let phase = edge_paint_phase(ctx);
     ctx.work_meter.charge_work(render_edges.len(), phase)?;
-    let mut cache = FxHashMap::with_capacity_and_hasher(render_edges.len(), Default::default());
+    let mut cache = FxHashMap::default();
+    cache
+        .try_reserve(render_edges.len())
+        .map_err(|_| Error::LayoutAllocationFailed {
+            backend: "flowchart SVG",
+        })?;
     let mut scratch = FlowchartEdgeDataPointsScratch::default();
     if ctx.uses_elk_adapter_dom {
         for (request, offsets, route) in
