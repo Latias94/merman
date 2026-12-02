@@ -236,7 +236,12 @@ export type ThemeNotice =
       readonly ratio: number;
       readonly minimum: number;
     }
-  | { readonly kind: "contrast_adjusted"; readonly foreground: string; readonly color: string };
+  | { readonly kind: "contrast_adjusted"; readonly foreground: string; readonly color: string }
+  | {
+      readonly kind: "appearance_polarity_mismatch";
+      readonly appearance: ThemeAppearance;
+      readonly family?: string;
+    };
 
 export interface ThemeOutcome {
   readonly mode: "mermaid_parity" | "merman_native";

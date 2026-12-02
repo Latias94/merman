@@ -30,8 +30,11 @@ accepts `"transparent"`. Family overrides use logical IDs such as `flowchart`,
 `sequence`, and `requirement`, not source headers or parser aliases.
 
 `merman theme check` checks every declared or inherited appearance. Use
-`--appearance light` or `--appearance dark` to check one. With `--json`, a
-multi-appearance result groups individual reports under `appearances`. With
-`--strict-contrast`, any appearance below its contrast targets fails the check.
-The targets include 4.5:1 for text and 3.0:1 for connectors, key borders, status
-colors, and categorical ink. Opposite canvas polarity is advisory.
+`--appearance light` or `--appearance dark` to check one. The JSON report keeps
+`resolved`, the 13-row `contrast` summary, and `notices` for the selected or
+default appearance (the first checked appearance if no default is declared).
+`detailed_contrast` includes the additional graphics rows. When more than one
+appearance is checked, `appearances` contains the individual reports.
+With `--strict-contrast`, top-level `ok` and the exit code reflect every checked
+appearance. The targets include 4.5:1 for text and 3.0:1 for connectors, key
+borders, status colors, and categorical ink. Opposite canvas polarity is advisory.

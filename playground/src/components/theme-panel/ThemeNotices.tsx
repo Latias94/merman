@@ -1,14 +1,8 @@
 import { useTranslation } from "react-i18next";
 
-import type { ThemeAppearance, ThemeOutcome } from "@mermanjs/web";
+import type { ThemeOutcome } from "@mermanjs/web";
 
-type WorkshopNotice = ThemeOutcome["notices"][number] | {
-  readonly kind: "appearance_polarity_mismatch";
-  readonly appearance: ThemeAppearance;
-  readonly family?: string;
-};
-
-export function ThemeNotices({ notices }: { notices: readonly WorkshopNotice[] }) {
+export function ThemeNotices({ notices }: { notices: ThemeOutcome["notices"] }) {
   const { t } = useTranslation();
   const messages = Array.from(new Set(notices.map((notice) => {
     if (typeof notice === "string") return notice;

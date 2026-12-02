@@ -8,7 +8,7 @@ use super::document::{
 };
 use super::{
     Appearance, Color, MAX_FAMILIES_PER_OVERRIDE, MAX_FAMILY_OVERRIDES, ResolvedThemeV2, Roles,
-    ThemeDocumentV2, ThemeError, validate,
+    ThemeCompiler, ThemeDocumentV2, ThemeError, validate,
 };
 #[cfg(feature = "presets")]
 use super::{BuiltinPreset, SCHEMA_VERSION};
@@ -63,15 +63,6 @@ impl ThemeDocumentV2 {
         let appearance = after.appearance();
         let appearances = concrete_appearances(base.into_iter().chain([&self.fields]));
         let only_appearance = appearances.as_slice() == [appearance];
-        let Some(overrides) = fix_family_overrides(
-            &self.fields.overrides,
-            base.map_or(&[], |inherited| inherited.overrides.as_slice()),
-            before,
-            after,
-            only_appearance,
-        ) else {
-            return Ok(None);
-        };
 
         let mut next = self.clone();
         let changed_roles = changed_contrast_roles(before.roles(), after.roles());
@@ -133,6 +124,18 @@ impl ThemeDocumentV2 {
                 }
             }
         }
+        let with_shared_fixes = (has_role_changes && !after.family_overrides.is_empty())
+            .then(|| ThemeCompiler::new().compile(&next, Some(appearance)))
+            .transpose()?;
+        let Some(overrides) = fix_family_overrides(
+            &next.fields.overrides,
+            base.map_or(&[], |inherited| inherited.overrides.as_slice()),
+            with_shared_fixes.as_deref().unwrap_or(before),
+            after,
+            only_appearance,
+        ) else {
+            return Ok(None);
+        };
         next.fields.overrides = overrides;
         if next == *self {
             return Ok(None);
@@ -171,7 +174,7 @@ fn ensure_layer_mut(
 fn fix_family_overrides(
     authored: &[FamilyOverride],
     inherited: &[FamilyOverride],
-    before: &ResolvedThemeV2,
+    with_shared_fixes: &ResolvedThemeV2,
     after: &ResolvedThemeV2,
     only_appearance: bool,
 ) -> Option<Vec<FamilyOverride>> {
@@ -225,18 +228,11 @@ fn fix_family_overrides(
 
         let mut corrections: BTreeMap<&str, Color> = BTreeMap::new();
         for (id, after_family) in &after.family_overrides {
-            let Some(before_family) = before.family_overrides.get(id) else {
-                continue;
-            };
-            let before_color = role.color(&before_family.roles);
+            let inherited_color = role.color(&with_shared_fixes.family(id).roles);
             let target = role.color(&after_family.roles);
-            if before_color == target {
-                continue;
+            if inherited_color != target {
+                corrections.insert(id.as_str(), target);
             }
-            if !last_writer.contains_key(id.as_str()) && role.color(after.roles()) == target {
-                continue;
-            }
-            corrections.insert(id.as_str(), target);
         }
         if corrections.is_empty() {
             continue;

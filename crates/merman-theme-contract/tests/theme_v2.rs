@@ -68,6 +68,104 @@ fn graphics_contrast_checks_and_fixes_roles_in_the_selected_appearance() {
 }
 
 #[test]
+fn auto_fix_finds_connector_ink_between_light_and_dark_backgrounds() {
+    let compiler = ThemeCompiler::new().with_strict_contrast(true);
+    let document = compiler
+        .parse_json(
+            br##"{
+                "schema_version":2,
+                "seed":{"canvas":"#fff","ink":"#757575","accent":"#757575"},
+                "appearances":{"light":{}},
+                "roles":{
+                    "surface.node":"#000","surface.container":"#fff",
+                    "text.muted":"#757575",
+                    "stroke.connector":"#ddd","stroke.border":"#757575",
+                    "status.info":"#757575","status.success":"#757575",
+                    "status.warn":"#757575","status.danger":"#757575"
+                }
+            }"##,
+        )
+        .unwrap();
+    let failure = compiler.compile(&document, None).unwrap_err();
+    assert_eq!(failure.path(), Some("stroke.connector"));
+
+    let fixed = compiler
+        .with_auto_fix_contrast(true)
+        .compile(&document, None)
+        .unwrap();
+    let detailed = fixed.detailed_contrast_rows();
+    for background in ["canvas", "surface.node", "surface.container"] {
+        let row = detailed
+            .iter()
+            .find(|row| row.foreground == "stroke.connector" && row.background == background)
+            .unwrap();
+        assert!(row.ratio >= 3.0, "{background}: {}", row.ratio);
+    }
+}
+
+#[test]
+fn apply_contrast_fix_preserves_passing_family_ink_when_shared_ink_changes() {
+    let compiler = ThemeCompiler::new();
+    let document = compiler
+        .parse_json(
+            br##"{
+                "schema_version":2,
+                "seed":{"canvas":"#fff","ink":"#111","accent":"#333"},
+                "appearances":{"light":{},"dark":{"seed":{"canvas":"#111","ink":"#eee","accent":"#bbb"}}},
+                "roles":{
+                    "canvas":"#fff","surface.node":"#fff","surface.container":"#fff",
+                    "stroke.connector":"#ddd"
+                },
+                "overrides":[{"families":["gantt"],"roles":{
+                    "canvas":"#666","surface.node":"#666","surface.container":"#666"
+                }}]
+            }"##,
+        )
+        .unwrap();
+    let appearance = Some(Appearance::Light);
+    let before = compiler.compile(&document, appearance).unwrap();
+    let authored = Color::parse("#ddd").unwrap();
+    assert_eq!(before.roles().stroke_connector, authored);
+    assert_eq!(before.family("gantt").roles.stroke_connector, authored);
+    let strict = compiler.clone().with_strict_contrast(true);
+    let after = strict
+        .clone()
+        .with_auto_fix_contrast(true)
+        .compile(&document, appearance)
+        .unwrap();
+    assert_ne!(after.roles().stroke_connector, authored);
+    assert_eq!(after.family("gantt").roles.stroke_connector, authored);
+
+    let fixed = document
+        .apply_contrast_fix(&before, &after)
+        .unwrap()
+        .unwrap();
+    let reopened = strict.compile(&fixed, appearance).unwrap();
+    assert_eq!(
+        reopened.roles().stroke_connector,
+        after.roles().stroke_connector
+    );
+    assert_eq!(reopened.family("gantt").roles.stroke_connector, authored);
+    for roles in [reopened.roles(), &reopened.family("gantt").roles] {
+        for background in [
+            roles.canvas.first_color(),
+            roles.surface_node,
+            roles.surface_container,
+        ] {
+            assert!(roles.stroke_connector.contrast(background) >= 3.0);
+        }
+    }
+    let dark = Some(Appearance::Dark);
+    let sibling = compiler.compile(&document, dark).unwrap();
+    let reopened_sibling = compiler.compile(&fixed, dark).unwrap();
+    assert_eq!(sibling.roles(), reopened_sibling.roles());
+    assert_eq!(
+        sibling.family("gantt").roles,
+        reopened_sibling.family("gantt").roles
+    );
+}
+
+#[test]
 fn canvas_polarity_notices_use_the_resolved_canvas_and_appearance() {
     let compiler = ThemeCompiler::new();
     let document = compiler

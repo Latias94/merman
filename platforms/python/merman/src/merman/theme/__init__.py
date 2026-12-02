@@ -74,7 +74,16 @@ class _ContrastAdjusted(TypedDict):
     color: str
 
 
-ThemeNotice = Union[_LowContrast, _ContrastAdjusted]
+class _AppearancePolarityFamily(TypedDict, total=False):
+    family: str
+
+
+class _AppearancePolarityMismatch(_AppearancePolarityFamily):
+    kind: Literal["appearance_polarity_mismatch"]
+    appearance: ThemeAppearance
+
+
+ThemeNotice = Union[_LowContrast, _ContrastAdjusted, _AppearancePolarityMismatch]
 
 
 class ThemeResolutionSuccess(TypedDict):

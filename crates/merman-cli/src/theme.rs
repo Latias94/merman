@@ -228,13 +228,18 @@ pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Resul
             Some(appearance) => vec![appearance],
             None => compiler.available_appearances(&document)?,
         };
-        appearances
+        let primary = match appearances.as_slice() {
+            [appearance] => Some(*appearance),
+            _ => compiler.default_appearance(&document)?,
+        };
+        let resolved = appearances
             .into_iter()
             .map(|appearance| compiler.compile(&document, Some(appearance)))
-            .collect::<Result<Vec<_>, _>>()
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((primary, resolved))
     });
     crate::operation::checkpoint(&control, OperationPhase::Emit)?;
-    let resolved = match resolved {
+    let (primary, resolved) = match resolved {
         Ok(resolved) => resolved,
         Err(error) if args.json => {
             crate::diagnostics::write_json_stdout(
@@ -258,11 +263,18 @@ pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Resul
         }
     };
     #[derive(Serialize)]
+    struct AppearanceDetails<'a> {
+        resolved: &'a ResolvedThemeV2,
+        contrast: [ContrastRow; 13],
+        notices: &'a [ThemeNotice],
+        detailed_contrast: Vec<ContrastRow>,
+    }
+
+    #[derive(Serialize)]
     struct AppearanceReport<'a> {
         ok: bool,
-        resolved: &'a ResolvedThemeV2,
-        contrast: Vec<ContrastRow>,
-        notices: &'a [ThemeNotice],
+        #[serde(flatten)]
+        details: AppearanceDetails<'a>,
     }
 
     let reports = resolved
@@ -274,31 +286,39 @@ pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Resul
                     || !notices
                         .iter()
                         .any(|notice| matches!(notice, ThemeNotice::LowContrast { .. })),
-                resolved: theme,
-                contrast: theme.detailed_contrast_rows(),
-                notices,
+                details: AppearanceDetails {
+                    resolved: theme,
+                    contrast: theme.contrast_rows(),
+                    notices,
+                    detailed_contrast: theme.detailed_contrast_rows(),
+                },
             }
         })
         .collect::<Vec<_>>();
     let ok = reports.iter().all(|report| report.ok);
     if args.json {
-        if let [report] = reports.as_slice() {
-            crate::diagnostics::write_json_stdout(report, true, &context.stdout)?;
-        } else {
-            #[derive(Serialize)]
-            struct CheckResult<'a> {
-                ok: bool,
-                appearances: Vec<AppearanceReport<'a>>,
-            }
-            crate::diagnostics::write_json_stdout(
-                &CheckResult {
-                    ok,
-                    appearances: reports,
-                },
-                true,
-                &context.stdout,
-            )?;
+        #[derive(Serialize)]
+        struct CheckResult<'a> {
+            ok: bool,
+            #[serde(flatten)]
+            details: &'a AppearanceDetails<'a>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            appearances: Option<&'a [AppearanceReport<'a>]>,
         }
+
+        let primary = reports
+            .iter()
+            .find(|report| Some(report.details.resolved.appearance()) == primary)
+            .unwrap_or(&reports[0]);
+        crate::diagnostics::write_json_stdout(
+            &CheckResult {
+                ok,
+                details: &primary.details,
+                appearances: (reports.len() > 1).then_some(reports.as_slice()),
+            },
+            true,
+            &context.stdout,
+        )?;
     } else {
         let mut output = String::new();
         for (index, report) in reports.iter().enumerate() {
@@ -308,21 +328,21 @@ pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Resul
             let _ = writeln!(
                 output,
                 "Theme appearance: {}\n",
-                report.resolved.appearance()
+                report.details.resolved.appearance()
             );
             let _ = writeln!(
                 output,
                 "{:<22} {:<20} WCAG ratio",
                 "Foreground", "Background"
             );
-            for row in &report.contrast {
+            for row in &report.details.detailed_contrast {
                 let _ = writeln!(
                     output,
                     "{:<22} {:<20} {:.2}:1",
                     row.foreground, row.background, row.ratio
                 );
             }
-            for notice in report.notices {
+            for notice in report.details.notices {
                 let _ = writeln!(output, "Warning: {}", format_notice(notice));
             }
         }

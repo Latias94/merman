@@ -173,6 +173,17 @@ impl ThemeCompiler {
         ))
     }
 
+    /// Returns the declared, inherited, or sole appearance, if there is a default.
+    pub fn default_appearance(
+        &self,
+        document: &ThemeDocumentV2,
+    ) -> Result<Option<Appearance>, ThemeError> {
+        validate::document(&document.fields)?;
+        let inherited = document.extends().map(load_base).transpose()?;
+        let available = concrete_appearances(inherited.into_iter().chain([&document.fields]));
+        default_appearance(inherited, &document.fields, &available)
+    }
+
     /// Compiles an embedded preset using its original colors and strict contrast checks.
     #[cfg(feature = "presets")]
     pub fn compile_preset(
@@ -496,6 +507,31 @@ fn select_appearance(
     requested: Option<Appearance>,
 ) -> Result<Appearance, ThemeError> {
     let available = concrete_appearances(inherited.into_iter().chain([document]));
+    let default = default_appearance(inherited, document, &available)?;
+    if let Some(appearance) = requested.or(default) {
+        return available
+            .contains(&appearance)
+            .then_some(appearance)
+            .ok_or_else(|| unavailable_appearance("appearance", appearance));
+    }
+    if available.is_empty() {
+        Err(ThemeError::invalid(
+            "appearances",
+            "declare at least one appearance",
+        ))
+    } else {
+        Err(ThemeError::invalid(
+            "default_appearance",
+            "select an appearance or declare a default",
+        ))
+    }
+}
+
+fn default_appearance(
+    inherited: Option<&ThemeDocumentFields>,
+    document: &ThemeDocumentFields,
+    available: &[Appearance],
+) -> Result<Option<Appearance>, ThemeError> {
     let default = document
         .default_appearance
         .or(inherited.and_then(|base| base.default_appearance));
@@ -504,23 +540,10 @@ fn select_appearance(
     {
         return Err(unavailable_appearance("default_appearance", appearance));
     }
-    if let Some(appearance) = requested.or(default) {
-        return available
-            .contains(&appearance)
-            .then_some(appearance)
-            .ok_or_else(|| unavailable_appearance("appearance", appearance));
-    }
-    match available.as_slice() {
-        [appearance] => Ok(*appearance),
-        [_, _, ..] => Err(ThemeError::invalid(
-            "default_appearance",
-            "select an appearance or declare a default",
-        )),
-        [] => Err(ThemeError::invalid(
-            "appearances",
-            "declare at least one appearance",
-        )),
-    }
+    Ok(match available {
+        [appearance] => Some(*appearance),
+        _ => default,
+    })
 }
 
 pub(super) fn concrete_appearances<'a>(
@@ -706,26 +729,45 @@ fn fit_contrast(color: Color, passes: impl Fn(Color) -> bool) -> Option<Color> {
     if passes(color) || color.channels()[3] != 255 {
         return None;
     }
-    let [l, c, h] = color.oklch();
-    [0.0, 1.0]
+    let [lightness, chroma, hue] = color.oklch();
+    let color_at = |value| Color::from_oklch(value, chroma, hue);
+    let refine = |mut passing: f64, mut failing: f64| {
+        for _ in 0..12 {
+            let middle = f64::midpoint(passing, failing);
+            if passes(color_at(middle)) {
+                passing = middle;
+            } else {
+                failing = middle;
+            }
+        }
+        ((passing - lightness).abs(), color_at(passing))
+    };
+    let nearest_endpoint = [0.0, 1.0]
         .into_iter()
-        .filter_map(|endpoint| {
-            let mut good = endpoint;
-            let mut bad = l;
-            if !passes(Color::from_oklch(good, c, h)) {
-                return None;
-            }
-            for _ in 0..12 {
-                let middle = (good + bad) * 0.5;
-                if passes(Color::from_oklch(middle, c, h)) {
-                    good = middle;
-                } else {
-                    bad = middle;
-                }
-            }
-            Some(((good - l).abs(), Color::from_oklch(good, c, h)))
+        .filter(|&endpoint| passes(color_at(endpoint)))
+        .map(|endpoint| refine(endpoint, lightness))
+        .min_by(|first, second| first.0.total_cmp(&second.0));
+    if let Some((_, color)) = nearest_endpoint {
+        return Some(color);
+    }
+
+    const LIGHTNESS_STEPS: u16 = 2 * (u8::MAX as u16 + 1);
+    let step = 1.0 / f64::from(LIGHTNESS_STEPS);
+    (1..LIGHTNESS_STEPS)
+        .find_map(|index| {
+            let distance = f64::from(index) * step;
+            [-1.0, 1.0]
+                .into_iter()
+                .filter_map(|direction| {
+                    let probe = lightness + direction * distance;
+                    if probe <= 0.0 || probe >= 1.0 || !passes(color_at(probe)) {
+                        return None;
+                    }
+                    let previous = lightness + direction * (distance - step);
+                    Some(refine(probe, previous))
+                })
+                .min_by(|first, second| first.0.total_cmp(&second.0))
         })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, color)| color)
 }
 
