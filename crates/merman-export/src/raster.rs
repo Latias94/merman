@@ -5,7 +5,7 @@ use merman_render::svg::ResvgCompatibleSvg;
 
 use crate::conversion::{
     directional_filter_transforms_supported, plan_embedded_data_resource_bytes,
-    plan_embedded_images, plan_svg_conversion,
+    plan_embedded_images,
 };
 use crate::operation::{
     RECURSIVE_SVG_BACKEND_STACK_BYTES, check_encoded_output_bytes, export_checkpoint,
@@ -502,6 +502,7 @@ fn prepare_raster_on_backend_stack(
     )?;
     let ParsedExportSvg {
         tree,
+        conversion_plan,
         font_plan,
         #[cfg(feature = "native-fonts")]
         font_context,
@@ -509,11 +510,11 @@ fn prepare_raster_on_backend_stack(
         svg.as_str(),
         svg_usvg_options(root_metadata),
         fonts,
+        options.conversion_limits,
         control,
     )?;
     let (geometry, translate_min_to_origin) = raster_geometry_for_svg(root_metadata, &tree);
     let fallback_css_residual = svg.finalization_report().fallback_css_residual();
-    let conversion_plan = plan_svg_conversion(&tree, options.conversion_limits, control)?;
     let directional_filter_transform_residual =
         !directional_filter_transforms_supported(tree.root(), control)?;
     let embedded_image_plan =

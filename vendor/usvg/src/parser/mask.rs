@@ -19,6 +19,29 @@ pub(crate) fn convert(
     missing_bbox_text: &dyn Fn() -> TextFontOmissions,
     omissions: &mut TextFontOmissions,
 ) -> Option<Arc<Mask>> {
+    if !cache.enter_resource(state.opt.max_depth) {
+        return None;
+    }
+    let result = convert_guarded(
+        node,
+        state,
+        object_bbox,
+        cache,
+        missing_bbox_text,
+        omissions,
+    );
+    cache.leave_resource();
+    result
+}
+
+fn convert_guarded(
+    node: SvgNode,
+    state: &converter::State,
+    object_bbox: &dyn Fn() -> Option<NonZeroRect>,
+    cache: &mut converter::Cache,
+    missing_bbox_text: &dyn Fn() -> TextFontOmissions,
+    omissions: &mut TextFontOmissions,
+) -> Option<Arc<Mask>> {
     // A `mask` attribute must reference a `mask` element.
     if node.tag_name() != Some(EId::Mask) {
         return None;
@@ -141,6 +164,9 @@ pub(crate) fn convert(
         // Prefer `subroot` to `mask.root`.
         let real_root = subroot.as_mut().unwrap_or(&mut mask.root);
         converter::convert_children(node, state, cache, real_root);
+        if cache.conversion_aborted() {
+            return None;
+        }
 
         // A mask without children at this point is invalid.
         // Only masks with zero bbox and `objectBoundingBox` can be empty.
@@ -161,6 +187,9 @@ pub(crate) fn convert(
         None,
         cache,
     );
+    if cache.conversion_aborted() {
+        return None;
+    }
 
     let mask = Arc::new(mask);
     cache.masks.insert(id_copy, mask.clone());

@@ -345,35 +345,98 @@ pub(super) fn raster_plan_for_geometry(
     let requested_width_px = requested_raster_dim_px(base_width_px * requested_scale)?;
     let requested_height_px = requested_raster_dim_px(base_height_px * requested_scale)?;
 
-    let limit_scale = size_limit_scale(
-        base_width_px * requested_scale,
-        base_height_px * requested_scale,
-        options.size_limit,
-    );
-    let mut effective_scale = requested_scale * limit_scale;
-    let (mut width_px, mut height_px) = raster_limited_dims(
-        base_width_px,
-        base_height_px,
-        effective_scale,
-        options.size_limit,
-    )?;
+    let has_any_limit = options.size_limit.max_width.is_some()
+        || options.size_limit.max_height.is_some()
+        || options.size_limit.max_pixels.is_some();
 
-    if let Some(max_pixels) = options.size_limit.max_pixels {
-        for _ in 0..8 {
-            export_checkpoint(control)?;
-            if u64::from(width_px) * u64::from(height_px) <= max_pixels {
-                break;
-            }
-            let pixels = f64::from(width_px) * f64::from(height_px);
-            let shrink = ((max_pixels as f64) / pixels).sqrt() * 0.999_999;
-            effective_scale *= shrink;
-            (width_px, height_px) = raster_limited_dims(
-                base_width_px,
-                base_height_px,
-                effective_scale,
-                options.size_limit,
-            )?;
+    let (effective_scale, width_px, height_px) = if !has_any_limit {
+        let (width_px, height_px) = raster_limited_dims(
+            base_width_px,
+            base_height_px,
+            requested_scale,
+            options.size_limit,
+        )?;
+        (requested_scale, width_px, height_px)
+    } else {
+        let limit_scale = size_limit_scale(
+            base_width_px * requested_scale,
+            base_height_px * requested_scale,
+            options.size_limit,
+        );
+        let mut hi = requested_scale * limit_scale;
+        if options.size_limit.max_pixels.is_some() {
+            // Any pixel-bounded fit must also fit within u32 encoder dimensions; capping `hi`
+            // here prevents extreme geometries (e.g. 1e12x2 or 1e12x1e12) from failing the
+            // u32 capability check when a valid downscaled fit exists.
+            hi = hi
+                .min(f64::from(u32::MAX) / base_width_px)
+                .min(f64::from(u32::MAX) / base_height_px);
         }
+
+        if let Some((width_px, height_px)) =
+            fits_limit_dims(base_width_px, base_height_px, hi, options.size_limit)
+        {
+            (hi, width_px, height_px)
+        } else if options.size_limit.max_pixels.is_none() {
+            // Without a pixel budget, respect the exact u32 encoder capability error from `hi`.
+            let (width_px, height_px) =
+                raster_limited_dims(base_width_px, base_height_px, hi, options.size_limit)?;
+            (hi, width_px, height_px)
+        } else {
+            // `ceil(base * scale).max(1)` and its u64 product are monotonically non-decreasing
+            // in `scale`. Anchor `lo` at a guaranteed (1, 1) scale and bisect 64 times to find
+            // the largest IEEE-754 scale satisfying exact u32/u64 constraints.
+            let mut lo = (1.0 / base_width_px).min(1.0 / base_height_px).min(hi);
+            while lo > 0.0 && (base_width_px * lo > 1.0 || base_height_px * lo > 1.0) {
+                lo = lo.next_down();
+            }
+            let Some(mut best_dims) =
+                fits_limit_dims(base_width_px, base_height_px, lo, options.size_limit)
+            else {
+                return Err(ExportError::InvalidSizing(
+                    "final raster pixel count exceeds size_limit.max_pixels",
+                ));
+            };
+            let mut upper = hi;
+            for _ in 0..64 {
+                export_checkpoint(control)?;
+                let mid = lo + (upper - lo) * 0.5;
+                if mid == lo || mid == upper {
+                    break;
+                }
+                if let Some(dims) =
+                    fits_limit_dims(base_width_px, base_height_px, mid, options.size_limit)
+                {
+                    lo = mid;
+                    best_dims = dims;
+                } else {
+                    upper = mid;
+                }
+            }
+            (lo, best_dims.0, best_dims.1)
+        }
+    };
+
+    if let Some(max_width) = options.size_limit.max_width
+        && width_px > max_width
+    {
+        return Err(ExportError::InvalidSizing(
+            "final raster width exceeds size_limit.max_width",
+        ));
+    }
+    if let Some(max_height) = options.size_limit.max_height
+        && height_px > max_height
+    {
+        return Err(ExportError::InvalidSizing(
+            "final raster height exceeds size_limit.max_height",
+        ));
+    }
+    if let Some(max_pixels) = options.size_limit.max_pixels
+        && u64::from(width_px).saturating_mul(u64::from(height_px)) > max_pixels
+    {
+        return Err(ExportError::InvalidSizing(
+            "final raster pixel count exceeds size_limit.max_pixels",
+        ));
     }
 
     Ok(RasterPlan {
@@ -452,9 +515,19 @@ fn size_limit_scale(width: f64, height: f64, limit: RasterSizeLimit) -> f64 {
         scale = scale.min(f64::from(max_height) / height);
     }
     if let Some(max_pixels) = limit.max_pixels {
-        let pixels = width * height * scale * scale;
-        if pixels > max_pixels as f64 {
-            scale *= ((max_pixels as f64) / pixels).sqrt();
+        let max_pixels_f = max_pixels as f64;
+        let scaled_width = (width * scale).max(1.0);
+        let scaled_height = (height * scale).max(1.0);
+        if scaled_width * scaled_height > max_pixels_f {
+            let min_dim = width.min(height);
+            let max_dim = width.max(height);
+            let quad_scale = ((max_pixels_f / max_dim) / min_dim).sqrt();
+            let pixel_scale = if min_dim * quad_scale < 1.0 {
+                max_pixels_f / max_dim
+            } else {
+                quad_scale
+            };
+            scale = scale.min(pixel_scale);
         }
     }
     if scale.is_nan() {
@@ -462,6 +535,36 @@ fn size_limit_scale(width: f64, height: f64, limit: RasterSizeLimit) -> f64 {
     } else {
         scale.clamp(0.0, 1.0)
     }
+}
+
+#[cfg(any(feature = "png", feature = "jpeg"))]
+fn fits_limit_dims(
+    base_width_px: f64,
+    base_height_px: f64,
+    scale: f64,
+    limit: RasterSizeLimit,
+) -> Option<(u32, u32)> {
+    if !(scale.is_finite() && scale > 0.0) {
+        return None;
+    }
+    let (width_px, height_px) =
+        raster_limited_dims(base_width_px, base_height_px, scale, limit).ok()?;
+    if let Some(max_width) = limit.max_width
+        && width_px > max_width
+    {
+        return None;
+    }
+    if let Some(max_height) = limit.max_height
+        && height_px > max_height
+    {
+        return None;
+    }
+    if let Some(max_pixels) = limit.max_pixels
+        && u64::from(width_px).saturating_mul(u64::from(height_px)) > max_pixels
+    {
+        return None;
+    }
+    Some((width_px, height_px))
 }
 
 #[cfg(any(feature = "png", feature = "jpeg"))]

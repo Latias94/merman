@@ -5,7 +5,7 @@ use merman_render::svg::ResvgCompatibleSvg;
 
 use crate::conversion::{
     plan_embedded_data_resource_bytes, plan_embedded_images, plan_pdf_filter_images,
-    plan_svg_conversion, validate_embedded_image_limit,
+    validate_embedded_image_limit,
 };
 use crate::operation::{
     RECURSIVE_SVG_BACKEND_STACK_BYTES, check_encoded_output_bytes, export_checkpoint,
@@ -423,10 +423,17 @@ fn prepare_pdf_on_backend_stack(
     let metadata = parse_root_svg_metadata(source, control)?;
     let ParsedExportSvg {
         tree,
+        conversion_plan,
         font_plan,
         #[cfg(feature = "native-fonts")]
         font_context,
-    } = parse_svg_tree(source, svg_usvg_options(metadata), fonts, control)?;
+    } = parse_svg_tree(
+        source,
+        svg_usvg_options(metadata),
+        fonts,
+        options.conversion_limits,
+        control,
+    )?;
     let fallback_css_residual = svg.finalization_report().fallback_css_residual();
     let implicit_viewport_clipping_residual = !metadata.has_view_box
         && !metadata.has_explicit_size
@@ -437,7 +444,6 @@ fn prepare_pdf_on_backend_stack(
                 || layer.right() > viewport.width()
                 || layer.bottom() > viewport.height()
         });
-    let conversion_plan = plan_svg_conversion(&tree, options.conversion_limits, control)?;
     let embedded_image_plan =
         plan_embedded_images(&tree, options.embedded_image_limit, data_plan, control)?;
     let svg_size = pdf_svg_size(&tree)?;

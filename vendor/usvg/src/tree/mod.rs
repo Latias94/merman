@@ -5,6 +5,7 @@ pub mod filter;
 mod geom;
 mod text;
 
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::sync::{Arc, OnceLock};
 
@@ -1399,20 +1400,12 @@ impl Group {
     }
 
     fn subroots(&self, f: &mut dyn FnMut(&Group)) {
-        if let Some(ref clip) = self.clip_path {
-            f(&clip.root);
-
-            if let Some(ref sub_clip) = clip.clip_path {
-                f(&sub_clip.root);
-            }
+        for clip in std::iter::successors(self.clip_path(), |clip| clip.clip_path()) {
+            f(clip.root());
         }
 
-        if let Some(ref mask) = self.mask {
-            f(&mask.root);
-
-            if let Some(ref sub_mask) = mask.mask {
-                f(&sub_mask.root);
-            }
+        for mask in std::iter::successors(self.mask(), |mask| mask.mask()) {
+            f(mask.root());
         }
 
         for filter in &self.filters {
@@ -1915,27 +1908,62 @@ fn node_by_id<'a>(parent: &'a Group, id: &str) -> Option<&'a Node> {
     None
 }
 
-fn has_text_nodes(root: &Group) -> bool {
-    for node in &root.children {
-        if let Node::Text(_) = node {
-            return true;
-        }
-
-        let mut has_text = false;
-
-        if let Node::Image(image) = node {
-            if let ImageKind::SVG(tree) = &image.kind {
-                if has_text_nodes(&tree.root) {
-                    has_text = true;
-                }
+fn push_group_subroots_rev<'a>(group: &'a Group, stack: &mut Vec<&'a Group>) {
+    let start = stack.len();
+    for clip in std::iter::successors(group.clip_path(), |clip| clip.clip_path()) {
+        stack.push(clip.root());
+    }
+    for mask in std::iter::successors(group.mask(), |mask| mask.mask()) {
+        stack.push(mask.root());
+    }
+    for filter in &group.filters {
+        for primitive in &filter.primitives {
+            if let filter::Kind::Image(ref image) = primitive.kind {
+                stack.push(image.root());
             }
         }
+    }
+    stack[start..].reverse();
+}
 
-        node.subroots(|subroot| has_text |= has_text_nodes(subroot));
-
-        if has_text {
-            return true;
+fn push_node_groups_rev<'a>(node: &'a Node, stack: &mut Vec<&'a Group>) {
+    match node {
+        Node::Group(group) => stack.push(group),
+        Node::Path(path) => {
+            if let Some(Paint::Pattern(patt)) = path.stroke.as_ref().map(|s| &s.paint) {
+                stack.push(patt.root());
+            }
+            if let Some(Paint::Pattern(patt)) = path.fill.as_ref().map(|f| &f.paint) {
+                stack.push(patt.root());
+            }
         }
+        Node::Image(image) => {
+            if let ImageKind::SVG(tree) = &image.kind {
+                stack.push(&tree.root);
+            }
+        }
+        Node::Text(text) => {
+            stack.push(&text.flattened);
+        }
+    }
+}
+
+fn has_text_nodes(root: &Group) -> bool {
+    let mut visited = HashSet::new();
+    let mut stack = vec![root];
+    while let Some(group) = stack.pop() {
+        if !visited.insert(std::ptr::from_ref(group)) {
+            continue;
+        }
+        for node in &group.children {
+            if matches!(node, Node::Text(_)) {
+                return true;
+            }
+        }
+        for node in group.children.iter().rev() {
+            push_node_groups_rev(node, &mut stack);
+        }
+        push_group_subroots_rev(group, &mut stack);
     }
 
     false
@@ -1948,86 +1976,80 @@ fn loop_over_paint_servers(parent: &Group, f: &mut dyn FnMut(&Paint)) {
         }
     }
 
-    for node in &parent.children {
-        match node {
-            Node::Group(group) => loop_over_paint_servers(group, f),
-            Node::Path(path) => {
-                push(path.fill.as_ref().map(|f| &f.paint), f);
-                push(path.stroke.as_ref().map(|f| &f.paint), f);
-            }
-            Node::Image(_) => {}
-            // Flattened text would be used instead.
-            Node::Text(_) => {}
+    let mut visited = HashSet::new();
+    let mut stack = vec![parent];
+    while let Some(group) = stack.pop() {
+        if !visited.insert(std::ptr::from_ref(group)) {
+            continue;
         }
-
-        node.subroots(|subroot| loop_over_paint_servers(subroot, f));
+        for node in &group.children {
+            if let Node::Path(path) = node {
+                push(path.fill.as_ref().map(|f| &f.paint), f);
+                push(path.stroke.as_ref().map(|s| &s.paint), f);
+            }
+        }
+        for node in group.children.iter().rev() {
+            push_node_groups_rev(node, &mut stack);
+        }
+        push_group_subroots_rev(group, &mut stack);
     }
 }
 
 impl Group {
     pub(crate) fn collect_clip_paths(&self, clip_paths: &mut Vec<Arc<ClipPath>>) {
-        for node in self.children() {
-            if let Node::Group(g) = node {
-                if let Some(clip) = &g.clip_path {
-                    if !clip_paths.iter().any(|other| Arc::ptr_eq(clip, other)) {
-                        clip_paths.push(clip.clone());
-                    }
-
-                    if let Some(sub_clip) = &clip.clip_path {
-                        if !clip_paths.iter().any(|other| Arc::ptr_eq(sub_clip, other)) {
-                            clip_paths.push(sub_clip.clone());
-                        }
-                    }
+        let mut visited = HashSet::new();
+        let mut stack = vec![self];
+        while let Some(group) = stack.pop() {
+            if !visited.insert(std::ptr::from_ref(group)) {
+                continue;
+            }
+            for clip in std::iter::successors(group.clip_path.as_ref(), |c| c.clip_path.as_ref()) {
+                if !clip_paths.iter().any(|other| Arc::ptr_eq(clip, other)) {
+                    clip_paths.push(clip.clone());
                 }
             }
-
-            node.subroots(|subroot| subroot.collect_clip_paths(clip_paths));
-
-            if let Node::Group(g) = node {
-                g.collect_clip_paths(clip_paths);
+            for node in group.children.iter().rev() {
+                push_node_groups_rev(node, &mut stack);
             }
+            push_group_subroots_rev(group, &mut stack);
         }
     }
 
     pub(crate) fn collect_masks(&self, masks: &mut Vec<Arc<Mask>>) {
-        for node in self.children() {
-            if let Node::Group(g) = node {
-                if let Some(mask) = &g.mask {
-                    if !masks.iter().any(|other| Arc::ptr_eq(mask, other)) {
-                        masks.push(mask.clone());
-                    }
-
-                    if let Some(sub_mask) = &mask.mask {
-                        if !masks.iter().any(|other| Arc::ptr_eq(sub_mask, other)) {
-                            masks.push(sub_mask.clone());
-                        }
-                    }
+        let mut visited = HashSet::new();
+        let mut stack = vec![self];
+        while let Some(group) = stack.pop() {
+            if !visited.insert(std::ptr::from_ref(group)) {
+                continue;
+            }
+            for mask in std::iter::successors(group.mask.as_ref(), |m| m.mask.as_ref()) {
+                if !masks.iter().any(|other| Arc::ptr_eq(mask, other)) {
+                    masks.push(mask.clone());
                 }
             }
-
-            node.subroots(|subroot| subroot.collect_masks(masks));
-
-            if let Node::Group(g) = node {
-                g.collect_masks(masks);
+            for node in group.children.iter().rev() {
+                push_node_groups_rev(node, &mut stack);
             }
+            push_group_subroots_rev(group, &mut stack);
         }
     }
 
     pub(crate) fn collect_filters(&self, filters: &mut Vec<Arc<filter::Filter>>) {
-        for node in self.children() {
-            if let Node::Group(g) = node {
-                for filter in g.filters() {
-                    if !filters.iter().any(|other| Arc::ptr_eq(filter, other)) {
-                        filters.push(filter.clone());
-                    }
+        let mut visited = HashSet::new();
+        let mut stack = vec![self];
+        while let Some(group) = stack.pop() {
+            if !visited.insert(std::ptr::from_ref(group)) {
+                continue;
+            }
+            for filter in group.filters() {
+                if !filters.iter().any(|other| Arc::ptr_eq(filter, other)) {
+                    filters.push(filter.clone());
                 }
             }
-
-            node.subroots(|subroot| subroot.collect_filters(filters));
-
-            if let Node::Group(g) = node {
-                g.collect_filters(filters);
+            for node in group.children.iter().rev() {
+                push_node_groups_rev(node, &mut stack);
             }
+            push_group_subroots_rev(group, &mut stack);
         }
     }
 
@@ -2144,5 +2166,421 @@ mod tests {
             </svg>"#,
         );
         assert_no_bounding_boxes(tree.root());
+    }
+
+    #[test]
+    fn chained_masks_and_clip_paths_expose_all_subroots_in_deterministic_order() {
+        let tree = parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <defs>
+                    <mask id="m4"><rect id="m4_rect" width="100" height="100" fill="white"/></mask>
+                    <mask id="m3" mask="url(#m4)"><rect id="m3_rect" width="100" height="100" fill="white"/></mask>
+                    <mask id="m2" mask="url(#m3)"><rect id="m2_rect" width="100" height="100" fill="white"/></mask>
+                    <mask id="m1" mask="url(#m2)"><rect id="m1_rect" width="100" height="100" fill="white"/></mask>
+                    <clipPath id="c4"><rect id="c4_rect" width="100" height="100"/></clipPath>
+                    <clipPath id="c3" clip-path="url(#c4)"><rect id="c3_rect" width="100" height="100"/></clipPath>
+                    <clipPath id="c2" clip-path="url(#c3)"><rect id="c2_rect" width="100" height="100"/></clipPath>
+                    <clipPath id="c1" clip-path="url(#c2)"><rect id="c1_rect" width="100" height="100"/></clipPath>
+                </defs>
+                <g id="masked" mask="url(#m1)" clip-path="url(#c1)">
+                    <rect width="100" height="100" fill="black"/>
+                </g>
+            </svg>"#,
+        );
+
+        let masked_node = tree
+            .root()
+            .children()
+            .iter()
+            .find(|node| node.id() == "masked")
+            .expect("masked group");
+        let mut subroot_child_ids = Vec::new();
+        masked_node.subroots(|subroot| {
+            for child in subroot.children() {
+                subroot_child_ids.push(child.id().to_owned());
+            }
+        });
+        assert_eq!(
+            subroot_child_ids,
+            vec![
+                "c1_rect", "c2_rect", "c3_rect", "c4_rect", "m1_rect", "m2_rect", "m3_rect",
+                "m4_rect",
+            ]
+        );
+
+        let mask_ids: Vec<&str> = tree.masks().iter().map(|mask| mask.id()).collect();
+        for id in ["m1", "m2", "m3", "m4"] {
+            assert!(mask_ids.contains(&id), "missing mask {id} in {mask_ids:?}");
+        }
+        let clip_ids: Vec<&str> = tree.clip_paths().iter().map(|clip| clip.id()).collect();
+        for id in ["c1", "c2", "c3", "c4"] {
+            assert!(
+                clip_ids.contains(&id),
+                "missing clipPath {id} in {clip_ids:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn deep_pattern_chain_returns_limit_error_without_stack_overflow() {
+        for (depth, units) in [
+            (300usize, "objectBoundingBox"),
+            (500usize, "objectBoundingBox"),
+            (300usize, "userSpaceOnUse"),
+        ] {
+            let mut svg = String::from(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs>"#,
+            );
+            for i in 0..depth {
+                if i + 1 == depth {
+                    svg.push_str(&format!(
+                        r#"<pattern id="p{i}" width="10" height="10" patternUnits="{units}"><rect width="10" height="10" fill="black"/></pattern>"#
+                    ));
+                } else {
+                    let next = i + 1;
+                    svg.push_str(&format!(
+                        r#"<pattern id="p{i}" width="10" height="10" patternUnits="{units}"><rect width="10" height="10" fill="url(#p{next})"/></pattern>"#
+                    ));
+                }
+            }
+            svg.push_str(r#"</defs><rect width="100" height="100" fill="url(#p0)"/></svg>"#);
+
+            let err = Tree::from_str(&svg, &crate::Options::default())
+                .expect_err("deep pattern chain must be rejected cleanly");
+            assert!(
+                matches!(err, crate::Error::ElementsLimitReached),
+                "depth={depth} units={units} returned unexpected error: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn binary_mask_dag_terminates_cleanly_under_both_unit_modes() {
+        let build_dag = |units: &str| {
+            let mut svg = String::from(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs>"#,
+            );
+            for i in 0..25usize {
+                let next = i + 1;
+                svg.push_str(&format!(
+                    r#"<mask id="m{i}" maskUnits="{units}"><g mask="url(#m{next})"><rect width="100" height="100" fill="white"/></g><g mask="url(#m{next})"><rect width="100" height="100" fill="white"/></g></mask>"#
+                ));
+            }
+            svg.push_str(&format!(
+                r#"<mask id="m25" maskUnits="{units}"><rect width="100" height="100" fill="white"/></mask></defs><rect width="100" height="100" mask="url(#m0)"/></svg>"#
+            ));
+            svg
+        };
+
+        let obb_err = Tree::from_str(&build_dag("objectBoundingBox"), &crate::Options::default())
+            .expect_err("objectBoundingBox binary mask DAG must hit conversion work limit");
+        assert!(matches!(obb_err, crate::Error::ElementsLimitReached));
+
+        // Shared userSpaceOnUse masks reuse cached subtrees; post-parse collectors must stay O(N).
+        let tree = Tree::from_str(&build_dag("userSpaceOnUse"), &crate::Options::default())
+            .expect("userSpaceOnUse shared DAG should parse in bounded O(N) work");
+        assert!(tree.masks().len() <= 26);
+    }
+
+    #[test]
+    fn at_rule_string_and_comment_brace_smuggling_is_never_parsed() {
+        for svg in [
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <style>@font-face{font-family:"} #g0{mask:url(#m1);}";}</style>
+                <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                <g id="g0"><rect width="100" height="100" fill="black"/></g>
+            </svg>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <style>@font-face{ /* } #g0{mask:url(#m1);} */ }</style>
+                <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                <g id="g0"><rect width="100" height="100" fill="black"/></g>
+            </svg>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <style>@page{ margin: 0; /* } #g0{mask:url(#m1);} */ } #ok { opacity: 0.5; }</style>
+                <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                <g id="g0"><rect id="ok" width="100" height="100" fill="black"/></g>
+            </svg>"#,
+        ] {
+            let tree = parse(svg);
+            assert!(
+                tree.masks().is_empty(),
+                "smuggled mask rule inside @-rule must never be parsed or applied: {svg}"
+            );
+        }
+    }
+
+    #[test]
+    fn namespaced_style_attributes_and_elements_are_ignored() {
+        let smuggled_attr = parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="urn:x" width="100" height="100">
+                <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                <g id="g0" x:style="mask:url(#m1)"><rect width="100" height="100" fill="black"/></g>
+            </svg>"#,
+        );
+        assert!(smuggled_attr.masks().is_empty());
+
+        let smuggled_elem = parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="urn:x" width="100" height="100">
+                <x:style>#g0{mask:url(#m1)}</x:style>
+                <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                <g id="g0"><rect width="100" height="100" fill="black"/></g>
+            </svg>"#,
+        );
+        assert!(smuggled_elem.masks().is_empty());
+
+        let unbound_wins = parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                <g id="g0" style="mask:url(#m1)" xml:style="mask:none"><rect width="100" height="100" fill="black"/></g>
+            </svg>"#,
+        );
+        assert_eq!(unbound_wins.masks().len(), 1);
+    }
+
+    #[test]
+    fn css3_rule_and_declaration_parser_blocks_simplecss_smuggling_differentials() {
+        let smuggled_cases = [
+            (
+                "block-end brace inside string after malformed declaration",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                    <style>g{a:/ "} #g0{mask:url(#m1);}";}</style>
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g id="g0"><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "block-end brace inside comment after malformed declaration",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                    <style>g{a:/ /* } #g0{mask:url(#m1);} */ ;}</style>
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g id="g0"><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "selector recovery brace inside attribute selector string",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                    <style>#g0, g[a^="{mask:url(#m1);}"] { opacity: 1; }</style>
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g id="g0"><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "even-backslash escaped quote string merging in stylesheet",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                    <style>#g0{font-family:"\\";content:";mask:url(#m1);"}</style>
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g id="g0"><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "even-backslash escaped quote string merging in inline style",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g id="g0" style='font-family:"\\";content:";mask:url(#m1);"'><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "closing paren inside function string argument in stylesheet",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                    <style>#g0{content:foo(");mask:url(#m1);a:")}</style>
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g id="g0"><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "closing paren inside function string argument in inline style",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g id="g0" style='content:foo(");mask:url(#m1);a:")'><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+        ];
+
+        for (label, svg) in smuggled_cases {
+            let tree = parse(svg);
+            assert!(
+                tree.masks().is_empty(),
+                "{label}: smuggled mask declaration must never be parsed or applied"
+            );
+        }
+
+        // Valid declarations after strings with even backslashes, comments, or skipped
+        // malformed declarations must still parse and apply cleanly.
+        let valid_tree = parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <style>
+                    /* leading comment */
+                    #g0 { font-family: "\\"; /* mid */ mask: url(#m1) !important; mask: none; }
+                </style>
+                <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                <g id="g0"><rect width="100" height="100" fill="black"/></g>
+            </svg>"#,
+        );
+        assert_eq!(valid_tree.masks().len(), 1);
+    }
+
+    #[test]
+    fn css_selectors_ignore_namespaced_attributes_and_non_svg_elements() {
+        let non_matching_cases = [
+            (
+                "xml:class must not match .hit",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                    <style>.hit{mask:url(#m1)}</style>
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g xml:class="hit"><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "x:class must not match .hit",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="urn:x" width="100" height="100">
+                    <style>.hit{mask:url(#m1)}</style>
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g x:class="hit"><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "xml:id must not match #idhit",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                    <style>#idhit{mask:url(#m1)}</style>
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g xml:id="idhit"><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "x:id must not match #idhit",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="urn:x" width="100" height="100">
+                    <style>#idhit{mask:url(#m1)}</style>
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g x:id="idhit"><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "namespaced attribute must not match [data=hit]",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="urn:x" width="100" height="100">
+                    <style>[data="hit"]{mask:url(#m1)}</style>
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g x:data="hit"><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "non-SVG sibling <x:g/> must not match g + rect",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="urn:x" width="100" height="100">
+                    <style>g + rect{mask:url(#m1)}</style>
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <x:g/><rect width="100" height="100" fill="black"/>
+                </svg>"#,
+            ),
+            (
+                "non-SVG sibling <x:g/> must not match g ~ rect",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="urn:x" width="100" height="100">
+                    <style>g ~ rect{mask:url(#m1)}</style>
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <x:g/><rect width="100" height="100" fill="black"/>
+                </svg>"#,
+            ),
+        ];
+
+        for (label, svg) in non_matching_cases {
+            let tree = parse(svg);
+            assert!(
+                tree.masks().is_empty(),
+                "{label}: namespaced attribute or foreign element must not match CSS selector"
+            );
+        }
+
+        // Unbound attributes and SVG elements still match normally.
+        let matching = parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <style>g + rect.hit#idhit{mask:url(#m1)}</style>
+                <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                <g/><rect id="idhit" class="hit" width="100" height="100" fill="black"/>
+            </svg>"#,
+        );
+        assert_eq!(matching.masks().len(), 1);
+    }
+
+    #[test]
+    fn unquoted_url_token_comments_and_escaped_url_variants_cannot_smuggle_rules() {
+        let smuggled_cases = [
+            (
+                "stylesheet url(#a/*) unquoted url-token",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                    <style>#g0 { background: url(#a/*); } #fake { content: "*/); mask: url(#m1); /*" /* */; }</style>
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g id="g0"><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "stylesheet URL(#a/*) uppercase unquoted url-token",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                    <style>#g0 { background: URL(#a/*); } #fake { content: "*/); mask: url(#m1); /*" /* */; }</style>
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g id="g0"><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "stylesheet escaped \\75rl(#a/*) unquoted url-token",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                    <style>#g0 { background: \75rl(#a/*); } #fake { content: "*/); mask: url(#m1); /*" /* */; }</style>
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g id="g0"><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "stylesheet escaped \\75 rl(#a/*) with hex trailing space",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                    <style>#g0 { background: \75 rl(#a/*); } #fake { content: "*/); mask: url(#m1); /*" /* */; }</style>
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g id="g0"><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "inline style url(#a/*) unquoted url-token",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g id="g0" style='background:url(#a/*);content:"*/);mask:url(#m1);/*" /* */;'><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "inline style URL(#a/*) uppercase unquoted url-token",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g id="g0" style='background:URL(#a/*);content:"*/);mask:url(#m1);/*" /* */;'><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "inline style escaped \\75rl(#a/*) unquoted url-token",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g id="g0" style='background:\75rl(#a/*);content:"*/);mask:url(#m1);/*" /* */;'><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+            (
+                "at-rule brace inside unquoted url-token",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                    <style>@font-face { src: url(#a}); #g0 { mask: url(#m1); } }</style>
+                    <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                    <g id="g0"><rect width="100" height="100" fill="black"/></g>
+                </svg>"#,
+            ),
+        ];
+
+        for (label, svg) in smuggled_cases {
+            let tree = parse(svg);
+            assert!(
+                tree.masks().is_empty(),
+                "{label}: smuggled mask declaration via unquoted <url-token> must never be applied"
+            );
+        }
+
+        // Quoted url("...") functions and valid url(#m1) declarations must still work normally.
+        let valid_quoted = parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <style>#g0 { content: url("a/*"); /* real comment */ mask: url(#m1); }</style>
+                <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+                <g id="g0"><rect width="100" height="100" fill="black"/></g>
+            </svg>"#,
+        );
+        assert_eq!(valid_quoted.masks().len(), 1);
     }
 }

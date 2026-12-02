@@ -23,6 +23,10 @@ pub(crate) fn convert(
     has_bbox: bool,
     omissions: &mut TextFontOmissions,
 ) -> Option<ServerOrColor> {
+    if cache.conversion_aborted() {
+        return None;
+    }
+
     // Check for existing.
     if let Some(paint) = cache.paint.get(node.element_id()) {
         return Some(ServerOrColor::Server(paint.clone()));
@@ -157,6 +161,21 @@ fn convert_pattern(
     has_bbox: bool,
     omissions: &mut TextFontOmissions,
 ) -> Option<ServerOrColor> {
+    if !cache.enter_resource(state.opt.max_depth) {
+        return None;
+    }
+    let result = convert_pattern_guarded(node, state, cache, has_bbox, omissions);
+    cache.leave_resource();
+    result
+}
+
+fn convert_pattern_guarded(
+    node: SvgNode,
+    state: &converter::State,
+    cache: &mut converter::Cache,
+    has_bbox: bool,
+    omissions: &mut TextFontOmissions,
+) -> Option<ServerOrColor> {
     let node_with_children = find_pattern_with_children(node)?;
 
     let id = NonEmptyString::new(node.element_id().to_string())?;
@@ -210,6 +229,9 @@ fn convert_pattern(
         g.abs_transform = g.transform;
 
         converter::convert_children(node_with_children, state, cache, &mut g);
+        if cache.conversion_aborted() {
+            return None;
+        }
         if !g.has_children() {
             omissions.merge(&g.text_font_omissions);
             return None;
@@ -218,6 +240,9 @@ fn convert_pattern(
         patt.root.children.push(Node::Group(Box::new(g)));
     } else {
         converter::convert_children(node_with_children, state, cache, &mut patt.root);
+        if cache.conversion_aborted() {
+            return None;
+        }
         if !patt.root.has_children() {
             if has_bbox
                 || (units == Units::UserSpaceOnUse && content_units == Units::UserSpaceOnUse)
@@ -229,6 +254,9 @@ fn convert_pattern(
     }
 
     update_paint_servers(&mut patt.root, Transform::default(), None, None, cache);
+    if cache.conversion_aborted() {
+        return None;
+    }
 
     Some(ServerOrColor::Server(Paint::Pattern(Arc::new(patt))))
 }
@@ -559,6 +587,10 @@ pub fn update_paint_servers(
     text_bbox: Option<Rect>,
     cache: &mut Cache,
 ) {
+    if cache.conversion_aborted() {
+        return;
+    }
+
     // Set context transform and bbox if applicable if the
     // current group is a use node.
     let (context_transform, context_bbox) = if group.is_context_element {
@@ -573,6 +605,9 @@ pub fn update_paint_servers(
     };
 
     for child in &mut group.children {
+        if cache.conversion_aborted() {
+            break;
+        }
         node_to_user_coordinates(child, context_transform, context_bbox, text_bbox, cache);
     }
 }
@@ -881,6 +916,9 @@ fn process_context_paint(
             }));
         }
         Paint::Pattern(pat) => {
+            if !charge_group_clone_work(&pat.root, cache) {
+                return None;
+            }
             let transform = pat.transform.post_concat(rev_transform);
             *paint = Paint::Pattern(Arc::new(Pattern {
                 id: cache.gen_pattern_id(),
@@ -1035,6 +1073,9 @@ impl Paint {
 
                     patt.content_units = Units::UserSpaceOnUse;
                 } else {
+                    if !charge_group_clone_work(&patt.root, cache) {
+                        return None;
+                    }
                     let mut root = if patt.content_units == Units::ObjectBoundingBox
                         && patt.view_box.is_none()
                     {
@@ -1067,6 +1108,59 @@ impl Paint {
 
         Some(())
     }
+}
+
+fn charge_group_clone_work(root: &Group, cache: &mut Cache) -> bool {
+    let mut stack = vec![root];
+    while let Some(group) = stack.pop() {
+        if !cache.charge_work(1) {
+            return false;
+        }
+        for clip in std::iter::successors(group.clip_path(), |clip| clip.clip_path()) {
+            stack.push(clip.root());
+        }
+        for mask in std::iter::successors(group.mask(), |mask| mask.mask()) {
+            stack.push(mask.root());
+        }
+        for filter in group.filters() {
+            for primitive in filter.primitives() {
+                if let filter::Kind::Image(image) = primitive.kind() {
+                    stack.push(image.root());
+                }
+            }
+        }
+        for node in group.children() {
+            match node {
+                Node::Group(child) => stack.push(child),
+                Node::Path(path) => {
+                    if !cache.charge_work(1) {
+                        return false;
+                    }
+                    if let Some(Paint::Pattern(pattern)) = path.fill().map(Fill::paint) {
+                        stack.push(pattern.root());
+                    }
+                    if let Some(Paint::Pattern(pattern)) = path.stroke().map(Stroke::paint) {
+                        stack.push(pattern.root());
+                    }
+                }
+                Node::Image(image) => {
+                    if !cache.charge_work(1) {
+                        return false;
+                    }
+                    if let ImageKind::SVG(nested) = image.kind() {
+                        stack.push(nested.root());
+                    }
+                }
+                Node::Text(text) => {
+                    if !cache.charge_work(1) {
+                        return false;
+                    }
+                    stack.push(text.flattened());
+                }
+            }
+        }
+    }
+    true
 }
 
 fn push_pattern_transform(root: &mut Group, transform: Transform) {

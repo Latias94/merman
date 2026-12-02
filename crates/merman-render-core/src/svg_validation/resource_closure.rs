@@ -77,20 +77,25 @@ impl SvgResourceClosureBuilder {
 
     pub(super) fn observe_inline_css_urls(&mut self, css: &str) -> Result<(), String> {
         self.observe_css_urls(css, CssReferenceScope::Concrete)
+            .map(|_| ())
     }
 
-    pub(super) fn observe_stylesheet_urls(&mut self, css: &str) -> Result<(), String> {
+    pub(super) fn observe_stylesheet_urls(&mut self, css: &str) -> Result<bool, String> {
         self.observe_css_urls(css, CssReferenceScope::ConditionalStylesheet)
     }
 
-    fn observe_css_urls(&mut self, css: &str, scope: CssReferenceScope) -> Result<(), String> {
+    fn observe_css_urls(&mut self, css: &str, scope: CssReferenceScope) -> Result<bool, String> {
+        let mut saw_fragment = false;
         visit_css_resource_urls(css, |url| match url {
-            CssResourceUrl::SameDocumentFragment(fragment) => match scope {
-                CssReferenceScope::Concrete => self.observe_parsed_fragment_reference(fragment),
-                CssReferenceScope::ConditionalStylesheet => {
-                    self.stylesheet_fragment_ids.insert(fragment.to_owned());
+            CssResourceUrl::SameDocumentFragment(fragment) => {
+                saw_fragment = true;
+                match scope {
+                    CssReferenceScope::Concrete => self.observe_parsed_fragment_reference(fragment),
+                    CssReferenceScope::ConditionalStylesheet => {
+                        self.stylesheet_fragment_ids.insert(fragment.to_owned());
+                    }
                 }
-            },
+            }
             CssResourceUrl::DataScheme => self.observe_inline_data_resource(),
         })
         .map_err(|error| {
@@ -100,7 +105,8 @@ impl SvgResourceClosureBuilder {
                 ""
             };
             format!("failed to inventory terminal CSS resources at {error}{context}")
-        })
+        })?;
+        Ok(saw_fragment)
     }
 
     pub(super) fn finish(self) -> Result<SvgResourceClosure, String> {

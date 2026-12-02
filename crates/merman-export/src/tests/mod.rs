@@ -225,6 +225,7 @@ fn exporter_backend_ignores_local_image_even_before_svg_sanitization() {
         &source,
         options,
         SvgExportFonts::Retained(&svg),
+        SvgConversionLimits::default(),
         &OperationControl::new(),
     )
     .unwrap();
@@ -1772,6 +1773,522 @@ fn unbounded_size_keeps_requested_dimensions() {
 
     assert_eq!((plan.width_px, plan.height_px), (9000, 4500));
     assert!(!plan.limited);
+}
+
+fn unbounded_render_compatible_svg(svg: &str) -> merman_render::svg::ResvgCompatibleSvg {
+    let session = merman_render::environment::RenderEnvironment::deterministic()
+        .with_resource_policy(
+            merman_render::resources::RenderResourcePolicy::unbounded_for_trusted_input(),
+        )
+        .begin_session()
+        .unwrap();
+    merman_render::svg::finalize_resvg_svg(svg, &session).unwrap()
+}
+
+#[test]
+fn chained_masks_depth_three_enforce_embedded_image_and_filter_limits_across_exports() {
+    let huge_png = png_data_uri_with_declared_size(10_000, 10_000);
+    let smuggled_image_svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+            <defs>
+                <mask id="m3"><image href="{huge_png}" width="16" height="16"/></mask>
+                <mask id="m2" mask="url(#m3)"><rect width="16" height="16" fill="white"/></mask>
+                <mask id="m1" mask="url(#m2)"><rect width="16" height="16" fill="white"/></mask>
+            </defs>
+            <rect width="16" height="16" mask="url(#m1)" fill="black"/>
+        </svg>"#
+    );
+
+    for (label, err) in [
+        (
+            "PNG",
+            svg_to_png(&smuggled_image_svg, &fixture_raster_options()).unwrap_err(),
+        ),
+        (
+            "JPEG",
+            svg_to_jpeg(&smuggled_image_svg, &fixture_raster_options()).unwrap_err(),
+        ),
+        ("PDF", svg_to_pdf(&smuggled_image_svg).unwrap_err()),
+    ] {
+        assert!(
+            err.to_string().contains("max_pixels_per_image"),
+            "{label} should reject oversized image inside m3: {err}"
+        );
+    }
+
+    let primitives = (0..=DEFAULT_MAX_FILTER_PRIMITIVES_PER_FILTER)
+        .map(|index| {
+            format!(
+                r#"<feColorMatrix in="SourceGraphic" result="p{index}" type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0"/>"#
+            )
+        })
+        .collect::<String>();
+    let smuggled_filter_svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+            <defs>
+                <filter id="big">{primitives}</filter>
+                <mask id="m3"><g filter="url(#big)"><rect width="16" height="16" fill="white"/></g></mask>
+                <mask id="m2" mask="url(#m3)"><rect width="16" height="16" fill="white"/></mask>
+                <mask id="m1" mask="url(#m2)"><rect width="16" height="16" fill="white"/></mask>
+            </defs>
+            <rect width="16" height="16" mask="url(#m1)" fill="black"/>
+        </svg>"#
+    );
+
+    for (label, err) in [
+        (
+            "PNG",
+            svg_to_png(&smuggled_filter_svg, &fixture_raster_options()).unwrap_err(),
+        ),
+        (
+            "JPEG",
+            svg_to_jpeg(&smuggled_filter_svg, &fixture_raster_options()).unwrap_err(),
+        ),
+        ("PDF", svg_to_pdf(&smuggled_filter_svg).unwrap_err()),
+    ] {
+        assert!(
+            err.to_string().contains("max_filter_primitives_per_filter"),
+            "{label} should reject oversized filter inside m3: {err}"
+        );
+    }
+}
+
+#[test]
+fn deep_chained_mask_and_clip_path_chains_enforce_isolation_depth_and_subroots() {
+    let build_mask_chain = |depth: usize| {
+        let mut svg =
+            String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><defs>"#);
+        for i in (1..=depth).rev() {
+            if i == depth {
+                svg.push_str(&format!(
+                    r#"<mask id="m{i}"><rect width="16" height="16" fill="white"/></mask>"#
+                ));
+            } else {
+                let next = i + 1;
+                svg.push_str(&format!(
+                    r#"<mask id="m{i}" mask="url(#m{next})"><rect width="16" height="16" fill="white"/></mask>"#
+                ));
+            }
+        }
+        svg.push_str(r#"</defs><rect width="16" height="16" mask="url(#m1)" fill="black"/></svg>"#);
+        svg
+    };
+
+    let build_clip_chain = |depth: usize| {
+        let mut svg =
+            String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><defs>"#);
+        for i in (1..=depth).rev() {
+            if i == depth {
+                svg.push_str(&format!(
+                    r#"<clipPath id="c{i}"><rect width="16" height="16"/></clipPath>"#
+                ));
+            } else {
+                let next = i + 1;
+                svg.push_str(&format!(
+                    r#"<clipPath id="c{i}" clip-path="url(#c{next})"><rect width="16" height="16"/></clipPath>"#
+                ));
+            }
+        }
+        svg.push_str(
+            r#"</defs><rect width="16" height="16" clip-path="url(#c1)" fill="black"/></svg>"#,
+        );
+        svg
+    };
+
+    // 12-deep chain under default render limits passes XML preflight and hits max_isolation_depth.
+    let mask_12 = build_mask_chain(DEFAULT_MAX_SVG_ISOLATION_DEPTH + 4);
+    let err = svg_to_png(&mask_12, &fixture_raster_options()).unwrap_err();
+    assert!(err.to_string().contains("max_isolation_depth"), "{err}");
+
+    // 40-deep chains must be rejected cleanly with zero OOM or stack overflow under both
+    // default isolation limits and tightened subroot limits across PNG, JPEG, and PDF.
+    for (kind, svg) in [
+        ("mask40", build_mask_chain(40)),
+        ("clip40", build_clip_chain(40)),
+    ] {
+        let sealed = compatible_svg(&svg);
+        for (format, err) in [
+            (
+                "PNG",
+                super::svg_to_png(&sealed, &fixture_raster_options()).unwrap_err(),
+            ),
+            (
+                "JPEG",
+                super::svg_to_jpeg(&sealed, &fixture_raster_options()).unwrap_err(),
+            ),
+            (
+                "PDF",
+                super::svg_to_pdf_with_options(&sealed, &fixture_pdf_options()).unwrap_err(),
+            ),
+        ] {
+            assert!(
+                err.to_string().contains("max_isolation_depth"),
+                "{kind}/{format} should fail max_isolation_depth: {err}"
+            );
+        }
+
+        let subroot_limits = SvgConversionLimits {
+            max_isolation_depth: None,
+            max_subroots: Some(20),
+            ..SvgConversionLimits::default()
+        };
+        let raster_opts = fixture_raster_options().with_conversion_limits(subroot_limits);
+        let pdf_opts = fixture_pdf_options().with_conversion_limits(subroot_limits);
+        for (format, err) in [
+            ("PNG", super::svg_to_png(&sealed, &raster_opts).unwrap_err()),
+            (
+                "JPEG",
+                super::svg_to_jpeg(&sealed, &raster_opts).unwrap_err(),
+            ),
+            (
+                "PDF",
+                super::svg_to_pdf_with_options(&sealed, &pdf_opts).unwrap_err(),
+            ),
+        ] {
+            assert!(
+                err.to_string().contains("max_subroots"),
+                "{kind}/{format} should fail max_subroots: {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_usvg_expansion_bombs_and_multi_url_filter_data_amplification_end_to_end() {
+    let default_session = merman_render::environment::RenderEnvironment::deterministic()
+        .begin_session()
+        .unwrap();
+
+    // 2a: 25-element binary mask DAG (~2.5 KB) rejected deterministically before usvg parses.
+    let mut mask_dag =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><defs>"#);
+    for i in 0..25usize {
+        let next = i + 1;
+        mask_dag.push_str(&format!(
+            r#"<mask id="m{i}"><g mask="url(#m{next})"><rect width="16" height="16"/></g><g mask="url(#m{next})"><rect width="16" height="16"/></g></mask>"#
+        ));
+    }
+    mask_dag.push_str(
+        r#"<mask id="m25"><rect width="16" height="16"/></mask></defs><rect width="16" height="16" mask="url(#m0)"/></svg>"#,
+    );
+    let mask_err = merman_render::svg::finalize_resvg_svg(&mask_dag, &default_session).unwrap_err();
+    assert!(
+        mask_err.to_string().contains("max_svg_elements"),
+        "{mask_err}"
+    );
+
+    // 2b: 1000x multi-URL filter amplification with inline data-URI feImage rejected cleanly
+    // by embedded-data byte accounting before usvg parses.
+    let png = encode_rgba_png(8, 8, &[255u8; 8 * 8 * 4]);
+    let data_uri = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&png)
+    );
+    let filter_list = (0..1000).map(|_| "url(#f)").collect::<Vec<_>>().join(" ");
+    let amp_svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><defs><filter id="f"><feImage href="{data_uri}"/></filter></defs><rect width="16" height="16" filter="{filter_list}"/></svg>"#
+    );
+    let sealed_amp = unbounded_render_compatible_svg(&amp_svg);
+    let tight_image_limit = EmbeddedImageLimit::new(Some(1024), Some(4096), Some(4096), Some(4));
+    let raster_opts = fixture_raster_options().with_embedded_image_limit(tight_image_limit);
+    let pdf_opts = fixture_pdf_options().with_embedded_image_limit(tight_image_limit);
+    for (format, err) in [
+        (
+            "PNG",
+            super::prepare_raster(&sealed_amp, &raster_opts)
+                .err()
+                .expect("amplified feImage must exceed max_total_bytes"),
+        ),
+        (
+            "PDF",
+            super::prepare_pdf(&sealed_amp, &pdf_opts)
+                .err()
+                .expect("amplified feImage must exceed max_total_bytes"),
+        ),
+    ] {
+        assert!(
+            err.to_string().contains("max_total_bytes"),
+            "{format} should reject amplified inline feImage via max_total_bytes: {err}"
+        );
+    }
+
+    // 2c: 300-deep nested pattern chain rejected deterministically before usvg parses.
+    let mut pattern_chain =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><defs>"#);
+    for i in 0..300usize {
+        if i + 1 == 300 {
+            pattern_chain.push_str(&format!(
+                r#"<pattern id="p{i}" width="8" height="8"><rect width="8" height="8" fill="black"/></pattern>"#
+            ));
+        } else {
+            let next = i + 1;
+            pattern_chain.push_str(&format!(
+                r#"<pattern id="p{i}" width="8" height="8"><rect width="8" height="8" fill="url(#p{next})"/></pattern>"#
+            ));
+        }
+    }
+    pattern_chain.push_str(r#"</defs><rect width="16" height="16" fill="url(#p0)"/></svg>"#);
+    let pattern_err =
+        merman_render::svg::finalize_resvg_svg(&pattern_chain, &default_session).unwrap_err();
+    assert!(
+        pattern_err.to_string().contains("svg_backend_tree_depth")
+            || pattern_err.to_string().contains("max_svg_elements"),
+        "{pattern_err}"
+    );
+}
+
+#[test]
+fn high_aspect_ratio_raster_plans_strictly_respect_max_pixels() {
+    let horizontal = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4096" height="1" viewBox="0 0 4096 1"><rect width="4096" height="1" fill="black"/></svg>"#;
+    let limit = RasterSizeLimit::new(Some(4096), Some(4096), Some(100));
+    let options = fixture_raster_options().with_size_limit(limit);
+
+    let h_plan = svg_raster_plan(horizontal, &options).unwrap();
+    assert_eq!(h_plan.height_px, 1);
+    assert!(h_plan.width_px <= 100, "{h_plan:?}");
+    assert!(
+        u64::from(h_plan.width_px) * u64::from(h_plan.height_px) <= 100,
+        "{h_plan:?}"
+    );
+    assert!(h_plan.limited);
+    let h_png = svg_to_png(horizontal, &options).unwrap();
+    assert_eq!(png_size(&h_png), (h_plan.width_px, h_plan.height_px));
+
+    let vertical = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="4096" viewBox="0 0 1 4096"><rect width="1" height="4096" fill="black"/></svg>"#;
+    let v_plan = svg_raster_plan(vertical, &options).unwrap();
+    assert_eq!(v_plan.width_px, 1);
+    assert!(v_plan.height_px <= 100, "{v_plan:?}");
+    assert!(
+        u64::from(v_plan.width_px) * u64::from(v_plan.height_px) <= 100,
+        "{v_plan:?}"
+    );
+    assert!(v_plan.limited);
+    let v_png = svg_to_png(vertical, &options).unwrap();
+    assert_eq!(png_size(&v_png), (v_plan.width_px, v_plan.height_px));
+
+    let plateau = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4096" height="2" viewBox="0 0 4096 2"><rect width="4096" height="2" fill="black"/></svg>"#;
+    let plateau_opts = fixture_raster_options().with_size_limit(RasterSizeLimit::new(
+        Some(4096),
+        Some(4096),
+        Some(4096),
+    ));
+    let p_plan = svg_raster_plan(plateau, &plateau_opts).unwrap();
+    assert!(
+        u64::from(p_plan.width_px) * u64::from(p_plan.height_px) <= 4096,
+        "{p_plan:?}"
+    );
+    assert!(p_plan.limited);
+}
+
+#[test]
+fn at_rule_brace_smuggling_and_use_filter_inherit_amplification_are_blocked_end_to_end() {
+    // P0-1 end-to-end: smuggled mask rule inside @font-face string/comment must never trigger
+    // mask rendering or isolation limits during export.
+    let tight_subroots = SvgConversionLimits {
+        max_subroots: Some(0),
+        ..SvgConversionLimits::default()
+    };
+    for smuggled_svg in [
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+            <style>@font-face{font-family:"} #g0{mask:url(#m1);}";}</style>
+            <defs><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+            <g id="g0"><rect width="16" height="16" fill="black"/></g>
+        </svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+            <style>@font-face{ /* } #g0{mask:url(#m1);} */ font-family: sans-serif; }</style>
+            <defs><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+            <g id="g0"><rect width="16" height="16" fill="black"/></g>
+        </svg>"#,
+    ] {
+        let png = svg_to_png(
+            smuggled_svg,
+            &fixture_raster_options().with_conversion_limits(tight_subroots),
+        )
+        .expect("smuggled @font-face mask must not activate any subroots in usvg");
+        assert_eq!(png_size(&png), (16, 16));
+    }
+
+    // P0-5 end-to-end: <g id="u" filter="inherit"> with 500 children + <use href="#u" filter="url(#f)"/>
+    // with inline data-URI feImage must be rejected via max_total_bytes before usvg parses.
+    let png_bytes = encode_rgba_png(8, 8, &[255u8; 8 * 8 * 4]);
+    let data_uri = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&png_bytes)
+    );
+    let children = r#"<rect width="16" height="16" filter="inherit"/>"#.repeat(500);
+    let use_filter_amp = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><defs><filter id="f"><feImage href="{data_uri}"/></filter><g id="u" filter="inherit">{children}</g></defs><use href="#u" filter="url(#f)"/></svg>"##
+    );
+    let sealed = unbounded_render_compatible_svg(&use_filter_amp);
+    let tight_image_limit = EmbeddedImageLimit::new(Some(1024), Some(4096), Some(4096), Some(4));
+    let err = super::prepare_raster(
+        &sealed,
+        &fixture_raster_options().with_embedded_image_limit(tight_image_limit),
+    )
+    .err()
+    .expect("<use> filter-inherit feImage amplification must exceed max_total_bytes");
+    assert!(err.to_string().contains("max_total_bytes"), "{err}");
+}
+
+#[test]
+fn css3_smuggling_and_namespaced_selectors_never_activate_subroots_in_export() {
+    let tight_subroots = SvgConversionLimits {
+        max_subroots: Some(0),
+        ..SvgConversionLimits::default()
+    };
+    let cases = [
+        (
+            "block-end brace inside string in stylesheet",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+                <style>g{a:/ "} #g0{mask:url(#m1);}";}</style>
+                <defs><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+                <g id="g0"><rect width="16" height="16" fill="black"/></g>
+            </svg>"#,
+        ),
+        (
+            "selector recovery brace inside attribute selector string",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+                <style>#g0, g[a^="{mask:url(#m1);}"] { opacity: 1; }</style>
+                <defs><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+                <g id="g0"><rect width="16" height="16" fill="black"/></g>
+            </svg>"#,
+        ),
+        (
+            "even-backslash quote string merging in stylesheet",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+                <style>#g0{font-family:"\\";content:";mask:url(#m1);"}</style>
+                <defs><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+                <g id="g0"><rect width="16" height="16" fill="black"/></g>
+            </svg>"#,
+        ),
+        (
+            "even-backslash quote string merging in inline style",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+                <defs><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+                <g id="g0" style='font-family:"\\";content:";mask:url(#m1);"'><rect width="16" height="16" fill="black"/></g>
+            </svg>"#,
+        ),
+        (
+            "closing paren inside function string argument in stylesheet",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+                <style>#g0{content:foo(");mask:url(#m1);a:")}</style>
+                <defs><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+                <g id="g0"><rect width="16" height="16" fill="black"/></g>
+            </svg>"#,
+        ),
+        (
+            "closing paren inside function string argument in inline style",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+                <defs><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+                <g id="g0" style='content:foo(");mask:url(#m1);a:")'><rect width="16" height="16" fill="black"/></g>
+            </svg>"#,
+        ),
+        (
+            "xml:class must not match selector",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+                <style>.hit{mask:url(#m1)}</style>
+                <defs><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+                <g xml:class="hit"><rect width="16" height="16" fill="black"/></g>
+            </svg>"#,
+        ),
+        (
+            "x:class must not match selector",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="urn:x" viewBox="0 0 16 16">
+                <style>.hit{mask:url(#m1)}</style>
+                <defs><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+                <g x:class="hit"><rect width="16" height="16" fill="black"/></g>
+            </svg>"#,
+        ),
+        (
+            "xml:id must not match selector",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+                <style>#idhit{mask:url(#m1)}</style>
+                <defs><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+                <g xml:id="idhit"><rect width="16" height="16" fill="black"/></g>
+            </svg>"#,
+        ),
+        (
+            "non-SVG sibling <x:g/> must not match g + rect",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="urn:x" viewBox="0 0 16 16">
+                <style>g + rect{mask:url(#m1)}</style>
+                <defs><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+                <x:g/><rect width="16" height="16" fill="black"/>
+            </svg>"#,
+        ),
+    ];
+
+    for (label, svg) in cases {
+        let png = svg_to_png(
+            svg,
+            &fixture_raster_options().with_conversion_limits(tight_subroots),
+        )
+        .unwrap_or_else(|err| panic!("{label}: unexpected export error: {err}"));
+        assert_eq!(png_size(&png), (16, 16), "{label}");
+    }
+}
+
+#[test]
+fn unquoted_url_token_smuggling_never_activates_subroots_in_export() {
+    let tight_subroots = SvgConversionLimits {
+        max_subroots: Some(0),
+        ..SvgConversionLimits::default()
+    };
+    let cases = [
+        (
+            "stylesheet url(#a/*)",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+                <style>#g0 { background: url(#a/*); } #fake { content: "*/); mask: url(#m1); /*" /* */; }</style>
+                <defs><g id="a/*"/><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+                <g id="g0"><rect width="16" height="16" fill="black"/></g>
+            </svg>"#,
+        ),
+        (
+            "stylesheet URL(#a/*)",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+                <style>#g0 { background: URL(#a/*); } #fake { content: "*/); mask: url(#m1); /*" /* */; }</style>
+                <defs><g id="a/*"/><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+                <g id="g0"><rect width="16" height="16" fill="black"/></g>
+            </svg>"#,
+        ),
+        (
+            "stylesheet escaped \\75rl(#a/*)",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+                <style>#g0 { background: \75rl(#a/*); } #fake { content: "*/); mask: url(#m1); /*" /* */; }</style>
+                <defs><g id="a/*"/><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+                <g id="g0"><rect width="16" height="16" fill="black"/></g>
+            </svg>"#,
+        ),
+        (
+            "inline style url(#a/*)",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+                <defs><g id="a/*"/><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+                <g id="g0" style='background:url(#a/*);content:"*/);mask:url(#m1);/*" /* */;'><rect width="16" height="16" fill="black"/></g>
+            </svg>"#,
+        ),
+        (
+            "inline style URL(#a/*)",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+                <defs><g id="a/*"/><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+                <g id="g0" style='background:URL(#a/*);content:"*/);mask:url(#m1);/*" /* */;'><rect width="16" height="16" fill="black"/></g>
+            </svg>"#,
+        ),
+        (
+            "inline style escaped \\75rl(#a/*)",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+                <defs><g id="a/*"/><mask id="m1"><rect width="16" height="16" fill="white"/></mask></defs>
+                <g id="g0" style='background:\75rl(#a/*);content:"*/);mask:url(#m1);/*" /* */;'><rect width="16" height="16" fill="black"/></g>
+            </svg>"#,
+        ),
+    ];
+
+    for (label, svg) in cases {
+        let png = svg_to_png(
+            svg,
+            &fixture_raster_options().with_conversion_limits(tight_subroots),
+        )
+        .unwrap_or_else(|err| panic!("{label}: unexpected export error: {err}"));
+        assert_eq!(png_size(&png), (16, 16), "{label}");
+    }
 }
 
 fn png_size(bytes: &[u8]) -> (u32, u32) {
