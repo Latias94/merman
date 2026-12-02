@@ -4,14 +4,17 @@ use crate::options::{AsciiCharset, AsciiRenderOptions, TerminalWidthProfile};
 #[cfg(test)]
 use crate::resource::AsciiResourcePolicy;
 use crate::resource::{AsciiResourceLimitPhase, CheckedOutput, LogicalExtent, ResourceContext};
+#[cfg(test)]
+use crate::safe_text::SafeTextLine;
 use crate::safe_text::{
-    SafeTextLine, terminal_char_display_width, visit_html_escaped_text, visit_safe_line_graphemes,
+    terminal_char_display_width, visit_html_escaped_text, visit_safe_line_graphemes,
 };
 pub(crate) use crate::terminal::CanvasColor;
+#[cfg(test)]
+use crate::terminal::try_write_primary_cell_from_surface_with_resources_and_checkpoint;
 use crate::terminal::{
     Ansi16Color, Ansi16Style, CanvasStyle, GlyphArena, ResolvedCanvasStyle, SurfaceCellCheckpoints,
     TerminalCell, TerminalCellText, owner_index, primary_width_with_checkpoints, style_at,
-    try_write_primary_cell_from_surface_with_resources_and_checkpoint,
     try_write_primary_grapheme_style_with_resources_and_checkpoint,
     try_write_primary_scalar_style_with_resources,
 };
@@ -481,26 +484,6 @@ impl Canvas {
         self.write_text_style(x, y, text, CanvasStyle::foreground(CanvasColor::role(role)))
     }
 
-    pub(crate) fn write_safe_line_role(
-        &mut self,
-        x: usize,
-        y: usize,
-        text: &SafeTextLine,
-        role: AsciiColorRole,
-    ) -> crate::Result<()> {
-        if y >= self.height {
-            return Ok(());
-        }
-        let end_x = x.checked_add(text.width()).ok_or_else(|| {
-            self.resources
-                .overflow(crate::resource::AsciiResourceLimitId::MaxGridCells)
-        })?;
-        if end_x > self.width {
-            return Ok(());
-        }
-        self.write_text_role(x, y, text.as_str(), role)
-    }
-
     pub(crate) fn write_text_color(
         &mut self,
         x: usize,
@@ -598,6 +581,7 @@ impl Canvas {
         self.finish_with_options_internal(options, true)
     }
 
+    #[cfg(test)]
     pub(crate) fn try_write_cells_from_surface(
         &mut self,
         x: usize,
@@ -667,12 +651,14 @@ impl Canvas {
     /// Planned renderers use this form when a parent document validates the
     /// materialized region against its geometry. The final encoder remains
     /// responsible for trimming unstyled trailing cells from visible output.
+    #[cfg(test)]
     pub(crate) fn into_styled_lines_preserving_extent(
         self,
     ) -> crate::Result<Vec<crate::text::StyledLine>> {
         self.into_styled_lines(false)
     }
 
+    #[cfg(test)]
     fn into_styled_lines(
         self,
         trim_trailing_cells: bool,
@@ -681,6 +667,7 @@ impl Canvas {
         resources.transaction(|_| self.into_styled_lines_inner(trim_trailing_cells))
     }
 
+    #[cfg(test)]
     fn into_styled_lines_inner(
         self,
         trim_trailing_cells: bool,
@@ -863,6 +850,7 @@ impl Canvas {
         )
     }
 
+    #[cfg(test)]
     fn trimmed_row_end(&self, row_start: usize, mut row_end: usize, preserve_roles: bool) -> usize {
         while row_end > row_start {
             let index = row_end - 1;
@@ -1002,28 +990,6 @@ pub(crate) fn finish_admitted_rows<'a>(
     })
 }
 
-pub(crate) fn finish_styled_line_iter_with_resources_with_execution_and_observer<'a, I>(
-    lines: I,
-    options: &AsciiRenderOptions,
-    trim: bool,
-    resources: &mut ResourceContext,
-    execution: AsciiExecution<'_>,
-    before_materialize: impl FnOnce(),
-) -> crate::Result<String>
-where
-    I: Iterator<Item = &'a crate::text::StyledLine>,
-{
-    debug_assert_eq!(resources.policy(), *execution.resources());
-    finish_styled_line_iter_with_observer(
-        lines,
-        options,
-        trim,
-        resources,
-        execution,
-        before_materialize,
-    )
-}
-
 fn finish_styled_line_iter<'a, I>(
     lines: I,
     options: &AsciiRenderOptions,
@@ -1060,7 +1026,7 @@ where
 
 pub(crate) type SurfaceRow<'a> = (&'a [TerminalCell], &'a GlyphArena);
 
-#[cfg(feature = "diagram-er")]
+#[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
 impl Canvas {
     pub(crate) fn surface_rows(&self) -> impl Iterator<Item = SurfaceRow<'_>> {
         self.cells

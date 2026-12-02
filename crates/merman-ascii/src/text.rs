@@ -1,3 +1,4 @@
+#[cfg(test)]
 use crate::canvas::Canvas;
 use crate::color::{AsciiColorRole, AsciiRgb};
 use crate::error::{AsciiError, Result};
@@ -79,6 +80,7 @@ impl StyledLine {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn try_from_surface_cells_with_resources(
         cells: &[StyledCell],
         arena: &GlyphArena,
@@ -115,6 +117,7 @@ impl StyledLine {
         Self::try_blank_with_resources(width, width_profile, &resources)
     }
 
+    #[cfg(test)]
     pub(crate) fn try_blank_with_resources(
         width: usize,
         width_profile: TerminalWidthProfile,
@@ -296,6 +299,7 @@ impl StyledLine {
         self.try_push_char_style(ch, CanvasStyle::default())
     }
 
+    #[cfg(test)]
     pub(crate) fn try_push_plain_text(&mut self, text: &str) -> Result<()> {
         let work_resources = self.resources.clone();
         let mut resources = self.resources.scoped();
@@ -359,6 +363,7 @@ impl StyledLine {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn try_push_line(&mut self, line: &StyledLine) -> Result<()> {
         let resources = self.resources.clone();
         self.try_push_line_with_checkpoint(line, &resources, || resources.checkpoint())
@@ -803,6 +808,7 @@ impl StyledLine {
         self.try_write_to_at(canvas, 0, y)
     }
 
+    #[cfg(test)]
     pub(crate) fn try_write_to_at(
         &self,
         canvas: &mut Canvas,

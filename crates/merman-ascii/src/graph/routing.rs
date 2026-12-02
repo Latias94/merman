@@ -897,7 +897,7 @@ fn route_scene_kernel<'a>(
                     .map(|(score, plan)| (score, index, plan));
                 }
             }
-            if needs_terminal_search && !quality {
+            if needs_terminal_search && !quality && selected.is_none() {
                 occupancy.begin_blocker_collection(resources)?;
                 terminal::plan_direct_route(
                     request,
@@ -913,8 +913,7 @@ fn route_scene_kernel<'a>(
                 let witnesses = occupancy
                     .take_blocker_collection(resources)?
                     .unwrap_or_default();
-                if selected.is_none()
-                    && !witnesses.blockers.is_empty()
+                if !witnesses.blockers.is_empty()
                     && edge.from != edge.to
                     && let Some((score, plan)) = try_undisplaced_route(
                         request,
@@ -953,12 +952,12 @@ fn route_scene_kernel<'a>(
                     quality_requested = true;
                     continue;
                 }
-                if needs_terminal_search {
+                if needs_terminal_search && selected.is_none() {
                     occupancy.begin_blocker_collection(resources)?;
                 }
             }
             if needs_terminal_search
-                && let Some((score, plan)) = terminal::plan_terminal_route_with_budget(
+                && let Some((score, plan)) = match terminal::plan_terminal_route_with_budget(
                     request,
                     path::RouteObstacles {
                         scene: &occupancy,
@@ -992,12 +991,18 @@ fn route_scene_kernel<'a>(
                     }),
                     resources,
                     execution,
-                )?
+                ) {
+                    Ok(candidate) => candidate,
+                    // Optional search cannot discard an already admitted route when a private
+                    // planning slice ends; feasibility misses still propagate.
+                    Err(AsciiError::PlanningWorkAllowanceExhausted) if selected.is_some() => None,
+                    Err(error) => return Err(error),
+                }
             {
                 selected = Some((score, usize::MAX, plan));
                 defer_loop_labels = false;
             }
-            if needs_terminal_search && !quality {
+            if needs_terminal_search && !quality && occupancy.is_collecting_blockers() {
                 let witnesses = occupancy
                     .take_blocker_collection(resources)?
                     .unwrap_or_default();

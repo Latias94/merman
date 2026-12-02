@@ -406,7 +406,7 @@ pub(crate) enum GraphEdgeMarker {
     Cross,
     /// A one-row symbol with a private berth, selected by the physical direction toward the node.
     #[cfg_attr(
-        not(any(test, feature = "diagram-er")),
+        not(any(test, feature = "diagram-class", feature = "diagram-er")),
         expect(dead_code, reason = "Reserved for relation projections")
     )]
     Terminal {
@@ -592,7 +592,7 @@ impl AsciiGraph {
         });
     }
 
-    #[cfg(feature = "diagram-er")]
+    #[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
     pub(crate) fn clear_edges(&mut self) {
         self.edges.clear();
     }
@@ -651,7 +651,7 @@ impl AsciiGraph {
         }
     }
 
-    #[cfg(feature = "diagram-er")]
+    #[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
     pub(crate) fn add_group_with_unwrapped_title(
         &mut self,
         id: String,

@@ -185,6 +185,23 @@ fn framed_class_summary_relation(
     }
 }
 
+fn class_title_count(rendered: &str, title: &str) -> usize {
+    rendered
+        .lines()
+        .flat_map(|line| line.split(['|', '│', '├', '┤']))
+        .filter(|cell| cell.trim() == title)
+        .count()
+}
+
+fn dense_class_component(source: &str, connector: &str) -> String {
+    use std::fmt::Write as _;
+    let mut input = source.to_owned();
+    for lane in 0..24 {
+        writeln!(input, "\nA {connector} B : extra{lane:02}").unwrap();
+    }
+    input
+}
+
 #[test]
 fn class_color_truecolor_emits_semantic_roles_without_changing_plain_text() {
     let theme = AsciiColorTheme::default_light()
@@ -211,6 +228,7 @@ fn class_color_truecolor_emits_semantic_roles_without_changing_plain_text() {
             "+--------+\n",
             "     ^\n",
             "  extends\n",
+            "     |\n",
             "     |\n",
             "  +-----+\n",
             "  | Dog |\n",
@@ -256,7 +274,9 @@ fn class_color_html_wraps_layered_relation_roles_without_changing_plain_text() {
         "<span style=\"color:#202020\">Animal</span>",
         "<span style=\"color:#303030\">|</span>",
         "<span style=\"color:#404040\">^</span>",
-        "<span style=\"color:#303030\">+---+</span>",
+        "<span style=\"color:#303030\">+----</span>",
+        "<span style=\"color:#404040\">|&gt;</span>",
+        "<span style=\"color:#404040\">&lt;|</span>",
     ] {
         assert!(
             rendered.contains(expected_fragment),
@@ -287,32 +307,21 @@ fn class_color_html_wraps_parallel_relation_roles_without_changing_plain_text() 
     )
     .expect("class diagram should render");
 
-    let parent = framed_class_summary_relation("Animal", "<|--", "Dog", Some("parent"));
-    let base = framed_class_summary_relation("Animal", "<|--", "Dog", Some("base"));
-    assert_eq!(
-        strip_html_spans(&rendered),
-        format!(
-            concat!(
-                "+--------+\n",
-                "| Animal |\n",
-                "+--------+\n",
-                "\n",
-                "+-----+\n",
-                "| Dog |\n",
-                "+-----+\n",
-                "\n",
-                "relations:\n",
-                "{}\n",
-                "{}\n",
-            ),
-            parent, base,
-        )
-    );
+    let plain = render_class(
+        "classDiagram\nclass Animal\nclass Dog\nAnimal <|-- Dog : parent\nAnimal <|-- Dog : base",
+        &AsciiRenderOptions::ascii(),
+    )
+    .expect("plain parallel relationships should route");
+    assert_eq!(strip_html_spans(&rendered), plain);
+    assert!(!plain.contains("relations:"), "{plain}");
+    assert_eq!(plain.matches('^').count(), 2, "{plain}");
     for expected_fragment in [
         "<span style=\"color:#101010\">+--------+</span>",
         "<span style=\"color:#202020\">Animal</span>",
-        "<span style=\"color:#505050\">id(bytes=6)=&quot;Animal&quot; &lt;|-- id(bytes=3)=&quot;Dog&quot; : parent</span>",
-        "<span style=\"color:#505050\">id(bytes=6)=&quot;Animal&quot; &lt;|-- id(bytes=3)=&quot;Dog&quot; : base</span>",
+        "<span style=\"color:#303030\">|</span>",
+        "<span style=\"color:#404040\">^</span>",
+        "<span style=\"color:#505050\">parent</span>",
+        "<span style=\"color:#505050\">base</span>",
     ] {
         assert!(
             rendered.contains(expected_fragment),
@@ -446,12 +455,23 @@ fn class_parser_class_and_namespace_same_id_keep_distinct_route_ownership() {
 
     assert!(!rendered.contains("relations:"), "{rendered}");
     assert_eq!(
-        rendered.matches("│ Domain │").count(),
+        class_title_count(&rendered, "Domain"),
         2,
         "the class and namespace titles should each render once:\n{rendered}"
     );
     assert_eq!(rendered.matches("│ A │").count(), 1, "{rendered}");
     assert!(rendered.contains("owns"), "{rendered}");
+    assert!(rendered.contains(r#"member(bytes=1)="A""#), "{rendered}");
+    assert!(
+        first_line_index_containing(&rendered, "│ Domain │")
+            < first_line_index_containing(&rendered, "▼"),
+        "{rendered}"
+    );
+    assert!(
+        first_line_index_containing(&rendered, "▼")
+            < first_line_index_containing(&rendered, "│ A │"),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -751,13 +771,16 @@ fn class_parser_direction_controls_terminal_layout() {
 #[test]
 fn class_bottom_up_summary_preserves_semantic_endpoint_roles() {
     let rendered = render_class(
-        concat!(
-            "classDiagram\n",
-            "direction BT\n",
-            "class A\n",
-            "class B\n",
-            "A \"source\" <|--|> \"target\" B : first\n",
-            "A \"source2\" <|--|> \"target2\" B : second",
+        &dense_class_component(
+            concat!(
+                "classDiagram\n",
+                "direction BT\n",
+                "class A\n",
+                "class B\n",
+                "A \"source\" <|--|> \"target\" B : first\n",
+                "A \"source2\" <|--|> \"target2\" B : second",
+            ),
+            "<|--|>",
         ),
         &AsciiRenderOptions::ascii(),
     )
@@ -936,11 +959,18 @@ fn class_parser_horizontal_long_label_keeps_connector_attached_to_ports() {
         .unwrap_or_else(|| panic!("missing two-sided horizontal connector:\n{rendered}"));
     let between_boxes = &connector[a_column + "| A |".len()..b_column];
 
+    let label = "relationship label that forces a wide lane";
+    let (departure, arrival) = between_boxes
+        .split_once(label)
+        .expect("label overlays its connector");
     assert!(
-        !between_boxes.contains(' '),
+        departure.starts_with("<|-")
+            && arrival.ends_with("-|>")
+            && departure[2..].chars().all(|ch| ch == '-')
+            && arrival[..arrival.len() - 2].chars().all(|ch| ch == '-'),
         "the connector must span the complete port-to-port gap:\n{rendered}"
     );
-    for expected in ["1", "*", "relationship label that forces a wide lane"] {
+    for expected in ["1", "*", label] {
         assert!(
             rendered.contains(expected),
             "horizontal relation must preserve {expected:?}:\n{rendered}"
@@ -963,7 +993,7 @@ fn class_parser_horizontal_parallel_self_relations_share_one_box() {
     .expect("horizontal parallel self relations should render");
 
     assert_eq!(
-        rendered.matches("| Node |").count(),
+        rendered.matches("Node").count(),
         1,
         "parallel self relations must share one class box:\n{rendered}"
     );
@@ -974,13 +1004,13 @@ fn class_parser_horizontal_parallel_self_relations_share_one_box() {
         );
     }
     assert!(
-        rendered.matches('v').count() >= 2,
+        rendered.matches('^').count() >= 2,
         "each self relation must retain its terminal marker:\n{rendered}"
     );
 }
 
 #[test]
-fn class_parser_horizontal_mixed_self_and_normal_relations_use_lossless_summary() {
+fn class_parser_horizontal_mixed_self_and_normal_relations_keep_both_routes() {
     let rendered = render_class(
         concat!(
             "classDiagram\n",
@@ -994,18 +1024,18 @@ fn class_parser_horizontal_mixed_self_and_normal_relations_use_lossless_summary(
     )
     .expect("mixed horizontal class relations should remain recoverable");
 
-    assert_eq!(rendered.matches("| A |").count(), 1, "{rendered}");
-    assert_eq!(rendered.matches("| B |").count(), 1, "{rendered}");
-    assert!(rendered.contains("relations:"), "{rendered}");
-    for expected in [
-        framed_class_summary_relation("A", "-->", "A", Some("self")),
-        framed_class_summary_relation("A", "-->", "B", Some("next")),
-    ] {
-        assert!(
-            rendered.contains(&expected),
-            "missing {expected:?}:\n{rendered}"
-        );
+    assert_eq!(class_title_count(&rendered, "A"), 1, "{rendered}");
+    assert_eq!(class_title_count(&rendered, "B"), 1, "{rendered}");
+    assert!(!rendered.contains("relations:"), "{rendered}");
+    for label in ["next", "self"] {
+        assert_eq!(rendered.matches(label).count(), 1, "{rendered}");
     }
+    assert!(rendered.contains(">| B |"), "{rendered}");
+    assert_eq!(
+        rendered.chars().filter(|ch| "^v<>".contains(*ch)).count(),
+        2,
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -1068,6 +1098,7 @@ fn class_parser_extension_relation_renders_label() {
             "     ^\n",
             "  extends\n",
             "     |\n",
+            "     |\n",
             "  +-----+\n",
             "  | Dog |\n",
             "  +-----+\n",
@@ -1125,34 +1156,23 @@ fn class_parser_relationship_layouts_render_unrelated_classes_as_components() {
 }
 
 #[test]
-fn class_parser_parallel_relationship_layout_uses_lossless_summary_when_ports_do_not_fit() {
+fn class_parser_parallel_relationship_layout_allocates_distinct_ports() {
     let rendered = render_class(
         "classDiagram\nclass Animal\nclass Dog\nAnimal <|-- Dog : parent\nAnimal <|-- Dog : base",
         &AsciiRenderOptions::ascii(),
     )
     .expect("parallel class relationships should preserve every relation");
 
-    let parent = framed_class_summary_relation("Animal", "<|--", "Dog", Some("parent"));
-    let base = framed_class_summary_relation("Animal", "<|--", "Dog", Some("base"));
-    assert_eq!(
-        rendered,
-        format!(
-            concat!(
-                "+--------+\n",
-                "| Animal |\n",
-                "+--------+\n",
-                "\n",
-                "+-----+\n",
-                "| Dog |\n",
-                "+-----+\n",
-                "\n",
-                "relations:\n",
-                "{}\n",
-                "{}\n",
-            ),
-            parent, base,
-        )
-    );
+    assert!(!rendered.contains("relations:"), "{rendered}");
+    for title in ["Animal", "Dog"] {
+        assert_eq!(class_title_count(&rendered, title), 1, "{rendered}");
+    }
+    for label in ["parent", "base"] {
+        assert_eq!(rendered.matches(label).count(), 1, "{rendered}");
+    }
+    let parent_frame = first_line_index_containing(&rendered, "| Animal |");
+    let markers = rendered.lines().nth(parent_frame + 3).unwrap();
+    assert_eq!(markers.matches('^').count(), 2, "{rendered}");
 }
 
 #[test]
@@ -1270,9 +1290,9 @@ fn class_local_semantic_fixture_covers_namespace_qualified_relationships() {
         .expect("namespace-qualified class relationships should render");
 
     for (framing, authored_endpoint) in [
-        ("endpointRef(bytes=24)=", "Platform.FFI.DartBinding"),
-        ("endpointRef(bytes=26)=", "Platform.FFI.PythonBinding"),
-        ("endpointRef(bytes=22)=", "Platform.Core.Renderer"),
+        ("targetRef(bytes=24)=", "Platform.FFI.DartBinding"),
+        ("targetRef(bytes=26)=", "Platform.FFI.PythonBinding"),
+        ("targetRef(bytes=22)=", "Platform.Core.Renderer"),
     ] {
         assert!(
             rendered.contains(framing) && rendered.contains(authored_endpoint),
@@ -1287,9 +1307,9 @@ fn class_local_semantic_fixture_covers_namespace_qualified_relationships() {
     assert!(rendered.contains("Renderer"));
     assert!(rendered.contains("relations:"), "{rendered}");
     for endpoint in [
-        "member(bytes=11)=\\\"DartBinding\\\"",
-        "member(bytes=13)=\\\"PythonBinding\\\"",
-        "member(bytes=8)=\\\"Renderer\\\"",
+        r#"id(bytes=11)="DartBinding""#,
+        r#"id(bytes=13)="PythonBinding""#,
+        r#"id(bytes=8)="Renderer""#,
     ] {
         assert!(
             rendered.contains(endpoint),
@@ -1522,30 +1542,30 @@ fn class_parser_dotted_namespace_keeps_implicit_ancestor_ownership() {
     )
     .expect("dotted namespace hierarchy should render");
 
-    let namespace_positions = ["Company", "Project", "Module"].map(|namespace| {
-        assert_eq!(
-            rendered.matches(namespace).count(),
-            1,
-            "namespace label {namespace:?} should have one owning container:\n{rendered}"
-        );
-        line_and_column_containing(&rendered, namespace)
+    let bounds = ["Company", "Project", "Module", " A "].map(|title| {
+        assert_eq!(rendered.matches(title).count(), 1, "{rendered}");
+        let top = first_line_index_containing(&rendered, title) - 1;
+        let rows = rendered.lines().collect::<Vec<_>>();
+        let left = rows[top].find('+').expect("the frame has a left corner");
+        let right = rows[top].rfind('+').expect("the frame has a right corner");
+        let bottom = (top + 1..rows.len())
+            .find(|&row| rows[row].get(left..=right) == rows[top].get(left..=right))
+            .expect("the frame closes below its title");
+        (left, top, right, bottom)
     });
-    assert!(
-        namespace_positions
-            .windows(2)
-            .all(|pair| pair[0].0 < pair[1].0 && pair[0].1 < pair[1].1),
-        "dotted namespace ancestors should form three nested containers:\n{rendered}"
-    );
-    assert_eq!(
-        rendered.matches("| A |").count(),
-        1,
-        "the class should remain inside the complete namespace hierarchy:\n{rendered}"
-    );
-    let class_position = line_and_column_containing(&rendered, " A ");
-    assert!(
-        namespace_positions[2].0 < class_position.0 && namespace_positions[2].1 < class_position.1,
-        "the class should remain nested inside Module:\n{rendered}"
-    );
+    for pair in bounds.windows(2) {
+        let [
+            (left, top, right, bottom),
+            (child_left, child_top, child_right, child_bottom),
+        ] = pair
+        else {
+            unreachable!()
+        };
+        assert!(
+            left < child_left && top < child_top && child_right < right && child_bottom < bottom,
+            "each frame must enclose its immediate child:\n{rendered}"
+        );
+    }
 }
 
 #[test]
@@ -2019,12 +2039,10 @@ fn class_parser_extension_chain_renders_each_relationship() {
             "+--------+\n",
             "     ^\n",
             "     |\n",
-            "     |\n",
             "+--------+\n",
             "| Mammal |\n",
             "+--------+\n",
             "     ^\n",
-            "     |\n",
             "     |\n",
             "  +-----+\n",
             "  | Dog |\n",
@@ -2044,14 +2062,9 @@ fn class_parser_independent_relationships_render_as_compact_components() {
     assert_eq!(
         rendered,
         concat!(
-            "+---+    +---+\n",
-            "| A |    | B |\n",
-            "+---+    +---+\n",
-            "  ^        ^\n",
-            "  |        |\n",
-            "+---+    +---+\n",
-            "| D |    | C |\n",
-            "+---+    +---+\n",
+            "+---+\n", "| A |\n", "+---+\n", "  ^\n", "  |\n", "+---+\n", "| D |\n", "+---+\n",
+            "\n", "+---+\n", "| B |\n", "+---+\n", "  ^\n", "  |\n", "+---+\n", "| C |\n",
+            "+---+\n",
         )
     );
 }
@@ -2194,6 +2207,7 @@ fn class_parser_aggregation_relation_renders_hollow_diamond_marker() {
             "    o\n",
             "  owns\n",
             "    |\n",
+            "    |\n",
             "+------+\n",
             "| Part |\n",
             "+------+\n",
@@ -2218,6 +2232,7 @@ fn class_parser_composition_relation_renders_filled_diamond_marker() {
             "    *\n",
             "contains\n",
             "    |\n",
+            "    |\n",
             "+------+\n",
             "| Part |\n",
             "+------+\n",
@@ -2238,7 +2253,7 @@ fn class_parser_composition_relation_renders_unicode_marker() {
         concat!(
             "┌───────┐\n",
             "│ Whole │\n",
-            "└───────┘\n",
+            "└───┬───┘\n",
             "    ◆\n",
             "    │\n",
             "┌──────┐\n",
@@ -2264,6 +2279,7 @@ fn class_parser_dependency_relation_renders_dotted_arrow_marker() {
             "+---------+\n",
             "     :\n",
             "   uses\n",
+            "     :\n",
             "     v\n",
             " +------+\n",
             " | Repo |\n",
@@ -2332,10 +2348,12 @@ fn class_parser_self_relation_renders_single_box_with_loop() {
         rendered,
         concat!(
             "+------+\n",
-            "| Node |---+\n",
-            "+------+   |\n",
-            "   next    |\n",
-            "    v------+\n",
+            "|      |\n",
+            "| Node |-+\n",
+            "|      | |\n",
+            "+------+ |\n",
+            "    ^    |\n",
+            "    +next+\n",
         )
     );
 }
@@ -2351,13 +2369,19 @@ fn class_parser_parallel_self_relations_share_single_box_loop() {
     assert_eq!(
         rendered,
         concat!(
-            "+------+\n",
-            "| Node |---+\n",
-            "+------+   |\n",
-            "   next    |\n",
-            "    v------+\n",
-            "  loads    :\n",
-            "    v......+\n",
+            "+-------+\n",
+            "|       |\n",
+            "|       |---+\n",
+            "|       |   |\n",
+            "|  Node |.: |\n",
+            "|       | : |\n",
+            "|       | : |\n",
+            "|       | : |\n",
+            "+-------+ : |\n",
+            "  ^ ^     : |\n",
+            "  | :loads: |\n",
+            "  |         |\n",
+            "  +--next---+\n",
         )
     );
 }
@@ -2370,18 +2394,18 @@ fn class_parser_self_relation_preserves_endpoint_labels_and_both_markers() {
     )
     .expect("two-sided self class relation should render");
 
-    for expected in [
-        "endpoint 1: source",
-        "relation: recursive",
-        "endpoint 2: target",
-        "^",
-        "v",
-    ] {
+    assert!(!rendered.contains("relations:"), "{rendered}");
+    assert_eq!(rendered.matches("Node").count(), 1, "{rendered}");
+    for expected in ["source", "recursive", "target"] {
         assert!(
             rendered.contains(expected),
             "self relation should preserve {expected:?} near its loop:\n{rendered}"
         );
     }
+    assert!(
+        rendered.matches("<|").count() >= 2,
+        "two-sided self relation should retain both extension markers:\n{rendered}"
+    );
 }
 
 #[test]
@@ -2398,11 +2422,12 @@ fn class_parser_parallel_self_relations_preserve_unlabelled_source_markers() {
     .expect("parallel two-sided self class relations should render");
 
     assert_eq!(
-        rendered.matches("| Node |").count(),
+        rendered.matches("Node").count(),
         1,
         "parallel self relations must share one class box:\n{rendered}"
     );
-    for marker in ['^', 'v'] {
+    assert!(rendered.contains("first"), "{rendered}");
+    for marker in ["<|", "^"] {
         assert!(
             rendered.matches(marker).count() >= 2,
             "each parallel self relation must preserve its {marker:?} marker:\n{rendered}"
@@ -2424,11 +2449,12 @@ fn class_parser_endpoint_labels_render_near_relation_endpoints() {
             "+----------+\n",
             "| Customer |\n",
             "+----------+\n",
-            "      1\n",
+            "     1|\n",
             "      |\n",
             "   places\n",
+            "      |\n",
+            "     *|\n",
             "      v\n",
-            "      *\n",
             "  +-------+\n",
             "  | Order |\n",
             "  +-------+\n",
@@ -2500,11 +2526,11 @@ fn class_branched_cardinalities_keep_their_contacts_and_continuous_stems() {
                             .position(|&ch| ch == vertical)
                             .unwrap();
                     let on_frame = |y| {
-                        cell((left, y))
-                            .is_some_and(|ch| ch == vertical || matches!(ch, '+' | '┌' | '├' | '└'))
-                            && cell((right, y)).is_some_and(|ch| {
-                                ch == vertical || matches!(ch, '+' | '┐' | '┤' | '┘')
-                            })
+                        cell((left, y)).is_some_and(|ch| {
+                            ch == vertical || matches!(ch, '+' | '┌' | '├' | '┤' | '┼' | '└')
+                        }) && cell((right, y)).is_some_and(|ch| {
+                            ch == vertical || matches!(ch, '+' | '┐' | '├' | '┤' | '┼' | '┘')
+                        })
                     };
                     let top = (0..row).rev().take_while(|&y| on_frame(y)).last().unwrap();
                     let bottom = (row + 1..rows.len())
@@ -2524,17 +2550,18 @@ fn class_branched_cardinalities_keep_their_contacts_and_continuous_stems() {
                 ] {
                     let (left, top, right, bottom) = frame_bounds(name);
                     // The layout direction is a preference; obstacle avoidance may choose
-                    // any frame side. Infer the terminal from its adjacent cardinality.
-                    let candidates = [
-                        label_x.checked_sub(2).map(|x| (x, label_y)),
-                        label_y
-                            .checked_sub(2)
-                            .map(|y| (label_x + label_width / 2, y)),
-                    ];
-                    let contacts = candidates
-                        .into_iter()
-                        .flatten()
+                    // any frame side. Infer the terminal from cells adjacent to its
+                    // cardinality label along the box perimeter.
+                    let x_start = label_x.saturating_sub(1);
+                    let x_end = label_x + label_width;
+                    let y_start = label_y.saturating_sub(1);
+                    let y_end = label_y + 1;
+                    let contacts = (y_start..=y_end)
+                        .flat_map(|y| (x_start..=x_end).map(move |x| (x, y)))
                         .filter_map(|(x, y)| {
+                            if y == label_y && x >= label_x && x < label_x + label_width {
+                                return None;
+                            }
                             let normal = if x > left && x < right && y.checked_add(1) == Some(top) {
                                 (0, -1)
                             } else if x > left && x < right && y == bottom + 1 {
@@ -2565,10 +2592,15 @@ fn class_branched_cardinalities_keep_their_contacts_and_continuous_stems() {
                         x.checked_add_signed(-dx).unwrap(),
                         y.checked_add_signed(-dy).unwrap(),
                     );
-                    assert_eq!(
-                        cell(frame),
-                        Some(if dx == 0 { horizontal } else { vertical }),
-                        "terminal must touch its own {name} frame:\n{rendered}"
+                    let expected_frame = if dx == 0 {
+                        [horizontal, '┬', '┴']
+                    } else {
+                        [vertical, '├', '┤']
+                    };
+                    assert!(
+                        cell(frame).is_some_and(|ch| expected_frame.contains(&ch)),
+                        "terminal must touch its own {name} frame (got {:?}):\n{rendered}",
+                        cell(frame)
                     );
                     let stem = (
                         x.checked_add_signed(dx).unwrap(),
@@ -2611,6 +2643,10 @@ fn class_parser_authored_none_endpoint_labels_are_not_absence_sentinels() {
     )
     .expect("an authored empty endpoint label should render");
     assert_ne!(absent, authored_empty);
+    assert!(
+        authored_empty.contains(r#"endpoint1: authored(bytes=0)="""#),
+        "{authored_empty}"
+    );
 }
 
 #[test]
@@ -2627,11 +2663,12 @@ fn class_parser_reverse_extension_endpoint_labels_follow_normalized_endpoints() 
             "+--------+\n",
             "| Parent |\n",
             "+--------+\n",
-            "     1\n",
             "     ^\n",
+            "    1|\n",
             "  extends\n",
             "     |\n",
-            "     *\n",
+            "     |\n",
+            "    *|\n",
             " +-------+\n",
             " | Child |\n",
             " +-------+\n",
@@ -2654,8 +2691,8 @@ fn class_parser_endpoint_labels_are_routed_without_fallback_summary() {
     assert_eq!(
         rendered,
         concat!(
-            "+---+\n", "| A |\n", "+---+\n", "  1\n", "  |\n", " ab\n", "  |\n", "  v\n", "  *\n",
-            "+---+\n", "| B |\n", "+---+\n", "  1\n", "  |\n", " bc\n", "  |\n", "  v\n", "  *\n",
+            "+---+\n", "| A |\n", "+---+\n", " 1|\n", "  |\n", " ab\n", "  |\n", " *|\n", "  v\n",
+            "+---+\n", "| B |\n", "+---+\n", " 1|\n", "  |\n", " bc\n", "  |\n", " *|\n", "  v\n",
             "+---+\n", "| C |\n", "+---+\n",
         )
     );
@@ -2947,20 +2984,14 @@ fn class_parser_two_sided_markers_keep_cardinalities_and_label() {
 #[test]
 fn class_parser_dense_crossing_relationships_preserve_each_directed_path() {
     let input = "classDiagram\nA --> B : ab\nB --> A : ba\nA --> C : ac\nC --> A : ca\nB --> C : bc\nC --> B : cb";
-    for (options, border, heads) in [
-        (AsciiRenderOptions::ascii(), '|', "^v<>"),
-        (AsciiRenderOptions::unicode(), '│', "▲▼◀▶"),
+    for (options, heads) in [
+        (AsciiRenderOptions::ascii(), "^v<>"),
+        (AsciiRenderOptions::unicode(), "▲▼◀▶"),
     ] {
         let rendered = render_class(input, &options).expect("dense directed paths should render");
         assert!(!rendered.contains("relations:"), "{rendered}");
         for node in ["A", "B", "C"] {
-            assert_eq!(
-                rendered
-                    .matches(&format!("{border} {node} {border}"))
-                    .count(),
-                1,
-                "{rendered}"
-            );
+            assert_eq!(class_title_count(&rendered, node), 1, "{rendered}");
         }
         for label in ["ab", "ba", "ac", "ca", "bc", "cb"] {
             assert_eq!(rendered.matches(label).count(), 1, "{rendered}");
@@ -2975,24 +3006,27 @@ fn class_parser_dense_crossing_relationships_preserve_each_directed_path() {
 
 #[test]
 fn class_relation_summary_frames_multiline_endpoint_labels_injectively() {
-    // Mixed self and non-self edges deliberately exercise summary framing.
+    // A dense parallel bundle exercises summary framing independently of loop routing.
     let source = |endpoint_label: &str| {
-        format!(
-            concat!(
-                "classDiagram\n",
-                "direction BT\n",
-                "class A\n",
-                "class B\n",
-                "class C\n",
-                "A \"{}\" --> B : ab\n",
-                "B --> A : ba\n",
-                "A --> C : ac\n",
-                "C --> A : ca\n",
-                "B --> C : bc\n",
-                "C --> B : cb\n",
-                "A --> A : self",
+        dense_class_component(
+            &format!(
+                concat!(
+                    "classDiagram\n",
+                    "direction BT\n",
+                    "class A\n",
+                    "class B\n",
+                    "class C\n",
+                    "A \"{}\" --> B : ab\n",
+                    "B --> A : ba\n",
+                    "A --> C : ac\n",
+                    "C --> A : ca\n",
+                    "B --> C : bc\n",
+                    "C --> B : cb\n",
+                    "A --> A : self",
+                ),
+                endpoint_label
             ),
-            endpoint_label
+            "-->",
         )
     };
     let literal_slash = render_class(&source("a/b"), &AsciiRenderOptions::ascii())
@@ -3048,12 +3082,25 @@ fn class_parser_k2_2_relationships_use_a_bounded_planar_layout() {
         !rendered.contains("relations:"),
         "a strict K2,2 component should use the bounded planar layout:\n{rendered}"
     );
-    for expected in ["ac", "ad", "bc", "bd", "^", "v", "o", "*"] {
+    for expected in ["ac", "ad", "bc", "bd", "o", "*"] {
         assert!(
             rendered.contains(expected),
             "bounded K2,2 output should retain {expected:?}:\n{rendered}"
         );
     }
+    assert_eq!(
+        rendered.chars().filter(|ch| "^v<>".contains(*ch)).count(),
+        2,
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("|<."),
+        "the dotted arrow must touch C's frame: {rendered}"
+    );
+    assert!(
+        rendered.contains("v"),
+        "the solid arrow must enter C from above: {rendered}"
+    );
     for node in ["A", "B", "C", "D"] {
         assert_eq!(
             rendered.matches(&format!("| {node} |")).count(),
@@ -3069,8 +3116,8 @@ fn class_parser_dense_realization_relationships_preserve_marker_and_stroke_kinds
     let rendered = render_class(input, &AsciiRenderOptions::unicode())
         .expect("dense realization paths should render");
     assert!(!rendered.contains("relations:"), "{rendered}");
-    for title in ["│ A │", "│ B │", "│ C │"] {
-        assert_eq!(rendered.matches(title).count(), 1, "{rendered}");
+    for title in ["A", "B", "C"] {
+        assert_eq!(class_title_count(&rendered, title), 1, "{rendered}");
     }
     for label in ["ab", "ba", "ac", "ca", "bc", "cb"] {
         assert_eq!(rendered.matches(label).count(), 1, "{rendered}");
@@ -3086,11 +3133,11 @@ fn class_parser_dense_realization_relationships_preserve_marker_and_stroke_kinds
         "associations must keep ordinary arrow terminals:\n{rendered}"
     );
     assert!(
-        rendered.contains('┆') || rendered.contains('╌'),
+        rendered.contains('┆') || rendered.contains('┄'),
         "dotted realization must keep its stroke:\n{rendered}"
     );
     let summary = render_class(
-        &format!("{input}\nA ..|> A : self"),
+        &dense_class_component(&format!("{input}\nA ..|> A : self"), "..>"),
         &AsciiRenderOptions::ascii(),
     )
     .expect("mixed self relations should preserve connector semantics in summary");
@@ -3126,8 +3173,8 @@ fn class_parser_dense_plain_associations_preserve_headless_paths_and_summary_con
     let rendered = render_class(input, &AsciiRenderOptions::ascii())
         .expect("dense plain associations should render");
     assert!(!rendered.contains("relations:"), "{rendered}");
-    for title in ["| A |", "| B |", "| C |"] {
-        assert_eq!(rendered.matches(title).count(), 1, "{rendered}");
+    for title in ["A", "B", "C"] {
+        assert_eq!(class_title_count(&rendered, title), 1, "{rendered}");
     }
     for label in ["ab", "ba", "ac", "ca", "bc", "cb"] {
         assert_eq!(rendered.matches(label).count(), 1, "{rendered}");
@@ -3137,7 +3184,7 @@ fn class_parser_dense_plain_associations_preserve_headless_paths_and_summary_con
         "headless associations must not acquire arrows:\n{rendered}"
     );
     let summary = render_class(
-        &format!("{input}\nA -- A : self"),
+        &dense_class_component(&format!("{input}\nA -- A : self"), "--"),
         &AsciiRenderOptions::ascii(),
     )
     .expect("mixed self relations should preserve connector semantics in summary");
@@ -3190,14 +3237,31 @@ fn class_parser_relation_layout_propagates_grid_resource_errors() {
 fn class_parser_relation_summary_can_show_collision_diagnostic() {
     let options = AsciiRenderOptions::ascii().with_relation_summary_diagnostics(true);
 
-    let rendered = render_class(
+    let input = dense_class_component(
         "classDiagram\nclass A\nclass B\nclass C\nA --> B : ab\nB --> A : ba\nA --> C : ac\nC --> A : ca\nB --> C : bc\nC --> B : cb\nA --> A : self",
+        "-->",
+    );
+    let rendered = render_class(
+        &format!("{input}\nSeparate --> Routed : separate_path"),
         &options,
     )
     .expect("class crossing summary diagnostic should render");
 
     assert!(rendered.contains("relations:"), "{rendered}");
-    assert!(rendered.contains("reason: route_collision"), "{rendered}");
+    assert_eq!(
+        rendered.matches("reason: route_collision").count(),
+        1,
+        "{rendered}"
+    );
+    assert!(rendered.contains("extra23"), "{rendered}");
+    assert!(
+        rendered.contains("separate_path") && rendered.contains("| Routed |"),
+        "{rendered}"
+    );
+    assert!(
+        !rendered.contains(r#"id(bytes=8)="Separate""#),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -3211,11 +3275,11 @@ fn class_color_truecolor_marks_dense_relation_summary_roles_without_changing_pla
         .with_color_mode(AsciiColorMode::TrueColor)
         .with_color_theme(theme);
 
-    let rendered = render_class(
+    let input = dense_class_component(
         "classDiagram\nclass A\nclass B\nclass C\nA --> B : ab\nB --> A : ba\nA --> C : ac\nC --> A : ca\nB --> C : bc\nC --> B : cb\nA --> A : self",
-        &options,
-    )
-    .expect("dense class diagram should render");
+        "-->",
+    );
+    let rendered = render_class(&input, &options).expect("dense class diagram should render");
 
     let ab = framed_class_summary_relation("A", "-->", "B", Some("ab"));
     let ba = framed_class_summary_relation("B", "-->", "A", Some("ba"));
@@ -3224,34 +3288,25 @@ fn class_color_truecolor_marks_dense_relation_summary_roles_without_changing_pla
     let bc = framed_class_summary_relation("B", "-->", "C", Some("bc"));
     let cb = framed_class_summary_relation("C", "-->", "B", Some("cb"));
     let self_edge = framed_class_summary_relation("A", "-->", "A", Some("self"));
-    assert_eq!(
-        strip_ansi(&rendered),
-        format!(
-            concat!(
-                "+---+\n",
-                "| A |\n",
-                "+---+\n",
-                "\n",
-                "+---+\n",
-                "| B |\n",
-                "+---+\n",
-                "\n",
-                "+---+\n",
-                "| C |\n",
-                "+---+\n",
-                "\n",
-                "relations:\n",
-                "{}\n",
-                "{}\n",
-                "{}\n",
-                "{}\n",
-                "{}\n",
-                "{}\n",
-                "{}\n",
-            ),
-            ab, ba, ac, ca, bc, cb, self_edge,
-        )
-    );
+    let plain =
+        render_class(&input, &AsciiRenderOptions::ascii()).expect("plain summary should render");
+    assert_eq!(strip_ansi(&rendered), plain);
+    assert!(plain.contains("relations:"), "{plain}");
+    for relation in [ab, ba, ac, ca, bc, cb, self_edge] {
+        assert!(
+            plain.lines().any(|line| line == relation),
+            "missing {relation:?}: {plain}"
+        );
+    }
+    for lane in 0..24 {
+        let label = format!("extra{lane:02}");
+        let row = framed_class_summary_relation("A", "-->", "B", Some(&label));
+        assert_eq!(
+            plain.lines().filter(|line| *line == row).count(),
+            1,
+            "{plain}"
+        );
+    }
     for expected_fragment in [
         "\u{1b}[38;2;16;16;16m",
         "\u{1b}[38;2;32;32;32m",
@@ -3425,9 +3480,9 @@ fn class_parser_flat_namespace_uses_only_explicit_container() {
 fn class_directed_cycles_share_topology_across_directions_and_declaration_order() {
     for size in [3, 4, 5] {
         for direction in ["TB", "BT", "LR", "RL"] {
-            for (options, vertical, heads) in [
-                (AsciiRenderOptions::ascii(), '|', "^v<>"),
-                (AsciiRenderOptions::unicode(), '│', "▲▼◀▶"),
+            for (options, heads) in [
+                (AsciiRenderOptions::ascii(), "^v<>"),
+                (AsciiRenderOptions::unicode(), "▲▼◀▶"),
             ] {
                 let mut outputs = Vec::new();
                 for reversed in [false, true] {
@@ -3453,9 +3508,7 @@ fn class_directed_cycles_share_topology_across_directions_and_declaration_order(
                     );
                     for node in 0..size {
                         assert_eq!(
-                            rendered
-                                .matches(&format!("{vertical} Node{node} {vertical}"))
-                                .count(),
+                            class_title_count(&rendered, &format!("Node{node}")),
                             1,
                             "{rendered}"
                         );

@@ -182,7 +182,7 @@ impl<'a> AsciiExecution<'a> {
         self.graph_planning
     }
 
-    #[cfg(feature = "diagram-er")]
+    #[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
     pub(crate) const fn with_component_graph_planning(
         mut self,
         budget: &'a GraphPlanningBudget,

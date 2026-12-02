@@ -55,6 +55,7 @@ mod git_graph;
     feature = "diagram-usecase",
     feature = "diagram-agentflow",
     feature = "diagram-requirement",
+    feature = "diagram-class",
     feature = "diagram-er",
     feature = "diagram-block",
     feature = "diagram-architecture",
@@ -68,6 +69,7 @@ mod git_graph;
         feature = "diagram-usecase",
         feature = "diagram-agentflow",
         feature = "diagram-requirement",
+        feature = "diagram-class",
         feature = "diagram-er"
     )),
     allow(
@@ -105,13 +107,6 @@ mod output;
 mod packet;
 #[cfg(feature = "diagram-pie")]
 mod pie;
-#[cfg(feature = "diagram-class")]
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "Legacy relation operations are retained until Class moves to graph"
-)]
-mod relation_graph;
 #[cfg(feature = "diagram-requirement")]
 mod requirement;
 #[cfg_attr(

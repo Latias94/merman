@@ -254,7 +254,7 @@ fn render_graph_with_resolved_policy_and_execution_inner(
 }
 
 /// Paints one component for a caller that admits and encodes the combined document.
-#[cfg(feature = "diagram-er")]
+#[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
 pub(crate) fn render_graph_canvas(
     graph: &AsciiGraph,
     layout_policy: &GraphLayoutPolicy,
@@ -270,17 +270,39 @@ pub(crate) fn render_graph_canvas(
     let execution = execution
         .with_viewport(crate::AsciiViewportPolicy::unrestricted())
         .with_component_graph_planning(&budget);
-    let layout = execution.resource_context(resources, merman_model::OperationPhase::Layout);
+    let mut layout = execution.resource_context(resources, merman_model::OperationPhase::Layout);
     let mut planning = match planning_allowance {
         Some(work) => layout.clone().with_planning_work_allowance(work),
         None => layout.clone(),
     };
-    let prepared = prepare_graph_render_controlled(graph, layout_policy, &mut planning, execution)?;
+    execution.checkpoint(merman_model::OperationPhase::Layout)?;
+    let charset = GraphCharset::for_policy(layout_policy);
+    let super::planning::PlannedGraph {
+        layout: graph_layout,
+        routes: route_scene_plan,
+    } = super::planning::plan_graph(graph, layout_policy, &charset, &mut planning, execution)?;
+    let prepared = prepare_routed_graph_render(
+        graph,
+        graph_layout,
+        route_scene_plan,
+        layout_policy,
+        &mut layout,
+        execution,
+    )?;
     admit_extent(prepared.width, prepared.height)?;
     let mut emit = execution.resource_context(&layout, merman_model::OperationPhase::Emit);
     paint_graph_render_controlled(prepared, &mut emit, execution)
 }
 
+#[cfg(any(
+    test,
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane",
+    feature = "diagram-state",
+    feature = "diagram-usecase",
+    feature = "diagram-agentflow",
+    feature = "diagram-requirement"
+))]
 fn prepare_graph_render_controlled(
     graph: &AsciiGraph,
     layout_policy: &GraphLayoutPolicy,

@@ -1,4 +1,4 @@
-use super::{TerminalPort, direct_path, port_intercept, terminal_ports};
+use super::{TerminalPort, direct_path, horizontal_marker_span, port_intercept, terminal_ports};
 use crate::error::Result;
 use crate::graph::label::try_measure_edge_label;
 use crate::graph::layout::CanvasCoord;
@@ -47,11 +47,34 @@ pub(in crate::graph::routing) fn plan_self_loop_candidates(
     geometry.interior = false;
     let (envelope, parallel_index) = loop_envelope(request, label, resources, execution)?;
     let ports = terminal_ports(geometry, request, resources, execution)?;
+    let marker_span = horizontal_marker_span(
+        request.edge.start_marker,
+        StepDirection::Right,
+        request.charset,
+        request.graph.direction,
+    );
     let private_source = request.edge.start_marker != GraphEdgeMarker::Open;
-    let start_y = if !private_source {
+    let mut mixed_loop_strokes = false;
+    for edge in request.edges {
+        execution.checkpoint(OperationPhase::Layout)?;
+        resources.charge_layout_work(1)?;
+        if edge.from == request.from.id
+            && edge.to == request.from.id
+            && edge.stroke.is_visible()
+            && edge.stroke != request.edge.stroke
+        {
+            mixed_loop_strokes = true;
+            break;
+        }
+    }
+    let separate_loops = private_source || mixed_loop_strokes;
+    let start_y = if !separate_loops {
         request.from.center_y()
     } else {
-        request.from.center_y().saturating_sub(parallel_index)
+        request
+            .from
+            .center_y()
+            .saturating_sub(resources.checked_grid_mul(parallel_index, 2)?)
     };
     let starts = loop_ports(
         &ports,
@@ -61,10 +84,18 @@ pub(in crate::graph::routing) fn plan_self_loop_candidates(
         resources,
         execution,
     )?;
+    let end_x = if separate_loops {
+        request
+            .from
+            .center_x()
+            .saturating_sub(resources.checked_grid_mul(parallel_index, 2)?)
+    } else {
+        resources.checked_grid_add(request.from.center_x(), parallel_index)?
+    };
     let ends = loop_ports(
         &ports,
         StepDirection::Down,
-        resources.checked_grid_add(request.from.center_x(), parallel_index)?,
+        end_x,
         false,
         resources,
         execution,
@@ -81,7 +112,7 @@ pub(in crate::graph::routing) fn plan_self_loop_candidates(
                 execution.checkpoint(OperationPhase::Layout)?;
                 resources.charge_layout_work(1)?;
                 if start.attachment.contact == end.attachment.contact
-                    || start.berth.x >= right
+                    || right.saturating_sub(start.berth.x) < marker_span
                     || end.berth.y >= bottom
                     || end.berth.x >= right
                     || start.berth.y >= bottom
@@ -184,6 +215,7 @@ fn loop_envelope(
     let mut parallel_index = 0;
     let mut label_width = label.map_or(0, RoutedLabelDescriptor::width);
     let mut reverse = false;
+    let mut endpoint_label_clearance = 0;
     for (index, edge) in request.edges.iter().enumerate() {
         execution.checkpoint(OperationPhase::Layout)?;
         resources.charge_layout_work(1)?;
@@ -191,6 +223,17 @@ fn loop_envelope(
             continue;
         }
         if edge.from == node.id {
+            for raw in [&edge.start_label, &edge.end_label].into_iter().flatten() {
+                if let Some(metrics) = try_measure_edge_label(
+                    raw,
+                    request.charset.width_profile,
+                    resources,
+                    edge.label_break_policy,
+                )? {
+                    endpoint_label_clearance = endpoint_label_clearance
+                        .max(resources.checked_grid_add(metrics.line_count, 1)?);
+                }
+            }
             parallel_index = resources
                 .checked_work_add(parallel_index, usize::from(index < request.edge_index))?;
             if let Some(raw) = &edge.label {
@@ -239,11 +282,13 @@ fn loop_envelope(
         )
     };
     let offset = resources.checked_grid_mul(parallel_index, 2)?;
+    let bottom_clearance =
+        resources.checked_grid_add(if reverse { 3 } else { 2 }, endpoint_label_clearance)?;
     Ok((
         CanvasCoord {
             x: resources.checked_grid_add(right, offset)?,
             y: resources.checked_grid_add(
-                resources.checked_grid_add(node.bottom(), if reverse { 3 } else { 2 })?,
+                resources.checked_grid_add(node.bottom(), bottom_clearance)?,
                 offset,
             )?,
         },

@@ -127,7 +127,7 @@ fn reserve_compound_axis_spacing_inner(
             members,
             grid,
             canvas,
-            gutter: demand.group_clearance(&group.id, resources)?,
+            gutter: demand.group_clearance(&group.id, !group.wrap_title, resources)?,
         });
     }
 

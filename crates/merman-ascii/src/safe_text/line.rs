@@ -1,5 +1,5 @@
 use super::document::try_write_fmt;
-use super::encode::{encoded_text_len_with_resources, visit_html_escaped_text_with_checkpoint};
+use super::encode::visit_html_escaped_text_with_checkpoint;
 use super::framing::{QuotedTerminalTextEvent, visit_quoted_terminal_text_with};
 use super::label::try_plan_normalized_label_lines;
 use super::normalization::{
@@ -7,7 +7,6 @@ use super::normalization::{
 };
 use super::width::grapheme_display_width;
 use crate::Result;
-use crate::color::AsciiColorMode;
 use crate::error::AsciiError;
 use crate::options::TerminalWidthProfile;
 use crate::resource::{AsciiResourceLimitId, AsciiResourceLimitPhase, ResourceContext};
@@ -48,10 +47,6 @@ impl SafeTextLine {
 
     pub(crate) fn plain_bytes(&self) -> usize {
         self.text.len()
-    }
-
-    pub(crate) fn html_bytes(&self, resources: &ResourceContext) -> Result<usize> {
-        encoded_text_len_with_resources(&self.text, AsciiColorMode::Html, resources)
     }
 
     /// Normalizes a single authored string into a bounded single-line `SafeTextLine`.

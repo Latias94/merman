@@ -193,10 +193,10 @@ impl<'a> SceneDemand<'a> {
             let span = resources.checked_grid_add(resources.checked_grid_mul(contacts, 2)?, 1)?;
             // Local directions and cross-container edges can use either axis. Reserve
             // both before compound layout chooses their physical endpoint sides.
-            if self.horizontal || self.compound {
+            if self.horizontal || self.compound || demand.loops > 1 {
                 size.height = size.height.max(span);
             }
-            if !self.horizontal || self.compound {
+            if !self.horizontal || self.compound || demand.loops > 1 {
                 size.width = size.width.max(span);
             }
             if !matches!(shape, GraphNodeShape::Rect | GraphNodeShape::StateWithTitle) {
@@ -257,7 +257,12 @@ impl<'a> SceneDemand<'a> {
         Ok(node_extent.max(resources.checked_grid_add(label, usize::from(label > 0))?))
     }
 
-    pub(super) fn group_clearance(&self, id: &str, resources: &ResourceContext) -> Result<isize> {
+    pub(super) fn group_clearance(
+        &self,
+        id: &str,
+        measure_labels: bool,
+        resources: &ResourceContext,
+    ) -> Result<isize> {
         let Some(&index) = self.indices.get(id) else {
             return Ok(1);
         };
@@ -269,6 +274,14 @@ impl<'a> SceneDemand<'a> {
                 resources.checked_grid_mul(demand.loops, 2)?,
                 resources.checked_grid_add(demand.label_height, 2)?,
             )?
+        } else if measure_labels && (demand.label_height > 0 || demand.label_width > 0) {
+            // A route between facades needs a reading strip outside both frames.
+            let rows_or_columns = if self.horizontal {
+                demand.label_width
+            } else {
+                demand.label_height
+            };
+            resources.checked_grid_add(rows_or_columns, 3)?
         } else if demand.incoming.count > 0 || demand.outgoing.count > 0 {
             3
         } else {

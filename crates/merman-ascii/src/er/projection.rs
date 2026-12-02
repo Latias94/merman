@@ -1,5 +1,9 @@
+use crate::graph::relation::{
+    allocation_failed, filled, find, group_depths, join, parse_direction, reserved,
+    routes_in_common_scope, try_push,
+};
 use crate::graph::{GraphDirection, GraphEdgeMarker, GraphEdgeStroke, GraphMarkerGlyphs};
-use crate::resource::{AsciiResourceLimitPhase, ResourceContext};
+use crate::resource::ResourceContext;
 use crate::{AsciiError, Result};
 use merman_model::families::er::{ErDiagramModel, ErEntity, ErSubgraph};
 use std::collections::{HashMap, HashSet};
@@ -59,7 +63,7 @@ pub(super) struct ErComponent {
 impl<'a> ErProjection<'a> {
     pub(super) fn new(model: &'a ErDiagramModel, resources: &ResourceContext) -> Result<Self> {
         resources.charge_layout_work(model.direction.len().max(1))?;
-        let direction = parse_direction(&model.direction, "unknown ER diagram directions")?;
+        let direction = parse_direction(&model.direction, "er", "unknown ER diagram directions")?;
         let groups = model.subgraphs.len();
         let capacity = resources.checked_work_add(groups, model.entities.len())?;
         resources
@@ -91,6 +95,7 @@ impl<'a> ErProjection<'a> {
                 group,
                 direction: parse_direction(
                     group.dir.as_deref().unwrap_or_default(),
+                    "er",
                     "unknown ER group directions",
                 )?,
                 members: reserved(group.nodes.len())?,
@@ -146,7 +151,11 @@ impl<'a> ErProjection<'a> {
                 join(&mut sets, index, child, resources)?;
             }
         }
-        let depths = group_depths(&parents[..groups], resources)?;
+        let depths = group_depths(
+            &parents[..groups],
+            || unsupported("cyclic ER group membership"),
+            resources,
+        )?;
         let mut relationships = reserved(model.relationships.len())?;
         for relation in &model.relationships {
             let resolve = |id: &str| -> Result<usize> {
@@ -217,101 +226,6 @@ impl<'a> ErProjection<'a> {
     }
 }
 
-fn group_depths(parents: &[Option<usize>], resources: &ResourceContext) -> Result<Vec<usize>> {
-    let mut depths = filled(parents.len(), 0usize)?;
-    let mut path = reserved(parents.len())?;
-    for index in 0..parents.len() {
-        let mut next = Some(index);
-        let mut depth = 0;
-        while let Some(group) = next {
-            resources.charge_layout_work(1)?;
-            match depths[group] {
-                usize::MAX => return Err(unsupported("cyclic ER group membership")),
-                0 => {
-                    depths[group] = usize::MAX;
-                    path.push(group);
-                    next = parents[group];
-                }
-                known => {
-                    depth = known;
-                    break;
-                }
-            }
-        }
-        while let Some(group) = path.pop() {
-            resources.checkpoint()?;
-            depth = resources.checked_work_add(depth, 1)?;
-            resources.check_nesting_depth(depth)?;
-            depths[group] = depth;
-        }
-    }
-    Ok(depths)
-}
-
-fn routes_in_common_scope(
-    mut ends: [usize; 2],
-    parents: &[Option<usize>],
-    depths: &[usize],
-    resources: &ResourceContext,
-) -> Result<[usize; 2]> {
-    while parents[ends[0]] != parents[ends[1]] {
-        resources.charge_layout_work(1)?;
-        let depth = |end: usize| parents[end].map_or(0, |parent| depths[parent]);
-        let index = usize::from(depth(ends[1]) > depth(ends[0]));
-        ends[index] = parents[ends[index]].expect("the deeper endpoint has a parent");
-    }
-    Ok(ends)
-}
-
-fn find(
-    sets: &mut [(usize, usize)],
-    mut index: usize,
-    resources: &ResourceContext,
-) -> Result<usize> {
-    loop {
-        resources.charge_layout_work(1)?;
-        let parent = sets[index].0;
-        if index == parent {
-            return Ok(index);
-        }
-        sets[index].0 = sets[parent].0;
-        index = sets[index].0;
-    }
-}
-
-fn join(
-    sets: &mut [(usize, usize)],
-    a: usize,
-    b: usize,
-    resources: &ResourceContext,
-) -> Result<()> {
-    let mut a = find(sets, a, resources)?;
-    let mut b = find(sets, b, resources)?;
-    if a != b {
-        if sets[a].1 < sets[b].1 {
-            std::mem::swap(&mut a, &mut b);
-        }
-        sets[b].0 = a;
-        sets[a].1 += sets[b].1;
-    }
-    Ok(())
-}
-
-fn parse_direction(raw: &str, feature: &'static str) -> Result<GraphDirection> {
-    let raw = raw.trim();
-    if raw.is_empty() || raw.eq_ignore_ascii_case("TB") || raw.eq_ignore_ascii_case("TD") {
-        Ok(GraphDirection::TopDown)
-    } else if raw.eq_ignore_ascii_case("BT") {
-        Ok(GraphDirection::BottomTop)
-    } else if raw.eq_ignore_ascii_case("LR") {
-        Ok(GraphDirection::LeftRight)
-    } else if raw.eq_ignore_ascii_case("RL") {
-        Ok(GraphDirection::RightLeft)
-    } else {
-        Err(unsupported(feature))
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum Cardinality {
     One,
@@ -363,30 +277,6 @@ const fn marker_glyphs(
         up: vertical,
         down: vertical,
     }
-}
-
-pub(super) fn reserved<T>(capacity: usize) -> Result<Vec<T>> {
-    let mut values = Vec::new();
-    values
-        .try_reserve_exact(capacity)
-        .map_err(|_| allocation_failed())?;
-    Ok(values)
-}
-
-fn filled<T: Clone>(length: usize, value: T) -> Result<Vec<T>> {
-    let mut values = reserved(length)?;
-    values.resize(length, value);
-    Ok(values)
-}
-
-fn try_push<T>(values: &mut Vec<T>, value: T) -> Result<()> {
-    values.try_reserve(1).map_err(|_| allocation_failed())?;
-    values.push(value);
-    Ok(())
-}
-
-pub(super) fn allocation_failed() -> AsciiError {
-    AsciiError::allocation_failed(AsciiResourceLimitPhase::LayoutWork.as_str())
 }
 
 fn unsupported(feature: &'static str) -> AsciiError {

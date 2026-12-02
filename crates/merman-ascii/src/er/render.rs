@@ -1,8 +1,7 @@
-use super::projection::{
-    ErComponent, ErEndpoint, ErProjection, ErRelation, allocation_failed, reserved,
-};
+use super::projection::{ErComponent, ErEndpoint, ErProjection, ErRelation};
 use crate::canvas::finish_surface_rows;
 use crate::color::AsciiColorRole;
+use crate::graph::relation::{allocation_failed, join_text_rows, reserved};
 use crate::graph::{
     AsciiGraph, DeferredGraphLabelSectionPlan, DeferredGraphNodeLabelPlan, GraphEdgeAttrs,
     GraphEdgeMarker, GraphEdgeStroke, GraphNodeSemantics, GraphNodeShape, GraphNodeStyle,
@@ -13,7 +12,7 @@ use crate::options::{
     AsciiCharset, AsciiGraphRoutingSpace, AsciiRenderOptions, GraphLayoutPolicy,
     TerminalWidthProfile,
 };
-use crate::resource::{CheckedOutput, LogicalExtent, ResourceContext};
+use crate::resource::{LogicalExtent, ResourceContext};
 use crate::safe_text::{
     LabelBreakPolicy, SafeTextLine, charge_text_layout,
     terminal_single_line_text_requires_normalization, terminal_text_requires_normalization,
@@ -343,18 +342,6 @@ fn graph_section<'a>(
         LabelBreakPolicy::LiteralRows,
         resources,
     )
-}
-
-fn join_text_rows(lines: &[SafeTextLine], resources: &ResourceContext) -> Result<String> {
-    let mut text = CheckedOutput::new(resources);
-    for (index, line) in lines.iter().enumerate() {
-        resources.charge_layout_work(line.plain_bytes().max(1))?;
-        if index != 0 {
-            text.push_char('\n')?;
-        }
-        text.push_str(line.as_str())?;
-    }
-    Ok(text.finish())
 }
 
 fn relationship_label(
