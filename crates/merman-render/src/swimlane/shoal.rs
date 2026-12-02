@@ -10,10 +10,12 @@ use crate::graph_layout::axis_clearance::AxisClearance;
 use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
 use crate::graph_layout::ir::{
     Axis, Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode,
-    RoutingStyle, Side, Size, SolvedGraph, TitlePosition,
+    RoutePoint, RoutingStyle, Side, Size, SolvedGraph, TitlePosition,
 };
 use crate::graph_layout::placement::layered as placement;
-use crate::graph_layout::route_paint::{ObstacleOwner, marker_obstacle};
+use crate::graph_layout::route_paint::{
+    ObstacleOwner, group_lead_side, marker_bounds, marker_obstacle,
+};
 use crate::graph_layout::{AxisRoutes, RouteContract, RouteTopology};
 use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
@@ -21,8 +23,11 @@ use crate::model::{LayoutNode, LayoutPoint, SwimlaneDirection, SwimlaneTitleRect
 use crate::{Error, LayoutAdaptation, LayoutAdaptationObservation, LayoutExecution, Result};
 use merman_layout_shoal::RankConstraint;
 use merman_model::presentation::PresentationConfig;
+#[cfg(test)]
+use merman_render_core::graph_layout::contour::Outline;
 use merman_render_core::graph_layout::shoal::project_endpoint;
 use merman_render_core::route_types::Marker;
+use merman_render_flow::cluster_shell::cluster_container_radius;
 use merman_render_flow::edge_labels::SwimlaneLabelBacking;
 use merman_render_flow::layout_config::FlowchartConfigView;
 use merman_render_flow::node_geometry::contour as flow_contour;
@@ -60,6 +65,7 @@ type PaintInputs<'a> = (
 #[derive(Clone, Copy)]
 struct PaintMetrics {
     markers: MarkerStyle,
+    container_radius: Option<f64>,
     label_backing: SwimlaneLabelBacking,
     reserve_shaft_widths: bool,
 }
@@ -115,6 +121,7 @@ fn solve_with_work(
     let native = theme.native.as_ref();
     let metrics = PaintMetrics {
         markers: native.map_or(MarkerStyle::Classic, |theme| theme.form.marker_style),
+        container_radius: native.map(|theme| theme.form.container_radius),
         label_backing: SwimlaneLabelBacking::resolve(
             native,
             &theme.compatibility.edge_label_background,
@@ -195,7 +202,7 @@ fn solve_with_work(
         solved,
         view.edges.len(),
         visible_edges,
-        metrics.label_backing,
+        metrics,
         work,
     )?;
     Ok(SwimlaneShoal { routes, placement })
@@ -550,7 +557,7 @@ impl Bindings {
         mut solved: SolvedGraph,
         semantic_edge_count: usize,
         visible_edges: &[(FlowchartEdgeKey, ProjectedFlowchartEdge<'_>)],
-        label_backing: SwimlaneLabelBacking,
+        metrics: PaintMetrics,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<RouteContract> {
         let Self {
@@ -573,7 +580,7 @@ impl Bindings {
             profiles[index] = flow_contour::fork_join(rect.width, rect.height);
         }
         let mut obstacles = Vec::new();
-        for (id, (&slot, bounds)) in node_slots.iter().zip(solved.nodes).enumerate() {
+        for (id, (&slot, bounds)) in node_slots.iter().zip(&solved.nodes).enumerate() {
             work.charge_adapter(1)?;
             let center = bounds.center();
             let node = &mut working.nodes[slot];
@@ -612,7 +619,7 @@ impl Bindings {
         let mut group_parents = work.try_vec_with_capacity(solved.groups.len())?;
         group_parents.extend(solved.groups.iter().map(|group| group.parent));
         let mut struck_group_titles = FxHashSet::default();
-        for (id, (&slot, group)) in group_slots.iter().zip(solved.groups).enumerate() {
+        for (id, (&slot, group)) in group_slots.iter().zip(&solved.groups).enumerate() {
             work.charge_adapter(1)?;
             let parent_id = group
                 .parent
@@ -625,16 +632,17 @@ impl Bindings {
             node.height = group.rect.height;
             node.parent_id = parent_id;
             node.requested_dir = Some(swimlane_direction(group.direction).as_str().to_owned());
-            if let Some(mut label) = group.title {
+            if let Some(label) = &group.title {
                 if group.title_struck {
                     work.charge_adapter(node.id.len())?;
                     struck_group_titles.insert(node.id.clone());
                 }
-                if turned && is_lane_shell(node) {
-                    std::mem::swap(&mut label.width, &mut label.height);
-                }
-                let rect =
-                    kurbo::Rect::from_center_size((label.x, label.y), (label.width, label.height));
+                let size = if turned && is_lane_shell(node) {
+                    (label.height, label.width)
+                } else {
+                    (label.width, label.height)
+                };
+                let rect = kurbo::Rect::from_center_size((label.x, label.y), size);
                 node.title_rect = Some(SwimlaneTitleRect {
                     left: rect.x0,
                     right: rect.x1,
@@ -656,20 +664,64 @@ impl Bindings {
             work.charge_adapter(work.checked_add(route.points.len(), 2)?)?;
             let edge = owner.semantic_index();
             if let [first, .., last] = route.points.as_slice() {
-                obstacles.extend(marker_obstacle(
-                    edge,
-                    route.source,
-                    *first,
-                    route.ports.0,
-                    start,
-                ));
-                obstacles.extend(marker_obstacle(
-                    edge,
-                    route.target,
-                    *last,
-                    route.ports.1,
-                    end,
-                ));
+                let terminals = [
+                    (route.source, route.ports.0, *first, route.points[1], start),
+                    (
+                        route.target,
+                        route.ports.1,
+                        *last,
+                        route.points[route.points.len() - 2],
+                        end,
+                    ),
+                ];
+                for (endpoint, side, port, neighbor, marker) in terminals {
+                    if marker.depth == 0.0 || marker.width == 0.0 {
+                        continue;
+                    }
+                    let (contact, lead) = match endpoint {
+                        Endpoint::Node(id) => {
+                            let center = solved.nodes[id as usize].center();
+                            marker_terminal(
+                                &profiles[id as usize],
+                                &LayoutPoint {
+                                    x: center.x,
+                                    y: center.y,
+                                },
+                                side,
+                                port,
+                                None,
+                            )
+                        }
+                        Endpoint::Group(id) => {
+                            let bounds = solved.groups[id as usize].rect;
+                            let radius = cluster_container_radius(
+                                metrics.container_radius,
+                                false,
+                                kurbo::Size::new(bounds.width, bounds.height),
+                            );
+                            let profile = ShapePortProfile::rounded_rectangle(
+                                bounds.width,
+                                bounds.height,
+                                radius,
+                                radius,
+                            );
+                            let center = bounds.center();
+                            marker_terminal(
+                                &profile,
+                                &LayoutPoint {
+                                    x: center.x,
+                                    y: center.y,
+                                },
+                                side,
+                                port,
+                                Some(neighbor),
+                            )
+                        }
+                    };
+                    obstacles.extend(swimlane_marker_obstacle(
+                        edge, endpoint, port, contact, lead, marker,
+                    ));
+                }
             }
             let (points, knots) = route
                 .points
@@ -691,10 +743,12 @@ impl Bindings {
                 node.x = label.x;
                 node.y = label.y;
                 obstacles.push((
-                    label_backing.footprint(kurbo::Rect::from_center_size(
-                        (label.x, label.y),
-                        (node.label_width, node.label_height),
-                    )),
+                    metrics
+                        .label_backing
+                        .footprint(kurbo::Rect::from_center_size(
+                            (label.x, label.y),
+                            (node.label_width, node.label_height),
+                        )),
                     ObstacleOwner::EdgeLabel(edge),
                 ));
             }
@@ -723,5 +777,65 @@ impl Bindings {
             }
             .into(),
         ))
+    }
+}
+
+fn marker_terminal(
+    profile: &ShapePortProfile,
+    center: &LayoutPoint,
+    side: Side,
+    port: RoutePoint,
+    group_neighbor: Option<RoutePoint>,
+) -> (RoutePoint, Side) {
+    let lead = group_neighbor.map_or(side, |neighbor| group_lead_side(side, port, neighbor));
+    (profile.contact(center, side, port), lead)
+}
+
+fn swimlane_marker_obstacle(
+    edge: usize,
+    endpoint: Endpoint,
+    port: RoutePoint,
+    contact: RoutePoint,
+    lead: Side,
+    marker: Marker,
+) -> Option<(kurbo::Rect, ObstacleOwner)> {
+    let (_, owner) = marker_obstacle(edge, endpoint, port, lead, marker)?;
+    Some((marker_bounds(contact, lead, marker)?, owner))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swimlane_arrowhead_contacts_follow_shape_contours_and_group_leads() {
+        let triangle = ShapePortProfile::new(
+            Outline::polygon_at([(0.0, -40.0), (40.0, 40.0), (-40.0, 40.0)], 0.0, 0.0),
+            0.0,
+            0.0,
+        );
+        let center = LayoutPoint { x: 0.0, y: 0.0 };
+        let raw = RoutePoint::new(40.0, 0.0, Axis::Horizontal);
+        let (contact, lead) = marker_terminal(&triangle, &center, Side::Right, raw, None);
+        assert_eq!((contact.x, contact.y, lead), (20.0, 0.0, Side::Right));
+        let marker = Marker {
+            trim: 4.0,
+            depth: 8.0,
+            width: 8.0,
+        };
+        let endpoint = Endpoint::Node(0);
+        let (obstacle, owner) =
+            swimlane_marker_obstacle(0, endpoint, raw, contact, lead, marker).unwrap();
+        let (raw_obstacle, raw_owner) = marker_obstacle(0, endpoint, raw, lead, marker).unwrap();
+        assert!(obstacle.x1 < raw_obstacle.x0);
+        assert_eq!(obstacle, marker_bounds(contact, lead, marker).unwrap());
+        assert_eq!(owner, raw_owner);
+
+        let group = ShapePortProfile::rounded_rectangle(80.0, 80.0, 10.0, 10.0);
+        let port = RoutePoint::new(40.0, -37.0, Axis::Horizontal);
+        let neighbor = RoutePoint::new(30.0, -37.0, Axis::Horizontal);
+        let (contact, lead) = marker_terminal(&group, &center, Side::Right, port, Some(neighbor));
+        assert!(contact.x < port.x);
+        assert_eq!(lead, Side::Left);
     }
 }
