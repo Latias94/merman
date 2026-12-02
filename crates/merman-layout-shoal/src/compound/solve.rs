@@ -452,7 +452,7 @@ impl Wire {
     }
 
     pub(super) fn title_clearance(&self, end: usize, margin: f64) -> f64 {
-        margin + [self.spec.start_marker, self.spec.end_marker][end].width / 2.0
+        margin + self.spec.port_widths()[end] / 2.0
     }
 
     pub(super) fn uses_caption_band(&self) -> bool {
@@ -622,11 +622,15 @@ fn measure(
             spec.start_marker = Default::default();
             spec.start_label = None;
             spec.source_port = PortSideHint::Auto;
+            let runways = spec.raw_marker_runways();
+            spec.set_marker_runways([0.0, runways[1]]);
         }
         if path.last() != Some(&(id, slot)) {
             spec.end_marker = Default::default();
             spec.end_label = None;
             spec.target_port = PortSideHint::Auto;
+            let runways = spec.raw_marker_runways();
+            spec.set_marker_runways([runways[0], 0.0]);
         }
         if !leg.main {
             spec.label = None;
@@ -674,6 +678,16 @@ fn measure(
             local.target = target.into();
             local.source_port = ends[0].port();
             local.target_port = ends[1].port();
+            if matches!(ends[0], End::Border { .. }) {
+                local.start_marker = Default::default();
+                let runways = local.raw_marker_runways();
+                local.set_marker_runways([0.0, runways[1]]);
+            }
+            if matches!(ends[1], End::Border { .. }) {
+                local.end_marker = Default::default();
+                let runways = local.raw_marker_runways();
+                local.set_marker_runways([runways[0], 0.0]);
+            }
             if wire.uses_caption_band() {
                 local.label = None;
             }

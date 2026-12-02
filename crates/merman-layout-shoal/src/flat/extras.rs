@@ -17,7 +17,7 @@ use super::loops::{
 };
 #[cfg(test)]
 use super::ports::resolve;
-use super::ports::{Port, old_ports, ports_for, spread_side_ports};
+use super::ports::{Port, PortRunway, old_ports, ports_for, spread_side_ports};
 use super::route_scene::{along_side, point};
 use super::{Component, Drawing, Expanded, canonical_size};
 use crate::geom::Bounds;
@@ -202,12 +202,16 @@ fn end_label(
     };
     let radius = (0.35 * span).min(64.0);
     let max_slide = ((radius * radius - cross * cross).max(0.0).sqrt() - along).max(0.0);
+    let allow_shaft_overlap = matches!(
+        (spec.source, spec.target),
+        (crate::Endpoint::Node(_), crate::Endpoint::Node(_))
+    );
     for (limit, own_shaft) in [
         (Some(max_slide), true),
         (Some(max_slide), false),
         (None, true),
     ] {
-        if limit == Some(0.0) && own_shaft {
+        if (limit == Some(0.0) && own_shaft) || (!own_shaft && !allow_shaft_overlap) {
             continue;
         }
         let mut best = None;
@@ -332,7 +336,7 @@ pub(super) fn finish(
         for ((id, edge), (_, redraw)) in drawing.edges.iter().zip(&ports) {
             work.visit(1)?;
             if !redraw {
-                walls.add_stroke(*id, edge, work)?;
+                walls.add_stroke(*id, edge, graph.edges[*id as usize].shaft_width, work)?;
             }
         }
     }
@@ -418,7 +422,7 @@ pub(super) fn finish(
             walls.add(Owner::Middle(*id), centered_bounds(p, size)?, work)?;
         }
         if placing_labels {
-            walls.add_stroke(*id, edge, work)?;
+            walls.add_stroke(*id, edge, spec.shaft_width, work)?;
         }
     }
     for (edge_idx, id, pair, size, gid) in deferred_coincident_labels {
@@ -480,11 +484,11 @@ impl ForeignLane {
         Ok(Self { shaft, marker })
     }
 
-    fn leads(self, marker: MarkerMetrics) -> impl Iterator<Item = (Bounds, MarkerMetrics)> {
-        let shaft = MarkerMetrics {
-            width: 0.0,
-            ..lead_metrics(marker)
-        };
+    fn leads(
+        self,
+        shaft: MarkerMetrics,
+        marker: MarkerMetrics,
+    ) -> impl Iterator<Item = (Bounds, MarkerMetrics)> {
         std::iter::once((self.shaft, shaft))
             .chain((marker.length > 0.0 && marker.width > 0.0).then_some((self.marker, marker)))
     }
@@ -525,19 +529,19 @@ impl BoundaryRoutes {
                     .add(Owner::LaneMarker(id, port.side), port.marker(marker)?, work)?;
             }
         }
-        self.0.add_lane_stroke(id, edge, spec.shaft_width, work)
+        self.0.add_stroke(id, edge, spec.shaft_width, work)
     }
 
     pub(crate) fn reserve_lead(
         &mut self,
         id: u32,
         (at, side): (Point, Side),
-        marker: MarkerMetrics,
+        (spec, end): (&EdgeSpec, usize),
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         self.0.add(
             Owner::LaneMarker(id, side),
-            Port { at, side }.marker(lead_metrics(marker))?,
+            Port { at, side }.marker(reserved_port(spec, end))?,
             work,
         )
     }
@@ -546,32 +550,53 @@ impl BoundaryRoutes {
         &self,
         id: u32,
         contact: (Point, Side),
-        marker: MarkerMetrics,
+        (spec, end): (&EdgeSpec, usize),
+        separate_ports: bool,
         blocked: &mut Vec<(f64, f64)>,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
-        self.0
-            .blocked_contacts(id, contact, lead_metrics(marker), blocked, work)
+        self.0.blocked_contacts(
+            id,
+            contact,
+            (reserved_port(spec, end), separate_ports),
+            blocked,
+            work,
+        )
     }
 
     pub(crate) fn blocked_bypass_contacts(
         &self,
         id: u32,
         contact: (Point, Side),
-        marker: MarkerMetrics,
-        stroke: (f64, f64),
+        (spec, end): (&EdgeSpec, usize),
+        options: &Options,
         blocked: &mut Vec<(f64, f64)>,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
-        self.blocked_contacts(id, contact, marker, blocked, work)?;
-        self.0
-            .block_parallel_contacts(id, contact, lead_metrics(marker), stroke, blocked, work)
+        self.blocked_contacts(id, contact, (spec, end), true, blocked, work)?;
+        self.0.block_marker_contacts(
+            id,
+            contact,
+            [spec.start_marker, spec.end_marker][end],
+            blocked,
+            work,
+        )?;
+        self.0.block_parallel_contacts(
+            id,
+            contact,
+            bypass_probe(
+                PortRunway::for_edge(spec)[end],
+                options.spacing.edge.max(1.0),
+            )?,
+            (spec.shaft_width, options.spacing.edge),
+            blocked,
+            work,
+        )
     }
 
     pub(crate) fn block_foreign_contacts(
         (at, side): (Point, Side),
-        marker: MarkerMetrics,
-        shaft_width: f64,
+        (spec, end): (&EdgeSpec, usize),
         lanes: impl Iterator<Item = Rect>,
         options: &Options,
         blocked: &mut Vec<(f64, f64)>,
@@ -579,9 +604,11 @@ impl BoundaryRoutes {
     ) -> LayoutResult<()> {
         let port = Port { at, side };
         let gap = options.spacing.edge.max(1.0);
+        let probe = bypass_probe(PortRunway::for_edge(spec)[end], gap)?;
+        let marker = [spec.start_marker, spec.end_marker][end];
         for rect in lanes {
-            let lane = ForeignLane::new(rect, gap, shaft_width)?;
-            for (wall, lead) in lane.leads(marker) {
+            let lane = ForeignLane::new(rect, gap, spec.shaft_width)?;
+            for (wall, lead) in lane.leads(probe, marker) {
                 work.visit(1)?;
                 let (start, end) = along_side(port.marker(lead)?, side);
                 let (wall_start, wall_end) = along_side(wall, side);
@@ -619,21 +646,23 @@ impl BoundaryRoutes {
         id: u32,
         spec: &EdgeSpec,
         contacts: [(Point, Side); 2],
-        foreign_lanes: impl ExactSizeIterator<Item = Rect>,
+        foreign_lanes: impl Iterator<Item = Rect>,
         options: &Options,
         work: &mut Work<'_>,
     ) -> LayoutResult<EdgeGeometry> {
         let pair = contacts.map(|(at, side)| Port { at, side });
         let gap = options.spacing.edge.max(1.0);
-        let strict_bypass = options.strict_lane_routing && foreign_lanes.len() > 0;
-        let mut blockers = self.0.for_route(id, pair, work)?;
+        let mut blockers = self
+            .0
+            .for_stroked_route(id, pair, spec.shaft_width * 0.5, work)?;
         let ordinary_walls = blockers.0.len();
-        work.charge(foreign_lanes.len())?;
         let markers = [spec.start_marker, spec.end_marker];
+        let runways = PortRunway::for_edge(spec);
         for rect in foreign_lanes {
+            work.visit(1)?;
             let lane = ForeignLane::new(rect, gap, spec.shaft_width)?;
-            for (port, marker) in pair.into_iter().zip(markers) {
-                for (wall, lead) in lane.leads(marker) {
+            for ((port, marker), runway) in pair.into_iter().zip(markers).zip(runways) {
+                for (wall, lead) in lane.leads(bypass_probe(runway, gap)?, marker) {
                     work.visit(1)?;
                     if wall.overlaps_strictly(port.marker(lead)?) {
                         return Err(NO_CORRIDOR);
@@ -643,6 +672,7 @@ impl BoundaryRoutes {
             push(&mut blockers.0, lane.shaft)?;
         }
         let foreign_walls = &blockers.0[ordinary_walls..];
+        let strict_bypass = options.strict_lane_routing && !foreign_walls.is_empty();
         for (port, marker) in pair.into_iter().zip(markers) {
             if marker.length <= 0.0 || marker.width <= 0.0 {
                 continue;
@@ -696,17 +726,21 @@ impl BoundaryRoutes {
             options.caps.max_ortho_grid_nodes,
             work,
         )?;
-        if strict_bypass {
-            self.0.separate_boundary_strokes(
-                (id, &mut edge),
-                pair,
-                spec,
-                options,
-                &blockers,
-                work,
-            )?;
-        }
-        if !foreign_walls.is_empty()
+        let separated =
+            if options.strict_lane_routing || spec.shaft_width > 0.0 || self.0.has_stroked_routes()
+            {
+                self.0.separate_boundary_strokes(
+                    (id, &mut edge),
+                    pair,
+                    spec,
+                    options,
+                    &blockers,
+                    work,
+                )?
+            } else {
+                false
+            };
+        if (separated || !foreign_walls.is_empty())
             && let Some(size) = spec.label
         {
             // The geometric midpoint of the terminals may be inside a closed lane. Seat
@@ -742,17 +776,14 @@ impl BoundaryRoutes {
                 };
                 let mut at = self.0.exterior(mid, size, gap, work)?;
                 work.visit(foreign_walls.len())?;
-                let bank = foreign_walls
-                    .iter()
-                    .copied()
-                    .reduce(Bounds::union)
-                    .expect("foreign walls");
-                let room = size.width / 2.0 + gap;
-                at.x = if at.x < mid.x {
-                    at.x.min(finite(bank.x[0] - room)?.next_down())
-                } else {
-                    at.x.max(finite(bank.x[1] + room)?.next_up())
-                };
+                if let Some(bank) = foreign_walls.iter().copied().reduce(Bounds::union) {
+                    let room = size.width / 2.0 + gap;
+                    at.x = if at.x < mid.x {
+                        at.x.min(finite(bank.x[0] - room)?.next_down())
+                    } else {
+                        at.x.max(finite(bank.x[1] + room)?.next_up())
+                    };
+                }
                 Some(at)
             };
         }
@@ -768,19 +799,22 @@ impl BoundaryRoutes {
                 }
             }
         }
-        self.0.add_lane_stroke(id, &edge, spec.shaft_width, work)?;
+        self.0.add_stroke(id, &edge, spec.shaft_width, work)?;
         place_edge_end_labels(id, &mut edge, spec, None, options, &mut self.0, work)?;
         Ok(edge)
     }
 }
 
-fn lead_metrics(marker: MarkerMetrics) -> MarkerMetrics {
+fn reserved_port(spec: &EdgeSpec, end: usize) -> MarkerMetrics {
     MarkerMetrics {
-        length: marker.length.max(1.0),
-        width: if marker.length == 0.0 {
-            0.0
-        } else {
-            marker.width
-        },
+        length: [spec.start_marker, spec.end_marker][end].length.max(1.0),
+        width: spec.port_widths()[end],
     }
+}
+
+fn bypass_probe(runway: PortRunway, gap: f64) -> LayoutResult<MarkerMetrics> {
+    Ok(MarkerMetrics {
+        length: finite(runway.preferred + gap)?,
+        width: 0.0,
+    })
 }

@@ -447,20 +447,21 @@ impl Placement<'_> {
     ) -> LayoutResult<[Vec<Option<i64>>; 2]> {
         let n = scope.items.len();
         let mut out = [Vec::new(), Vec::new()];
-        if scope.links.len() < 2 {
+        if scope.links.len() < 2 || scope.links.last().is_some_and(|link| link.edge.is_none()) {
             return Ok(out);
         }
+        work.charge(n.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
         let mut uf = [reserved(n)?, reserved(n)?];
         for slot in &mut uf {
-            work.charge(n)?;
             slot.extend(0..n);
         }
-        let find = |parents: &mut [usize], mut x: usize| {
+        let find = |parents: &mut [usize], mut x: usize, work: &mut Work<'_>| {
             while parents[x] != x {
+                work.visit(1)?;
                 parents[x] = parents[parents[x]];
                 x = parents[x];
             }
-            x
+            Ok::<_, LayoutError>(x)
         };
         for link in &scope.links {
             work.visit(1)?;
@@ -470,8 +471,8 @@ impl Placement<'_> {
                 && sa == normal(link.sides[1]).0
             {
                 let (ra, rb) = (
-                    find(&mut uf[sa], self.local_id[link.items[0]]),
-                    find(&mut uf[sa], self.local_id[link.items[1]]),
+                    find(&mut uf[sa], self.local_id[link.items[0]], work)?,
+                    find(&mut uf[sa], self.local_id[link.items[1]], work)?,
                 );
                 if ra != rb {
                     uf[sa][rb] = ra;
@@ -494,7 +495,9 @@ impl Placement<'_> {
                     continue;
                 }
                 let [u, v] = [self.local_id[link.items[0]], self.local_id[link.items[1]]];
-                if link.edge.is_some() && find(&mut uf[1 - ax], u) == find(&mut uf[1 - ax], v) {
+                if link.edge.is_some()
+                    && find(&mut uf[1 - ax], u, work)? == find(&mut uf[1 - ax], v, work)?
+                {
                     continue;
                 }
                 let (from, to) = if sign > 0 { (u, v) } else { (v, u) };
@@ -508,6 +511,7 @@ impl Placement<'_> {
             if !has_edge {
                 continue;
             }
+            work.charge(n.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
             let mut dist = filled(n, None::<i64>)?;
             let mut queue = reserved(n)?;
             for (i, &deg) in indeg.iter().enumerate() {
@@ -532,6 +536,7 @@ impl Placement<'_> {
                     }
                 }
             }
+            work.visit(n)?;
             for (i, &deg) in indeg.iter().enumerate() {
                 if deg > 0 {
                     dist[i] = None;
@@ -952,6 +957,10 @@ fn size_on(size: Size, axis: usize) -> f64 {
     [size.width, size.height][axis]
 }
 
+fn column_limit(width: f64, column_width: f64, gap: f64) -> i64 {
+    (((width + gap) / (column_width + gap)).floor() as i64).clamp(1, MAX_COORD)
+}
+
 fn track_neighbors(
     scope: &Scope,
     blocks: &[Block],
@@ -1070,24 +1079,36 @@ impl GridEnv<'_> {
         let mut coords = reserved(endpoints)?;
         for &b in blocks {
             work.visit(1)?;
-            coords.extend([b.at[axis], b.end(axis) - 1]);
+            let first = b.at[axis];
+            let last = b.end(axis) - 1;
+            if coords.last() != Some(&first) {
+                coords.push(first);
+            }
+            if last != first {
+                coords.push(last);
+            }
         }
-        work.charge_sort(coords.len())?;
-        coords.sort_unstable();
-        work.charge(coords.len())?;
-        coords.dedup();
+        work.visit(coords.len())?;
+        if !coords.is_sorted() {
+            work.charge_sort(coords.len())?;
+            coords.sort_unstable();
+            work.visit(coords.len())?;
+            coords.dedup();
+        }
         let mut tracks = filled(coords.len(), Track::default())?;
         let mut covered = reserved(count)?;
         for &b in blocks {
-            work.visit(2 * (coords.len().ilog2() as usize + 1))?;
-            covered.push([
-                coords
-                    .binary_search(&b.at[axis])
-                    .expect("projected first grid track"),
-                coords
-                    .binary_search(&(b.end(axis) - 1))
-                    .expect("projected last grid track"),
-            ]);
+            let mut index = |at| {
+                work.visit(coords.len().ilog2() as usize + 1)?;
+                Ok::<_, LayoutError>(coords.binary_search(&at).expect("projected grid track"))
+            };
+            let first = index(b.at[axis])?;
+            let last = if b.size[axis] == 1 {
+                first
+            } else {
+                index(b.end(axis) - 1)?
+            };
+            covered.push([first, last]);
         }
         let node_extents = |node: &crate::NodeSpec| {
             let size = size_on(node.size, axis);
@@ -1356,6 +1377,7 @@ impl GridEnv<'_> {
         &self,
         junctions: &[bool],
         fits: &[Option<ScopeFit>],
+        root_width: Option<f64>,
         compact: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<PlacedGrid> {
@@ -1376,10 +1398,6 @@ impl GridEnv<'_> {
             filled(fits.len(), false)?
         } else {
             Vec::new()
-        };
-        let root_width = match self.options.width_policy {
-            WidthPolicy::FitWidth { max_width, .. } if !fits.is_empty() => Some(max_width),
-            _ => None,
         };
         let mut group_column_widths = if root_width.is_some() {
             work.charge(h.root())?;
@@ -1409,7 +1427,7 @@ impl GridEnv<'_> {
                 }
                 fit.map(|f| f.width)
                     .or_else(|| (scope == h.root()).then_some(root_width))
-                    .map(|width| ((width + gap) / (local_column_width + gap)).floor() as i64)
+                    .map(|width| column_limit(width, local_column_width, gap))
             } else {
                 None
             };
@@ -1418,8 +1436,22 @@ impl GridEnv<'_> {
                 *folded = fold == Fold::Rows;
             }
             match placement.scope(scope, limit, fold, work) {
-                Err(align::CONFLICT) if h.root() != 0 && fits.is_empty() => {
-                    placement.blocks = align::reflow(h, work)?;
+                Err(align::CONFLICT | align::NO_PACKING) if h.root() != 0 => {
+                    let columns = if let Some(width) = root_width {
+                        work.visit(self.graph.nodes.len())?;
+                        let widest = self
+                            .graph
+                            .nodes
+                            .iter()
+                            .map(|node| node.size.width)
+                            .fold(0.0, f64::max);
+                        Some(column_limit(width, widest, gap))
+                    } else {
+                        None
+                    };
+                    placement.blocks = align::reflow(h, columns, work)?;
+                    work.visit(folded_rows.len())?;
+                    folded_rows.fill(false);
                     reflowed = true;
                 }
                 result => result?,
@@ -1570,6 +1602,9 @@ pub(super) fn fit(
     draw: impl Fn(&mut PlacedGrid, &mut Work<'_>) -> LayoutResult<GroupPortLayout>,
     work: &mut Work<'_>,
 ) -> LayoutResult<GroupPortLayout> {
+    if matches!(options.width_policy, WidthPolicy::FitWidth { .. }) {
+        validate::width_outsets(graph, work)?;
+    }
     let env = GridEnv {
         graph,
         hierarchy,
@@ -1598,7 +1633,7 @@ pub(super) fn fit(
             work,
         );
     }
-    let mut original = match env.measure(&junctions, &[], false, work) {
+    let mut original = match env.measure(&junctions, &[], None, false, work) {
         Err(align::CONFLICT) => {
             return Err(LayoutError::InvalidInput(
                 "conflicting Architecture grid alignments",
@@ -1622,11 +1657,21 @@ pub(super) fn fit(
         }
     };
     let measure_width = |drawing: &GroupPortLayout, work: &mut Work<'_>| -> LayoutResult<f64> {
-        let raw = drawing.geometry.bounds.width;
-        let Some(painted_width) = painted_width else {
-            return Ok(raw);
-        };
         let geometry = &drawing.geometry;
+        let raw = geometry.bounds.width;
+        let outsets = &graph.fit_width_node_outsets;
+        let width = if outsets.is_empty() {
+            raw
+        } else {
+            work.charge(outsets.len())?;
+            crate::geom::width_with_node_outsets(raw, &geometry.nodes, outsets)
+        };
+        if !width.is_finite() {
+            return Err(PRECISION);
+        }
+        let Some(painted_width) = painted_width else {
+            return Ok(width);
+        };
         let mut units = geometry
             .nodes
             .len()
@@ -1645,7 +1690,7 @@ pub(super) fn fit(
         if !painted.is_finite() || painted < raw {
             return Err(PRECISION);
         }
-        Ok(painted)
+        Ok(width.max(painted))
     };
     let (mut content_limit, mut best_width) = (max_width, f64::INFINITY);
     let original_result = if original.xs.span <= max_width {
@@ -1663,7 +1708,7 @@ pub(super) fn fit(
         None
     };
     let mut best = None;
-    let compact_basis = match env.measure(&junctions, &[], true, work) {
+    let compact_basis = match env.measure(&junctions, &[], None, true, work) {
         Ok(mut compact) => {
             if compact.xs.span < best_width
                 && let Ok(drawing) = try_draw(&mut compact, work)?
@@ -1697,6 +1742,7 @@ pub(super) fn fit(
         let mut candidate = match env.measure(
             &junctions,
             available.as_deref().unwrap_or_default(),
+            Some(content_limit),
             compact,
             work,
         ) {
@@ -1719,9 +1765,10 @@ pub(super) fn fit(
             if width <= max_width {
                 return Ok(drawing);
             }
+            let limit = max_width - (width - candidate.xs.span).max(0.0);
+            content_limit = content_limit.min(limit);
             if width < best_width {
                 best_width = width;
-                content_limit = max_width - (best_width - candidate.xs.span).max(0.0);
                 best = Some(drawing);
             }
         }
@@ -1733,10 +1780,15 @@ pub(super) fn fit(
     // a scope past `available[id]` in `rows_basis` even when it fit in `original.xs`.
     // Merge monotonically so already-folded scopes stay folded while newly overflowing
     // caption-bearing scopes fold as well.
-    if let Some(basis) = rows_basis
-        && let Some(mut available) = env.fit_scopes(&basis, content_limit, Fold::Rows, work)?
-    {
-        let mut added = false;
+    const MAX_FOLD_RETRIES: usize = 3;
+    for _ in 0..MAX_FOLD_RETRIES {
+        let Some(basis) = rows_basis.take() else {
+            break;
+        };
+        let Some(mut available) = env.fit_scopes(&basis, content_limit, Fold::Rows, work)? else {
+            break;
+        };
+        let mut added = prev_rows_fits.is_none();
         if let Some(prev) = &prev_rows_fits {
             for (slot, &old) in available.iter_mut().zip(prev) {
                 work.visit(1)?;
@@ -1756,27 +1808,32 @@ pub(super) fn fit(
                     (None, None) => {}
                 }
             }
-        } else {
-            added = available.iter().any(Option::is_some);
         }
-        if added {
-            match env.measure(&junctions, &available, true, work) {
-                Ok(mut candidate) if candidate.xs.span < best_width => {
-                    if let Ok(drawing) = try_draw(&mut candidate, work)? {
-                        let width = measure_width(&drawing, work)?;
-                        if width <= max_width {
-                            return Ok(drawing);
-                        }
-                        if width < best_width {
-                            best_width = width;
-                            best = Some(drawing);
-                        }
-                    }
-                }
-                Ok(_) | Err(LayoutError::Unroutable(_)) => {}
+        if !added {
+            break;
+        }
+        let mut candidate =
+            match env.measure(&junctions, &available, Some(content_limit), true, work) {
+                Ok(candidate) => candidate,
+                Err(LayoutError::Unroutable(_)) => break,
                 Err(error) => return Err(error),
+            };
+        if candidate.xs.span < best_width
+            && let Ok(drawing) = try_draw(&mut candidate, work)?
+        {
+            let width = measure_width(&drawing, work)?;
+            if width <= max_width {
+                return Ok(drawing);
+            }
+            let limit = max_width - (width - candidate.xs.span).max(0.0);
+            content_limit = content_limit.min(limit);
+            if width < best_width {
+                best_width = width;
+                best = Some(drawing);
             }
         }
+        prev_rows_fits = Some(available);
+        rows_basis = Some(candidate.xs);
     }
     match (best, original_result) {
         (Some(drawing), None) if original.xs.span < best_width => {
@@ -1787,7 +1844,11 @@ pub(super) fn fit(
         }
         (Some(drawing), _) => Ok(drawing),
         (None, Some(result)) => result,
-        (None, None) => draw(&mut original, work),
+        (None, None) => {
+            let drawing = draw(&mut original, work)?;
+            measure_width(&drawing, work)?;
+            Ok(drawing)
+        }
     }
 }
 

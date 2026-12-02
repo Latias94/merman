@@ -3,7 +3,7 @@
 mod compact;
 pub(super) mod decision;
 
-use super::ports::{SidePort, attach_side_ports, balance_parallel_ports};
+use super::ports::{ParallelFan, SidePort, attach_side_ports, balance_parallel_ports};
 #[cfg(test)]
 use super::route_scene::certify_final_clearance;
 pub(super) use compact::compact_ranks;
@@ -79,6 +79,7 @@ struct Band {
 struct EndRoom {
     marker: f64,
     runway: f64,
+    fan_depth: f64,
     marker_half_width: f64,
     labels: f64,
     has_label: bool,
@@ -108,12 +109,12 @@ impl EndRoom {
     }
 
     fn reach(self) -> LayoutResult<f64> {
-        finite(self.runway)
+        finite(self.runway.max(self.fan_depth))
     }
 
     fn guard(self, curved: bool) -> LayoutResult<f64> {
         let runway = if curved { self.reach()? } else { self.marker };
-        finite(runway + self.labels)
+        finite(runway.max(self.fan_depth) + self.labels)
     }
 }
 
@@ -318,6 +319,7 @@ struct RankedComponent<'a> {
     orientation: &'a Orientation,
     side_ports: &'a [[Option<SidePort>; 2]],
     direct_offsets: &'a [[f64; 2]],
+    parallel_fans: &'a [[Option<ParallelFan>; 2]],
     coalesced_segments: &'a [[bool; 2]],
 }
 
@@ -420,12 +422,16 @@ fn collect_pieces(
         if reversed {
             terminals.swap(0, 1);
         }
+        let fans = ranked.parallel_fans.get(edge).copied().unwrap_or_default();
         for ((marker, runway, label), (vertex, face, side)) in terminals
             .into_iter()
             .zip([(first, 0, side_start), (last, 1, side_end)])
         {
             if side.is_none() {
                 let room = &mut ends[vertex][face];
+                if let Some(fan) = fans[face] {
+                    room.fan_depth = room.fan_depth.max(fan.depth);
+                }
                 room.include(
                     marker,
                     runway,
@@ -1830,6 +1836,88 @@ fn reverse_route(points: &mut [RoutePoint]) {
     points[0].axis = points[1].axis;
 }
 
+fn expand_parallel_fan(
+    points: &mut Vec<RoutePoint>,
+    centers: [f64; 2],
+    fans: [Option<ParallelFan>; 2],
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    let mut cuts = [0, points.len()];
+    let mut terminals = [None, None];
+    for (end, fan) in fans.into_iter().enumerate() {
+        let Some(fan) = fan else { continue };
+        let at = |i| if end == 0 { i } else { points.len() - 1 - i };
+        let rail = points[at(0)];
+        let x = finite(centers[end] + fan.contact)?;
+        if x == rail.x {
+            continue;
+        }
+        let y = if end == 0 {
+            advance(rail.y, fan.depth)?
+        } else {
+            -advance(-rail.y, fan.depth)?
+        };
+        let mut keep = 1;
+        while keep < points.len() - 1 {
+            work.visit(1)?;
+            let point = points[at(keep)];
+            let in_fan = if end == 0 { point.y <= y } else { point.y >= y };
+            if !in_fan {
+                break;
+            }
+            if point.x != rail.x {
+                return Err(LayoutError::Unroutable(
+                    "parallel fan has no terminal clearance",
+                ));
+            }
+            keep += 1;
+        }
+        let post = points[at(keep)];
+        if (end == 0 && post.y < y) || (end == 1 && post.y > y) {
+            return Err(LayoutError::Unroutable(
+                "parallel fan has no terminal clearance",
+            ));
+        }
+        let terminal = RoutePoint::new(x, rail.y, Axis::Vertical);
+        let contact_knee = RoutePoint::gap_boundary(x, y, Axis::Vertical);
+        let rail_knee = RoutePoint::gap_boundary(rail.x, y, Axis::Horizontal);
+        if end == 0 {
+            cuts[0] = keep;
+            terminals[end] = Some([terminal, contact_knee, rail_knee]);
+        } else {
+            cuts[1] = points.len() - keep;
+            terminals[end] = Some([
+                RoutePoint::gap_boundary(rail.x, y, Axis::Vertical),
+                RoutePoint::gap_boundary(x, y, Axis::Horizontal),
+                terminal,
+            ]);
+        }
+    }
+    if terminals.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    let [start, finish] = terminals;
+    let body = points
+        .get(cuts[0]..cuts[1])
+        .ok_or(LayoutError::Unroutable("parallel terminal fans overlap"))?;
+    if let (Some(start), Some(finish)) = (start, finish)
+        && start[2].y >= finish[0].y
+    {
+        return Err(LayoutError::Unroutable("parallel terminal fans overlap"));
+    }
+    let capacity = body
+        .len()
+        .checked_add(3 * (usize::from(start.is_some()) + usize::from(finish.is_some())))
+        .ok_or(WorkError::ArithmeticOverflow)?;
+    work.charge(capacity)?;
+    let mut path = reserved(capacity)?;
+    path.extend(start.into_iter().flatten());
+    path.extend_from_slice(body);
+    path.extend(finish.into_iter().flatten());
+    *points = path;
+    Ok(())
+}
+
 fn face_separation(
     ranked: &RankedComponent<'_>,
     graph: &Graph,
@@ -2318,6 +2406,7 @@ pub(super) fn route(
         orientation,
         side_ports: &[],
         direct_offsets: &[],
+        parallel_fans: &[],
         coalesced_segments: &[],
     };
     route_ranked(
@@ -2371,7 +2460,7 @@ pub(super) fn route_with_label_gaps(
         },
         work,
     )?;
-    let direct_offsets = balance_parallel_ports(g, c, graph, options, x, &side_ports, work)?;
+    let parallel = balance_parallel_ports(g, c, graph, options, x, &side_ports, work)?;
     if can_move_ports {
         super::refine::follow_final_ports(
             g,
@@ -2403,7 +2492,8 @@ pub(super) fn route_with_label_gaps(
         expanded: g,
         orientation,
         side_ports: &side_ports,
-        direct_offsets: &direct_offsets,
+        direct_offsets: &parallel.direct,
+        parallel_fans: &parallel.fans,
         coalesced_segments: &coalesced_segments,
     };
     let result = route_ranked(ranked, graph, options, x, &mut scratch, work);
@@ -2667,6 +2757,16 @@ fn route_ranked(
             side_start.map_or(Side::Bottom, |port| port.side),
             side_end.map_or(Side::Top, |port| port.side),
         );
+        let fans = ranked.parallel_fans.get(edge).copied().unwrap_or_default();
+        let has_fan = fans.iter().any(Option::is_some);
+        if has_fan {
+            expand_parallel_fan(
+                &mut points,
+                [nodes[first].center().x, nodes[last].center().x],
+                fans,
+                work,
+            )?;
+        }
         if reversed {
             reverse_route(&mut points);
         }
@@ -2695,6 +2795,7 @@ fn route_ranked(
         // A dummy-only tier may be omitted from the physical bands. Require adjacency in
         // both views and check the label boxes separately once they have been placed.
         let corridor_clearance = if prove_gaps
+            && !has_fan
             && !direct
             && !has_edge_labels
             && !contour_departure

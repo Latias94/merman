@@ -5,6 +5,10 @@ use std::collections::VecDeque;
 
 pub(super) const CONFLICT: LayoutError =
     LayoutError::Unroutable("conflicting Architecture grid alignments");
+pub(super) const NO_PACKING: LayoutError =
+    LayoutError::Unroutable("no Architecture grid alignment packing found");
+
+const MAX_BACKTRACKS: usize = 128;
 
 #[derive(Clone, Copy)]
 struct Class {
@@ -69,7 +73,17 @@ impl Classes {
 struct TrackOrder {
     classes: Vec<(usize, i64)>,
     outgoing: Vec<Vec<(usize, i64)>>,
-    origins: Vec<i64>,
+    positions: Vec<Position>,
+    queue: VecDeque<usize>,
+    pass: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Position {
+    origin: i64,
+    queued: bool,
+    pass: usize,
+    length: usize,
 }
 
 impl TrackOrder {
@@ -81,21 +95,31 @@ impl TrackOrder {
         for item in 0..count {
             roots.push(classes.find(item, work)?);
         }
+        work.charge(count.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
+        let positions = filled(count, Position::default())?;
+        let mut queue = VecDeque::new();
+        queue
+            .try_reserve_exact(count)
+            .map_err(|_| LayoutError::AllocationLimit)?;
         Ok(Self {
             classes: roots,
             outgoing,
-            origins: Vec::new(),
+            positions,
+            queue,
+            pass: 0,
         })
     }
 
     fn position(&self, item: usize) -> LayoutResult<i64> {
         let (root, offset) = self.classes[item];
-        self.origins[root]
+        self.positions[root]
+            .origin
             .checked_add(offset)
             .ok_or(WorkError::ArithmeticOverflow.into())
     }
 
-    fn order(&mut self, a: usize, b: usize, span: i64) -> LayoutResult<usize> {
+    fn order(&mut self, a: usize, b: usize, span: i64, work: &mut Work<'_>) -> LayoutResult<usize> {
+        work.visit(1)?;
         let (a, a_offset) = self.classes[a];
         let (b, b_offset) = self.classes[b];
         let separation = span
@@ -106,59 +130,307 @@ impl TrackOrder {
         Ok(a)
     }
 
+    fn schedule(&mut self, root: usize) {
+        if !self.positions[root].queued {
+            self.positions[root].queued = true;
+            self.queue.push_back(root);
+        }
+    }
+
+    fn reset(&mut self, work: &mut Work<'_>) -> LayoutResult<()> {
+        let count = self.positions.len();
+        work.charge(count)?;
+        self.positions.fill(Position {
+            queued: true,
+            ..Position::default()
+        });
+        self.queue.clear();
+        self.queue.extend(0..count);
+        self.solve(work)?.then_some(()).ok_or(CONFLICT)
+    }
+
     fn solve(&mut self, work: &mut Work<'_>) -> LayoutResult<bool> {
-        let count = self.classes.len();
-        work.charge(count.checked_mul(3).ok_or(WorkError::ArithmeticOverflow)?)?;
-        let mut origins = filled(count, 0_i64)?;
-        let mut queued = filled(count, true)?;
-        let mut lengths = filled(count, 0usize)?;
-        let mut initial = reserve_batch(count, work)?;
-        initial.extend(0..count);
-        let mut queue = VecDeque::from(initial);
-        while let Some(a) = queue.pop_front() {
+        self.pass = self
+            .pass
+            .checked_add(1)
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        let count = self.positions.len();
+        while let Some(a) = self.queue.pop_front() {
             work.visit(1)?;
-            queued[a] = false;
+            self.positions[a].queued = false;
             for &(b, separation) in &self.outgoing[a] {
                 work.visit(1)?;
-                let next = origins[a]
+                let from = self.positions[a];
+                let next = from
+                    .origin
                     .checked_add(separation)
                     .ok_or(WorkError::ArithmeticOverflow)?;
-                if next <= origins[b] {
+                let to = &mut self.positions[b];
+                if next <= to.origin {
                     continue;
                 }
                 // A strictly improving walk of this length contains a positive cycle.
-                let length = lengths[a] + 1;
+                let length = if from.pass == self.pass {
+                    from.length + 1
+                } else {
+                    1
+                };
                 if length >= count {
                     return Ok(false);
                 }
-                origins[b] = next;
-                lengths[b] = length;
-                if !queued[b] {
-                    queued[b] = true;
-                    queue.push_back(b);
+                to.origin = next;
+                to.pass = self.pass;
+                to.length = length;
+                if !to.queued {
+                    to.queued = true;
+                    self.queue.push_back(b);
                 }
             }
         }
-        self.origins = origins;
+        Ok(true)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Span {
+    last: usize,
+    tail: [i64; 2],
+}
+
+#[derive(Clone, Copy)]
+struct AddedOrder {
+    axis: usize,
+    root: usize,
+}
+
+struct Decision {
+    items: [usize; 2],
+    alternative: usize,
+    active: Option<AddedOrder>,
+}
+
+struct Packing<'a> {
+    axes: &'a mut [TrackOrder; 2],
+    spans: &'a [Span],
+    blocks: &'a mut [Block],
+    width: Option<(usize, i64)>,
+}
+
+impl Packing<'_> {
+    fn end(&self, item: usize, axis: usize) -> LayoutResult<i64> {
+        let span = self.spans[item];
+        self.axes[axis]
+            .position(span.last)?
+            .checked_add(span.tail[axis])
+            .ok_or(WorkError::ArithmeticOverflow.into())
+    }
+
+    fn fits(&self) -> LayoutResult<bool> {
+        match self.width {
+            Some((end, limit)) => Ok(self.axes[0].position(end)? <= limit),
+            None => Ok(true),
+        }
+    }
+
+    fn add(
+        &mut self,
+        axis: usize,
+        first: usize,
+        next: usize,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<AddedOrder> {
+        let span = self.spans[first];
+        let order = &mut self.axes[axis];
+        let root = order.order(span.last, next, span.tail[axis], work)?;
+        order.schedule(root);
+        Ok(AddedOrder { axis, root })
+    }
+
+    fn remove(&mut self, added: AddedOrder) {
+        self.axes[added.axis].outgoing[added.root].pop();
+    }
+
+    fn rewind(
+        &mut self,
+        added: impl Iterator<Item = AddedOrder>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let mut reset = [false; 2];
+        for order in added {
+            work.visit(1)?;
+            self.remove(order);
+            reset[order.axis] = true;
+        }
+        for (axis, reset) in self.axes.iter_mut().zip(reset) {
+            if reset {
+                axis.reset(work)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn batch<'items>(
+        &mut self,
+        scopes: impl Iterator<Item = &'items [usize]> + Clone,
+        added: &mut Vec<AddedOrder>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        let mut peers = Vec::new();
+        for axis in 0..2 {
+            for items in scopes.clone() {
+                work.visit(1)?;
+                if items.len() < 2 {
+                    continue;
+                }
+                peers.clear();
+                work.charge(items.len())?;
+                peers
+                    .try_reserve(items.len())
+                    .map_err(|_| LayoutError::AllocationLimit)?;
+                for (index, &item) in items.iter().enumerate() {
+                    let cross = self.axes[1 - axis].classes[item];
+                    peers.push((cross, self.axes[axis].position(item)?, index, item));
+                }
+                work.charge_sort(peers.len())?;
+                peers.sort_unstable();
+                work.visit(peers.len())?;
+                for track in peers.chunk_by(|first, next| first.0 == next.0) {
+                    let mut overlaps = false;
+                    for pair in track.windows(2) {
+                        work.visit(1)?;
+                        if self.end(pair[0].3, axis)? > pair[1].1 {
+                            overlaps = true;
+                            break;
+                        }
+                    }
+                    if overlaps {
+                        for pair in track.windows(2) {
+                            let order = self.add(axis, pair[0].3, pair[1].3, work)?;
+                            push(added, order)?;
+                        }
+                    }
+                }
+            }
+            if !self.axes[axis].solve(work)? || !self.fits()? {
+                return Ok(false);
+            }
+        }
         Ok(true)
     }
 
-    fn separate(
+    fn collision<'items>(
         &mut self,
-        a: usize,
-        b: usize,
-        span: i64,
+        scopes: impl Iterator<Item = &'items [usize]>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<[usize; 2]>> {
+        for items in scopes {
+            work.visit(1)?;
+            let mut occupied = Occupied::default();
+            for &item in items {
+                work.visit(1)?;
+                let mut block = Block::CELL;
+                for axis in 0..2 {
+                    block.at[axis] = self.axes[axis].position(item)?;
+                    block.size[axis] = self
+                        .end(item, axis)?
+                        .checked_sub(block.at[axis])
+                        .ok_or(WorkError::ArithmeticOverflow)?;
+                }
+                let block = block.checked()?;
+                self.blocks[item] = block;
+                if let Some(peer) = occupied.hit(block, self.blocks, work)? {
+                    return Ok(Some([peer, item]));
+                }
+                if items.len() > 1 {
+                    occupied.put(item, block, work)?;
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn search<'items>(
+        &mut self,
+        scopes: impl Iterator<Item = &'items [usize]> + Clone,
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
-        if self.classes[a].0 == self.classes[b].0 {
-            return Ok(false);
+        let depth_limit = self.spans.len().saturating_mul(4);
+        let mut decisions: Vec<Decision> = Vec::new();
+        let mut backtracks = 0;
+        let preferred_axis = usize::from(self.width.is_some());
+        'packing: loop {
+            let Some(items) = self.collision(scopes.clone(), work)? else {
+                return Ok(true);
+            };
+            if decisions.len() == depth_limit {
+                break;
+            }
+            push(
+                &mut decisions,
+                Decision {
+                    items,
+                    alternative: 0,
+                    active: None,
+                },
+            )?;
+            while backtracks < MAX_BACKTRACKS {
+                let Some(decision) = decisions.last_mut() else {
+                    return Ok(false);
+                };
+                if let Some(order) = decision.active.take() {
+                    self.rewind(std::iter::once(order), work)?;
+                    backtracks += 1;
+                    if backtracks == MAX_BACKTRACKS {
+                        break;
+                    }
+                }
+                if decision.alternative == 4 {
+                    decisions.pop();
+                    continue;
+                }
+                let axis = preferred_axis ^ (decision.alternative / 2);
+                let first = decision.alternative % 2;
+                decision.alternative += 1;
+                let order =
+                    self.add(axis, decision.items[first], decision.items[1 - first], work)?;
+                if self.axes[axis].solve(work)? && self.fits()? {
+                    decision.active = Some(order);
+                    continue 'packing;
+                }
+                self.rewind(std::iter::once(order), work)?;
+                backtracks += 1;
+            }
+            break;
         }
-        let from = self.order(a, b, span)?;
-        if self.solve(work)? {
-            return Ok(true);
-        }
-        self.outgoing[from].pop();
+        self.rewind(
+            decisions
+                .into_iter()
+                .rev()
+                .filter_map(|decision| decision.active),
+            work,
+        )?;
         Ok(false)
+    }
+
+    fn arrange<'items>(
+        &mut self,
+        scopes: impl Iterator<Item = &'items [usize]> + Clone,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        if !self.fits()? {
+            return Err(NO_PACKING);
+        }
+        let mut batches = Vec::new();
+        if self.batch(scopes.clone(), &mut batches, work)? && self.search(scopes.clone(), work)? {
+            return Ok(());
+        }
+        if !batches.is_empty() {
+            self.rewind(batches.into_iter().rev(), work)?;
+            if self.search(scopes, work)? {
+                return Ok(());
+            }
+        }
+        Err(NO_PACKING)
     }
 }
 
@@ -214,63 +486,41 @@ impl Declared {
                 placement.local_id[first],
                 placement.local_id[next],
                 placement.blocks[first].size[axis],
+                work,
             )?;
         }
         for axis in &mut axes {
-            if !axis.solve(work)? {
-                return Err(CONFLICT);
-            }
+            axis.reset(work)?;
         }
 
         let mut membership = reserve_batch(count, work)?;
         let mut members = reserve_batch(count, work)?;
         members.resize_with(count, Vec::new);
+        let mut spans = reserve_batch(count, work)?;
         let mut offsets = reserve_batch(count, work)?;
         offsets.resize(count, Block::CELL);
         for (local, &item) in scope.items.iter().enumerate() {
             work.visit(1)?;
             let (root, _) = clusters.find(local, work)?;
             membership.push(root);
-            offsets[local] = placement.blocks[item];
+            spans.push(Span {
+                last: local,
+                tail: placement.blocks[item].size,
+            });
             if clusters.0[root].size > 1 {
                 push(&mut members[root], local)?;
             }
         }
+        let mut packing = Packing {
+            axes: &mut axes,
+            spans: &spans,
+            blocks: &mut offsets,
+            width: None,
+        };
         for cluster in &members {
-            // A fork of declarations can leave two unordered items on the same cell.
-            // Add a feasible separation between their classes, keeping authored order.
-            loop {
-                work.visit(1)?;
-                let mut occupied = Occupied::default();
-                let mut collision = None;
-                for &item in cluster {
-                    work.visit(1)?;
-                    let block = &mut offsets[item];
-                    block.at = [axes[0].position(item)?, axes[1].position(item)?];
-                    let block = block.checked()?;
-                    if let Some(peer) = occupied.hit(block, &offsets, work)? {
-                        collision = Some((peer, item));
-                        break;
-                    }
-                    occupied.put(item, block, work)?;
-                }
-                let Some((a, b)) = collision else { break };
-                let mut separated = false;
-                for (axis, order) in axes.iter_mut().enumerate() {
-                    for (first, next) in [(a, b), (b, a)] {
-                        work.visit(1)?;
-                        if order.separate(first, next, offsets[first].size[axis], work)? {
-                            separated = true;
-                            break;
-                        }
-                    }
-                    if separated {
-                        break;
-                    }
-                }
-                if !separated {
-                    return Err(CONFLICT);
-                }
+            work.visit(1)?;
+            if !cluster.is_empty() {
+                packing.arrange(std::iter::once(cluster.as_slice()), work)?;
             }
         }
         Ok(Self {
@@ -296,18 +546,32 @@ impl Declared {
 
 /// Reflow child tracks when a cross-scope declaration cannot be satisfied by translating
 /// the independently packed groups. Each group encloses the tracks of its immediate items.
-pub(super) fn reflow(h: &Hierarchy, work: &mut Work<'_>) -> LayoutResult<Vec<Block>> {
+pub(super) fn reflow(
+    h: &Hierarchy,
+    max_columns: Option<i64>,
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<Block>> {
     let items = h.parent.len();
-    let count = items
+    let group_ends = items
         .checked_add(h.root())
         .ok_or(WorkError::ArithmeticOverflow)?;
-    let end = |item| {
+    let count = group_ends
+        .checked_add(usize::from(max_columns.is_some()))
+        .ok_or(WorkError::ArithmeticOverflow)?;
+    let mut spans = reserve_batch(items, work)?;
+    spans.extend((0..items).map(|item| {
         if item < h.node_count {
-            (item, 1)
+            Span {
+                last: item,
+                tail: [1; 2],
+            }
         } else {
-            (items + (item - h.node_count), 0)
+            Span {
+                last: items + (item - h.node_count),
+                tail: [0; 2],
+            }
         }
-    };
+    }));
     let declarations = || {
         h.scopes
             .iter()
@@ -330,81 +594,34 @@ pub(super) fn reflow(h: &Hierarchy, work: &mut Work<'_>) -> LayoutResult<Vec<Blo
     for link in declarations() {
         work.visit(1)?;
         let [a, b] = link.ends;
-        axes[normal(link.sides[0]).0].order(a, b, 1)?;
+        axes[normal(link.sides[0]).0].order(a, b, 1, work)?;
     }
-    for axis in &mut axes {
-        for group in h.node_count..items {
-            work.visit(1)?;
-            axis.order(group, end(group).0, 1)?;
+    for (index, axis) in axes.iter_mut().enumerate() {
+        for (group, span) in spans.iter().enumerate().skip(h.node_count) {
+            axis.order(group, span.last, 1, work)?;
         }
-        for (item, &scope) in h.parent.iter().enumerate() {
+        for (item, (&scope, span)) in h.parent.iter().zip(&spans).enumerate() {
             work.visit(1)?;
             if scope != h.root() {
                 let group = h.node_count + scope;
-                let (last, span) = end(item);
-                axis.order(group, item, 0)?;
-                axis.order(last, end(group).0, span)?;
+                axis.order(group, item, 0, work)?;
+                axis.order(span.last, spans[group].last, span.tail[index], work)?;
+            } else if index == 0 && max_columns.is_some() {
+                axis.order(span.last, group_ends, span.tail[0], work)?;
             }
         }
-        if !axis.solve(work)? {
-            return Err(CONFLICT);
-        }
+        axis.reset(work)?;
     }
 
     let mut blocks = reserve_batch(items, work)?;
     blocks.resize(items, Block::CELL);
-    loop {
-        for (item, block) in blocks.iter_mut().enumerate() {
-            work.visit(1)?;
-            let (last, span) = end(item);
-            for (axis, order) in axes.iter().enumerate() {
-                let first = order.position(item)?;
-                let last = order
-                    .position(last)?
-                    .checked_add(span)
-                    .ok_or(WorkError::ArithmeticOverflow)?;
-                block.at[axis] = first;
-                block.size[axis] = last
-                    .checked_sub(first)
-                    .ok_or(WorkError::ArithmeticOverflow)?;
-            }
-            block.checked()?;
-        }
-        let mut collision = None;
-        for scope in &h.scopes {
-            work.visit(1)?;
-            let mut occupied = Occupied::default();
-            for &item in &scope.items {
-                let block = blocks[item];
-                if let Some(peer) = occupied.hit(block, &blocks, work)? {
-                    collision = Some((peer, item));
-                    break;
-                }
-                occupied.put(item, block, work)?;
-            }
-            if collision.is_some() {
-                break;
-            }
-        }
-        let Some((a, b)) = collision else { break };
-        let mut separated = false;
-        for order in &mut axes {
-            for (first, next) in [(a, b), (b, a)] {
-                work.visit(1)?;
-                let (last, span) = end(first);
-                if order.separate(last, next, span, work)? {
-                    separated = true;
-                    break;
-                }
-            }
-            if separated {
-                break;
-            }
-        }
-        if !separated {
-            return Err(CONFLICT);
-        }
+    Packing {
+        axes: &mut axes,
+        spans: &spans,
+        blocks: &mut blocks,
+        width: max_columns.map(|limit| (group_ends, limit)),
     }
+    .arrange(h.scopes.iter().map(|scope| scope.items.as_slice()), work)?;
 
     // A child's scope still needs its absolute position until its items are localized.
     for &scope in h.order[1..].iter().rev() {

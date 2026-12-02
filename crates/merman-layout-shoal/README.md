@@ -77,6 +77,6 @@ Use `layout_with_control(&graph, &options, &mut scratch, &mut control)` to share
 
 `LayoutScratch::default()` retains up to 2 MiB of reusable vertex, segment, adjacency and layer storage, including any cached editor geometry. `LayoutScratch::with_max_retained_bytes(bytes)` sets the retention cap. During a solve, the accepted and pending component snapshots share this cap. Working arrays can grow temporarily, and on return the cap applies to all retained storage, including on cancellation and input errors. `retained_bytes()` reports the retained vector capacities in bytes. A zero cap releases all scratch storage after every call. Each `LayoutOutput` owns its geometry independently.
 
-Invalid measurements and inputs whose scale collapses required geometry return `LayoutError::InvalidInput`. A failed vector reservation returns `AllocationLimit`. A checked arithmetic overflow or a work-control error returns `LayoutError::Work(WorkError)`, preserving the distinction between overflow and interruption.
+Invalid measurements return `LayoutError::InvalidInput`. Finite geometry whose scale collapses a required extent or overflows an obstacle halo returns `Precision`. A failed vector reservation returns `AllocationLimit`. A checked arithmetic overflow or a work-control error returns `LayoutError::Work(WorkError)`, preserving the distinction between overflow and interruption.
 
 Licensed under MIT or Apache-2.0.

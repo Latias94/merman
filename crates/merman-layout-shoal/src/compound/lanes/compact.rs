@@ -1,8 +1,8 @@
 //! Shorten unused flow depth by moving whole rank bands together.
 
 use super::*;
-use crate::Spacing;
 use crate::geom::Bounds;
+use crate::{MarkerMetrics, Spacing};
 
 const CLOSE: f64 = 3.0;
 

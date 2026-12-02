@@ -3,6 +3,7 @@
 mod captions;
 mod comb;
 mod gutters;
+mod ports;
 mod runways;
 
 use gutters::{CardSkip, GutterSpan, LaneUse, card_channel, gutter_route, simple_candidate};
@@ -43,6 +44,7 @@ struct Site {
     preferred: f64,
     tie_preferred: f64,
     offset: Option<f64>,
+    preserve_seat: bool,
     inner: bool,
     marker: MarkerMetrics,
     runway: f64,
@@ -68,6 +70,7 @@ impl Site {
             preferred,
             tie_preferred,
             offset: None,
+            preserve_seat: false,
             inner: false,
             marker: MarkerMetrics::default(),
             runway: 0.0,
@@ -477,7 +480,7 @@ impl Plan {
         let mut steps = reserve_batch(steps_capacity, work)?;
         let hints = [spec.source_port, spec.target_port];
         let markers = [spec.start_marker, spec.end_marker];
-        let runways = measured_runways(spec);
+        let runways = measured_runways(spec, ctx.card_profile);
         let widths = spec.port_widths();
         let mut terminals = [End {
             site: 0,
@@ -733,6 +736,7 @@ impl Plan {
     fn tier_loops(
         &mut self,
         node_count: usize,
+        classic_cards: bool,
         metrics: Metrics,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
@@ -742,7 +746,12 @@ impl Plan {
             for (index, part) in parts.iter().enumerate() {
                 work.visit(1)?;
                 let [a, b] = [self.sites[part.from.site], self.sites[part.to.site]];
-                if a.owner == b.owner && a.owner < node_count && a.side == b.side {
+                if a.owner == b.owner
+                    && a.side == b.side
+                    && !part.from.inner
+                    && !part.to.inner
+                    && (!classic_cards || a.owner < node_count)
+                {
                     push(&mut loops, ((a.owner, a.side as u8), part.edge, index))?;
                 }
             }
@@ -827,8 +836,7 @@ impl Plan {
 }
 
 fn site_order(sites: &[Site], work: &mut Work<'_>) -> LayoutResult<Vec<usize>> {
-    let mut indices = reserved(sites.len())?;
-    work.charge(sites.len())?;
+    let mut indices = reserve_batch(sites.len(), work)?;
     indices.extend(
         sites
             .iter()
@@ -1189,7 +1197,7 @@ impl Routing<'_> {
             } else {
                 marker_width
             };
-            let measured_pitch = if on_card && self.native_cards() {
+            let measured_pitch = if self.native_cards() {
                 native_card_pitch(self.options, marker_pitch)
             } else {
                 self.options.spacing.port_pitch.max(marker_pitch)
@@ -1244,14 +1252,15 @@ impl Routing<'_> {
             let mut group_slots = GroupSlots {
                 range: [lo, hi],
                 count,
-                pitch: if card_grid {
+                pitch: if self.card_profile == Some(CardGridGeometryProfile::Classic) {
                     self.options.spacing.port_pitch
                 } else {
                     measured_pitch
                 },
                 split: None,
             };
-            if let Some(gap) = self.border_title_gap(first.owner, first.side, inner) {
+            let title_gap = self.border_title_gap(first.owner, first.side, inner);
+            if let Some(gap) = title_gap {
                 work.visit(next - cursor)?;
                 group_slots = group_slots.beside(
                     gap,
@@ -1260,30 +1269,61 @@ impl Routing<'_> {
                         .filter_map(|&i| sites[i].offset.is_none().then_some(sites[i].preferred)),
                 );
             }
+            let fixed_at = |offset| {
+                let at = face_center + offset;
+                if at < face_lo || at > face_hi {
+                    Err(if on_node {
+                        PRECISION
+                    } else {
+                        LayoutError::Unroutable("fixed grid group port lies outside its face")
+                    })
+                } else {
+                    Ok(at)
+                }
+            };
+            let fixed_count = next - cursor - count;
+            let preserve_seat =
+                fixed_count > 0 && self.card_profile != Some(CardGridGeometryProfile::Classic);
+            let mut free_slots = if preserve_seat && count > 0 {
+                let mut fixed = reserve_batch(fixed_count, work)?;
+                for &i in &indices[cursor..next] {
+                    work.visit(1)?;
+                    if let Some(offset) = sites[i].offset {
+                        fixed.push(fixed_at(offset)?);
+                    }
+                }
+                Some(ports::FreeSlots::new(
+                    [lo, hi],
+                    title_gap,
+                    fixed,
+                    count,
+                    measured_pitch,
+                    work,
+                )?)
+            } else {
+                None
+            };
             let (mut rank, mut last) = (0usize, lo - pitch);
             for (ordinal, &i) in indices[cursor..next].iter().enumerate() {
                 work.visit(1)?;
                 let site = &mut sites[i];
                 let cross = if let Some(offset) = site.offset {
-                    let at = face_center + offset;
-                    if at < face_lo || at > face_hi {
-                        return Err(if on_node {
-                            PRECISION
-                        } else {
-                            LayoutError::Unroutable("fixed grid group port lies outside its face")
-                        });
-                    }
-                    at
+                    fixed_at(offset)?
                 } else {
                     let at = if first.owner >= self.hierarchy.node_count {
                         group_slots.at(site.preferred, rank, last)
                     } else {
                         start + rank as f64 * pitch
                     };
+                    let at = match &mut free_slots {
+                        Some(slots) => slots.seat(at, work)?,
+                        None => at,
+                    };
                     rank += 1;
                     last = at;
                     at
                 };
+                site.preserve_seat = preserve_seat;
                 let mut along = [bounds.x, bounds.y][axis][usize::from(sign > 0)];
                 if let Some(node) = self.graph.nodes.get(first.owner) {
                     let inset = node
@@ -1301,12 +1341,11 @@ impl Routing<'_> {
                 };
                 // Card marker runways are indexed per terminal. Extending a plain lead for
                 // somebody else's marker can make it overshoot a narrow header bypass.
-                site.reach =
-                    if on_card && self.card_profile != Some(CardGridGeometryProfile::Classic) {
-                        site.marker.length
-                    } else {
-                        reach
-                    };
+                site.reach = if self.native_cards() {
+                    site.marker.length
+                } else {
+                    reach
+                };
                 site.lane = FaceLane {
                     ordinal,
                     degree: next - cursor,
@@ -1776,7 +1815,7 @@ fn span(
         if start.1 == opposite(end.1) {
             return Ok(None);
         }
-        return turn_at_shared_lead(router, span, separation, None, work);
+        return turn_at_shared_lead(router, span, separation, work);
     }
     let Bounds { x, y } = Bounds::of(span.bounds);
     for (axis, values) in [
@@ -1799,37 +1838,35 @@ fn turn_at_shared_lead(
     router: &OrthoRouter,
     span: GutterSpan<'_>,
     size: f64,
-    lanes: Option<&LaneUse>,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<Vec<RoutePoint>>> {
-    let (start, face) = span.leads[0];
-    let (axis, sign) = normal(face);
     for bend in [size, -size] {
-        let [x, y] = [start.x, start.y];
-        let mut side = [x, y];
-        side[1 - axis] += bend;
-        let mut corner = side;
-        corner[axis] += sign as f64 * size;
-        let mut outer = corner;
-        outer[1 - axis] = [x, y][1 - axis];
-        let path = [
-            start,
-            knot(point(side), Axis::Horizontal),
-            knot(point(corner), Axis::Horizontal),
-            knot(point(outer), Axis::Horizontal),
-            start,
-        ];
+        let path = square_turn(span.leads[0], bend, size);
         if clear(router, &path, span.bounds, span.sides(), work)?
             && span.clears_runways(&path, work)?
-            && match lanes {
-                Some(lanes) => lanes.vacant_full_path(&path, work)?,
-                None => true,
-            }
         {
             return Ok(Some(copy_points(&path)?));
         }
     }
     Ok(None)
+}
+
+fn square_turn((start, face): (RoutePoint, Side), bend: f64, size: f64) -> [RoutePoint; 5] {
+    let (axis, sign) = normal(face);
+    let origin = [start.x, start.y];
+    let mut side = origin;
+    side[1 - axis] += bend;
+    let mut corner = side;
+    corner[axis] += sign as f64 * size;
+    let mut outer = corner;
+    outer[1 - axis] = origin[1 - axis];
+    [
+        start,
+        knot(point(side), Axis::Horizontal),
+        knot(point(corner), Axis::Horizontal),
+        knot(point(outer), Axis::Horizontal),
+        start,
+    ]
 }
 
 fn add_point(points: &mut Vec<RoutePoint>, mut next: RoutePoint) {
@@ -1864,8 +1901,7 @@ fn snap_collinear_sites(
         cand >= flo.max(slo) && cand <= fhi.min(shi)
     };
     for axis in [Axis::Vertical, Axis::Horizontal] {
-        let mut indices = reserved(sites.len())?;
-        work.charge(sites.len())?;
+        let mut indices = reserve_batch(sites.len(), work)?;
         for (i, s) in sites.iter().enumerate() {
             work.visit(1)?;
             if s.side.axis() == axis && s.contact != Contact::JunctionCenter {
@@ -1885,7 +1921,7 @@ fn snap_collinear_sites(
         for &i in &indices[1..] {
             work.visit(1)?;
             let v = cross(sites[i].side, sites[i].at);
-            if (v - anchor).abs() <= SNAP_EPS && fits(sites[i], anchor) {
+            if !sites[i].preserve_seat && (v - anchor).abs() <= SNAP_EPS && fits(sites[i], anchor) {
                 if axis == Axis::Vertical {
                     sites[i].at.x = anchor;
                 } else {
@@ -1903,7 +1939,7 @@ pub(crate) enum Gutters<'a> {
     Architecture(&'a [Vec<f64>; 2], &'a [[Option<GroupPortAnchor>; 2]]),
     CardGrid {
         tracks: &'a [[Vec<f64>; 2]],
-        profile: Option<CardGridGeometryProfile>,
+        profile: CardGridGeometryProfile,
         edge_order: &'a [usize],
         congested: &'a mut Option<(usize, usize)>,
     },
@@ -2049,11 +2085,11 @@ pub(crate) fn draw(
             profile,
             edge_order,
             ..
-        } => (*profile, *edge_order),
+        } => (Some(*profile), *edge_order),
         Gutters::Architecture(..) => (None, &[][..]),
     };
     let card_grid = matches!(gutters, Gutters::CardGrid { .. });
-    let compact_cards = card_grid && card_profile != Some(CardGridGeometryProfile::Classic);
+    let classic_cards = card_profile == Some(CardGridGeometryProfile::Classic);
     let native_cards = card_profile.is_some_and(CardGridGeometryProfile::is_native);
     let boundary_channels = card_grid && !graph.groups.is_empty();
     let architecture_channels = matches!(gutters, Gutters::Architecture(..));
@@ -2079,7 +2115,7 @@ pub(crate) fn draw(
                 work,
             )?;
         }
-        if compact_cards {
+        if native_cards {
             plan.order_card_skip_ports(work)?;
         }
         plan
@@ -2131,7 +2167,7 @@ pub(crate) fn draw(
     }
     if adapt_titles {
         plan.mark_straight_entries(hierarchy.node_count, work)?;
-        let inset = if compact_cards {
+        let inset = if native_cards {
             crate::card_grid::TITLE_INSET
         } else if card_grid {
             metrics.margin()
@@ -2174,11 +2210,11 @@ pub(crate) fn draw(
         card_grid,
         work,
     )?;
-    if compact_cards && boundary_channels {
+    if native_cards && boundary_channels {
         ctx.align_card_side_exits(&mut plan, &mut scope_routers, work)?;
     }
     snap_collinear_sites(&ctx, &mut plan.sites, work)?;
-    plan.tier_loops(hierarchy.node_count, metrics, work)?;
+    plan.tier_loops(hierarchy.node_count, classic_cards, metrics, work)?;
     let caption_corridors = if architecture_channels {
         caption_corridors(&plan, hierarchy.node_count, metrics, work)?
     } else {
@@ -2190,6 +2226,14 @@ pub(crate) fn draw(
         work.visit(1)?;
         let mut routes = reserve_batch::<Vec<RoutePoint>>(parts.len(), work)?;
         if !parts.is_empty() {
+            let check_runways = if architecture_channels {
+                work.visit(parts.len())?;
+                parts
+                    .iter()
+                    .any(|part| same_loop_contact(part, &plan.sites).is_some())
+            } else {
+                card_grid
+            };
             let router = match scope_routers.get_mut(scope).and_then(Option::take) {
                 Some(r) => r,
                 None => ctx.router(scope, work)?,
@@ -2202,14 +2246,17 @@ pub(crate) fn draw(
                 card_grid,
                 architecture_channels,
                 caption_corridors: &caption_corridors,
-                runways: card_grid
-                    .then(|| runways::Runways::new(parts, &plan.sites, native_cards, work))
+                runways: check_runways
+                    .then(|| runways::Runways::new(parts, &plan.sites, !classic_cards, work))
                     .transpose()?,
                 router,
                 lanes: LaneUse::new(crate::card_grid::track_spacing(options))
                     .allowing_grid_roundoff(native_cards),
                 recorded: 0,
             };
+            if native_cards {
+                sr.lanes.reserve_leads(&ctx, parts, &plan.sites, work)?;
+            }
             let mut order = if architecture_channels {
                 gutters::fan_order(parts, &plan.sites, work)?
             } else {
@@ -2219,9 +2266,14 @@ pub(crate) fn draw(
                 work.visit(1)?;
                 let part = &parts[order.get(index).copied().unwrap_or(index)];
                 has_captions |= part.labels.iter().any(Option::is_some);
+                sr.lanes.set_active_edge(Some(part.edge));
                 let points = match sr.route_part(part, &plan.sites, &routes, work) {
-                    Ok(points) => points,
+                    Ok(points) => {
+                        sr.lanes.set_active_edge(None);
+                        points
+                    }
                     Err(error) => {
+                        sr.lanes.set_active_edge(None);
                         if native_cards && (error == NO_CARD_LANE || error == NO_GRID_CHANNEL) {
                             gutters.congested(scope, parts.len());
                         }
@@ -2229,9 +2281,13 @@ pub(crate) fn draw(
                     }
                 };
                 if card_grid || architecture_channels {
-                    let fixed_loop = same_loop_contact(part, &plan.sites);
-                    let lane_path = lane_path(&points, fixed_loop);
-                    sr.lanes.record(lane_path, work)?;
+                    match same_loop_contact(part, &plan.sites) {
+                        Some(_) if classic_cards => {
+                            sr.lanes.record(&points[1..points.len() - 1], work)?
+                        }
+                        Some(contact) => sr.lanes.record_loop(&points, contact, work)?,
+                        None => sr.lanes.record(&points, work)?,
+                    }
                 }
                 routes.push(points);
             }
@@ -2281,10 +2337,15 @@ pub(crate) fn draw(
             points.extend_from_slice(&route[first..]);
         }
         if native_cards {
-            let fixed_loop = steps.len() == 1
-                && same_loop_contact(&plan.scopes[steps[0].scope][steps[0].index], &plan.sites);
-            let lane_path = lane_path(&points, fixed_loop);
-            if let Some(conflict) = stitched_lanes.first_conflict(lane_path, work)? {
+            let fixed_loop = match steps.as_slice() {
+                [step] => same_loop_contact(&plan.scopes[step.scope][step.index], &plan.sites),
+                _ => None,
+            };
+            let conflict = match fixed_loop {
+                Some(contact) => stitched_lanes.loop_conflict(&points, contact, work)?,
+                None => stitched_lanes.first_conflict(&points, work)?,
+            };
+            if let Some(conflict) = conflict {
                 // A straight shaft can be split across a stitch. Reflow where its
                 // overlapping interval lies, even when neither split leg was long enough
                 // to contest a lane by itself.
@@ -2306,7 +2367,11 @@ pub(crate) fn draw(
                 }
                 return Err(NO_CARD_LANE);
             }
-            stitched_lanes.record(lane_path, work)?;
+            if let Some(contact) = fixed_loop {
+                stitched_lanes.record_loop(&points, contact, work)?;
+            } else {
+                stitched_lanes.record(&points, work)?;
+            }
         }
         routes.push(EdgeGeometry {
             points,
@@ -2384,18 +2449,21 @@ struct ScopeRouter<'a> {
     recorded: usize,
 }
 
-fn same_loop_contact(part: &Part, sites: &[Site]) -> bool {
-    let [a, b] = [sites[part.from.site], sites[part.to.site]];
-    a.owner == b.owner && a.side == b.side && a.at == b.at && !part.from.inner && !part.to.inner
+#[derive(Clone, Copy, PartialEq)]
+struct LoopContact {
+    owner: usize,
+    side: Side,
+    at: Point,
 }
 
-fn lane_path(points: &[RoutePoint], fixed_loop: bool) -> &[RoutePoint] {
-    // Both visits to the fixed contact share a stem. The loop's return still occupies a lane.
-    if fixed_loop && let [_, middle @ .., _] = points {
-        middle
-    } else {
-        points
-    }
+fn same_loop_contact(part: &Part, sites: &[Site]) -> Option<LoopContact> {
+    let [a, b] = [sites[part.from.site], sites[part.to.site]];
+    (a.owner == b.owner && a.side == b.side && a.at == b.at && !part.from.inner && !part.to.inner)
+        .then_some(LoopContact {
+            owner: a.owner,
+            side: a.side,
+            at: a.at,
+        })
 }
 
 fn inset_bounds(frame: Rect, inset: f64, leads: [RoutePoint; 2]) -> Rect {
@@ -2457,7 +2525,7 @@ impl ScopeRouter<'_> {
             }
         }
         let fixed_loop = same_loop_contact(part, sites);
-        if fixed_loop || part.loop_runway > 0.0 {
+        if fixed_loop.is_some() || part.loop_runway > 0.0 {
             let base = part
                 .loop_runway
                 .max(self.ctx.metrics.terminal_lead(from.reach, from.runway))
@@ -2500,11 +2568,7 @@ impl ScopeRouter<'_> {
             self.ctx.metrics.separation,
         );
         let channel_bounds = if self.is_group {
-            inset_bounds(
-                self.bounds,
-                sep.min(crate::MIN_MARKER_LEAD),
-                [start.0, end.0],
-            )
+            inset_bounds(self.bounds, self.ctx.metrics.loop_inset(), [start.0, end.0])
         } else {
             self.bounds
         };
@@ -2532,15 +2596,51 @@ impl ScopeRouter<'_> {
             ..gspan
         };
         let guarded = GutterSpan {
-            runways: self.runways.as_ref().map(|r| (r, part.edge)),
+            runways: self
+                .runways
+                .as_ref()
+                .filter(|_| self.card_grid)
+                .map(|r| (r, part.edge)),
             ..gspan
         };
         let contacts = [knot(from.at, start.1.axis()), knot(to.at, end.1.axis())];
-        if fixed_loop {
-            let lanes = self.ctx.native_cards().then_some(&self.lanes);
-            let middle = turn_at_shared_lead(&self.router, guarded, sep, lanes, work)?
-                .ok_or(NO_GRID_CHANNEL)?;
-            return with_contacts(&middle, contacts, work);
+        if let Some(contact) = fixed_loop {
+            if self.ctx.card_profile == Some(CardGridGeometryProfile::Classic) {
+                let middle = turn_at_shared_lead(&self.router, guarded, sep, work)?
+                    .ok_or(NO_GRID_CHANNEL)?;
+                return with_contacts(&middle, contacts, work);
+            }
+            let markers =
+                [from, to].map(|site| Bounds::marker_footprint(site.at, site.side, site.marker));
+            let terminal = Some(rect(self.ctx.drawing, contact.owner));
+            let frame = Bounds::of(self.bounds);
+            let lead = Bounds::between(contact.at, position(start.0));
+            for area in std::iter::once(lead).chain(markers.into_iter().flatten()) {
+                if !self.router.area_is_clear(area, frame, terminal, work)? {
+                    return Err(NO_GRID_CHANNEL);
+                }
+            }
+            for bend in [sep, -sep] {
+                let middle = square_turn(start, bend, sep);
+                if !clear(&self.router, &middle, channel_bounds, guarded.sides(), work)? {
+                    continue;
+                }
+                let points = with_contacts(&middle, contacts, work)?;
+                if let Some(runways) = &self.runways
+                    && !runways.clears_loop(
+                        part.edge,
+                        runways::LoopGuard { contact, markers },
+                        &middle,
+                        work,
+                    )?
+                {
+                    continue;
+                }
+                if self.lanes.loop_conflict(&points, contact, work)?.is_none() {
+                    return Ok(points);
+                }
+            }
+            return Err(NO_GRID_CHANNEL);
         }
         let early_gutters = self.card_grid && position(start.0) != position(end.0);
         let labelled = part.labels.iter().any(Option::is_some);
@@ -2610,20 +2710,47 @@ impl ScopeRouter<'_> {
             !junction_wire && part.from.inner && from.marker == MarkerMetrics::default(),
             !junction_wire && part.to.inner && to.marker == MarkerMetrics::default(),
         ];
+        let channel_pitch = if self.ctx.native_cards() {
+            pitch.max(self.lanes.spacing())
+        } else {
+            pitch
+        };
         if early_gutters
             && !lane_checked
             && let Some(path) = card_channel(
                 &self.router,
-                gspan,
+                if self.ctx.native_cards() {
+                    guarded
+                } else {
+                    gspan
+                },
                 self.tracks,
                 &self.lanes,
-                pitch,
+                channel_pitch,
                 shorten_border_leads,
                 work,
             )?
         {
             candidate = Some(path);
             lane_checked = true;
+        }
+
+        if early_gutters && !lane_checked && self.ctx.native_cards() && routes.len() >= 4 {
+            if let Some(full) =
+                gutters::spaced_dogleg(&self.router, guarded, &self.lanes, routes.len(), work)?
+            {
+                return Ok(full);
+            }
+            if let Some(full) = gutters::spaced_gutter(
+                &self.router,
+                guarded,
+                self.tracks,
+                &self.lanes,
+                routes.len(),
+                work,
+            )? {
+                return Ok(full);
+            }
         }
 
         // Stage 2: visibility search & gutter fallback.
@@ -2653,7 +2780,8 @@ impl ScopeRouter<'_> {
         };
 
         // Stage 3: runway clearance & parallel lane separation.
-        if !runways_checked
+        if self.card_grid
+            && !runways_checked
             && let Some(runways) = &self.runways
             && let runways::Blockage::Middle(blocker) =
                 runways.blockage(part.edge, gspan.contacts, &middle, work)?
@@ -2677,7 +2805,7 @@ impl ScopeRouter<'_> {
                     guarded,
                     self.tracks,
                     &self.lanes,
-                    pitch,
+                    channel_pitch,
                     shorten_border_leads,
                     work,
                 )? {
@@ -2710,11 +2838,39 @@ impl ScopeRouter<'_> {
             middle = path;
         }
         let mut points = with_contacts(&middle, contacts, work)?;
-        if !self.ctx.native_cards()
-            || (guarded.clears_runways(&middle, work)?
-                && self.lanes.vacant_full_path(&points, work)?)
+        let native_cards = self.ctx.native_cards();
+        let vacant = |lanes: &LaneUse, points: &[RoutePoint], work: &mut Work<'_>| {
+            if native_cards {
+                Ok(
+                    !gutters::has_tight_return(points, gspan.min_return_width, work)?
+                        && lanes.vacant_full_path(points, work)?,
+                )
+            } else {
+                lanes.avoids_loop_leads(points, work)
+            }
+        };
+        if (!native_cards || guarded.clears_runways(&middle, work)?)
+            && vacant(&self.lanes, &points, work)?
         {
             return Ok(points);
+        }
+        if native_cards
+            && let Some(path) =
+                gutters::spaced_dogleg(&self.router, guarded, &self.lanes, routes.len(), work)?
+        {
+            return Ok(path);
+        }
+        if native_cards
+            && let Some(path) = gutters::spaced_gutter(
+                &self.router,
+                guarded,
+                self.tracks,
+                &self.lanes,
+                routes.len(),
+                work,
+            )?
+        {
+            return Ok(path);
         }
 
         // Reopen the local visibility graph if the repaired path still hits a runway
@@ -2722,16 +2878,34 @@ impl ScopeRouter<'_> {
         Self::record_pending(&mut self.router, &mut self.recorded, routes, work)?;
         for bounds in [search_span.bounds, self.bounds] {
             let retry = GutterSpan { bounds, ..guarded };
-            if let Some(path) = self.router.route_clear_of_trails(retry.request(), work)?
-                && retry.clears_runways(&path, work)?
-            {
+            let path = self.router.route_clear_of_trails(retry.request(), work)?;
+            if let Some(path) = path {
+                if !retry.clears_runways(&path, work)? {
+                    continue;
+                }
                 points = with_contacts(&path, contacts, work)?;
-                if self.lanes.vacant_full_path(&points, work)? {
+                if vacant(&self.lanes, &points, work)? {
                     return Ok(points);
+                }
+            } else if native_cards {
+                self.router.set_trail_spacing(0.0);
+                let alternate = self.router.route_clear_of_trails(retry.request(), work);
+                self.router.set_trail_spacing(self.lanes.spacing());
+                if let Some(path) = alternate?
+                    && retry.clears_runways(&path, work)?
+                {
+                    points = with_contacts(&path, contacts, work)?;
+                    if vacant(&self.lanes, &points, work)? {
+                        return Ok(points);
+                    }
                 }
             }
         }
-        Err(NO_CARD_LANE)
+        Err(if self.card_grid {
+            NO_CARD_LANE
+        } else {
+            NO_GRID_CHANNEL
+        })
     }
 }
 
@@ -2830,7 +3004,270 @@ fn normalize(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::NoopWorkControl;
+    use crate::{EdgeSpec, NoopWorkControl, RoutingStyle};
+
+    fn centered_loop(owner: Endpoint, side: Side) -> EdgeSpec {
+        let mut edge = EdgeSpec::new(owner, owner);
+        edge.source_port = PortSideHint::FixedOffset { side, offset: 0.0 };
+        edge.target_port = edge.source_port;
+        edge
+    }
+
+    fn grid_node(seq: u32, width: f64, height: f64) -> NodeSpec {
+        NodeSpec::new(Size { width, height }, seq)
+    }
+
+    #[test]
+    fn fixed_loop_cannot_pass_through_a_neighbor_on_its_terminal_lead() {
+        let mut edge = centered_loop(NodeId(0).into(), Side::Right);
+        edge.start_marker = MarkerMetrics {
+            length: 10.0,
+            width: 8.0,
+        };
+        edge.set_marker_runways([104.0, 0.0]);
+        let graph = Graph {
+            nodes: vec![grid_node(0, 60.0, 40.0), grid_node(1, 20.0, 40.0)],
+            edges: vec![edge],
+            ..Default::default()
+        };
+        let row = Alignment {
+            first: NodeId(0),
+            next: NodeId(1),
+            axis: Axis::Horizontal,
+        };
+        let mut options = Options {
+            routing: RoutingStyle::Orthogonal,
+            ..Options::default()
+        };
+        options.spacing.node = 48.0;
+        assert!(matches!(
+            layout_with_control(&graph, &[row], &options, &mut NoopWorkControl),
+            Err(LayoutError::Unroutable(_))
+        ));
+    }
+
+    #[test]
+    fn single_fixed_loop_has_the_search_inset_reserved_before_routing() {
+        let mut node = grid_node(0, 60.0, 40.0);
+        node.parent = Some(GroupId(0));
+        let graph = Graph {
+            nodes: vec![node],
+            groups: vec![GroupSpec::new(0)],
+            edges: vec![centered_loop(NodeId(0).into(), Side::Right)],
+            ..Default::default()
+        };
+        let options = Options {
+            routing: RoutingStyle::Orthogonal,
+            ..Options::default()
+        };
+        let metrics = Metrics::new(&options);
+        for drawing in [
+            layout_with_control(&graph, &[], &options, &mut NoopWorkControl).unwrap(),
+            crate::card_grid::layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap(),
+        ] {
+            let group_right = drawing.groups[0].rect.x + drawing.groups[0].rect.width;
+            let node_right = drawing.nodes[0].x + drawing.nodes[0].width;
+            let loop_right = drawing.edges[0]
+                .points
+                .iter()
+                .map(|at| at.x)
+                .fold(0.0, f64::max);
+            assert!(group_right - node_right >= 2.0 * metrics.separation + metrics.loop_inset());
+            assert!(group_right - loop_right >= metrics.loop_inset());
+        }
+    }
+
+    #[test]
+    fn group_self_loop_occurrences_take_distinct_outward_tiers() {
+        let mut group = GroupSpec::new(0);
+        group.min_size = Size {
+            width: 80.0,
+            height: 80.0,
+        };
+        let graph = Graph {
+            groups: vec![group],
+            edges: vec![centered_loop(GroupId(0).into(), Side::Right); 2],
+            ..Default::default()
+        };
+        let options = Options {
+            routing: RoutingStyle::Orthogonal,
+            ..Options::default()
+        };
+        for drawing in [
+            layout_with_control(&graph, &[], &options, &mut NoopWorkControl).unwrap(),
+            crate::card_grid::layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap(),
+        ] {
+            let bounds = drawing.groups[0].rect;
+            let anchor = point([bounds.x + bounds.width, bounds.center().y]);
+            let depth = |edge: &EdgeGeometry| {
+                assert_eq!(position(edge.points[0]), anchor);
+                assert_eq!(position(*edge.points.last().unwrap()), anchor);
+                edge.points
+                    .iter()
+                    .map(|point| point.x - anchor.x)
+                    .fold(0.0, f64::max)
+            };
+            assert!(depth(&drawing.edges[1]) > depth(&drawing.edges[0]));
+        }
+    }
+
+    #[test]
+    fn node_and_group_fixed_seats_are_reserved_before_free_ports() {
+        let graph = Graph {
+            nodes: vec![grid_node(0, 100.0, 120.0)],
+            groups: vec![GroupSpec::new(0)],
+            ..Default::default()
+        };
+        let options = Options::default();
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let hierarchy = Hierarchy::new(&graph, &mut work).unwrap();
+        let body = Rect {
+            width: 100.0,
+            height: 120.0,
+            ..Rect::default()
+        };
+        let drawing = LayoutOutput {
+            nodes: vec![body],
+            groups: vec![crate::GroupGeometry {
+                parent: None,
+                rect: Rect { x: 150.0, ..body },
+                title_center: None,
+                title_struck: false,
+                effective_direction: graph.direction,
+            }],
+            bounds: Size {
+                width: 300.0,
+                height: 120.0,
+            },
+            ..Default::default()
+        };
+        for profile in [None, Some(CardGridGeometryProfile::Native)] {
+            let ctx = Routing {
+                graph: &graph,
+                hierarchy: &hierarchy,
+                drawing: &drawing,
+                metrics: Metrics::new(&options),
+                options: &options,
+                card_profile: profile,
+            };
+            for owner in [0, 1] {
+                for fixed_first in [true, false] {
+                    let free = Site {
+                        port_width: 40.0,
+                        ..Site::new(owner, Side::Right, 60.0, 60.0, hierarchy.root())
+                    };
+                    let fixed = Site {
+                        offset: Some(0.0),
+                        ..free
+                    };
+                    let mut sites = if fixed_first {
+                        [fixed, free]
+                    } else {
+                        [free, fixed]
+                    };
+                    ctx.ports(&mut [0, 1], &mut sites, profile.is_some(), &mut work)
+                        .unwrap();
+                    let (fixed, free) = if fixed_first {
+                        (sites[0], sites[1])
+                    } else {
+                        (sites[1], sites[0])
+                    };
+                    assert_eq!(fixed.at.y, 60.0);
+                    let distance = (free.at.y - fixed.at.y).abs();
+                    assert!(distance >= 40.0, "{distance}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_group_ports_use_the_resolved_shaft_and_marker_width() {
+        let mut group = GroupSpec::new(0);
+        group.min_size = Size {
+            width: 160.0,
+            height: 160.0,
+        };
+        let mut loop_edge = EdgeSpec::new(GroupId(0).into(), GroupId(0).into());
+        loop_edge.source_port = PortSideHint::Side(Side::Right);
+        loop_edge.target_port = loop_edge.source_port;
+        loop_edge.start_marker = MarkerMetrics {
+            length: 8.0,
+            width: 40.0,
+        };
+        loop_edge.shaft_width = 48.0;
+        let graph = Graph {
+            groups: vec![group],
+            edges: vec![loop_edge],
+            ..Default::default()
+        };
+        let drawing = crate::card_grid::layout_with_control(
+            &graph,
+            &Options::default(),
+            &mut NoopWorkControl,
+        )
+        .unwrap();
+        let points = &drawing.edges[0].points;
+        assert!((points[0].y - points.last().unwrap().y).abs() >= 48.0);
+    }
+
+    #[test]
+    fn grid_terminal_leads_keep_the_derived_runway_without_a_measured_override() {
+        let mut edge = centered_loop(NodeId(0).into(), Side::Right);
+        edge.start_marker = MarkerMetrics {
+            length: 40.0,
+            width: 14.0,
+        };
+        edge.set_marker_runways([6.0, 0.0]);
+        let graph = Graph {
+            nodes: vec![grid_node(0, 60.0, 40.0)],
+            edges: vec![edge],
+            ..Default::default()
+        };
+        let options = Options {
+            routing: RoutingStyle::Orthogonal,
+            ..Options::default()
+        };
+        for drawing in [
+            layout_with_control(&graph, &[], &options, &mut NoopWorkControl).unwrap(),
+            crate::card_grid::layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap(),
+        ] {
+            let points = &drawing.edges[0].points;
+            assert_eq!(points[1].x - points[0].x, 80.0);
+            assert_eq!(points[1].y, points[0].y);
+        }
+    }
+
+    #[test]
+    fn site_order_admits_its_full_batch_before_provisioning_indices() {
+        struct DenyBatch(usize);
+        impl WorkControl for DenyBatch {
+            fn check(&mut self) -> Result<(), WorkError> {
+                Ok(())
+            }
+            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+                assert_eq!(units, self.0);
+                Err(WorkError::Interrupted)
+            }
+        }
+
+        let sites = [Site::new(0, Side::Right, 0.0, 0.0, 0); 16];
+        assert_eq!(
+            site_order(&sites, &mut Work::new(&mut DenyBatch(sites.len()))),
+            Err(WorkError::Interrupted.into()),
+        );
+        assert_eq!(
+            reserve_batch::<usize>(
+                isize::MAX as usize / size_of::<usize>(),
+                &mut Work::new(&mut DenyBatch(isize::MAX as usize / size_of::<usize>()))
+            ),
+            Err(WorkError::Interrupted.into()),
+        );
+        assert_eq!(
+            reserve_batch::<usize>(usize::MAX, &mut Work::new(&mut DenyBatch(usize::MAX))),
+            Err(WorkError::ArithmeticOverflow.into()),
+        );
+    }
 
     #[test]
     fn native_card_part_rejects_an_unrepaired_middle_but_keeps_fixed_leads() {
@@ -3067,7 +3504,7 @@ mod tests {
                 &mut drawing,
                 Gutters::CardGrid {
                     tracks: &[[Vec::new(), Vec::new()], [Vec::new(), Vec::new()]],
-                    profile: Some(CardGridGeometryProfile::Native),
+                    profile: CardGridGeometryProfile::Native,
                     edge_order: order,
                     congested: &mut None,
                 },

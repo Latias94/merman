@@ -6,16 +6,26 @@ mod tests;
 
 use crate::grid::{Hierarchy, Metrics, Projection, rect, reserve_batch, route};
 use crate::validate;
-use crate::work::{Work, filled, reserved};
+use crate::work::{LayoutResult, Work, filled};
 use crate::{
-    Graph, LayoutError, LayoutGeometry, LayoutOutput, NodeId, Options, PortSideHint, Rect, Side,
-    Size, WorkControl,
+    Graph, LayoutError, LayoutGeometry, LayoutOutput, NodeId, Options, PackingPolicy, PortSideHint,
+    Rect, Side, Size, WidthPolicy, WorkControl,
 };
 
 pub(crate) const TITLE_INSET: f64 = 10.0;
 
 pub(crate) fn track_spacing(options: &Options) -> f64 {
     options.spacing.min_port_pitch.max(8.0)
+}
+
+fn fit_width_target(options: &Options) -> f64 {
+    match options.width_policy {
+        WidthPolicy::FitWidth { max_width, .. } => max_width,
+        WidthPolicy::Natural => match options.packing {
+            PackingPolicy::FitWidth { max_width } => max_width,
+            _ => f64::INFINITY,
+        },
+    }
 }
 
 /// Geometry used for the card grid and its border connections.
@@ -69,7 +79,7 @@ pub struct CardGridOptions {
     pub boundary_columns: Option<usize>,
     preferred: [bool; 2],
     compact_mixed_scopes: bool,
-    profile: Option<CardGridGeometryProfile>,
+    profile: CardGridGeometryProfile,
 }
 
 impl CardGridOptions {
@@ -109,12 +119,8 @@ impl CardGridOptions {
 
     /// Opt into the geometry contract of the renderer's selected paint profile.
     pub fn with_geometry_profile(mut self, profile: CardGridGeometryProfile) -> Self {
-        self.profile = Some(profile);
+        self.profile = profile;
         self
-    }
-
-    fn geometry_profile(self) -> CardGridGeometryProfile {
-        self.profile.unwrap_or_default()
     }
 }
 
@@ -165,20 +171,22 @@ pub fn layout_with_port_capacity(
 fn layout(
     graph: &Graph,
     options: &Options,
-    hints: CardGridOptions,
+    mut hints: CardGridOptions,
     check_port_capacity: bool,
     control: &mut impl WorkControl,
 ) -> Result<CardGridLayout, LayoutError> {
     let mut work = Work::new(control);
     work.check()?;
     validate::options(options)?;
+    validate::width_outsets(graph, &mut work)?;
     if !graph.lane_order.is_empty() {
         return Err(LayoutError::Unsupported("swimlanes on a card grid"));
     }
+    let profile = hints.profile;
     let mut hierarchy = Hierarchy::new(graph, &mut work)?;
     place::group_items(&mut hierarchy, &mut work)?;
     let mut metrics = Metrics::new(options);
-    let projections = hierarchy.edges(graph, &mut metrics, &mut work)?;
+    let projections = hierarchy.edges_for_cards(graph, &mut metrics, profile, &mut work)?;
     let borders = route::BorderPlan::new(&hierarchy, &projections, options, &mut work)?;
     let demands = place::caption_demands(
         graph,
@@ -186,15 +194,19 @@ fn layout(
         &projections,
         metrics,
         options,
-        hints,
+        profile,
         &mut work,
     )?;
     let mut edges = reserve_batch(projections.len(), &mut work)?;
-    let mut expansion = Vec::new();
-    let mut edge_order = Vec::new();
-    let mut order_attempt: u8 = 0;
+    let mut retry = CongestionRetry::default();
+    let max_width = fit_width_target(options);
+    let mut best: Option<(f64, LayoutOutput)> = None;
     loop {
-        let (mut drawing, gutters) = place::place(
+        let place::Placement {
+            mut drawing,
+            gutters,
+            columns,
+        } = place::place(
             graph,
             &hierarchy,
             &projections,
@@ -202,7 +214,7 @@ fn layout(
             metrics,
             options,
             hints,
-            &expansion,
+            &retry.expansion,
             &mut work,
         )?;
 
@@ -210,7 +222,7 @@ fn layout(
         edges.clear();
         for (edge, &projection) in graph.edges.iter().zip(&projections) {
             work.visit(1)?;
-            let mut sides = facing(projection, &hierarchy, &drawing, hints.geometry_profile());
+            let mut sides = facing(projection, &hierarchy, &drawing, profile);
             for (side, hint) in sides.iter_mut().zip([edge.source_port, edge.target_port]) {
                 if let PortSideHint::Side(fixed) | PortSideHint::FixedOffset { side: fixed, .. } =
                     hint
@@ -220,131 +232,161 @@ fn layout(
             }
             edges.push((projection, sides));
         }
-        if hints
-            .profile
-            .is_some_and(CardGridGeometryProfile::is_native)
-        {
-            let needs = route::spread_card_ports(
+        let needs = if profile.is_native() {
+            route::spread_card_ports(
                 graph,
                 &drawing,
                 &mut edges,
-                &edge_order,
+                &retry.edge_order,
                 options,
                 check_port_capacity,
                 &mut work,
-            )?;
-            if !needs.is_empty() {
-                work.finish()?;
-                return Ok(CardGridLayout::NeedsPortSpan(needs));
-            }
-        }
-        let mut congested = None;
-        match route::draw(
-            graph,
-            &hierarchy,
-            &edges,
-            &borders,
-            metrics,
-            options,
-            &mut drawing,
-            route::Gutters::CardGrid {
-                tracks: &gutters,
-                profile: hints.profile,
-                edge_order: &edge_order,
-                congested: &mut congested,
-            },
-            &mut work,
-        ) {
-            Ok(_) => {
-                work.finish()?;
-                return Ok(CardGridLayout::Placed(drawing.into()));
-            }
-            Err(error) => {
-                let Some((scope, routes)) = congested else {
-                    return Err(error);
-                };
-                if expansion.is_empty() {
-                    work.charge(hierarchy.scopes.len())?;
-                    expansion = filled(hierarchy.scopes.len(), 0.0)?;
+            )?
+        } else {
+            Vec::new()
+        };
+        if needs.is_empty() {
+            let mut congested = None;
+            match route::draw(
+                graph,
+                &hierarchy,
+                &edges,
+                &borders,
+                metrics,
+                options,
+                &mut drawing,
+                route::Gutters::CardGrid {
+                    tracks: &gutters,
+                    profile,
+                    edge_order: &retry.edge_order,
+                    congested: &mut congested,
+                },
+                &mut work,
+            ) {
+                Ok(_) => {
+                    let width = if max_width.is_finite() {
+                        crate::adaptive::painted_width(graph, &drawing, &mut work)?
+                    } else {
+                        drawing.bounds.width
+                    };
+                    if width <= max_width {
+                        work.finish()?;
+                        return Ok(CardGridLayout::Placed(drawing.into()));
+                    }
+                    if best
+                        .as_ref()
+                        .is_none_or(|(narrowest, _)| width < *narrowest)
+                    {
+                        best = Some((width, drawing));
+                    }
                 }
-                let lane = track_spacing(options);
-                let capacity = lane * routes as f64;
-                if !capacity.is_finite() {
-                    return Err(LayoutError::Precision(
-                        "card-grid gutter capacity exceeds finite precision",
-                    ));
-                }
-                let current = &mut expansion[scope];
-                if *current >= capacity {
-                    if order_attempt < 3 && projections.len() > 1 {
-                        // A gutter cannot free a face already blocked by a turn. Reassign
-                        // automatic ports and route with deterministic canonical orders
-                        // (ascending unordered endpoints, descending unordered endpoints,
-                        // and reversed declaration order) so dense BiRel rows stay order-resilient.
-                        let mut found_next = false;
-                        while order_attempt < 3 {
-                            let stage = order_attempt;
-                            order_attempt += 1;
-                            work.charge(projections.len())?;
-                            let mut candidate: Vec<usize> = reserved(projections.len())?;
-                            candidate.extend(0..projections.len());
-                            match stage {
-                                0 => {
-                                    work.sort(&mut candidate, |&a, &b| {
-                                        let [au, av] = projections[a].ends;
-                                        let [bu, bv] = projections[b].ends;
-                                        (au.min(av), au.max(av), au, av, a).cmp(&(
-                                            bu.min(bv),
-                                            bu.max(bv),
-                                            bu,
-                                            bv,
-                                            b,
-                                        ))
-                                    })?;
-                                }
-                                1 => {
-                                    work.sort(&mut candidate, |&a, &b| {
-                                        let [au, av] = projections[a].ends;
-                                        let [bu, bv] = projections[b].ends;
-                                        (bu.min(bv), bu.max(bv), bu, bv, a).cmp(&(
-                                            au.min(av),
-                                            au.max(av),
-                                            au,
-                                            av,
-                                            b,
-                                        ))
-                                    })?;
-                                }
-                                _ => {
-                                    candidate.reverse();
-                                }
-                            }
-                            let is_initial = candidate.iter().copied().eq(0..projections.len());
-                            let is_same = candidate == edge_order;
-                            if !is_initial && !is_same {
-                                edge_order = candidate;
-                                found_next = true;
-                                break;
-                            }
-                        }
-                        if !found_next {
-                            return Err(error);
-                        }
-                        work.charge(expansion.len())?;
-                        expansion.fill(0.0);
+                Err(error) => {
+                    if let Some((scope, routes)) = congested
+                        && retry.advance(
+                            scope,
+                            routes,
+                            hierarchy.scopes.len(),
+                            &projections,
+                            track_spacing(options),
+                            &mut work,
+                        )?
+                    {
                         continue;
                     }
-                    return Err(error);
+                    if best.is_none() || !matches!(error, LayoutError::Unroutable(_)) {
+                        return Err(error);
+                    }
                 }
-                // Start with one extra lane and double the reserve up to one lane
-                // per routed span. Parents get the updated bounds through placement.
-                *current = crate::grid::checked_gap(
-                    *current,
-                    (*current + current.max(lane)).min(capacity),
-                    lane,
-                )?;
+            }
+        } else if best.is_none() {
+            work.finish()?;
+            return Ok(CardGridLayout::NeedsPortSpan(needs));
+        }
+        if columns <= 1 {
+            let (_, drawing) = best.expect("an overwide candidate has been routed");
+            work.finish()?;
+            return Ok(CardGridLayout::Placed(drawing.into()));
+        }
+        let limit = columns - 1;
+        hints.card_columns = Some(hints.card_columns.unwrap_or(limit).min(limit));
+        hints.boundary_columns = Some(hints.boundary_columns.unwrap_or(limit).min(limit));
+        retry.reset(&mut work)?;
+    }
+}
+
+#[derive(Default)]
+struct CongestionRetry {
+    expansion: Vec<f64>,
+    edge_order: Vec<usize>,
+    order_attempt: u8,
+}
+
+impl CongestionRetry {
+    fn clear_expansion(&mut self, work: &mut Work<'_>) -> LayoutResult<()> {
+        work.charge(self.expansion.len())?;
+        self.expansion.fill(0.0);
+        Ok(())
+    }
+
+    fn reset(&mut self, work: &mut Work<'_>) -> LayoutResult<()> {
+        self.edge_order.clear();
+        self.order_attempt = 0;
+        self.clear_expansion(work)
+    }
+
+    fn advance(
+        &mut self,
+        scope: usize,
+        routes: usize,
+        scopes: usize,
+        projections: &[Projection],
+        lane: f64,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        if self.expansion.is_empty() {
+            work.charge(scopes)?;
+            self.expansion = filled(scopes, 0.0)?;
+        }
+        let capacity = 2.0 * lane * routes as f64;
+        if !capacity.is_finite() {
+            return Err(LayoutError::Precision(
+                "card-grid gutter capacity exceeds finite precision",
+            ));
+        }
+        let current = &mut self.expansion[scope];
+        if *current < capacity {
+            *current = crate::grid::checked_gap(
+                *current,
+                (*current + current.max(lane)).min(capacity),
+                lane,
+            )?;
+            return Ok(true);
+        }
+        while self.order_attempt < 3 && projections.len() > 1 {
+            let stage = self.order_attempt;
+            self.order_attempt += 1;
+            let mut candidate = reserve_batch(projections.len(), work)?;
+            candidate.extend(0..projections.len());
+            let key = |index: usize| {
+                let [from, to] = projections[index].ends;
+                (from.min(to), from.max(to), from, to)
+            };
+            match stage {
+                0 => work.sort(&mut candidate, |&first, &next| {
+                    key(first).cmp(&key(next)).then(first.cmp(&next))
+                })?,
+                1 => work.sort(&mut candidate, |&first, &next| {
+                    key(next).cmp(&key(first)).then(first.cmp(&next))
+                })?,
+                _ => candidate.reverse(),
+            }
+            if !candidate.iter().copied().eq(0..projections.len()) && candidate != self.edge_order {
+                self.edge_order = candidate;
+                self.clear_expansion(work)?;
+                return Ok(true);
             }
         }
+        Ok(false)
     }
 }
 

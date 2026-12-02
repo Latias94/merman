@@ -8,8 +8,8 @@ use crate::geom::{Bounds, Bvh, BvhEntry};
 use crate::ortho::{OrthoRequest, OrthoRouter};
 use crate::work::{LayoutResult, Work, push, reserved};
 use crate::{
-    Axis, EdgeGeometry, EdgeSpec, LayoutError, MarkerMetrics, Point, Rect, RoutePoint, Side, Size,
-    WorkError,
+    Axis, EdgeGeometry, EdgeSpec, LayoutError, MarkerMetrics, PORT_INK_GAP, Point, Rect,
+    RoutePoint, Side, Size, WorkError,
 };
 use std::ops::ControlFlow;
 
@@ -101,22 +101,37 @@ pub(super) enum Owner {
     Marker(u32, Side),
     LaneMarker(u32, Side),
     Stroke(u32),
-    LaneStroke(u32, u64),
+    LaneStroke(u32, u64, Option<(Axis, u64)>),
     End,
 }
 
 impl Owner {
     pub(super) fn stroke_id(self) -> Option<u32> {
         match self {
-            Self::Stroke(id) | Self::LaneStroke(id, _) => Some(id),
+            Self::Stroke(id) | Self::LaneStroke(id, _, _) => Some(id),
             _ => None,
         }
     }
 
     fn stroke_half_width(self) -> f64 {
         match self {
-            Self::LaneStroke(_, width) => f64::from_bits(width),
+            Self::LaneStroke(_, width, _) => f64::from_bits(width),
             _ => 0.0,
+        }
+    }
+
+    fn axial_centerline(self, mut bounds: Bounds, axis: Axis) -> Option<Bounds> {
+        match self {
+            Self::LaneStroke(_, _, Some((stored, line))) if stored == axis => {
+                let fixed = [f64::from_bits(line); 2];
+                match axis {
+                    Axis::Horizontal => bounds.y = fixed,
+                    Axis::Vertical => bounds.x = fixed,
+                }
+                Some(bounds)
+            }
+            Self::Stroke(_) if stroke_axis(bounds) == Some(axis) => Some(bounds),
+            _ => None,
         }
     }
 }
@@ -131,6 +146,13 @@ fn stroke_axis(bounds: Bounds) -> Option<Axis> {
         (false, true) => Some(Axis::Vertical),
         _ => None,
     }
+}
+
+fn inflate(bounds: Bounds, x: f64, y: f64) -> LayoutResult<Bounds> {
+    Ok(Bounds {
+        x: [finite(bounds.x[0] - x)?, finite(bounds.x[1] + x)?],
+        y: [finite(bounds.y[0] - y)?, finite(bounds.y[1] + y)?],
+    })
 }
 
 /// Deterministic append-only spatial index of `(Owner, Bounds)` using a binary-counter forest of
@@ -326,36 +348,37 @@ impl Obstacles {
         &mut self,
         id: u32,
         edge: &EdgeGeometry,
-        work: &mut Work<'_>,
-    ) -> LayoutResult<()> {
-        self.record_stroke(Owner::Stroke(id), edge, work)
-    }
-
-    pub(super) fn add_lane_stroke(
-        &mut self,
-        id: u32,
-        edge: &EdgeGeometry,
         shaft_width: f64,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         let half = shaft_width * 0.5;
-        self.record_stroke(Owner::LaneStroke(id, half.to_bits()), edge, work)?;
+        for pair in edge.points.windows(2) {
+            let centerline = Bounds::between(point(pair[0]), point(pair[1]));
+            let (owner, ink) = if half == 0.0 {
+                (Owner::Stroke(id), centerline)
+            } else {
+                let (axial, ink) = match stroke_axis(centerline) {
+                    Some(Axis::Horizontal) => (
+                        Some((Axis::Horizontal, centerline.y[0].to_bits())),
+                        inflate(centerline, 0.0, half)?,
+                    ),
+                    Some(Axis::Vertical) => (
+                        Some((Axis::Vertical, centerline.x[0].to_bits())),
+                        inflate(centerline, half, 0.0)?,
+                    ),
+                    None => (None, inflate(centerline, half, half)?),
+                };
+                (Owner::LaneStroke(id, half.to_bits(), axial), ink)
+            };
+            self.strokes.insert((owner, ink), work)?;
+            self.include_extent_x(ink);
+        }
         self.max_stroke_half_width = self.max_stroke_half_width.max(half);
         Ok(())
     }
 
-    fn record_stroke(
-        &mut self,
-        owner: Owner,
-        edge: &EdgeGeometry,
-        work: &mut Work<'_>,
-    ) -> LayoutResult<()> {
-        for pair in edge.points.windows(2) {
-            let bounds = Bounds::between(point(pair[0]), point(pair[1]));
-            self.strokes.insert((owner, bounds), work)?;
-            self.include_extent_x(bounds);
-        }
-        Ok(())
+    pub(super) fn has_stroked_routes(&self) -> bool {
+        self.max_stroke_half_width > 0.0
     }
 
     pub(super) fn block_parallel_contacts(
@@ -376,11 +399,13 @@ impl Obstacles {
                 lo < end && start < hi
             },
             |owner, b, work| {
-                if owner.stroke_id() != Some(id) && stroke_axis(b) == Some(side.axis()) {
+                if owner.stroke_id() != Some(id)
+                    && let Some(centerline) = owner.axial_centerline(b, side.axis())
+                {
                     let line = if side.axis() == Axis::Vertical {
-                        b.x[0]
+                        centerline.x[0]
                     } else {
-                        b.y[0]
+                        centerline.y[0]
                     };
                     let space = finite(parallel_ink_distance(
                         half,
@@ -397,6 +422,52 @@ impl Obstacles {
         Ok(())
     }
 
+    fn parallel_leg_conflict(
+        &self,
+        id: u32,
+        leg: Bounds,
+        (half, edge_gap): (f64, f64),
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        work.visit(1)?;
+        let Some(axis) = stroke_axis(leg) else {
+            return Ok(false);
+        };
+        let clearance = finite(parallel_ink_distance(
+            half,
+            self.max_stroke_half_width,
+            edge_gap,
+        ))?;
+        let project = |bounds: Bounds| match axis {
+            Axis::Horizontal => (bounds.x, bounds.y),
+            Axis::Vertical => (bounds.y, bounds.x),
+        };
+        let ([lo, hi], [line, _]) = project(leg);
+        let guard = [finite(line - clearance)?, finite(line + clearance)?];
+        Ok(self
+            .strokes
+            .visit_matching(
+                |bounds| {
+                    let ([along_lo, along_hi], [across_lo, across_hi]) = project(bounds);
+                    along_lo < hi && lo < along_hi && across_lo <= guard[1] && guard[0] <= across_hi
+                },
+                |owner, ink, _| {
+                    let conflict = owner.stroke_id() != Some(id)
+                        && owner.axial_centerline(ink, axis).is_some_and(|centerline| {
+                            (line - project(centerline).1[0]).abs()
+                                < parallel_ink_distance(half, owner.stroke_half_width(), edge_gap)
+                        });
+                    Ok(if conflict {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    })
+                },
+                work,
+            )?
+            .is_break())
+    }
+
     fn parallel_stroke_conflict(
         &self,
         id: u32,
@@ -405,48 +476,9 @@ impl Obstacles {
         edge_gap: f64,
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
-        let clearance = finite(parallel_ink_distance(
-            half,
-            self.max_stroke_half_width,
-            edge_gap,
-        ))?;
         for pair in edge.points.windows(2) {
-            work.visit(1)?;
             let leg = Bounds::between(point(pair[0]), point(pair[1]));
-            let Some(axis) = stroke_axis(leg) else {
-                continue;
-            };
-            let project = |b: Bounds| {
-                if axis == Axis::Horizontal {
-                    (b.x, b.y)
-                } else {
-                    (b.y, b.x)
-                }
-            };
-            let ([lo, hi], [line, _]) = project(leg);
-            let guard = [finite(line - clearance)?, finite(line + clearance)?];
-            if self
-                .strokes
-                .visit_matching(
-                    |b| {
-                        let ([a, b], [u, v]) = project(b);
-                        a < hi && lo < b && u <= guard[1] && guard[0] <= v
-                    },
-                    |owner, b, _| {
-                        let conflict = owner.stroke_id() != Some(id)
-                            && stroke_axis(b) == Some(axis)
-                            && (line - project(b).1[0]).abs()
-                                < parallel_ink_distance(half, owner.stroke_half_width(), edge_gap);
-                        Ok(if conflict {
-                            ControlFlow::Break(())
-                        } else {
-                            ControlFlow::Continue(())
-                        })
-                    },
-                    work,
-                )?
-                .is_break()
-            {
+            if self.parallel_leg_conflict(id, leg, (half, edge_gap), work)? {
                 return Ok(true);
             }
         }
@@ -461,13 +493,23 @@ impl Obstacles {
         options: &crate::Options,
         walls: &RouteWalls,
         work: &mut Work<'_>,
-    ) -> LayoutResult<()> {
+    ) -> LayoutResult<bool> {
         let half = spec.shaft_width * 0.5;
         let edge_gap = options.spacing.edge;
         if self.strokes.len() == 0
             || !self.parallel_stroke_conflict(id, edge, half, edge_gap, work)?
         {
-            return Ok(());
+            return Ok(false);
+        }
+        let gap = edge_gap.max(1.0);
+        let [source, target] = PortRunway::for_edge(spec);
+        let start = source.stub(ports[0], gap, walls, work)?;
+        let end = target.stub(ports[1], gap, walls, work)?;
+        for (port, stub) in ports.into_iter().zip([start, end]) {
+            let lead = Bounds::between(port.at, stub);
+            if self.parallel_leg_conflict(id, lead, (half, edge_gap), work)? {
+                return Err(NO_CORRIDOR);
+            }
         }
         let mut router = ortho_router(&walls.0, options.caps.max_ortho_grid_nodes, work)?;
         router.set_trail_spacing(finite(parallel_ink_distance(
@@ -477,24 +519,24 @@ impl Obstacles {
         ))?);
         self.strokes.visit_all(
             |owner, b, work| {
-                if owner.stroke_id() != Some(id)
-                    && let Some(axis) = stroke_axis(b)
-                {
-                    router.record_route(
-                        &[
-                            RoutePoint::new(b.x[0], b.y[0], axis),
-                            RoutePoint::new(b.x[1], b.y[1], axis),
-                        ],
-                        work,
-                    )?;
+                if owner.stroke_id() != Some(id) {
+                    for axis in [Axis::Horizontal, Axis::Vertical] {
+                        if let Some(centerline) = owner.axial_centerline(b, axis) {
+                            router.record_route(
+                                &[
+                                    RoutePoint::new(centerline.x[0], centerline.y[0], axis),
+                                    RoutePoint::new(centerline.x[1], centerline.y[1], axis),
+                                ],
+                                work,
+                            )?;
+                            break;
+                        }
+                    }
                 }
                 Ok(())
             },
             work,
         )?;
-        let gap = options.spacing.edge.max(1.0);
-        let start = ports[0].stub(spec.start_marker, gap, walls, work)?;
-        let end = ports[1].stub(spec.end_marker, gap, walls, work)?;
         let knots = router
             .route_clear_of_trails(
                 OrthoRequest {
@@ -514,7 +556,7 @@ impl Obstacles {
         if self.parallel_stroke_conflict(id, edge, half, edge_gap, work)? {
             return Err(NO_CORRIDOR);
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn exterior(
@@ -544,13 +586,32 @@ impl Obstacles {
         ports: [Port; 2],
         work: &mut Work<'_>,
     ) -> LayoutResult<RouteWalls> {
+        self.for_stroked_route(edge, ports, 0.0, work)
+    }
+
+    pub(super) fn for_stroked_route(
+        &self,
+        edge: u32,
+        ports: [Port; 2],
+        half: f64,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<RouteWalls> {
         let len = self.boxes.len();
         work.charge(len)?;
         let mut rects = reserved(len)?;
         self.boxes.visit_all(
             |owner, b, _| {
                 if !skip_for_route(owner, b, edge, ports) {
-                    rects.push(b);
+                    let terminal = owner == Owner::Node
+                        && ports.iter().any(|p| {
+                            b.encloses(Bounds::between(p.at, p.at))
+                                && projection(p.at, p.side) == along_side(b, p.side).1
+                        });
+                    rects.push(if half > 0.0 && b.has_area() && !terminal {
+                        inflate(b, half, half)?
+                    } else {
+                        b
+                    });
                 }
                 Ok(())
             },
@@ -563,7 +624,7 @@ impl Obstacles {
         &self,
         id: u32,
         (at, side): (Point, Side),
-        lead: MarkerMetrics,
+        (lead, separate_ports): (MarkerMetrics, bool),
         blocked: &mut Vec<(f64, f64)>,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
@@ -578,13 +639,23 @@ impl Obstacles {
                 wall_start < end && wall_end > start
             },
             |owner, wall, work| {
-                if skip_for_route(owner, wall, id, pair) {
+                let same_face = matches!(
+                    owner,
+                    Owner::LaneMarker(other, face) if other != id && face == side
+                        && along_side(wall, side).0 == start
+                );
+                if !(separate_ports && same_face) && skip_for_route(owner, wall, id, pair) {
                     return Ok(ControlFlow::Continue(()));
                 }
                 let [low, high] = if side.axis() == Axis::Vertical {
                     wall.x
                 } else {
                     wall.y
+                };
+                let half = if separate_ports && same_face {
+                    half + PORT_INK_GAP
+                } else {
+                    half
                 };
                 work.charge(1)?;
                 push(
@@ -594,6 +665,41 @@ impl Obstacles {
                         finite(high + half)?.next_up(),
                     ),
                 )?;
+                Ok(ControlFlow::Continue(()))
+            },
+            work,
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn block_marker_contacts(
+        &self,
+        edge: u32,
+        (at, side): (Point, Side),
+        marker: MarkerMetrics,
+        blocked: &mut Vec<(f64, f64)>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        if marker.length <= 0.0 || marker.width <= 0.0 || !self.has_stroked_routes() {
+            return Ok(());
+        }
+        let (start, end) = along_side(Port { at, side }.marker(marker)?, side);
+        let half = marker.width * 0.5;
+        let _ = self.strokes.visit_matching(
+            |bounds| {
+                let (lo, hi) = along_side(bounds, side);
+                lo < end && start < hi
+            },
+            |owner, ink, work| {
+                if owner.stroke_id() != Some(edge) && owner.stroke_half_width() > 0.0 {
+                    let [lo, hi] = if side.axis() == Axis::Horizontal {
+                        ink.y
+                    } else {
+                        ink.x
+                    };
+                    work.charge(1)?;
+                    push(blocked, (finite(lo - half)?, finite(hi + half)?))?;
+                }
                 Ok(ControlFlow::Continue(()))
             },
             work,
@@ -628,7 +734,26 @@ impl Obstacles {
             },
             work,
         )?;
-        Ok(flow.is_continue())
+        if flow.is_break() {
+            return Ok(false);
+        }
+        Ok(!self.has_stroked_routes()
+            || self
+                .strokes
+                .visit_matching(
+                    |bounds| bounds.overlaps_strictly(ink),
+                    |owner, _, _| {
+                        Ok(
+                            if owner.stroke_id() != Some(edge) && owner.stroke_half_width() > 0.0 {
+                                ControlFlow::Break(())
+                            } else {
+                                ControlFlow::Continue(())
+                            },
+                        )
+                    },
+                    work,
+                )?
+                .is_continue())
     }
 
     fn fits_filtered(
@@ -1592,19 +1717,9 @@ pub(super) fn redraw(
     max_ortho_grid_nodes: usize,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    let [a, b] = ports;
-    let (start, end) = if spec.source == spec.target {
-        let [source, target] = PortRunway::for_edge(spec);
-        (
-            source.stub(a, gap, walls, work)?,
-            target.stub(b, gap, walls, work)?,
-        )
-    } else {
-        (
-            a.stub(spec.start_marker, gap, walls, work)?,
-            b.stub(spec.end_marker, gap, walls, work)?,
-        )
-    };
+    let [source, target] = PortRunway::for_edge(spec);
+    let start = source.stub(ports[0], gap, walls, work)?;
+    let end = target.stub(ports[1], gap, walls, work)?;
     let path = corridor_path(start, end, via, walls, gap, max_ortho_grid_nodes, work)?;
     write_route(edge, ports, &path, work)
 }
@@ -1662,14 +1777,20 @@ mod tests {
         Point { x, y }
     }
 
-    #[test]
-    fn boundary_corridor_reserves_clearance_beyond_measured_parallel_ink() {
-        let mut control = NoopWorkControl;
-        let mut work = Work::new(&mut control);
-        let track = |y| EdgeGeometry {
-            points: [0.0, 100.0]
-                .map(|x| RoutePoint::new(x, y, Axis::Horizontal))
-                .to_vec(),
+    fn route(points: &[Point]) -> EdgeGeometry {
+        EdgeGeometry {
+            points: points
+                .iter()
+                .enumerate()
+                .map(|(index, at)| {
+                    let axis = if index > 0 && points[index - 1].x == at.x {
+                        Axis::Vertical
+                    } else {
+                        Axis::Horizontal
+                    };
+                    route_point(*at, axis)
+                })
+                .collect(),
             ports: (Side::Right, Side::Left),
             label_center: None,
             start_label_center: None,
@@ -1677,10 +1798,17 @@ mod tests {
             corridor_clearance: 0.0,
             shared_bus: false,
             reversed_for_ranking: false,
-        };
+        }
+    }
+
+    #[test]
+    fn boundary_corridor_reserves_clearance_beyond_measured_parallel_ink() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let track = |y| route(&[p(0.0, y), p(100.0, y)]);
         let mut obstacles = Obstacles::new();
         obstacles
-            .add_lane_stroke(0, &track(0.0), 50.0, &mut work)
+            .add_stroke(0, &track(0.0), 50.0, &mut work)
             .unwrap();
         assert!(
             obstacles
@@ -1707,6 +1835,129 @@ mod tests {
             )
             .unwrap();
         assert_eq!(blocked, [(-64.0, 64.0)]);
+    }
+
+    #[test]
+    fn corridor_label_and_marker_queries_use_stroke_envelopes() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let mut obstacles = Obstacles::new();
+        obstacles
+            .add_stroke(0, &route(&[p(0.0, 0.0), p(100.0, 0.0)]), 50.0, &mut work)
+            .unwrap();
+        let ink = Bounds::of(rect(40.0, 8.0, 20.0, 4.0));
+        assert!(!obstacles.fits(ink, Some(1), &mut work).unwrap());
+        assert!(obstacles.fits(ink, Some(0), &mut work).unwrap());
+        assert!(
+            !obstacles
+                .clear_lane_marker(1, Side::Right, ink, &mut work)
+                .unwrap()
+        );
+        assert!(
+            obstacles
+                .clear_lane_marker(0, Side::Right, ink, &mut work)
+                .unwrap()
+        );
+        let outside = Bounds::of(rect(40.0, 25.0, 20.0, 4.0));
+        assert!(obstacles.fits(outside, Some(1), &mut work).unwrap());
+    }
+
+    fn measured_spec() -> EdgeSpec {
+        let mut spec = EdgeSpec::new(crate::NodeId(0).into(), crate::NodeId(1).into());
+        spec.start_marker = MarkerMetrics {
+            length: 10.0,
+            width: 8.0,
+        };
+        spec.end_marker = MarkerMetrics {
+            length: 6.0,
+            width: 8.0,
+        };
+        spec.set_marker_runways([80.0, 64.0]);
+        spec
+    }
+
+    #[test]
+    fn corridor_redraw_keeps_both_measured_marker_runways() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let options = crate::Options::default();
+        let ports = [
+            Port {
+                at: p(0.0, 0.0),
+                side: Side::Right,
+            },
+            Port {
+                at: p(240.0, 60.0),
+                side: Side::Left,
+            },
+        ];
+        let mut edge = route(&[]);
+        redraw(
+            &mut edge,
+            ports,
+            &measured_spec(),
+            &[],
+            options.spacing.edge,
+            &RouteWalls(Vec::new()),
+            options.caps.max_ortho_grid_nodes,
+            &mut work,
+        )
+        .unwrap();
+        assert_eq!(point(edge.points[1]), p(94.0, 0.0));
+        assert_eq!(point(edge.points[edge.points.len() - 2]), p(162.0, 60.0));
+    }
+
+    #[test]
+    fn strict_boundary_parallel_reroute_keeps_both_measured_marker_runways() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let options = crate::Options {
+            strict_lane_routing: true,
+            ..Default::default()
+        };
+        let mut spec = measured_spec();
+        spec.shaft_width = 3.0;
+        let ports = [
+            Port {
+                at: p(0.0, 200.0),
+                side: Side::Right,
+            },
+            Port {
+                at: p(300.0, 200.0),
+                side: Side::Left,
+            },
+        ];
+        let mut edge = route(&[
+            ports[0].at,
+            p(50.0, 200.0),
+            p(50.0, 240.0),
+            p(250.0, 240.0),
+            p(250.0, 200.0),
+            ports[1].at,
+        ]);
+        let mut obstacles = Obstacles::new();
+        obstacles
+            .add_stroke(
+                0,
+                &route(&[p(100.0, 240.0), p(200.0, 240.0)]),
+                3.0,
+                &mut work,
+            )
+            .unwrap();
+        assert!(
+            obstacles
+                .separate_boundary_strokes(
+                    (1, &mut edge),
+                    ports,
+                    &spec,
+                    &options,
+                    &RouteWalls(Vec::new()),
+                    &mut work,
+                )
+                .unwrap()
+        );
+        assert_eq!(point(edge.points[1]), p(94.0, 200.0));
+        assert_eq!(point(edge.points[edge.points.len() - 2]), p(222.0, 200.0));
     }
 
     #[test]

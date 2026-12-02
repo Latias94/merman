@@ -202,34 +202,6 @@ fn trace_section(
     Ok(())
 }
 
-fn end_runs(out: &LayoutOutput, work: &mut Work<'_>) -> LayoutResult<Vec<[[Point; 2]; 2]>> {
-    let inline = |a: Point, b: Point, c: Point| {
-        ((a.x - b.x).abs() < IN_LINE && (a.x - c.x).abs() < IN_LINE)
-            || ((a.y - b.y).abs() < IN_LINE && (a.y - c.y).abs() < IN_LINE)
-    };
-    work.charge(out.edges.len())?;
-    let mut runs = filled(out.edges.len(), [[Point::default(); 2]; 2])?;
-    for (ei, edge) in out.edges.iter().enumerate() {
-        work.visit(1)?;
-        let pts = &edge.points;
-        if pts.len() < 2 {
-            continue;
-        }
-        let (first, last) = (pt(pts[0]), pt(pts[pts.len() - 1]));
-        let (mut k, mut j) = (1, pts.len() - 2);
-        while k + 1 < pts.len() && inline(first, pt(pts[k]), pt(pts[k + 1])) {
-            work.visit(1)?;
-            k += 1;
-        }
-        while j > 0 && inline(last, pt(pts[j]), pt(pts[j - 1])) {
-            work.visit(1)?;
-            j -= 1;
-        }
-        runs[ei] = [[first, pt(pts[k])], [pt(pts[j]), last]];
-    }
-    Ok(runs)
-}
-
 fn on_run([a, b]: [Point; 2], at: Point) -> bool {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let len2 = dx * dx + dy * dy;
@@ -246,7 +218,7 @@ fn shared_fan(
     op: usize,
     oq: usize,
     ends: &[[Endpoint; 2]],
-    runs: &[[[Point; 2]; 2]],
+    runs: &[[Option<[Point; 2]>; 2]],
     out: &LayoutOutput,
 ) -> bool {
     for (pe, ep) in ends[op].into_iter().enumerate() {
@@ -262,9 +234,9 @@ fn shared_fan(
                 && at.x - (r.x + r.width) < FAN
                 && r.y - at.y < FAN
                 && at.y - (r.y + r.height) < FAN;
-            let (rp, rq) = (runs[op][pe], runs[oq][qe]);
             if near
-                || (on_run(rp, at) && on_run(rq, at) && (on_run(rp, rq[qe]) || on_run(rq, rp[pe])))
+                || matches!((runs[op][pe], runs[oq][qe]), (Some(rp), Some(rq))
+                    if on_run(rp, at) && on_run(rq, at) && (on_run(rp, rq[qe]) || on_run(rq, rp[pe])))
             {
                 return true;
             }
@@ -303,8 +275,11 @@ pub(crate) fn count_crossings(
         Vec::new(),
         out.border_stitches.iter().peekable(),
     );
+    work.charge(out.edges.len())?;
+    let mut runs = filled(out.edges.len(), [None; 2])?;
     for (ei, edge) in out.edges.iter().enumerate() {
         work.visit(1)?;
+        let first_segment = segs.len();
         let (owner, mut begin) = (ei as u32, 0);
         while let Some(&stitch) = stitches.next_if(|s| s.edge.0 as usize == ei) {
             let section = edge
@@ -322,6 +297,9 @@ pub(crate) fn count_crossings(
             &mut segs,
             work,
         )?;
+        let trace = &segs[first_segment..];
+        runs[ei] =
+            [trace.first(), trace.last()].map(|segment| segment.map(CrossingSegment::endpoints));
     }
     if stitches.next().is_some() {
         return Err(LayoutError::InvalidInput(
@@ -338,12 +316,10 @@ pub(crate) fn count_crossings(
         work.visit(1)?;
         ends[r.edge.0 as usize] = [r.source, r.target];
     }
-    let runs = end_runs(out, work)?;
     count_crossing_pairs(
         &segs,
         out.edges.len(),
         limit,
-        style == RoutingStyle::Curved,
         |p, q, at| !shared_fan(at, p as usize, q as usize, &ends, &runs, out),
         work,
     )
@@ -399,6 +375,33 @@ mod tests {
 
     fn count(graph: &Graph, out: &LayoutOutput, style: RoutingStyle) -> u64 {
         crossings(graph, out, style, &mut Work::new(&mut NoopWorkControl)).unwrap()
+    }
+
+    #[test]
+    fn subdividing_a_shared_endpoint_run_preserves_compound_crossings() {
+        let (mut graph, mut out) = drawing(vec![
+            route(&[(0.0, 0.0), (100.0, 100.0)], Axis::Horizontal),
+            route(&[(0.0, 0.25), (200.0, 199.25)], Axis::Horizontal),
+        ]);
+        let source = graph.edges[0].source;
+        graph.edges[1].source = source;
+        assert_eq!(count(&graph, &out, RoutingStyle::Polyline), 0);
+        out.edges[0]
+            .points
+            .insert(1, RoutePoint::new(10.0, 10.0, Axis::Horizontal));
+        assert_eq!(count(&graph, &out, RoutingStyle::Polyline), 0);
+        graph.edges[1].source = NodeId(2).into();
+        assert_eq!(count(&graph, &out, RoutingStyle::Polyline), 1);
+    }
+
+    #[test]
+    fn counts_near_collinear_crossings_with_rounded_zero_determinants() {
+        let scale = 2.0_f64.powi(28);
+        let (graph, out) = drawing(vec![
+            route(&[(0.0, 0.0), (scale, scale - 1.0)], Axis::Horizontal),
+            route(&[(scale - 1.0, scale - 2.0), (1.0, 1.0)], Axis::Horizontal),
+        ]);
+        assert_eq!(count(&graph, &out, RoutingStyle::Polyline), 1);
     }
 
     #[test]

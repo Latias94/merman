@@ -2,21 +2,115 @@
 
 use super::*;
 use crate::MIN_MARKER_LEAD;
-use crate::geom::BoundsIndex;
+use crate::geom::{BoundsIndex, Bvh, BvhEntry};
+use std::collections::HashMap;
+use std::ops::ControlFlow::{Break, Continue};
+
+struct ReservedLead {
+    edge: usize,
+    bounds: Bounds,
+}
 
 pub(super) struct LaneUse {
     bounds: BoundsIndex,
+    shared_leads: Option<LoopLeads>,
+    reserved_leads: Option<Bvh<ReservedLead>>,
+    active_edge: Option<usize>,
     spacing: f64,
     roundoff: f64,
+}
+
+#[derive(Default)]
+struct LoopLeads {
+    bounds: BoundsIndex,
+    contacts: HashMap<[u64; 4], Option<LoopContact>>,
+}
+
+impl LoopLeads {
+    fn key(bounds: Bounds) -> [u64; 4] {
+        [bounds.x[0], bounds.x[1], bounds.y[0], bounds.y[1]].map(f64::to_bits)
+    }
+
+    fn record(
+        &mut self,
+        lead: OrthoSegment,
+        contact: LoopContact,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let bounds = lane_bounds(lead);
+        let key = Self::key(bounds);
+        work.charge(1)?;
+        if let Some(existing) = self.contacts.get_mut(&key) {
+            if *existing != Some(contact) {
+                *existing = None;
+            }
+        } else {
+            self.contacts
+                .try_reserve(1)
+                .map_err(|_| LayoutError::AllocationLimit)?;
+            self.bounds.insert_with_work(bounds, work)?;
+            self.contacts.insert(key, Some(contact));
+        }
+        Ok(())
+    }
 }
 
 impl LaneUse {
     pub(super) fn new(spacing: f64) -> Self {
         Self {
             bounds: BoundsIndex::default(),
+            shared_leads: None,
+            reserved_leads: None,
+            active_edge: None,
             spacing,
             roundoff: 0.0,
         }
+    }
+
+    /// Pre-reserve every non-loop fixed terminal lead in the scope so earlier routes
+    /// cannot claim parallel track space needed by later edges' mandatory port leads.
+    pub(super) fn reserve_leads(
+        &mut self,
+        ctx: &Routing<'_>,
+        parts: &[Part],
+        sites: &[Site],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        if parts.len() <= 1 {
+            return Ok(());
+        }
+        let mut leads = Vec::new();
+        for part in parts {
+            work.visit(1)?;
+            if same_loop_contact(part, sites).is_some() {
+                continue;
+            }
+            for end in [part.from, part.to] {
+                let site = sites[end.site];
+                if site.contact == Contact::JunctionCenter {
+                    continue;
+                }
+                let (lead_pt, side) = ctx.lead(site, end.inner)?;
+                let contact = knot(site.at, side.axis());
+                if let Some(seg) = OrthoSegment::between(contact, lead_pt) {
+                    push(
+                        &mut leads,
+                        ReservedLead {
+                            edge: part.edge,
+                            bounds: lane_bounds(seg),
+                        },
+                    )?;
+                }
+            }
+        }
+        if !leads.is_empty() {
+            self.reserved_leads = Some(Bvh::build_with_work(leads, |l| l.bounds, work)?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_active_edge(&mut self, edge: Option<usize>) {
+        self.active_edge = edge;
     }
 
     pub(super) fn allowing_grid_roundoff(mut self, enabled: bool) -> Self {
@@ -40,6 +134,45 @@ impl LaneUse {
         })
     }
 
+    pub(super) fn record_loop(
+        &mut self,
+        path: &[RoutePoint],
+        contact: LoopContact,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let (lead, body) = loop_lead(path, contact, work)?;
+        self.record(body, work)?;
+        if let Some(lead) = lead {
+            self.shared_leads
+                .get_or_insert_with(LoopLeads::default)
+                .record(lead, contact, work)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn loop_conflict(
+        &self,
+        path: &[RoutePoint],
+        contact: LoopContact,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<OrthoSegment>> {
+        let (lead, body) = loop_lead(path, contact, work)?;
+        if let Some(lead) = lead
+            && let Some(conflict) = self.conflicting_span(lead, None, Some(contact), false, work)?
+        {
+            return Ok(Some(conflict));
+        }
+        self.first_conflict(body, work)
+    }
+
+    pub(super) fn avoids_loop_leads(
+        &self,
+        path: &[RoutePoint],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        Ok(self.shared_leads.is_none() || self.path_conflict(path, true, work)?.is_none())
+    }
+
     pub(super) fn vacant(&self, path: &[RoutePoint], work: &mut Work<'_>) -> LayoutResult<bool> {
         Ok(self.available_crossings(path, false, work)?.is_some())
     }
@@ -53,15 +186,43 @@ impl LaneUse {
         Ok(self.first_conflict(path, work)?.is_none())
     }
 
+    fn vacant_candidate(
+        &self,
+        span: GutterSpan<'_>,
+        path: &[RoutePoint],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        if span.min_return_width == 0.0 {
+            return self.vacant(path, work);
+        }
+        let mut full = [path[0]; 8];
+        let end = path.len() + 1;
+        full[0] = knot(span.contacts[0], span.leads[0].1.axis());
+        full[1..end].copy_from_slice(path);
+        full[end] = knot(span.contacts[1], span.leads[1].1.axis());
+        let full = &full[..=end];
+        Ok(!has_tight_return(full, span.min_return_width, work)?
+            && self.vacant_full_path(full, work)?)
+    }
+
     pub(super) fn first_conflict(
         &self,
         path: &[RoutePoint],
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<OrthoSegment>> {
+        self.path_conflict(path, false, work)
+    }
+
+    fn path_conflict(
+        &self,
+        path: &[RoutePoint],
+        leads_only: bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<OrthoSegment>> {
         let mut conflict = None;
         OrthoSegment::visit_merged(path, work, |leg, work| {
             if conflict.is_none() {
-                conflict = self.conflicting_span(leg, None, work)?;
+                conflict = self.conflicting_span(leg, None, None, leads_only, work)?;
             }
             Ok(())
         })?;
@@ -93,13 +254,17 @@ impl LaneUse {
         crossings: Option<&mut usize>,
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
-        Ok(self.conflicting_span(seg, crossings, work)?.is_some())
+        Ok(self
+            .conflicting_span(seg, crossings, None, false, work)?
+            .is_some())
     }
 
     fn conflicting_span(
         &self,
         seg: OrthoSegment,
         mut crossings: Option<&mut usize>,
+        shared: Option<LoopContact>,
+        leads_only: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<OrthoSegment>> {
         let mut query = lane_bounds(seg);
@@ -109,34 +274,83 @@ impl LaneUse {
         };
         *parallel = [seg.fixed - self.spacing, seg.fixed + self.spacing];
         let mut conflict = None;
-        self.bounds
-            .visit_overlaps_with_work(query, work, |occ, _| {
+        let mut inspect = |occ: Bounds, _: &mut Work<'_>| -> LayoutResult<bool> {
+            let (along, across) = match seg.axis {
+                Axis::Horizontal => (occ.x, occ.y),
+                Axis::Vertical => (occ.y, occ.x),
+            };
+            if across[0] == across[1] {
+                let (min, max) = (seg.min.max(along[0]), seg.max.min(along[1]));
+                let overlap = max - min;
+                let gap = (across[0] - seg.fixed).abs();
+                if gap == 0.0 && overlap > self.roundoff
+                    || gap + self.roundoff < self.spacing && overlap >= 12.0
+                {
+                    conflict = Some(OrthoSegment { min, max, ..seg });
+                    return Ok(true);
+                }
+                return Ok(false);
+            }
+            if let Some(count) = crossings.as_deref_mut()
+                && seg.min < along[0]
+                && along[0] < seg.max
+                && across[0] < seg.fixed
+                && seg.fixed < across[1]
+            {
+                *count += 1;
+            }
+            Ok(false)
+        };
+        if !leads_only
+            && self
+                .bounds
+                .visit_overlaps_with_work(query, work, &mut inspect)?
+        {
+            return Ok(conflict);
+        }
+        if let Some(leads) = &self.shared_leads {
+            leads
+                .bounds
+                .visit_overlaps_with_work(query, work, |occ, work| {
+                    if let Some(shared) = shared {
+                        work.visit(1)?;
+                        if leads.contacts.get(&LoopLeads::key(occ)) == Some(&Some(shared)) {
+                            return Ok(false);
+                        }
+                    }
+                    inspect(occ, work)
+                })?;
+        }
+        if conflict.is_none()
+            && !leads_only
+            && let Some(reserved) = &self.reserved_leads
+        {
+            let _ = reserved.visit(|entry| -> LayoutResult<_> {
+                work.visit(1)?;
+                let lead = match entry {
+                    BvhEntry::Node(b) => return Ok(Continue(b.overlaps(query))),
+                    BvhEntry::Item(lead) if self.active_edge == Some(lead.edge) => {
+                        return Ok(Continue(true));
+                    }
+                    BvhEntry::Item(lead) => lead,
+                };
                 let (along, across) = match seg.axis {
-                    Axis::Horizontal => (occ.x, occ.y),
-                    Axis::Vertical => (occ.y, occ.x),
+                    Axis::Horizontal => (lead.bounds.x, lead.bounds.y),
+                    Axis::Vertical => (lead.bounds.y, lead.bounds.x),
                 };
                 if across[0] == across[1] {
                     let (min, max) = (seg.min.max(along[0]), seg.max.min(along[1]));
                     let overlap = max - min;
                     let gap = (across[0] - seg.fixed).abs();
-                    if gap == 0.0 && overlap > 0.0
-                        || gap + self.roundoff < self.spacing && overlap >= 12.0
+                    if overlap > self.roundoff && (gap == 0.0 || gap + self.roundoff < self.spacing)
                     {
                         conflict = Some(OrthoSegment { min, max, ..seg });
-                        return Ok(true);
+                        return Ok(Break(()));
                     }
-                    return Ok(false);
                 }
-                if let Some(count) = crossings.as_deref_mut()
-                    && seg.min < along[0]
-                    && along[0] < seg.max
-                    && across[0] < seg.fixed
-                    && seg.fixed < across[1]
-                {
-                    *count += 1;
-                }
-                Ok(false)
+                Ok(Continue(true))
             })?;
+        }
         Ok(conflict)
     }
 
@@ -169,7 +383,11 @@ impl LaneUse {
             {
                 continue;
             }
-            let mut candidate = reserved(path.len() + 2)?;
+            let capacity = path
+                .len()
+                .checked_add(2)
+                .ok_or(WorkError::ArithmeticOverflow)?;
+            let mut candidate = Vec::new();
             for offset in [
                 self.spacing,
                 -self.spacing,
@@ -208,7 +426,10 @@ impl LaneUse {
                     end + 1
                 };
                 candidate.clear();
-                work.charge(path.len() + 2)?;
+                work.charge(capacity)?;
+                candidate
+                    .try_reserve_exact(capacity)
+                    .map_err(|_| LayoutError::AllocationLimit)?;
                 candidate.extend_from_slice(&path[..first]);
                 candidate.extend(moved);
                 candidate.extend_from_slice(&path[last..]);
@@ -221,6 +442,41 @@ impl LaneUse {
     }
 }
 
+fn loop_lead<'a>(
+    path: &'a [RoutePoint],
+    contact: LoopContact,
+    work: &mut Work<'_>,
+) -> LayoutResult<(Option<OrthoSegment>, &'a [RoutePoint])> {
+    let Some(&anchor) = path.first() else {
+        return Ok((None, path));
+    };
+    let on_lead = |p| {
+        cross(contact.side, position(p)) == cross(contact.side, contact.at)
+            && leaves(contact.side, anchor, p)
+    };
+    let mut first = 0;
+    let mut last = path.len() - 1;
+    while first < last {
+        work.visit(1)?;
+        if !on_lead(path[first + 1]) {
+            break;
+        }
+        first += 1;
+    }
+    while last > first {
+        work.visit(1)?;
+        if !on_lead(path[last - 1]) {
+            break;
+        }
+        last -= 1;
+    }
+    let lead = [path[first], path[last]]
+        .into_iter()
+        .filter_map(|end| OrthoSegment::between(anchor, end))
+        .max_by(|a, b| (a.max - a.min).total_cmp(&(b.max - b.min)));
+    Ok((lead, &path[first..=last]))
+}
+
 fn lane_bounds(seg: OrthoSegment) -> Bounds {
     let (along, cross) = ([seg.min, seg.max], [seg.fixed; 2]);
     match seg.axis {
@@ -229,23 +485,44 @@ fn lane_bounds(seg: OrthoSegment) -> Bounds {
     }
 }
 
-fn has_tight_return(path: &[RoutePoint], min_width: f64) -> bool {
-    let mut last = [None::<OrthoSegment>; 2];
+pub(super) fn has_tight_return(
+    path: &[RoutePoint],
+    min_width: f64,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    let mut last = [None::<(Axis, bool, f64, f64)>; 2];
     for pair in path.windows(2) {
-        let Some(leg) = OrthoSegment::between(pair[0], pair[1]) else {
+        work.visit(1)?;
+        if position(pair[0]) == position(pair[1]) {
+            continue;
+        }
+        let (axis, from, to) = if pair[0].x == pair[1].x {
+            (Axis::Vertical, pair[0].y, pair[1].y)
+        } else if pair[0].y == pair[1].y {
+            (Axis::Horizontal, pair[0].x, pair[1].x)
+        } else {
+            last = [None; 2];
             continue;
         };
-        if let [Some(outer), Some(turn)] = last
-            && outer.axis == leg.axis
-            && turn.axis != leg.axis
-            && turn.max - turn.min <= min_width
-            && outer.min.max(leg.min) < outer.max.min(leg.max)
+        let positive = from < to;
+        if let Some((prev, dir, _, end)) = &mut last[1]
+            && *prev == axis
+            && *dir == positive
         {
-            return true;
+            *end = to;
+            continue;
         }
-        last = [last[1], Some(leg)];
+        if let [Some((outer, dir, _, _)), Some((turn, _, lo, hi))] = last
+            && outer == axis
+            && turn != axis
+            && positive != dir
+            && (hi - lo).abs() <= min_width
+        {
+            return Ok(true);
+        }
+        last = [last[1], Some((axis, positive, from, to))];
     }
-    false
+    Ok(false)
 }
 
 #[derive(Clone, Copy)]
@@ -489,7 +766,7 @@ pub(super) fn card_channel(
         return Ok(None);
     }
     let vacant = |path: &[RoutePoint], work: &mut Work<'_>| -> LayoutResult<bool> {
-        Ok(used.vacant(path, work)?
+        Ok(used.vacant_candidate(span, path, work)?
             && clear(router, path, span.bounds, span.sides(), work)?
             && span.clears_runways(path, work)?)
     };
@@ -602,15 +879,115 @@ pub(super) fn card_channel(
             }
         }
     }
-    for offset in [0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.0, -2.0] {
+    let offsets = if span.min_return_width > 0.0 {
+        [0.0, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 1.5, -1.5]
+    } else {
+        [0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.0, -2.0]
+    };
+    for offset in offsets {
         work.visit(1)?;
-        if let Some(path) = trace_gutter(router, span, &lines, offset * pitch, work)?
-            && used.vacant(&path, work)?
+        let shift = offset * pitch;
+        let path = if span.min_return_width > 0.0 {
+            trace_gutter(router, span, &lines, shift, work, |path, work| {
+                used.vacant_candidate(span, path, work)
+            })?
+        } else {
+            trace_gutter(router, span, &lines, shift, work, |_, _| Ok(true))?
+        };
+        if let Some(path) = path
+            && (span.min_return_width > 0.0 || used.vacant(&path, work)?)
         {
             return Ok(Some(path));
         }
         if pitch == 0.0 {
             break;
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn spaced_dogleg(
+    router: &OrthoRouter,
+    span: GutterSpan<'_>,
+    used: &LaneUse,
+    routes: usize,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Vec<RoutePoint>>> {
+    let [(start, side), (end, other)] = span.leads;
+    if side != opposite(other) {
+        return Ok(None);
+    }
+    let (along, sign) = normal(side);
+    let a = [start.x, start.y];
+    let b = [end.x, end.y];
+    if (b[along] - a[along]) * sign as f64 <= 0.0 || a[1 - along] == b[1 - along] {
+        return Ok(None);
+    }
+    let (min, max) = (a[along].min(b[along]), a[along].max(b[along]));
+    let middle = min.midpoint(max);
+    let spacing = used.spacing();
+    let [from, to] = span.contacts.map(|point| knot(point, side.axis()));
+    for offset in 0..=routes {
+        work.visit(1)?;
+        let shift = spacing * offset as f64;
+        if shift > max - middle {
+            break;
+        }
+        for track in [middle - shift, middle + shift] {
+            if !(min..=max).contains(&track) {
+                continue;
+            }
+            let path = dogleg(start, end, side.axis(), track);
+            let full = [from, path[0], path[1], path[2], path[3], to];
+            if used.vacant_full_path(&full, work)? && span.is_clear(router, &path, work)? {
+                return Ok(Some(with_contacts(&path, [from, to], work)?));
+            }
+            if shift == 0.0 {
+                break;
+            }
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn spaced_gutter(
+    router: &OrthoRouter,
+    span: GutterSpan<'_>,
+    gutters: [&[f64]; 2],
+    used: &LaneUse,
+    routes: usize,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Vec<RoutePoint>>> {
+    let spacing = used.spacing();
+    if spacing <= 0.0 || routes == 0 {
+        return Ok(None);
+    }
+    let lines = Lines::new(gutters, span.bounds);
+    let max_shift = span.bounds.width.max(span.bounds.height);
+    let contacts = [
+        knot(span.contacts[0], span.leads[0].1.axis()),
+        knot(span.contacts[1], span.leads[1].1.axis()),
+    ];
+    for step in 1..=routes {
+        let shift = spacing * step as f64;
+        if shift > max_shift {
+            break;
+        }
+        for signed in [shift, -shift] {
+            work.visit(1)?;
+            let Some(middle) =
+                trace_gutter_inner(router, span, &lines, signed, true, work, |path, work| {
+                    used.vacant_candidate(span, path, work)
+                })?
+            else {
+                continue;
+            };
+            let full = with_contacts(&middle, contacts, work)?;
+            if !has_tight_return(&full, span.min_return_width, work)?
+                && used.vacant_full_path(&full, work)?
+            {
+                return Ok(Some(full));
+            }
         }
     }
     Ok(None)
@@ -755,7 +1132,14 @@ pub(super) fn gutter_route(
     gutters: [&[f64]; 2],
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<Vec<RoutePoint>>> {
-    trace_gutter(router, span, &Lines::new(gutters, span.bounds), 0.0, work)
+    trace_gutter(
+        router,
+        span,
+        &Lines::new(gutters, span.bounds),
+        0.0,
+        work,
+        |_, _| Ok(true),
+    )
 }
 
 fn trace_gutter(
@@ -764,28 +1148,47 @@ fn trace_gutter(
     lines: &Lines<'_>,
     shift: f64,
     work: &mut Work<'_>,
+    accept: impl FnMut(&[RoutePoint], &mut Work<'_>) -> LayoutResult<bool>,
+) -> LayoutResult<Option<Vec<RoutePoint>>> {
+    trace_gutter_inner(router, span, lines, shift, false, work, accept)
+}
+
+fn trace_gutter_inner(
+    router: &OrthoRouter,
+    span: GutterSpan<'_>,
+    lines: &Lines<'_>,
+    shift: f64,
+    shifted_only: bool,
+    work: &mut Work<'_>,
+    mut accept: impl FnMut(&[RoutePoint], &mut Work<'_>) -> LayoutResult<bool>,
 ) -> LayoutResult<Option<Vec<RoutePoint>>> {
     let [start, end] = span.leads;
     let ([a, b], [axis_a, axis_b]) = (
         [[start.0.x, start.0.y], [end.0.x, end.0.y]],
         [normal(start.1).0, normal(end.1).0],
     );
-    let first = lines.outward(position(start.0), start.1, shift, work)?;
-    let last = lines.outward(position(end.0), end.1, shift, work)?;
+    let mut first = lines.outward(position(start.0), start.1, shift, work)?;
+    let mut last = lines.outward(position(end.0), end.1, shift, work)?;
     let cross = 1 - axis_a;
-    let across = if axis_a == axis_b {
+    let mut across = if axis_a == axis_b {
         lines.across(cross, a[cross].midpoint(b[cross]), shift, work)?
     } else {
         [None; 4]
     };
+    if shifted_only {
+        first[3] = None;
+        last[3] = None;
+        across[2] = None;
+        across[3] = None;
+    }
     let k = |coords| knot(point(coords), Axis::Horizontal);
     let mut fallback = None;
     let mut usable = |path: &[RoutePoint], work: &mut Work<'_>| -> LayoutResult<bool> {
         work.visit(path.len())?;
-        if !span.is_clear(router, path, work)? {
+        if !span.is_clear(router, path, work)? || !accept(path, work)? {
             return Ok(false);
         }
-        if span.min_return_width > 0.0 && has_tight_return(path, span.min_return_width) {
+        if span.min_return_width > 0.0 && has_tight_return(path, span.min_return_width, work)? {
             if fallback.is_none() {
                 let mut points = [path[0]; 6];
                 points[..path.len()].copy_from_slice(path);
@@ -865,6 +1268,66 @@ pub(super) fn simple_candidate(path: &[RoutePoint], [start, end]: [Point; 2]) ->
 mod tests {
     use super::*;
     use crate::NoopWorkControl;
+
+    #[test]
+    fn only_loops_with_the_same_fixed_contact_may_share_their_terminal_lead() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let mut used = LaneUse::new(8.0);
+        let at = |x_coord, y_coord| knot(point([x_coord, y_coord]), Axis::Horizontal);
+        let contact = LoopContact {
+            owner: 0,
+            side: Side::Right,
+            at: point([0.0, 0.0]),
+        };
+        let points = |lead, bend| {
+            [
+                at(0.0, 0.0),
+                at(lead, 0.0),
+                at(lead, bend),
+                at(lead + 14.0, bend),
+                at(lead + 14.0, 0.0),
+                at(lead, 0.0),
+                at(0.0, 0.0),
+            ]
+        };
+        let inner = points(14.0, 14.0);
+        let outer = points(42.0, 14.0);
+        used.record_loop(&inner, contact, &mut work).unwrap();
+        assert!(
+            used.loop_conflict(&outer, contact, &mut work)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            used.loop_conflict(&inner, contact, &mut work)
+                .unwrap()
+                .is_some()
+        );
+        for other in [
+            LoopContact {
+                owner: 1,
+                ..contact
+            },
+            LoopContact {
+                side: Side::Top,
+                ..contact
+            },
+            LoopContact {
+                at: point([2.0, 0.0]),
+                ..contact
+            },
+        ] {
+            assert!(
+                used.loop_conflict(&outer, other, &mut work)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let ordinary = [at(2.0, 0.0), at(10.0, 0.0)];
+        assert!(!used.avoids_loop_leads(&ordinary, &mut work).unwrap());
+        assert!(!used.vacant_full_path(&ordinary, &mut work).unwrap());
+    }
 
     #[test]
     fn stitched_parallel_run_is_checked_as_one_interval() {

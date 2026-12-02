@@ -474,6 +474,145 @@ fn cross_group_alignments_reflow_independently_packed_child_tracks() {
 }
 
 #[test]
+fn declared_star_alignment_packs_513_nodes_within_its_work_budget() {
+    let graph = Graph {
+        nodes: (0..513).map(|seq| node(seq, None)).collect(),
+        ..Default::default()
+    };
+    let alignments: Vec<_> = (1..513)
+        .map(|next| Alignment {
+            first: NodeId(0),
+            next: NodeId(next),
+            axis: Axis::Horizontal,
+        })
+        .collect();
+    let drawing = layout_with_control(
+        &graph,
+        &alignments,
+        &Options::default(),
+        &mut Limit(100_000),
+    )
+    .unwrap();
+    assert_eq!(drawing.nodes.len(), 513);
+    for pair in drawing.nodes.windows(2) {
+        assert_eq!(pair[0].center().y, pair[1].center().y);
+        assert!(pair[0].x + pair[0].width <= pair[1].x);
+    }
+}
+
+#[test]
+fn cross_group_alignment_reverses_an_infeasible_sibling_separation() {
+    let graph = Graph {
+        nodes: [Some(0), Some(0), Some(1), Some(1), None]
+            .into_iter()
+            .enumerate()
+            .map(|(seq, parent)| node(seq as u32, parent))
+            .collect(),
+        groups: vec![group(0, None), group(1, None)],
+        ..Default::default()
+    };
+    let alignments = [
+        (0, 2, Axis::Vertical),
+        (1, 4, Axis::Vertical),
+        (4, 3, Axis::Horizontal),
+    ]
+    .map(|(first, next, axis)| Alignment {
+        first: NodeId(first),
+        next: NodeId(next),
+        axis,
+    });
+    let drawing = solve(&graph, &alignments);
+    let [
+        top_right,
+        top_left,
+        bottom_right,
+        bottom_middle,
+        bottom_left,
+    ] = std::array::from_fn(|index| drawing.nodes[index].center());
+    assert_eq!(top_right.x, bottom_right.x);
+    assert!(top_right.y < bottom_right.y);
+    assert_eq!(top_left.x, bottom_left.x);
+    assert!(top_left.y < bottom_left.y);
+    assert_eq!(bottom_left.y, bottom_middle.y);
+    assert!(bottom_left.x < bottom_middle.x);
+    for (node, spec) in drawing.nodes.iter().zip(&graph.nodes) {
+        for (index, group) in drawing.groups.iter().enumerate() {
+            if spec.parent == Some(GroupId(index as u32)) {
+                assert!(contains(group.rect, *node));
+            } else {
+                assert!(!Bounds::of(group.rect).overlaps_strictly(Bounds::of(*node)));
+            }
+        }
+    }
+    assert!(
+        !Bounds::of(drawing.groups[0].rect).overlaps_strictly(Bounds::of(drawing.groups[1].rect))
+    );
+    assert_eq!(drawing, solve(&graph, &alignments));
+}
+
+#[test]
+fn fit_width_repacks_cross_group_alignment_tracks() {
+    let graph = Graph {
+        nodes: (0..7)
+            .map(|seq| node(seq, Some(u32::from(seq >= 3))))
+            .collect(),
+        groups: vec![group(0, None), group(1, None)],
+        ..Default::default()
+    };
+    let alignments = [(0, 3), (1, 6)].map(|(first, next)| Alignment {
+        first: NodeId(first),
+        next: NodeId(next),
+        axis: Axis::Horizontal,
+    });
+    let max_width = 500.0;
+    assert!(solve(&graph, &alignments).bounds.width > max_width);
+    let options = Options {
+        width_policy: crate::WidthPolicy::FitWidth {
+            max_width,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: false,
+        },
+        ..Default::default()
+    };
+    let fitted = layout_with_control(&graph, &alignments, &options, &mut Limit(50_000)).unwrap();
+    assert!(fitted.bounds.width <= max_width, "{:?}", fitted.bounds);
+    for Alignment { first, next, .. } in alignments {
+        let first = fitted.nodes[first.0 as usize].center();
+        let next = fitted.nodes[next.0 as usize].center();
+        assert_eq!(first.y, next.y);
+        assert!(first.x < next.x);
+    }
+    assert!(
+        !Bounds::of(fitted.groups[0].rect).overlaps_strictly(Bounds::of(fitted.groups[1].rect))
+    );
+}
+
+#[test]
+fn grid_rejects_self_referential_alignment() {
+    let graph = Graph {
+        nodes: vec![node(0, None)],
+        ..Default::default()
+    };
+    for axis in [Axis::Horizontal, Axis::Vertical] {
+        let alignment = Alignment {
+            first: NodeId(0),
+            next: NodeId(0),
+            axis,
+        };
+        assert!(matches!(
+            layout_with_control(
+                &graph,
+                &[alignment],
+                &Options::default(),
+                &mut NoopWorkControl
+            ),
+            Err(LayoutError::InvalidInput(_))
+        ));
+    }
+}
+
+#[test]
 fn contradictory_alignment_order_is_diagnosed_before_routing() {
     let graph = Graph {
         nodes: vec![node(0, None), node(1, None)],
@@ -924,6 +1063,80 @@ fn fit_width_counts_the_routed_overhang_and_discards_unused_margins() {
     assert!(fitted.bounds.width <= max_width, "{:?}", fitted.bounds);
     assert_eq!(fitted.nodes[0].x, fitted.nodes[1].x);
     assert_eq!(fitted.edges[1].ports, (Side::Right, Side::Right));
+}
+
+#[test]
+fn fit_width_retries_a_fold_when_routing_overhangs_its_columns() {
+    let graph = Graph {
+        nodes: (0..4).map(|seq| node(seq, None)).collect(),
+        edges: vec![edge(1, 1, Side::Right, Side::Right)],
+        ..Default::default()
+    };
+    let max_width = 175.0;
+    let options = Options {
+        routing: RoutingStyle::Orthogonal,
+        width_policy: crate::WidthPolicy::FitWidth {
+            max_width,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: false,
+        },
+        ..Default::default()
+    };
+    let fitted = layout_with_control(&graph, &[], &options, &mut NoopWorkControl).unwrap();
+    assert!(fitted.bounds.width <= max_width, "{:?}", fitted.bounds);
+    assert!(fitted.nodes.iter().all(|node| node.x == fitted.nodes[0].x));
+    assert_eq!(fitted.edges[0].ports, (Side::Right, Side::Right));
+}
+
+#[test]
+fn fit_width_validates_grid_node_outsets() {
+    let (_, options) = painted_width_fixture();
+    for outsets in [vec![[0.0; 2]; 2], vec![[f64::NAN, 0.0]], vec![[0.0, -1.0]]] {
+        let graph = Graph {
+            nodes: vec![node(0, None)],
+            fit_width_node_outsets: outsets,
+            ..Default::default()
+        };
+        assert!(matches!(
+            layout_with_control(&graph, &[], &options, &mut NoopWorkControl),
+            Err(LayoutError::InvalidInput("invalid FitWidth node outsets"))
+        ));
+    }
+}
+
+#[test]
+fn fit_width_folds_for_metered_node_outsets() {
+    let mut graph = Graph {
+        nodes: vec![node(0, None), node(1, None)],
+        ..Default::default()
+    };
+    let max_width = solve(&graph, &[]).bounds.width;
+    graph.fit_width_node_outsets = vec![[10.0, 0.0], [0.0, 10.0]];
+    let options = Options {
+        width_policy: crate::WidthPolicy::FitWidth {
+            max_width,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: false,
+        },
+        ..Default::default()
+    };
+    let budget = 20_000;
+    let mut meter = Limit(budget);
+    let fitted = layout_with_control(&graph, &[], &options, &mut meter).unwrap();
+    assert_eq!(fitted.nodes[0].x, fitted.nodes[1].x);
+    assert!(
+        crate::geom::width_with_node_outsets(
+            fitted.bounds.width,
+            &fitted.nodes,
+            &graph.fit_width_node_outsets,
+        ) <= max_width
+    );
+    assert_eq!(
+        layout_with_control(&graph, &[], &options, &mut Limit(budget - meter.0 - 1)),
+        Err(LayoutError::Work(WorkError::Interrupted))
+    );
 }
 
 fn painted_width_fixture() -> (Graph, Options) {

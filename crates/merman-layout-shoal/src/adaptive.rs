@@ -8,7 +8,6 @@ use crate::{
     Axis, Direction, Endpoint, Graph, GroupId, Insets, LayoutDetail, LayoutError, LayoutOutput,
     Options, PackingPolicy, PortSideHint, Solved, TitlePosition, WidthPolicy,
 };
-use std::rc::Rc;
 
 pub(crate) fn painted_width(
     graph: &Graph,
@@ -37,6 +36,19 @@ pub(crate) struct WidthTrial {
 }
 
 impl WidthTrial {
+    fn classify<T>(self, packing: PackingPolicy, result: LayoutResult<T>) -> LayoutResult<T> {
+        match result {
+            Err(compound::GROUP_PORT_OUTSIDE_FACE)
+                if self.tight_groups || self.turned || self.options.packing != packing =>
+            {
+                Err(LayoutError::Unroutable(
+                    "adapted group face cannot fit its fixed port",
+                ))
+            }
+            other => other,
+        }
+    }
+
     pub(crate) fn replay(
         self,
         graph: &mut Graph,
@@ -92,11 +104,7 @@ struct WidthSolution {
 
 enum WidthDrawing {
     Flat(LayoutOutput, f64),
-    Compound {
-        drawing: compound::Prepared,
-        topology: Rc<Topology>,
-        adapted: Option<Rc<Graph>>,
-    },
+    Compound(compound::Prepared),
 }
 
 impl WidthDrawing {
@@ -108,7 +116,7 @@ impl WidthDrawing {
     fn width(&self) -> CandidateWidth {
         match self {
             Self::Flat(_, width) => CandidateWidth::Actual(*width),
-            Self::Compound { drawing, .. } => drawing.width(),
+            Self::Compound(drawing) => drawing.width(),
         }
     }
 
@@ -121,32 +129,123 @@ impl WidthDrawing {
 
     fn resolve(
         self,
-        graph: &Graph,
-        options: &Options,
+        inputs: &TrialInputs<'_>,
+        trial: WidthTrial,
         expanded: &mut Expanded,
         work: &mut Work<'_>,
     ) -> LayoutResult<Self> {
         match self {
             Self::Flat(..) => Ok(self),
-            Self::Compound {
-                drawing,
-                topology,
-                adapted,
-            } => {
-                let drawing = drawing.resolve_lanes(
-                    adapted.as_deref().unwrap_or(graph),
-                    options,
-                    &topology,
-                    expanded,
-                    work,
-                )?;
-                Ok(Self::Compound {
-                    drawing,
-                    topology,
-                    adapted,
-                })
-            }
+            Self::Compound(drawing) => trial
+                .classify(
+                    inputs.packing,
+                    drawing.resolve_lanes(
+                        inputs.graph(trial),
+                        &trial.options,
+                        inputs.topology(trial).expect("compound trial has topology"),
+                        expanded,
+                        work,
+                    ),
+                )
+                .map(Self::Compound),
         }
+    }
+}
+
+struct TrialInputs<'a> {
+    original: &'a Graph,
+    packing: PackingPolicy,
+    turned: Option<Graph>,
+    compact: [Option<Graph>; 2],
+    topologies: [Option<Topology>; 2],
+}
+
+impl<'a> TrialInputs<'a> {
+    fn new(graph: &'a Graph, packing: PackingPolicy) -> Self {
+        Self {
+            original: graph,
+            packing,
+            turned: None,
+            compact: [None, None],
+            topologies: [None, None],
+        }
+    }
+
+    fn original_axis(&self, turned: bool) -> &Graph {
+        if turned {
+            self.turned
+                .as_ref()
+                .expect("turned trial has a turned graph")
+        } else {
+            self.original
+        }
+    }
+
+    fn graph(&self, trial: WidthTrial) -> &Graph {
+        if trial.tight_groups {
+            self.compact[usize::from(trial.turned)]
+                .as_ref()
+                .expect("tight trial has a tightened graph")
+        } else {
+            self.original_axis(trial.turned)
+        }
+    }
+
+    fn topology(&self, trial: WidthTrial) -> Option<&Topology> {
+        self.topologies[usize::from(trial.turned)].as_ref()
+    }
+
+    fn prepare(&mut self, trial: WidthTrial, work: &mut Work<'_>) -> LayoutResult<()> {
+        let graph = self.original_axis(trial.turned);
+        if !graph.groups.is_empty() || !graph.lane_order.is_empty() {
+            self.topologies[usize::from(trial.turned)] =
+                Some(Topology::new(graph, &trial.options, work)?);
+        }
+        Ok(())
+    }
+
+    fn tighten(&mut self, trial: WidthTrial, work: &mut Work<'_>) -> LayoutResult<()> {
+        let slot = usize::from(trial.turned);
+        if trial.tight_groups && self.compact[slot].is_none() {
+            let mut compact = copy_graph(self.original_axis(trial.turned), work)?;
+            tighten_groups(&mut compact, work)?;
+            self.compact[slot] = Some(compact);
+        }
+        Ok(())
+    }
+
+    fn solve(
+        &self,
+        trial: WidthTrial,
+        order: Option<&mut Option<flat::FlatOrder>>,
+        expanded: &mut Expanded,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<(WidthDrawing, bool)> {
+        let graph = self.graph(trial);
+        let options = &trial.options;
+        work.capture_editor_choice(|work| {
+            if let Some(topology) = self.topology(trial) {
+                trial
+                    .classify(
+                        self.packing,
+                        compound::Prepared::draw(graph, options, topology, expanded, work),
+                    )
+                    .map(WidthDrawing::Compound)
+            } else if let Some(order) = order {
+                flat::run_with_order(
+                    graph,
+                    options,
+                    expanded,
+                    LayoutDetail::Geometry,
+                    order,
+                    work,
+                )
+                .and_then(|drawing| WidthDrawing::flat(drawing, graph, work))
+            } else {
+                flat::run_with_detail(graph, options, expanded, LayoutDetail::Geometry, work)
+                    .and_then(|drawing| WidthDrawing::flat(drawing, graph, work))
+            }
+        })
     }
 }
 
@@ -237,7 +336,7 @@ impl CandidatePool {
 
     fn resolve_best(
         mut self,
-        graph: &Graph,
+        inputs: &TrialInputs<'_>,
         expanded: &mut Expanded,
         work: &mut Work<'_>,
     ) -> LayoutResult<WidthSolution> {
@@ -261,11 +360,11 @@ impl CandidatePool {
             let candidate = work.capture_editor_choice(|work| {
                 solution
                     .drawing
-                    .resolve(graph, &solution.trial.options, expanded, work)
+                    .resolve(inputs, solution.trial, expanded, work)
             });
             let (resolved, extra_choice) = match candidate {
                 Ok(resolved) => resolved,
-                Err(compound::NO_LANE_EXIT) => continue,
+                Err(LayoutError::Unroutable(_)) => continue,
                 Err(error) => return Err(error),
             };
             solution.drawing = resolved;
@@ -301,22 +400,19 @@ pub(crate) fn run(
     expanded: &mut Expanded,
     work: &mut Work<'_>,
 ) -> LayoutResult<(Solved, WidthTrial)> {
+    let mut inputs = TrialInputs::new(graph, options.packing);
     let WidthSolution {
         drawing,
         trial,
         editor_choice,
         ..
-    } = candidates(graph, options, expanded, work)?;
+    } = candidates(&mut inputs, options, expanded, work)?;
     let drawing = match drawing {
         WidthDrawing::Flat(drawing, _) => Solved::flat_with_crossings(drawing, false),
-        WidthDrawing::Compound {
-            drawing,
-            topology,
-            adapted,
-        } => drawing.finish(
-            adapted.as_deref().unwrap_or(graph),
+        WidthDrawing::Compound(drawing) => drawing.finish(
+            inputs.graph(trial),
             &trial.options,
-            &topology,
+            inputs.topology(trial).expect("compound trial has topology"),
             expanded,
             work,
         )?,
@@ -326,7 +422,7 @@ pub(crate) fn run(
 }
 
 fn candidates(
-    graph: &Graph,
+    inputs: &mut TrialInputs<'_>,
     options: &Options,
     expanded: &mut Expanded,
     work: &mut Work<'_>,
@@ -340,52 +436,17 @@ fn candidates(
     else {
         unreachable!()
     };
+    let graph = inputs.original;
     validate::options(options)?;
     validate::width_outsets(graph, work)?;
+    let fixed_group_ports = validate_original_edges(graph, work)?;
     let mut wrapped = *options;
     wrapped.packing = PackingPolicy::FitWidth { max_width };
     let original = WidthTrial {
-        options: wrapped,
+        options: if fixed_group_ports { *options } else { wrapped },
         turned: false,
         tight_groups: false,
         fold_at: None,
-    };
-    let prepare = |graph: &Graph, options: &Options, work: &mut Work<'_>| {
-        (!graph.groups.is_empty() || !graph.lane_order.is_empty())
-            .then(|| Topology::new(graph, options, work))
-            .transpose()
-            .map(|topology| topology.map(Rc::new))
-    };
-    let solve = |adapted: Option<&Rc<Graph>>,
-                 options: &Options,
-                 topology: Option<&Rc<Topology>>,
-                 order: Option<&mut Option<flat::FlatOrder>>,
-                 expanded: &mut Expanded,
-                 work: &mut Work<'_>| {
-        let graph = adapted.map_or(graph, Rc::as_ref);
-        work.capture_editor_choice(|work| {
-            if let Some(topology) = topology {
-                let drawing = compound::Prepared::draw(graph, options, topology, expanded, work)?;
-                Ok(WidthDrawing::Compound {
-                    drawing,
-                    topology: topology.clone(),
-                    adapted: adapted.cloned(),
-                })
-            } else if let Some(order) = order {
-                flat::run_with_order(
-                    graph,
-                    options,
-                    expanded,
-                    LayoutDetail::Geometry,
-                    order,
-                    work,
-                )
-                .and_then(|drawing| WidthDrawing::flat(drawing, graph, work))
-            } else {
-                flat::run_with_detail(graph, options, expanded, LayoutDetail::Geometry, work)
-                    .and_then(|drawing| WidthDrawing::flat(drawing, graph, work))
-            }
-        })
     };
     let is_flat = graph.groups.is_empty() && graph.lane_order.is_empty();
     let mut normal_order: Option<flat::FlatOrder> = None;
@@ -397,7 +458,7 @@ fn candidates(
     if !options.preserve_rank_spacing_in_fit_width {
         tight.spacing.rank *= 0.75;
     }
-    let tight_groups = !options.preserve_group_padding_in_fit_width;
+    let tight_groups = !graph.groups.is_empty() && !options.preserve_group_padding_in_fit_width;
     let can_turn = allow_turn
         && max_width < turn_breakpoint
         && matches!(graph.direction, Direction::Right | Direction::Left);
@@ -408,7 +469,7 @@ fn candidates(
         if floor > max_width {
             let mut turned = copy_graph(graph, work)?;
             turn_down(&mut turned, &wrapped, work)?;
-            let turned = Rc::new(turned);
+            inputs.turned = Some(turned);
             let mut vertical = turned_options(wrapped);
             let normal = WidthTrial {
                 options: vertical,
@@ -422,14 +483,7 @@ fn candidates(
                 options: vertical,
                 ..normal
             };
-            match solve(
-                Some(&turned),
-                &compact.options,
-                None,
-                Some(&mut turned_order),
-                expanded,
-                work,
-            ) {
+            match inputs.solve(compact, Some(&mut turned_order), expanded, work) {
                 Ok((drawing, editor_choice)) => {
                     let mut best = WidthSolution {
                         drawing,
@@ -439,14 +493,7 @@ fn candidates(
                     };
                     if best.drawing.actual_width().is_some_and(|w| w <= max_width) {
                         if compact.options.spacing.node != normal.options.spacing.node {
-                            match solve(
-                                Some(&turned),
-                                &normal.options,
-                                None,
-                                Some(&mut turned_order),
-                                expanded,
-                                work,
-                            ) {
+                            match inputs.solve(normal, Some(&mut turned_order), expanded, work) {
                                 Ok((drawing, editor_choice))
                                     if drawing.actual_width().is_some_and(|w| w <= max_width) =>
                                 {
@@ -464,49 +511,42 @@ fn candidates(
                         return Ok(best);
                     }
                     if fold_wide_ranks {
-                        try_fold(&mut best, &turned, compact, expanded, max_width, work)?;
+                        try_fold(
+                            &mut best,
+                            inputs.graph(compact),
+                            compact,
+                            expanded,
+                            max_width,
+                            work,
+                        )?;
                     }
                     if best.drawing.actual_width().is_some_and(|w| w < floor) {
                         return Ok(best);
                     }
-                    early_turned = Some((turned, best));
+                    early_turned = Some(best);
                 }
                 Err(LayoutError::Unroutable(_)) => {}
                 Err(error) => return Err(error),
             }
         }
-    } else if can_turn && !graph.lane_order.is_empty() {
+    } else if can_turn && !fixed_group_ports && !graph.lane_order.is_empty() {
         let floor = compound::swimlane_longitudinal_width_floor(graph, &tight, max_width, work)?;
         if floor > max_width {
-            validate_original_edges(graph, work)?;
             let mut turned = copy_graph(graph, work)?;
             let mut turned_wrapped = turned_options(wrapped);
             let turned_tight = turned_options(tight);
             turn_graph_to_direction(&mut turned, &mut turned_wrapped, Direction::Down, work)?;
-            let turned_topology = prepare(&turned, &turned_wrapped, work)?;
-            let mut turned = Rc::new(turned);
+            inputs.turned = Some(turned);
             let mut turned_pool = CandidatePool::default();
             let turn_trial = WidthTrial {
                 options: turned_wrapped,
                 turned: true,
                 ..original
             };
-            turned_pool.offer(
-                solve(
-                    Some(&turned),
-                    &turned_wrapped,
-                    turned_topology.as_ref(),
-                    None,
-                    expanded,
-                    work,
-                ),
-                turn_trial,
-            )?;
+            inputs.prepare(turn_trial, work)?;
+            turned_pool.offer(inputs.solve(turn_trial, None, expanded, work), turn_trial)?;
             if turned_pool.fits(max_width) {
                 return Ok(turned_pool.take_best());
-            }
-            if tight_groups {
-                tighten_shared_groups(&mut turned, work)?;
             }
             let tight_turn_trial = WidthTrial {
                 options: turned_tight,
@@ -514,22 +554,16 @@ fn candidates(
                 tight_groups,
                 ..original
             };
+            inputs.tighten(tight_turn_trial, work)?;
             turned_pool.offer(
-                solve(
-                    Some(&turned),
-                    &turned_tight,
-                    turned_topology.as_ref(),
-                    None,
-                    expanded,
-                    work,
-                ),
+                inputs.solve(tight_turn_trial, None, expanded, work),
                 tight_turn_trial,
             )?;
             if turned_pool.fits(max_width) {
                 return Ok(turned_pool.take_best());
             }
             if turned_pool.has_candidates() {
-                match turned_pool.resolve_best(graph, expanded, work) {
+                match turned_pool.resolve_best(inputs, expanded, work) {
                     Ok(best_turned) => {
                         if best_turned
                             .drawing
@@ -546,14 +580,15 @@ fn candidates(
             }
         }
     }
-    let topology = prepare(graph, &wrapped, work)?;
+    inputs.prepare(original, work)?;
     let mut precomputed = None;
     let compact_trial = WidthTrial {
         options: tight,
         tight_groups,
         ..original
     };
-    let initial = if let Some(topology) = topology.as_ref()
+    let initial = if !fixed_group_ports
+        && let Some(topology) = inputs.topology(original)
         && compound::Prepared::can_prove_width(graph, &wrapped, topology)
     {
         // This branch only has ordinary compound levels. Lane exits are resolved by
@@ -571,17 +606,8 @@ fn candidates(
         let (wide, editor_choice) = match drawing {
             Ok(wide) => (wide, editor_choice),
             Err(proof) => {
-                let compact_rc = tight_groups
-                    .then(|| tightened_group_copy(graph, work))
-                    .transpose()?;
-                let result = solve(
-                    compact_rc.as_ref(),
-                    &tight,
-                    Some(topology),
-                    None,
-                    expanded,
-                    work,
-                );
+                inputs.tighten(compact_trial, work)?;
+                let result = inputs.solve(compact_trial, None, expanded, work);
                 match result {
                     Ok((drawing, choice))
                         if drawing.actual_width().is_some_and(|w| w <= max_width) =>
@@ -615,18 +641,11 @@ fn candidates(
                                 ..compact_trial
                             };
                             pool.offer(
-                                solve(
-                                    compact_rc.as_ref(),
-                                    &tight_natural.options,
-                                    Some(topology),
-                                    None,
-                                    expanded,
-                                    work,
-                                ),
+                                inputs.solve(tight_natural, None, expanded, work),
                                 tight_natural,
                             )?;
                         }
-                        return pool.resolve_best(graph, expanded, work);
+                        return pool.resolve_best(inputs, expanded, work);
                     }
                     Err(error) if !matches!(error, LayoutError::Unroutable(_)) => {
                         return Err(error);
@@ -634,23 +653,20 @@ fn candidates(
                     other => precomputed = Some(other),
                 }
                 work.capture_editor_choice(|work| {
-                    proof.resume(graph, &wrapped, topology, expanded, work)
+                    proof.resume(
+                        graph,
+                        &wrapped,
+                        inputs.topology(original).expect("width proof has topology"),
+                        expanded,
+                        work,
+                    )
                 })?
             }
         };
-        Ok((
-            WidthDrawing::Compound {
-                drawing: wide,
-                topology: topology.clone(),
-                adapted: None,
-            },
-            editor_choice,
-        ))
+        Ok((WidthDrawing::Compound(wide), editor_choice))
     } else {
-        solve(
-            None,
-            &wrapped,
-            topology.as_ref(),
+        inputs.solve(
+            original,
             is_flat.then_some(&mut normal_order),
             expanded,
             work,
@@ -664,24 +680,24 @@ fn candidates(
     if pool.fits(max_width) {
         return Ok(pool.take_best());
     }
+    if fixed_group_ports && options.packing != wrapped.packing {
+        let packed = WidthTrial {
+            options: wrapped,
+            ..original
+        };
+        pool.offer(inputs.solve(packed, None, expanded, work), packed)?;
+        if pool.fits(max_width) {
+            return Ok(pool.take_best());
+        }
+    }
     let compact = if let Some(result) = precomputed {
         result
-    } else if graph.groups.is_empty() || !tight_groups {
-        solve(
-            None,
-            &tight,
-            topology.as_ref(),
-            is_flat.then_some(&mut normal_order),
-            expanded,
-            work,
-        )
     } else {
         // Tightening only changes padding and spacing, so retain the same hierarchy and sides.
-        solve(
-            Some(&tightened_group_copy(graph, work)?),
-            &tight,
-            topology.as_ref(),
-            None,
+        inputs.tighten(compact_trial, work)?;
+        inputs.solve(
+            compact_trial,
+            is_flat.then_some(&mut normal_order),
             expanded,
             work,
         )
@@ -695,7 +711,7 @@ fn candidates(
     // inner group compared to the caller's natural packing. Ensure we never return a candidate
     // strictly wider than Natural when both exceed `max_width`.
     if !graph.groups.is_empty()
-        && options.packing != wrapped.packing
+        && options.packing != original.options.packing
         && has_multi_component_group(graph, work)?
     {
         let natural_packing = WidthTrial {
@@ -703,14 +719,7 @@ fn candidates(
             ..original
         };
         pool.offer(
-            solve(
-                None,
-                &natural_packing.options,
-                topology.as_ref(),
-                None,
-                expanded,
-                work,
-            ),
+            inputs.solve(natural_packing, None, expanded, work),
             natural_packing,
         )?;
         if pool.fits(max_width) {
@@ -718,7 +727,7 @@ fn candidates(
         }
     }
 
-    if let Some((turned, candidate)) = early_turned {
+    if let Some(candidate) = early_turned {
         pool.offer(
             Ok((candidate.drawing, candidate.editor_choice)),
             candidate.trial,
@@ -730,19 +739,19 @@ fn candidates(
             ..original
         };
         pool.offer(
-            solve(
-                Some(&turned),
-                &tight,
-                None,
-                Some(&mut turned_order),
-                expanded,
-                work,
-            ),
+            inputs.solve(trial, Some(&mut turned_order), expanded, work),
             trial,
         )?;
         let mut best = pool.take_best();
         if fold_wide_ranks && best.drawing.actual_width().is_some_and(|w| w > max_width) {
-            try_fold(&mut best, &turned, trial, expanded, max_width, work)?;
+            try_fold(
+                &mut best,
+                inputs.graph(trial),
+                trial,
+                expanded,
+                max_width,
+                work,
+            )?;
         }
         return Ok(best);
     }
@@ -752,27 +761,24 @@ fn candidates(
             Ok((candidate.drawing, candidate.editor_choice)),
             candidate.trial,
         )?;
-        return pool.resolve_best(graph, expanded, work);
+        return pool.resolve_best(inputs, expanded, work);
     }
 
     if can_turn {
-        drop(topology);
         let mut turned = copy_graph(graph, work)?;
         turn_down(&mut turned, &wrapped, work)?;
         let wrapped = turned_options(wrapped);
         let tight = turned_options(tight);
-        let topology = prepare(&turned, &wrapped, work)?;
-        let mut turned = Rc::new(turned);
+        inputs.turned = Some(turned);
         let turn_trial = WidthTrial {
             options: wrapped,
             turned: true,
             ..original
         };
+        inputs.prepare(turn_trial, work)?;
         let turned_kept = pool.offer(
-            solve(
-                Some(&turned),
-                &wrapped,
-                topology.as_ref(),
+            inputs.solve(
+                turn_trial,
                 is_flat.then_some(&mut turned_order),
                 expanded,
                 work,
@@ -782,26 +788,22 @@ fn candidates(
         if pool.fits(max_width) {
             return Ok(pool.take_best());
         }
-        if tight_groups && !turned.groups.is_empty() {
-            tighten_shared_groups(&mut turned, work)?;
-        }
         let tight_turn_trial = WidthTrial {
             options: tight,
             turned: true,
             ..compact_trial
         };
+        inputs.tighten(tight_turn_trial, work)?;
         let tight_turn_kept = pool.offer(
-            solve(
-                Some(&turned),
-                &tight,
-                topology.as_ref(),
+            inputs.solve(
+                tight_turn_trial,
                 is_flat.then_some(&mut turned_order),
                 expanded,
                 work,
             ),
             tight_turn_trial,
         )?;
-        let mut best = pool.resolve_best(graph, expanded, work)?;
+        let mut best = pool.resolve_best(inputs, expanded, work)?;
         if fold_wide_ranks && is_flat && best.drawing.actual_width().is_some_and(|w| w > max_width)
         {
             let trial = if turned_kept && !tight_turn_kept {
@@ -809,11 +811,18 @@ fn candidates(
             } else {
                 tight_turn_trial
             };
-            try_fold(&mut best, &turned, trial, expanded, max_width, work)?;
+            try_fold(
+                &mut best,
+                inputs.graph(trial),
+                trial,
+                expanded,
+                max_width,
+                work,
+            )?;
         }
         return Ok(best);
     } else if fold_wide_ranks && is_flat {
-        let mut best = pool.resolve_best(graph, expanded, work)?;
+        let mut best = pool.resolve_best(inputs, expanded, work)?;
         let trial = if compact_kept {
             WidthTrial {
                 tight_groups: false,
@@ -825,7 +834,7 @@ fn candidates(
         try_fold(&mut best, graph, trial, expanded, max_width, work)?;
         return Ok(best);
     }
-    pool.resolve_best(graph, expanded, work)
+    pool.resolve_best(inputs, expanded, work)
 }
 
 fn try_fold(
@@ -950,8 +959,9 @@ fn has_multi_component_group(graph: &Graph, work: &mut Work<'_>) -> LayoutResult
     Ok(false)
 }
 
-fn validate_original_edges(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<()> {
+fn validate_original_edges(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<bool> {
     let missing = LayoutError::InvalidInput("edge endpoint is outside its input array");
+    let mut fixed_group_ports = false;
     for edge in &graph.edges {
         work.visit(1)?;
         validate::edge(edge)?;
@@ -966,15 +976,17 @@ fn validate_original_edges(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<(
                 }
                 Endpoint::Group(id) => {
                     graph.groups.get(id.0 as usize).ok_or(missing)?;
-                    if matches!(port, PortSideHint::FixedOffset { offset, .. } if !offset.is_finite())
-                    {
-                        return Err(LayoutError::InvalidInput("non-finite group port offset"));
+                    if let PortSideHint::FixedOffset { offset, .. } = port {
+                        if !offset.is_finite() {
+                            return Err(LayoutError::InvalidInput("non-finite group port offset"));
+                        }
+                        fixed_group_ports = true;
                     }
                 }
             }
         }
     }
-    Ok(())
+    Ok(fixed_group_ports)
 }
 
 pub(super) fn copy_graph(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<Graph> {
@@ -1279,21 +1291,6 @@ fn turned_options(mut options: Options) -> Options {
     options
 }
 
-fn tightened_group_copy(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<Rc<Graph>> {
-    let mut compact = copy_graph(graph, work)?;
-    tighten_groups(&mut compact, work)?;
-    Ok(Rc::new(compact))
-}
-
-fn tighten_shared_groups(graph: &mut Rc<Graph>, work: &mut Work<'_>) -> LayoutResult<()> {
-    if let Some(unique) = Rc::get_mut(graph) {
-        tighten_groups(unique, work)?;
-    } else {
-        *graph = tightened_group_copy(graph, work)?;
-    }
-    Ok(())
-}
-
 fn tighten_groups(graph: &mut Graph, work: &mut Work<'_>) -> LayoutResult<()> {
     let lanes = !graph.lane_order.is_empty();
     for group in &mut graph.groups {
@@ -1367,6 +1364,98 @@ mod tests {
             pool.offer(Err(LayoutError::Unroutable("blocked")), trial),
             Ok(false)
         );
+    }
+
+    #[test]
+    fn fit_width_keeps_a_valid_fixed_group_port_when_tight_padding_cannot_hold_it() {
+        let mut group = GroupSpec::new(0);
+        group.padding.left = 100.0;
+        group.padding.right = 100.0;
+        let mut node = NodeSpec::new(
+            Size {
+                width: 40.0,
+                height: 40.0,
+            },
+            0,
+        );
+        node.parent = Some(GroupId(0));
+        let mut edge = EdgeSpec::new(GroupId(0).into(), NodeId(0).into());
+        edge.source_port = PortSideHint::FixedOffset {
+            side: Side::Top,
+            offset: 100.0,
+        };
+        let mut graph = Graph {
+            groups: vec![group],
+            nodes: vec![node],
+            edges: vec![edge],
+            ..Graph::default()
+        };
+        let natural_options = Options {
+            routing: RoutingStyle::Orthogonal,
+            ..Options::default()
+        };
+        let natural = crate::layout(&graph, &natural_options).unwrap();
+        let fitted_options = Options {
+            width_policy: WidthPolicy::FitWidth {
+                max_width: natural.bounds.width - 1.0,
+                allow_turn: false,
+                turn_breakpoint: 640.0,
+                fold_wide_ranks: false,
+            },
+            ..natural_options
+        };
+        let fitted = crate::layout(&graph, &fitted_options).unwrap();
+        assert_eq!(fitted.groups[0].rect, natural.groups[0].rect);
+        assert_eq!(
+            fitted.edges[0].points[0].x - fitted.groups[0].rect.center().x,
+            100.0
+        );
+
+        graph.groups[0].padding.left *= 0.6;
+        graph.groups[0].padding.right *= 0.6;
+        assert_eq!(
+            crate::layout(&graph, &fitted_options),
+            Err(compound::GROUP_PORT_OUTSIDE_FACE)
+        );
+    }
+
+    #[test]
+    fn compound_width_trial_admits_copy_before_staging_and_keeps_natural_input() {
+        struct DenyCopies;
+        impl WorkControl for DenyCopies {
+            fn check(&mut self) -> Result<(), WorkError> {
+                Ok(())
+            }
+
+            fn charge(&mut self, _units: usize) -> Result<(), WorkError> {
+                Err(WorkError::Interrupted)
+            }
+        }
+        let mut group = GroupSpec::new(0);
+        group.padding.left = 50.0;
+        let graph = Graph {
+            groups: vec![group],
+            ..Graph::default()
+        };
+        let trial = WidthTrial {
+            options: Options::default(),
+            turned: false,
+            tight_groups: true,
+            fold_at: None,
+        };
+        let mut inputs = TrialInputs::new(&graph, trial.options.packing);
+        let mut meter = DenyCopies;
+        let mut work = Work::new(&mut meter);
+        assert_eq!(
+            inputs.tighten(trial, &mut work),
+            Err(WorkError::Interrupted.into())
+        );
+        assert!(inputs.compact[0].is_none());
+        inputs
+            .tighten(trial, &mut Work::new(&mut crate::NoopWorkControl))
+            .unwrap();
+        assert_eq!(inputs.graph(trial).groups[0].padding.left, 30.0);
+        assert_eq!(inputs.original_axis(false).groups[0].padding.left, 50.0);
     }
 
     #[test]
@@ -1502,7 +1591,7 @@ mod tests {
         };
         options.spacing.node = 64.0;
         let trial = candidates(
-            &graph,
+            &mut TrialInputs::new(&graph, options.packing),
             &options,
             &mut Expanded::default(),
             &mut Work::new(&mut crate::NoopWorkControl),

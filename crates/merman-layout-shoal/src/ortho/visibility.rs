@@ -13,17 +13,11 @@ use std::ops::ControlFlow::{Break, Continue};
 
 impl Bounds {
     pub(super) fn new(rect: Rect) -> LayoutResult<Self> {
-        let b = Self::of(rect);
-        let b = Self {
+        let b = Self::checked_rect(rect)?;
+        Ok(Self {
             x: b.x.map(zero),
             y: b.y.map(zero),
-        };
-        if rect.width < 0.0 || rect.height < 0.0 || !b.finite() {
-            return Err(LayoutError::InvalidInput(
-                "invalid orthogonal routing rectangle",
-            ));
-        }
-        Ok(b)
+        })
     }
 
     pub(super) fn contains(self, point: Point) -> bool {
@@ -71,9 +65,7 @@ impl Obstacles {
                     work.visit(1)?;
                     let r = Bounds::new(r)?.pad(margin);
                     if !r.finite() {
-                        return Err(LayoutError::InvalidInput(
-                            "orthogonal obstacle halo overflow",
-                        ));
+                        return Err(LayoutError::Precision("orthogonal obstacle halo overflow"));
                     }
                     if r.has_area() {
                         rects.push(r);

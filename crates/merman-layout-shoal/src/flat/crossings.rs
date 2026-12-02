@@ -49,7 +49,7 @@ fn edge_pairs<'a>(
             push_crossing_segment(&mut segments, id as u32, point(pair[0]), point(pair[1]))?;
         }
     }
-    count_crossing_pairs(&segments, edge_count, limit, false, |_, _, _| true, work)
+    count_crossing_pairs(&segments, edge_count, limit, |_, _, _| true, work)
 }
 
 #[cfg(test)]

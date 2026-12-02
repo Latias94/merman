@@ -6,7 +6,7 @@ use crate::grid::{
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Graph, GroupGeometry, GroupSpec, Insets, LayoutError, LayoutOutput, Options, PackingPolicy,
-    Point, PortSideHint, Rect, Side, Size, TitlePosition, WidthPolicy, WorkError,
+    Point, PortSideHint, Rect, Side, Size, TitlePosition, WorkError,
 };
 
 const PRECISION: LayoutError =
@@ -28,8 +28,7 @@ struct BoundaryInsets {
 }
 
 impl BoundaryInsets {
-    fn new(metrics: Metrics, options: &Options, hints: CardGridOptions) -> Self {
-        let profile = hints.geometry_profile();
+    fn new(metrics: Metrics, options: &Options, profile: CardGridGeometryProfile) -> Self {
         let margin = metrics.margin();
         let separation = options.spacing.edge.max(1.0);
         let node_clearance = profile.node_clearance(separation);
@@ -38,7 +37,7 @@ impl BoundaryInsets {
         } else {
             margin
         };
-        let (wall, track) = if profile.is_native() && hints.profile.is_some() {
+        let (wall, track) = if profile.is_native() {
             // A turn at the border and the parallel perimeter track need separate lanes.
             let track = (root_wall / 2.0)
                 .max(profile.boundary_turn(separation) + super::track_spacing(options));
@@ -109,19 +108,20 @@ impl BoundaryInsets {
             && let Some(group) = group
             && let Some(title) = group.title
         {
-            // The bypass runs on the content side of the title.
+            // The bypass runs on the content side of the title, centered in any congestion expansion.
             insets[usize::from(!is_top_title(group.title_position))] =
-                self.title_track(title) + self.extra;
+                self.title_track(title) + self.extra / 2.0;
         }
         insets
     }
 
     fn perimeter_track(self, group: Option<&GroupSpec>) -> f64 {
-        if group.is_some() {
+        let base = if group.is_some() {
             self.track
         } else {
             self.root_wall / 2.0
-        }
+        };
+        base + self.extra / 2.0
     }
 
     fn expanded(self, extra: f64) -> Self {
@@ -209,7 +209,7 @@ pub(super) fn caption_demands(
     projections: &[Projection],
     metrics: Metrics,
     options: &Options,
-    hints: CardGridOptions,
+    profile: CardGridGeometryProfile,
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<Vec<CaptionDemand>>> {
     work.charge(hierarchy.scopes.len())?;
@@ -249,8 +249,8 @@ pub(super) fn caption_demands(
             size.height = size.height.max(label.height + clearance);
         }
         if size != Size::default() {
-            let (runway, lane_room, fixed_faces) = if hints.geometry_profile().is_native() {
-                let [start, end] = measured_runways(edge);
+            let (runway, lane_room, fixed_faces) = if profile.is_native() {
+                let [start, end] = measured_runways(edge, Some(profile));
                 let sep = options.spacing.edge.max(1.0);
                 let start = metrics.terminal_lead(edge.start_marker.length, start) - sep;
                 let end = metrics.terminal_lead(edge.end_marker.length, end) - sep;
@@ -578,6 +578,7 @@ struct Placer<'a> {
     scope_proj_start: Vec<usize>,
     scope_proj_entries: Vec<usize>,
     card_slot: Vec<Option<usize>>,
+    columns_used: usize,
 }
 
 impl Placer<'_> {
@@ -969,6 +970,7 @@ impl Placer<'_> {
             }
         }
         let cols = columns.len();
+        self.columns_used = self.columns_used.max(cols);
         let rows = count.div_ceil(cols);
         let gx = cols.checked_add(1).ok_or(WorkError::ArithmeticOverflow)?;
         let gy = rows.checked_add(1).ok_or(WorkError::ArithmeticOverflow)?;
@@ -1373,6 +1375,12 @@ fn extend_side_tracks(rows: &mut Vec<f64>, side: &[f64], work: &mut Work<'_>) ->
     Ok(())
 }
 
+pub(super) struct Placement {
+    pub(super) drawing: LayoutOutput,
+    pub(super) gutters: Vec<Gutters>,
+    pub(super) columns: usize,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn place(
     graph: &Graph,
@@ -1384,13 +1392,17 @@ pub(super) fn place(
     hints: CardGridOptions,
     scope_expansion: &[f64],
     work: &mut Work<'_>,
-) -> LayoutResult<(LayoutOutput, Vec<Gutters>)> {
+) -> LayoutResult<Placement> {
     let mut drawing = LayoutOutput {
         direction: graph.direction,
         ..Default::default()
     };
     if graph.nodes.is_empty() && graph.groups.is_empty() {
-        return Ok((drawing, Vec::new()));
+        return Ok(Placement {
+            drawing,
+            gutters: Vec::new(),
+            columns: 1,
+        });
     }
     let scope_count = hierarchy.scopes.len();
     work.charge(
@@ -1424,8 +1436,8 @@ pub(super) fn place(
         work.charge(graph.nodes.len())?;
         drawing.node_ranks = filled(graph.nodes.len(), 0)?;
     }
-    let native = hints.geometry_profile().is_native();
-    let insets = BoundaryInsets::new(metrics, options, hints);
+    let native = hints.profile.is_native();
+    let insets = BoundaryInsets::new(metrics, options, hints.profile);
     let min_gap = if native {
         metrics.margin()
     } else {
@@ -1438,13 +1450,7 @@ pub(super) fn place(
     if !base_gap.width.is_finite() || !base_gap.height.is_finite() {
         return Err(PRECISION);
     }
-    let max_width = match options.width_policy {
-        WidthPolicy::FitWidth { max_width, .. } => max_width,
-        WidthPolicy::Natural => match options.packing {
-            PackingPolicy::FitWidth { max_width } => max_width,
-            _ => f64::INFINITY,
-        },
-    };
+    let max_width = super::fit_width_target(options);
     let root = hierarchy.root();
     work.charge(scope_count)?;
     let mut available = filled(scope_count, max_width)?;
@@ -1466,7 +1472,7 @@ pub(super) fn place(
         }
     }
     let mut contacts = Vec::new();
-    loop {
+    let columns = loop {
         let mut placer = Placer {
             graph,
             hierarchy,
@@ -1480,6 +1486,7 @@ pub(super) fn place(
             scope_proj_start: Vec::new(),
             scope_proj_entries: Vec::new(),
             card_slot: Vec::new(),
+            columns_used: 1,
         };
         for &id in hierarchy.order.iter().rev() {
             work.visit(1)?;
@@ -1519,6 +1526,7 @@ pub(super) fn place(
                 placer.drawing.bounds = Size { width, height };
             }
         }
+        let columns = placer.columns_used;
         for &id in &hierarchy.order {
             work.visit(1)?;
             let spec = graph.groups.get(id);
@@ -1568,7 +1576,7 @@ pub(super) fn place(
             }
         }
         if !native || graph.groups.is_empty() || !contacts.is_empty() {
-            break;
+            break columns;
         }
         // Automatic faces depend on the position of the other boundary. Measure
         // them on the unexpanded grid before reserving any shared caption gutters.
@@ -1578,12 +1586,16 @@ pub(super) fn place(
             projections,
             caption_demands,
             (&drawing, &gutters),
-            hints.geometry_profile(),
+            hints.profile,
             work,
         )?;
         if contacts.is_empty() {
-            break;
+            break columns;
         }
-    }
-    Ok((drawing, gutters))
+    };
+    Ok(Placement {
+        drawing,
+        gutters,
+        columns,
+    })
 }

@@ -28,6 +28,7 @@ pub(super) enum Paint {
     Box,
     LaneHeader(usize),
     Shaft(Shaft),
+    Diagonal(f64),
     Marker { end: (usize, usize), at: Point },
 }
 
@@ -52,6 +53,8 @@ impl Paint {
             (Axis::Horizontal, a.x < b.x)
         } else if a.x == b.x && a.y != b.y {
             (Axis::Vertical, a.y < b.y)
+        } else if a != b && half_width > 0.0 {
+            return Self::Diagonal(half_width);
         } else {
             return Self::Box;
         };
@@ -67,6 +70,9 @@ impl Paint {
     }
 
     pub(super) fn footprint(self, mut b: Bounds) -> Bounds {
+        if let Self::Diagonal(half_width) = self {
+            return inflate(b, half_width);
+        }
         if let Self::Shaft(s) = self
             && s.half_width > 0.0
         {
@@ -853,7 +859,7 @@ impl<'a> LaneScene<'a> {
                         let clearance = shaft.edge_clearance(half_width, gap) + half_width;
                         inflate(item.footprint(), clearance)
                     }
-                    _ => item.bounds,
+                    _ => item.footprint(),
                 },
             };
             let (across, along) = match world {

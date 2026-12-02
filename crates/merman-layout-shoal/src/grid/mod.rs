@@ -5,6 +5,7 @@ pub(crate) mod route;
 #[cfg(test)]
 mod tests;
 
+use crate::card_grid::CardGridGeometryProfile;
 use crate::validate;
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
@@ -183,6 +184,11 @@ fn layout_grid(
     work.charge(hints.alignments.len())?;
     for &Alignment { first, next, axis } in hints.alignments {
         work.visit(1)?;
+        if first == next {
+            return Err(LayoutError::InvalidInput(
+                "grid alignment endpoints must be distinct",
+            ));
+        }
         let proj = hierarchy.project([Endpoint::Node(first), Endpoint::Node(next)], &mut work)?;
         let sides = match axis {
             Axis::Horizontal => [Side::Right, Side::Left],
@@ -415,6 +421,10 @@ impl Metrics {
         (marker_length + self.separation).max(runway)
     }
 
+    fn loop_inset(self) -> f64 {
+        self.separation.min(crate::MIN_MARKER_LEAD)
+    }
+
     fn title_inset(self) -> f64 {
         self.separation.max(10.0)
     }
@@ -545,7 +555,7 @@ impl Hierarchy {
         metrics: Metrics,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
-        let [start, end] = measured_runways(edge);
+        let [start, end] = measured_runways(edge, None);
         let leads = [
             metrics.terminal_lead(edge.start_marker.length, start),
             metrics.terminal_lead(edge.end_marker.length, end),
@@ -553,6 +563,11 @@ impl Hierarchy {
         // A local same-side edge or self-loop turns inside its owning scope's perimeter.
         let local_turn =
             projection.scope != self.root() && (sides[0] == sides[1] || edge.source == edge.target);
+        let loop_inset = if edge.source == edge.target && sides[0] == sides[1] {
+            metrics.loop_inset()
+        } else {
+            0.0
+        };
         for (end, (item, side)) in projection.ends.into_iter().zip(sides).enumerate() {
             if item == self.node_count + projection.scope {
                 let scope = &mut self.scopes[projection.scope];
@@ -574,7 +589,12 @@ impl Hierarchy {
                 let scope = &mut self.scopes[owner];
                 scope.has_border_route |= owner != projection.scope;
                 let pad = &mut scope.port_padding[side as usize];
-                *pad = pad.max(lead + metrics.separation);
+                let inset = if owner == projection.scope {
+                    loop_inset
+                } else {
+                    0.0
+                };
+                *pad = pad.max(lead + metrics.separation + inset);
                 if owner == projection.scope {
                     break;
                 }
@@ -778,6 +798,26 @@ impl Hierarchy {
         metrics: &mut Metrics,
         work: &mut Work<'_>,
     ) -> LayoutResult<Vec<Projection>> {
+        self.project_edges(graph, metrics, None, work)
+    }
+
+    pub(crate) fn edges_for_cards(
+        &mut self,
+        graph: &Graph,
+        metrics: &mut Metrics,
+        profile: CardGridGeometryProfile,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<Projection>> {
+        self.project_edges(graph, metrics, Some(profile), work)
+    }
+
+    fn project_edges(
+        &mut self,
+        graph: &Graph,
+        metrics: &mut Metrics,
+        card_profile: Option<CardGridGeometryProfile>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<Projection>> {
         let mut edges = reserve_batch(graph.edges.len(), work)?;
         let mut loops = Vec::new();
         let clearance = metrics.label_clearance * 2.0;
@@ -801,6 +841,14 @@ impl Hierarchy {
             let proj = self.project(ends, work)?;
             if ends[0] == ends[1] {
                 push(&mut loops, (proj.ends[0], proj.scope))?;
+                if card_profile.is_some_and(CardGridGeometryProfile::is_native)
+                    && proj.scope != self.root()
+                    && port_side(edge.source_port, Side::Right)
+                        == port_side(edge.target_port, Side::Right)
+                {
+                    let reserve = &mut self.scopes[proj.scope].loop_reserve;
+                    *reserve = reserve.max(metrics.loop_inset());
+                }
             }
             let cap = &mut self.scopes[proj.scope].caption;
             for s in [edge.label, edge.start_label, edge.end_label]
@@ -812,7 +860,7 @@ impl Hierarchy {
             }
             for (marker, runway) in [edge.start_marker, edge.end_marker]
                 .into_iter()
-                .zip(measured_runways(edge))
+                .zip(measured_runways(edge, card_profile))
             {
                 if !metrics.terminal_lead(marker.length, runway).is_finite() {
                     return Err(PRECISION);
@@ -832,8 +880,7 @@ impl Hierarchy {
                 .chunk_by(|a, b| a == b)
                 .filter(|cluster| cluster.len() > 1)
             {
-                let extra = metrics.loop_step * (cluster.len() - 1) as f64
-                    + metrics.separation.min(crate::MIN_MARKER_LEAD);
+                let extra = metrics.loop_step * (cluster.len() - 1) as f64 + metrics.loop_inset();
                 if !extra.is_finite() {
                     return Err(PRECISION);
                 }
@@ -867,9 +914,14 @@ impl Hierarchy {
     }
 }
 
-// Unmeasured grid terminals keep the clearance imposed by their own routing profile.
-pub(crate) fn measured_runways(edge: &crate::EdgeSpec) -> [f64; 2] {
+pub(crate) fn measured_runways(
+    edge: &crate::EdgeSpec,
+    profile: Option<CardGridGeometryProfile>,
+) -> [f64; 2] {
     let resolved = edge.marker_runways();
+    if profile != Some(CardGridGeometryProfile::Classic) {
+        return resolved;
+    }
     let raw = edge.raw_marker_runways();
     let markers = [edge.start_marker, edge.end_marker];
     std::array::from_fn(|i| {

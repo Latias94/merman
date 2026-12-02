@@ -46,18 +46,22 @@ fn placement_with_expansion(
     let mut hierarchy = Hierarchy::new(graph, &mut work).unwrap();
     place::group_items(&mut hierarchy, &mut work).unwrap();
     let mut metrics = Metrics::new(options);
-    let projections = hierarchy.edges(graph, &mut metrics, &mut work).unwrap();
+    let projections = hierarchy
+        .edges_for_cards(graph, &mut metrics, hints.profile, &mut work)
+        .unwrap();
     let demands = place::caption_demands(
         graph,
         &hierarchy,
         &projections,
         metrics,
         options,
-        hints,
+        hints.profile,
         &mut work,
     )
     .unwrap();
-    place::place(
+    let place::Placement {
+        drawing, gutters, ..
+    } = place::place(
         graph,
         &hierarchy,
         &projections,
@@ -68,7 +72,8 @@ fn placement_with_expansion(
         scope_expansion,
         &mut work,
     )
-    .unwrap()
+    .unwrap();
+    (drawing, gutters)
 }
 
 #[test]
@@ -101,6 +106,49 @@ fn classic_single_card_boundary_keeps_baseline_geometry() {
 }
 
 #[test]
+fn default_card_profile_rejects_a_foreign_runway_across_the_middle() {
+    let mut graph = cards(4);
+    graph.nodes[2].size.width = 120.0;
+    let relation = |from, to| {
+        let mut relation = edge(from, to);
+        relation.source_port = PortSideHint::FixedOffset {
+            side: Side::Right,
+            offset: 0.0,
+        };
+        relation.target_port = PortSideHint::FixedOffset {
+            side: Side::Left,
+            offset: 0.0,
+        };
+        relation
+    };
+    let mut blocker = relation(2, 3);
+    blocker.start_marker = MarkerMetrics {
+        length: 4.0,
+        width: 4096.0,
+    };
+    graph.edges.extend([relation(0, 1), blocker]);
+    let options = Options {
+        routing: crate::RoutingStyle::Orthogonal,
+        ..Default::default()
+    };
+    let solve = |hints| layout_with_hints(&graph, &options, hints, &mut NoopWorkControl);
+    assert!(matches!(
+        solve(CardGridOptions::default()),
+        Err(LayoutError::Unroutable(_))
+    ));
+    assert_eq!(
+        solve(CardGridOptions::default()),
+        solve(CardGridOptions::default().with_geometry_profile(CardGridGeometryProfile::Native))
+    );
+    let classic =
+        CardGridOptions::default().with_geometry_profile(CardGridGeometryProfile::Classic);
+    let legacy = solve(classic).unwrap();
+    let mark = legacy.edges[1].points[0];
+    let [first, last] = [legacy.edges[0].points[1], legacy.edges[0].points[2]];
+    assert!(first.x < mark.x && mark.x + blocker.start_marker.length < last.x);
+}
+
+#[test]
 fn corridor_expansion_is_local_to_the_requested_scope() {
     let mut graph = cards(3);
     graph.groups.extend([GroupSpec::new(0), GroupSpec::new(1)]);
@@ -120,8 +168,12 @@ fn corridor_expansion_is_local_to_the_requested_scope() {
     assert_eq!(base.groups[1].rect.height, expanded.groups[1].rect.height);
     assert_eq!(expanded.bounds.width - base.bounds.width, 36.0);
     assert_eq!(
-        base_gutters[0][0][0] - first.x,
-        expanded_gutters[0][0][0] - second.x
+        (expanded_gutters[0][0][0] - second.x) - (base_gutters[0][0][0] - first.x),
+        6.0
+    );
+    assert_eq!(
+        base_gutters[1][0][0] - base.groups[1].rect.x,
+        expanded_gutters[1][0][0] - expanded.groups[1].rect.x
     );
     let card_gap =
         |drawing: &LayoutOutput| drawing.nodes[1].x - drawing.nodes[0].x - drawing.nodes[0].width;
@@ -302,7 +354,6 @@ fn a_wide_caption_reserves_only_its_crossed_gutter() {
 
 #[test]
 fn parallel_caption_shelves_only_increase_their_column_pairs_row_gap() {
-    let mut graph = cards(4);
     let caption = |from, to| {
         let mut relation = edge(from, to);
         relation.label = Some(Size {
@@ -317,31 +368,41 @@ fn parallel_caption_shelves_only_increase_their_column_pairs_row_gap() {
     };
     let mut options = Options::default();
     options.spacing.edge = 8.0;
-    let hints = CardGridOptions::with_column_limits(Some(2), None).prefer_columns(true, false);
-    let gaps = |graph: &Graph| {
-        let layout = layout_with_hints(graph, &options, hints, &mut NoopWorkControl).unwrap();
-        let [a, b, c, _] = layout.nodes.as_slice() else {
-            panic!("expected four cards");
+    let native_hints =
+        CardGridOptions::with_column_limits(Some(2), None).prefer_columns(true, false);
+    for (measured_runway, expected_runway) in [(0.0, 22.0), (19.0, 19.0)] {
+        let mut graph = cards(4);
+        let captioned = |from, to| {
+            let mut relation = caption(from, to);
+            relation.set_marker_runways([0.0, measured_runway]);
+            relation
         };
-        (b.x - a.x - a.width, c.y - a.y - a.height)
-    };
-    graph.edges.extend([caption(0, 1), caption(0, 2)]);
-    let (x, y) = gaps(&graph);
-    assert_eq!(
-        x,
-        104.0 + 2.0 * options.spacing.end_label_across + 11.0 + 2.0 * 8.0
-    );
+        let gaps = |graph: &Graph| {
+            let layout =
+                layout_with_hints(graph, &options, native_hints, &mut NoopWorkControl).unwrap();
+            let [a, b, c, _] = layout.nodes.as_slice() else {
+                panic!("expected four cards");
+            };
+            (b.x - a.x - a.width, c.y - a.y - a.height)
+        };
+        graph.edges.extend([captioned(0, 1), captioned(0, 2)]);
+        let (x, y) = gaps(&graph);
+        assert_eq!(
+            x,
+            104.0 + 2.0 * options.spacing.end_label_across + expected_runway + 8.0
+        );
 
-    // These captions fit beside one another in different columns of the same gutter.
-    graph.edges.extend([caption(1, 0), caption(1, 3)]);
-    assert_eq!(gaps(&graph), (x, y));
+        // These captions fit beside one another in different columns of the same gutter.
+        graph.edges.extend([captioned(1, 0), captioned(1, 3)]);
+        assert_eq!(gaps(&graph), (x, y));
 
-    // These two vertical captions share a column and need separate shelves.
-    graph.edges.push(caption(2, 0));
-    assert_eq!(
-        gaps(&graph),
-        (x, y + 42.0 + 2.0 * options.spacing.end_label_across)
-    );
+        // These two vertical captions share a column and need separate shelves.
+        graph.edges.push(captioned(2, 0));
+        assert_eq!(
+            gaps(&graph),
+            (x, y + 42.0 + 2.0 * options.spacing.end_label_across)
+        );
+    }
 }
 
 #[test]
@@ -1170,6 +1231,87 @@ fn fit_width_keeps_two_cards_within_the_unframed_root_budget() {
     let enclosed = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
     assert!(enclosed.bounds.width <= 250.0);
     assert_eq!(enclosed.node_ranks, [0, 1]);
+}
+
+fn width_trial_cards() -> (Graph, Options) {
+    let mut graph = cards(2);
+    for card in &mut graph.nodes {
+        card.size.width = 100.0;
+    }
+    let options = Options {
+        capture_node_ranks: true,
+        width_policy: WidthPolicy::FitWidth {
+            max_width: 250.0,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        },
+        ..Default::default()
+    };
+    (graph, options)
+}
+
+#[test]
+fn fit_width_retries_when_a_routed_loop_overhangs_the_card_row() {
+    let (mut graph, options) = width_trial_cards();
+    let mut relation = edge(0, 0);
+    let port = PortSideHint::FixedOffset {
+        side: Side::Left,
+        offset: 0.0,
+    };
+    relation.source_port = port;
+    relation.target_port = port;
+    graph.edges.push(relation);
+    let natural = Options {
+        width_policy: WidthPolicy::Natural,
+        ..options
+    };
+    let layout = layout_with_control(&graph, &natural, &mut NoopWorkControl).unwrap();
+    assert_eq!(layout.node_ranks, [0, 0]);
+    assert_eq!(layout.bounds.width, 272.0);
+
+    let fitted = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    assert_eq!(fitted.node_ranks, [0, 1]);
+    assert_eq!(fitted.bounds.width, 128.0);
+    assert!(
+        fitted.edges[0]
+            .points
+            .iter()
+            .any(|point| point.x < fitted.nodes[0].x)
+    );
+}
+
+#[test]
+fn fit_width_retries_with_painted_node_outsets() {
+    let (mut graph, options) = width_trial_cards();
+    graph.fit_width_node_outsets = vec![[10.0, 0.0], [0.0, 10.0]];
+    let fitted = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    assert_eq!(fitted.node_ranks, [0, 1]);
+    assert_eq!(fitted.bounds.width, 100.0);
+    assert_eq!(
+        crate::geom::width_with_node_outsets(
+            fitted.bounds.width,
+            &fitted.nodes,
+            &graph.fit_width_node_outsets,
+        ),
+        120.0,
+    );
+}
+
+#[test]
+fn card_grid_rejects_invalid_fit_width_node_outsets() {
+    let (mut graph, options) = width_trial_cards();
+    for outsets in [
+        vec![[1.0, 2.0]],
+        vec![[f64::NAN, 0.0]; 2],
+        vec![[0.0, -1.0]; 2],
+    ] {
+        graph.fit_width_node_outsets = outsets;
+        assert!(matches!(
+            layout_with_control(&graph, &options, &mut NoopWorkControl),
+            Err(LayoutError::InvalidInput("invalid FitWidth node outsets"))
+        ));
+    }
 }
 
 #[test]

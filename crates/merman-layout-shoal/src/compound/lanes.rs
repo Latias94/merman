@@ -21,8 +21,8 @@ use crate::flat::{
 };
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
-    Axis, Direction, Graph, GroupSpec, LayoutError, LayoutOutput, MarkerMetrics, Options, Point,
-    PortSideHint, Rect, Side, Size, WidthPolicy,
+    Axis, Direction, Graph, GroupSpec, LayoutError, LayoutOutput, Options, Point, PortSideHint,
+    Rect, Side, Size, WidthPolicy,
 };
 use std::cmp::{Ordering, Reverse};
 
@@ -220,7 +220,7 @@ fn choose_sides(
     let gap = options.spacing.edge.max(1.0);
     for wire in wires {
         work.visit(1)?;
-        let markers = [wire.spec.start_marker, wire.spec.end_marker];
+        let runways = wire.spec.marker_runways();
         let ends = wire.ends;
         let needs_apron = options.strict_lane_routing
             && ends.iter().any(|end| matches!(end, End::Lane { .. }))
@@ -243,10 +243,7 @@ fn choose_sides(
             if let PortSideHint::FixedOffset { offset, .. } = hint {
                 shells[index].keep_offset(side, offset)?;
             }
-            let (room, peer) = (
-                finite(markers[end].length + gap)?,
-                finite(markers[1 - end].length + gap)?,
-            );
+            let (room, peer) = (finite(runways[end] + gap)?, finite(runways[1 - end] + gap)?);
             if inward {
                 if side == axes.start
                     && let Some(title) = shells[index].title
@@ -331,6 +328,7 @@ fn shell_contacts(
     options: &Options,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
+    work.charge(shells.len())?;
     let mut faces = filled::<[Vec<fit_title::Slot>; 4]>(shells.len(), Default::default())?;
     for (index, wire) in wires.iter().enumerate() {
         work.visit(1)?;
@@ -398,7 +396,7 @@ fn shell_contacts(
                 .iter()
                 .fold(options.spacing.corner_clearance, |acc, s| {
                     let sp = &wires[s.wire].spec;
-                    acc.max([sp.start_marker, sp.end_marker][s.end].width * 0.5)
+                    acc.max(sp.port_widths()[s.end] * 0.5)
                 });
             let center = cross(side, rect.center());
             let span = (across(
@@ -447,7 +445,7 @@ fn travel(wire: &Wire, end: usize) -> Contact {
 fn movable_span(
     end: End,
     side: Side,
-    marker: MarkerMetrics,
+    port_width: f64,
     nodes: &[Rect],
     shells: &[(Rect, Option<Point>)],
     graph: &Graph,
@@ -466,7 +464,7 @@ fn movable_span(
                     height: r.height,
                 },
             );
-            let inset = options.spacing.corner_clearance.max(marker.width * 0.5);
+            let inset = options.spacing.corner_clearance.max(port_width * 0.5);
             Some((r, (len - 2.0 * inset).max(0.0)))
         }
         End::Item {
@@ -492,9 +490,13 @@ fn reserve_shell_leads(
     for fixed in [true, false] {
         for (id, wire) in wires.iter_mut().enumerate() {
             work.visit(1)?;
-            if wire.flat() || deferred[id] {
+            if (wire.flat() && (!deferred[id] || route::items(wire, graph).is_some()))
+                || (deferred[id] && !fixed)
+            {
                 continue;
             }
+            let widths = wire.spec.port_widths();
+            let separate_ports = options.strict_lane_routing || wire.spec.shaft_width > 0.0;
             for (end, marker) in [wire.spec.start_marker, wire.spec.end_marker]
                 .into_iter()
                 .enumerate()
@@ -504,7 +506,7 @@ fn reserve_shell_leads(
                 if movable_span(
                     wire.ends[end],
                     public.side,
-                    marker,
+                    widths[end],
                     nodes,
                     shells,
                     graph,
@@ -532,7 +534,7 @@ fn reserve_shell_leads(
                     };
                     for side in sides.into_iter().flatten() {
                         let Some((rect, span)) =
-                            movable_span(term, side, marker, nodes, shells, graph, options)
+                            movable_span(term, side, widths[end], nodes, shells, graph, options)
                         else {
                             continue;
                         };
@@ -546,7 +548,8 @@ fn reserve_shell_leads(
                         router.blocked_contacts(
                             id as u32,
                             (at, stem),
-                            marker,
+                            (&wire.spec, end),
+                            separate_ports,
                             &mut blocked,
                             work,
                         )?;
@@ -582,7 +585,12 @@ fn reserve_shell_leads(
                         break;
                     }
                 }
-                router.reserve_lead(id as u32, (contact.at, contact.side), marker, work)?;
+                router.reserve_lead(
+                    id as u32,
+                    (contact.at, contact.side),
+                    (&wire.spec, end),
+                    work,
+                )?;
             }
         }
     }
@@ -833,7 +841,7 @@ fn finish_attempt(
             }
         }
     }
-    if custom {
+    if boundary_routing {
         reserve_shell_leads(
             &mut wires,
             &drawing.nodes,
@@ -851,7 +859,7 @@ fn finish_attempt(
         if w.route.is_none() || boundary_exit {
             let id = u32::try_from(id).map_err(|_| crate::WorkError::ArithmeticOverflow)?;
             let mut edge = if boundary_exit {
-                let foreign = closed.for_wire(w, lane_geometry.owners);
+                let foreign = closed.excluding_endpoints(w, lane_geometry.owners);
                 bypass.draw(id, w, foreign, &mut router, work)?
             } else {
                 let contacts = [travel(w, 0), travel(w, 1)].map(|p| (p.at, p.side));
@@ -958,7 +966,7 @@ fn finish_attempt(
             && deferred[id]
             && !route::clears_closed_lanes(
                 edge.points.iter().copied().map(point),
-                closed.for_wire(&w, lane_geometry.owners),
+                closed.excluding_endpoints(&w, lane_geometry.owners),
                 &lane_geometry.rects,
                 w.spec.shaft_width * 0.5,
                 work,
@@ -1793,7 +1801,7 @@ pub(super) fn finish_pending(
         ..*ctx
     };
     let margins = initial_margins(&columns, required_exits, work)?;
-    let closed = route::ClosedLanes::new(&root_ctx, &owners, work)?;
+    let closed = route::ClosedLanes::new(root_ctx.graph, &owners, work)?;
     let lane_geom = route::Lanes {
         axes,
         owners: &owners,
@@ -1860,7 +1868,7 @@ pub(super) fn root(
     let mut columns = reserved(shells.len())?;
     columns.extend(shells.iter().map(|s| s.column(axes)));
     let order = ColumnOrder::new(&columns, &owners, work)?;
-    let closed = route::ClosedLanes::new(ctx, &owners, work)?;
+    let closed = route::ClosedLanes::new(ctx.graph, &owners, work)?;
     choose_sides(
         &mut wires,
         &mut shells,

@@ -1,6 +1,7 @@
-use super::{Bounds, Bvh, BvhEntry, compare_rays};
+use super::{Bounds, Bvh, BvhEntry, compare_rays, line_side};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{Point, WorkError};
+use std::cmp::Ordering;
 use std::ops::{ControlFlow, Range};
 
 #[derive(Clone, Copy)]
@@ -24,14 +25,6 @@ impl CrossingLeg {
     }
 
     pub(crate) fn crossing(self, other: Self) -> Option<Point> {
-        self.intersection(other, false)
-    }
-
-    fn painted_crossing(self, other: Self) -> Option<Point> {
-        self.intersection(other, true)
-    }
-
-    fn intersection(self, other: Self, sampled: bool) -> Option<Point> {
         let (p, q) = (self, other);
         if !p.bounds().overlaps(q.bounds()) {
             return None;
@@ -48,7 +41,7 @@ impl CrossingLeg {
                 return Some(at);
             }
         } else if p.start.x == p.end.x && q.start.y == q.end.y {
-            return q.intersection(p, sampled);
+            return q.crossing(p);
         }
         if p.end == q.end {
             // Count an intersection at a common interior knot only if the four rays alternate.
@@ -69,24 +62,34 @@ impl CrossingLeg {
             let inside = |r| compare_rays(a, r).is_lt() && compare_rays(r, b).is_lt();
             return (inside(c) != inside(d)).then_some(p.end);
         }
-        let [q0, q1] = sides(p, [q.start, q.end], sampled);
-        let [p0, p1] = sides(q, [p.start, p.end], sampled);
+        let [q0, q1] = [q.start, q.end].map(|at| p.side(at));
+        let [p0, p1] = [p.start, p.end].map(|at| q.side(at));
         if opposite(q0, q1) && opposite(p0, p1) {
-            let t = fraction(p0.abs(), p1.abs());
+            let [a, b] = distances(q, [p.start, p.end]);
+            let t = fraction(a.abs(), b.abs());
             return Some(Point {
                 x: interpolate(p.start.x, p.end.x, t),
                 y: interpolate(p.start.y, p.end.y, t),
             });
         }
-        if q1 == 0.0 && opposite(p0, p1) && strictly_inside(q.end, p) {
-            let [before, after] = sides(p, [q.start, q.next?], sampled);
-            return opposite(before, after).then_some(q.end);
+        if q1.is_eq() && opposite(p0, p1) && strictly_inside(q.end, p) {
+            return opposite(q0, p.side(q.next?)).then_some(q.end);
         }
-        if p1 == 0.0 && opposite(q0, q1) && strictly_inside(p.end, q) {
-            let [before, after] = sides(q, [p.start, p.next?], sampled);
-            return opposite(before, after).then_some(p.end);
+        if p1.is_eq() && opposite(q0, q1) && strictly_inside(p.end, q) {
+            return opposite(p0, q.side(p.next?)).then_some(p.end);
         }
         None
+    }
+
+    fn side(self, at: Point) -> Ordering {
+        let (a, b) = (self.start, self.end);
+        if a.y == b.y {
+            at.y.partial_cmp(&a.y).expect("finite crossing coordinates")
+        } else if a.x == b.x {
+            at.x.partial_cmp(&a.x).expect("finite crossing coordinates")
+        } else {
+            line_side(a, b, at)
+        }
     }
 }
 
@@ -103,8 +106,8 @@ fn strictly_inside(at: Point, leg: CrossingLeg) -> bool {
     }
 }
 
-fn opposite(a: f64, b: f64) -> bool {
-    (a < 0.0 && b > 0.0) || (b < 0.0 && a > 0.0)
+fn opposite(a: Ordering, b: Ordering) -> bool {
+    a.is_lt() && b.is_gt() || a.is_gt() && b.is_lt()
 }
 
 fn delta(a: Point, b: Point) -> Point {
@@ -122,8 +125,8 @@ fn delta(a: Point, b: Point) -> Point {
     }
 }
 
-// Signed distances share a scale across both probes, so they can also locate the intersection.
-fn sides(leg: CrossingLeg, probes: [Point; 2], sampled: bool) -> [f64; 2] {
+// Only the intersection coordinates are approximate. Classification uses the exact signs.
+fn distances(leg: CrossingLeg, probes: [Point; 2]) -> [f64; 2] {
     let (a, b) = (leg.start, leg.end);
     if a.y == b.y || a.x == b.x {
         let across = |p: Point| if a.y == b.y { p.y } else { p.x };
@@ -136,27 +139,24 @@ fn sides(leg: CrossingLeg, probes: [Point; 2], sampled: bool) -> [f64; 2] {
             positions.map(|p| p * 0.5 - origin * 0.5)
         };
     }
-    let d = delta(a, b);
-    let [v, w] = probes.map(|p| delta(a, p));
-    let determinant = |d: Point, v: Point| {
-        let (x, y) = (d.x * v.y, d.y * v.x);
-        let cross = x - y;
-        // Interpolated compound knots carry roundoff from curve sampling.
-        if sampled
-            && x.is_finite()
-            && y.is_finite()
-            && cross.abs() <= 16.0 * f64::EPSILON * x.abs().max(y.abs())
-        {
-            0.0
-        } else {
-            cross
-        }
+    let difference = |p: Point| Point {
+        x: p.x - a.x,
+        y: p.y - a.y,
     };
-    let raw = [determinant(d, v), determinant(d, w)];
-    if raw
-        .iter()
-        .all(|r| r.is_finite() && r.abs() >= f64::MIN_POSITIVE)
-    {
+    let mut vectors = [b, probes[0], probes[1]].map(difference);
+    if vectors.iter().any(|v| !v.x.is_finite() || !v.y.is_finite()) {
+        vectors = [b, probes[0], probes[1]].map(|p| Point {
+            x: p.x * 0.5 - a.x * 0.5,
+            y: p.y * 0.5 - a.y * 0.5,
+        });
+    }
+    let [d, v, w] = vectors;
+    let determinant = |d: Point, v: Point| {
+        let right = d.y * v.x;
+        d.x.mul_add(v.y, -right) + d.y.mul_add(-v.x, right)
+    };
+    let raw = [v, w].map(|probe| determinant(d, probe));
+    if raw.iter().all(|r| r.is_finite()) && raw.iter().any(|r| r.abs() >= f64::MIN_POSITIVE) {
         return raw;
     }
     let s = d.x.abs().max(d.y.abs());
@@ -168,7 +168,7 @@ fn sides(leg: CrossingLeg, probes: [Point; 2], sampled: bool) -> [f64; 2] {
         x: d.x / s,
         y: d.y / s,
     };
-    let scaled = [v, w].map(|u| {
+    [v, w].map(|u| {
         determinant(
             d,
             Point {
@@ -176,21 +176,13 @@ fn sides(leg: CrossingLeg, probes: [Point; 2], sampled: bool) -> [f64; 2] {
                 y: u.y / t,
             },
         )
-    });
-    // Preserve an exact zero detected in the original arithmetic at ordinary scales.
-    if raw
-        .iter()
-        .any(|r| r.abs() >= f64::MIN_POSITIVE && r.is_finite())
-        && raw.iter().all(|r| r.is_finite())
-    {
-        raw
-    } else {
-        scaled
-    }
+    })
 }
 
 fn fraction(a: f64, b: f64) -> f64 {
-    if a + b < f64::INFINITY {
+    if a == 0.0 && b == 0.0 {
+        0.5
+    } else if a + b < f64::INFINITY {
         a / (a + b)
     } else if a > b {
         1.0 / (1.0 + b / a)
@@ -217,6 +209,10 @@ pub(crate) struct CrossingSegment {
 }
 
 impl CrossingSegment {
+    pub(crate) fn endpoints(&self) -> [Point; 2] {
+        [self.leg.start, self.leg.end]
+    }
+
     fn through_at(self, contact: Point) -> bool {
         self.leg.end == contact
             && self.leg.next.is_some_and(|next| {
@@ -254,7 +250,7 @@ pub(crate) fn push_crossing_segment(
             start: prev.leg.start,
             ..leg
         };
-        if strictly_inside(start, whole) && sides(whole, [start, start], false)[0] == 0.0 {
+        if strictly_inside(start, whole) && whole.side(start).is_eq() {
             prev.leg.end = end;
             return Ok(());
         }
@@ -607,7 +603,6 @@ pub(crate) fn count_crossing_pairs(
     segments: &[CrossingSegment],
     edges: usize,
     limit: u64,
-    sampled: bool,
     mut accept: impl FnMut(u32, u32, Point) -> bool,
     work: &mut Work<'_>,
 ) -> LayoutResult<u64> {
@@ -618,18 +613,13 @@ pub(crate) fn count_crossing_pairs(
     work.charge(edges)?;
     let mut visited = filled(edges, u32::MAX)?;
     let mut count = 0;
-    let cross = if sampled {
-        CrossingLeg::painted_crossing
-    } else {
-        CrossingLeg::crossing
-    };
     let highest = segments.last().unwrap().owner;
     for &segment in segments {
         if segment.owner == highest {
             break;
         }
         work.visit(1)?;
-        let result = index.visit(segment, cross, work, |other, at, _| {
+        let result = index.visit(segment, CrossingLeg::crossing, work, |other, at, _| {
             let stamp = &mut visited[other as usize];
             if *stamp != segment.owner && accept(segment.owner, other, at) {
                 *stamp = segment.owner;

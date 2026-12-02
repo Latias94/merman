@@ -26,6 +26,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 const IN_LINE: f64 = 0.5;
+pub(super) const GROUP_PORT_OUTSIDE_FACE: LayoutError =
+    LayoutError::InvalidInput("port offset outside group face");
 
 pub(super) struct LeafOrders {
     pub(super) slots: Vec<Option<LevelOrder>>,

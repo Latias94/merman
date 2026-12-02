@@ -8,9 +8,19 @@ use std::ops::ControlFlow::{Break, Continue};
 struct Runway {
     edge: usize,
     bounds: Bounds,
+    loop_contact: Option<LoopContact>,
 }
 
-pub(super) struct Runways(Bvh<Runway>);
+pub(super) struct Runways {
+    index: Bvh<Runway>,
+    native: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct LoopGuard {
+    pub(super) contact: LoopContact,
+    pub(super) markers: [Option<Bounds>; 2],
+}
 
 pub(super) enum Blockage {
     Clear,
@@ -29,6 +39,13 @@ impl Runways {
         if parts.len() > 1 {
             for part in parts {
                 work.visit(1)?;
+                if [part.from, part.to]
+                    .into_iter()
+                    .any(|end| sites[end.site].contact == Contact::JunctionCenter)
+                {
+                    continue;
+                }
+                let loop_contact = same_loop_contact(part, sites);
                 for end in [part.from, part.to] {
                     let s = sites[end.site];
                     if (s.marker.length > 0.0 || s.runway > 0.0) && s.marker.width > 0.0 {
@@ -39,20 +56,28 @@ impl Runways {
                             } else {
                                 s.runway.max(s.marker.length + MIN_MARKER_LEAD)
                             },
-                            ..s.marker
+                            width: if native {
+                                s.port_width.max(s.marker.width)
+                            } else {
+                                s.marker.width
+                            },
                         };
                         push(
                             &mut runways,
                             Runway {
                                 edge: part.edge,
                                 bounds: Bounds::marker(s.at, side, marker),
+                                loop_contact,
                             },
                         )?;
                     }
                 }
             }
         }
-        Ok(Self(Bvh::build_with_work(runways, |r| r.bounds, work)?))
+        Ok(Self {
+            index: Bvh::build_with_work(runways, |r| r.bounds, work)?,
+            native,
+        })
     }
 
     pub(super) fn blockage(
@@ -62,41 +87,96 @@ impl Runways {
         path: &[RoutePoint],
         work: &mut Work<'_>,
     ) -> LayoutResult<Blockage> {
-        if self.0.items().is_empty() || path.is_empty() {
+        self.check(edge, contacts, path, None, work)
+    }
+
+    pub(super) fn clears_loop(
+        &self,
+        edge: usize,
+        guard: LoopGuard,
+        path: &[RoutePoint],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        Ok(!matches!(
+            self.check(edge, [guard.contact.at; 2], path, Some(guard), work)?,
+            Blockage::Middle(_)
+        ))
+    }
+
+    fn check(
+        &self,
+        edge: usize,
+        contacts: [Point; 2],
+        path: &[RoutePoint],
+        loop_guard: Option<LoopGuard>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Blockage> {
+        if self.index.items().is_empty() || path.is_empty() {
             return Ok(Blockage::Clear);
         }
         work.visit(path.len())?;
         let (start, end) = (position(path[0]), position(path[path.len() - 1]));
-        let leads = [
-            Bounds::between(contacts[0], start),
-            Bounds::between(end, contacts[1]),
-        ];
+        let leads = [[contacts[0], start], [end, contacts[1]]];
+        let lead_bounds = leads.map(|[from, to]| Bounds::between(from, to));
         let envelope = path[1..]
             .iter()
             .fold(Bounds::between(start, start), |mut e, &p| {
                 e.include(position(p));
                 e
             });
-        let lead_hit = |b: Bounds| leads.iter().any(|&lead| b.overlaps(lead));
+        let envelope = loop_guard
+            .into_iter()
+            .flat_map(|guard| guard.markers.into_iter().flatten())
+            .fold(envelope, Bounds::union);
+        let lead_hit = |b: Bounds| lead_bounds.iter().any(|&lead| b.overlaps(lead));
         let mut blockage = Blockage::Clear;
-        let _ = self.0.visit(|entry| -> LayoutResult<_> {
+        let _ = self.index.visit(|entry| -> LayoutResult<_> {
             work.visit(1)?;
-            let bounds = match entry {
+            let runway = match entry {
                 BvhEntry::Node(b) => return Ok(Continue(b.overlaps(envelope) || lead_hit(b))),
                 BvhEntry::Item(r) if r.edge == edge => return Ok(Continue(true)),
-                BvhEntry::Item(r) => r.bounds,
+                BvhEntry::Item(r) => r,
             };
-            if lead_hit(bounds) {
+            let bounds = runway.bounds;
+            let hits = if self.native {
+                leads.map(|[from, to]| bounds.intersects_segment(from, to, false))
+            } else {
+                lead_bounds.map(|lead| bounds.overlaps(lead))
+            };
+            let touches_lead = hits.into_iter().any(|hit| hit);
+            if let Some(guard) = loop_guard
+                && runway.loop_contact != Some(guard.contact)
+                && (touches_lead
+                    || guard
+                        .markers
+                        .into_iter()
+                        .flatten()
+                        .any(|marker| bounds.overlaps_strictly(marker)))
+            {
+                blockage = Blockage::Middle(bounds);
+                return Ok(Break(()));
+            }
+            let inside = |p| bounds.intersects_segment(p, p, false);
+            if touches_lead {
                 blockage = Blockage::FixedLead;
-                if bounds.intersects_segment(start, start, false)
-                    || bounds.intersects_segment(end, end, false)
-                {
+                if !self.native && (inside(start) || inside(end)) {
                     return Ok(Continue(true));
                 }
             }
             if bounds.overlaps(envelope) {
-                work.visit(path.len() - 1)?;
-                if path
+                let first = if hits[0] && inside(start) {
+                    escape(path.iter(), inside, work)?.unwrap_or(0)
+                } else {
+                    0
+                };
+                let last = if hits[1] && inside(end) {
+                    path.len() - escape(path.iter().rev(), inside, work)?.unwrap_or(0)
+                } else {
+                    path.len()
+                };
+                let middle = &path[first.min(last)..last];
+                work.visit(middle.len().saturating_sub(1))?;
+                if middle
                     .windows(2)
                     .any(|l| bounds.intersects_segment(position(l[0]), position(l[1]), false))
                 {
@@ -175,6 +255,20 @@ impl Runways {
     }
 }
 
+fn escape<'a>(
+    points: impl Iterator<Item = &'a RoutePoint>,
+    inside: impl Fn(Point) -> bool,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<usize>> {
+    for (index, &point) in points.enumerate() {
+        work.visit(1)?;
+        if !inside(position(point)) {
+            return Ok(Some(index));
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,9 +279,61 @@ mod tests {
             .iter()
             .copied()
             .enumerate()
-            .map(|(edge, bounds)| Runway { edge, bounds })
+            .map(|(edge, bounds)| Runway {
+                edge,
+                bounds,
+                loop_contact: None,
+            })
             .collect();
-        Runways(Bvh::build_with_work(runways, |r| r.bounds, work).unwrap())
+        Runways {
+            index: Bvh::build_with_work(runways, |r| r.bounds, work).unwrap(),
+            native: true,
+        }
+    }
+
+    #[test]
+    fn escaping_a_fixed_runway_does_not_permit_reentry() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let runway = Bounds {
+            x: [8.0, 12.0],
+            y: [-2.0, 40.0],
+        };
+        let contacts = [point([0.0, 0.0]), point([0.0, 10.0])];
+        let middle = [[10.0, 0.0], [20.0, 0.0], [20.0, 10.0], [5.0, 10.0]]
+            .map(|at| knot(point(at), Axis::Horizontal));
+        let runways = scene(&[runway], &mut work);
+        for (contacts, path) in [
+            (contacts, middle),
+            ([contacts[1], contacts[0]], {
+                let mut reversed = middle;
+                reversed.reverse();
+                reversed
+            }),
+        ] {
+            assert!(matches!(
+                runways.blockage(1, contacts, &path, &mut work).unwrap(),
+                Blockage::Middle(blocked) if blocked == runway
+            ));
+        }
+        let mut split_exit = [
+            knot(point([10.0, 0.0]), Axis::Horizontal),
+            knot(point([11.0, 0.0]), Axis::Horizontal),
+            middle[1],
+            middle[2],
+        ];
+        for contacts in [
+            [contacts[0], point([25.0, 10.0])],
+            [point([25.0, 10.0]), contacts[0]],
+        ] {
+            assert!(matches!(
+                runways
+                    .blockage(1, contacts, &split_exit, &mut work)
+                    .unwrap(),
+                Blockage::FixedLead
+            ));
+            split_exit.reverse();
+        }
     }
 
     #[test]

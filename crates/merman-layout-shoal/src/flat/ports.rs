@@ -935,6 +935,18 @@ struct ParallelMember {
     order: [(f64, f64); 2],
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ParallelFan {
+    pub(super) contact: f64,
+    pub(super) depth: f64,
+}
+
+#[derive(Default)]
+pub(super) struct ParallelPorts {
+    pub(super) direct: Vec<[f64; 2]>,
+    pub(super) fans: Vec<[Option<ParallelFan>; 2]>,
+}
+
 fn contiguous_contacts(
     cached: &mut Option<Vec<f64>>,
     (indices, offsets): (&[u32], &[f64]),
@@ -973,14 +985,14 @@ pub(super) fn balance_parallel_ports(
     x: &[f64],
     side_ports: &[[Option<SidePort>; 2]],
     work: &mut Work<'_>,
-) -> LayoutResult<Vec<[f64; 2]>> {
+) -> LayoutResult<ParallelPorts> {
     if !g.has_local_parallel_links {
-        return Ok(Vec::new());
+        return Ok(ParallelPorts::default());
     }
     work.visit(g.direct.len())?;
     let has_direct = g.direct.contains(&true);
     if g.rank.len() == c.nodes.len() && !has_direct {
-        return Ok(Vec::new());
+        return Ok(ParallelPorts::default());
     }
     let mut direct_counts = Vec::new();
     if has_direct {
@@ -1037,7 +1049,7 @@ pub(super) fn balance_parallel_ports(
         )?;
     }
     if members.len() < 2 {
-        return Ok(Vec::new());
+        return Ok(ParallelPorts::default());
     }
     let cmp = |(a, ax): (f64, f64), (b, bx): (f64, f64)| a.total_cmp(&b).then(ax.total_cmp(&bx));
     work.charge_sort(members.len())?;
@@ -1049,7 +1061,7 @@ pub(super) fn balance_parallel_ports(
     });
     work.check()?;
 
-    let mut direct = Vec::new();
+    let mut result = ParallelPorts::default();
     let mut face_contacts: [Vec<Option<Vec<f64>>>; 2] = [Vec::new(), Vec::new()];
     let mut ink_gaps = Vec::new();
     work.visit(members.len())?;
@@ -1067,6 +1079,8 @@ pub(super) fn balance_parallel_ports(
         let mut previous = None::<[(f64, f64); 2]>;
         let mut widths = None::<[f64; 2]>;
         let mut max_width = [0.0_f64; 2];
+        let mut lead = [0.0_f64; 2];
+        let mut fan_safe = [true; 2];
         let mut required = 0.0_f64;
         let mut reserves_ink = false;
         let mut ink_span = 0.0;
@@ -1113,6 +1127,20 @@ pub(super) fn balance_parallel_ports(
                     .any(|marker| marker.length == 0.0 && marker.width > 0.0);
             let port_width = port_widths(member);
             max_width = std::array::from_fn(|end| max_width[end].max(port_width[end]));
+            let mut runways = spec.marker_runways();
+            let mut hard_ports = [
+                spec.start_marker.length > 0.0 || spec.start_label.is_some(),
+                spec.end_marker.length > 0.0 || spec.end_label.is_some(),
+            ];
+            if link.from != a {
+                runways.swap(0, 1);
+                hard_ports.swap(0, 1);
+            }
+            for end in 0..2 {
+                lead[end] = lead[end].max(runways[end]);
+                fan_safe[end] &=
+                    member.segments.is_some() && !hard_ports[end] && runways[end] <= LEAD;
+            }
             if let Some(prev_w) = widths {
                 let half_sum = half_width_sum(prev_w, port_width);
                 required = required.max(half_sum);
@@ -1132,7 +1160,7 @@ pub(super) fn balance_parallel_ports(
             diamond_offset(c.nodes[v].contour, graph.direction)
                 .map(|shift| g.width[v] - 2.0 * shift.x.abs())
         };
-        let mut ranges = nodes.map(|v| {
+        let measured = nodes.map(|v| {
             let width = g.width[v];
             let span = c.nodes[v]
                 .port_span
@@ -1140,17 +1168,22 @@ pub(super) fn balance_parallel_ports(
                 .min(diamond_span(v).unwrap_or(width));
             [-span * 0.5, span * 0.5]
         });
+        let mut ranges = measured;
+        let mut fanned = [false; 2];
         if reserves_ink && !ink_fits(&ranges) {
             for (side, v) in nodes.into_iter().enumerate() {
+                let authored = c.nodes[v].port_span;
+                let outline = diamond_span(v)
+                    .or_else(|| (authored.is_some() && fan_safe[side]).then_some(g.width[v]));
                 if degrees[side] == pair.len()
-                    && c.nodes[v].port_span.is_none_or(|span| span > 0.0)
-                    && let Some(outline) = diamond_span(v)
+                    && authored.is_none_or(|span| span > 0.0 && fan_safe[side])
+                    && let Some(outline) = outline
+                    && ranges[side][1] - ranges[side][0] < ink_span
                 {
-                    // A single diamond bundle can use the shoulders beyond its preferred
-                    // span. The contour still has a normal hit with room for the widest ink.
                     let half = outline * 0.5 - corner.max(max_width[side] * 0.5);
                     if half > ranges[side][1] {
                         ranges[side] = [-half, half];
+                        fanned[side] = authored.is_some();
                     }
                 }
             }
@@ -1220,20 +1253,36 @@ pub(super) fn balance_parallel_ports(
                 }
                 shift
             };
-            let [source, target] = center.map(|offset| offset + shift);
+            let rails = center.map(|offset| offset + shift);
+            let [source, target] = rails;
+            for end in 0..2 {
+                let rail = rails[end];
+                if !fanned[end] || rail == 0.0 {
+                    continue;
+                }
+                if result.fans.is_empty() {
+                    work.charge(c.links.len())?;
+                    result.fans = filled(c.links.len(), [None; 2])?;
+                }
+                let position = (rail / ranges[end][1]).clamp(-1.0, 1.0);
+                result.fans[member.edge][end] = Some(ParallelFan {
+                    contact: position * measured[end][1],
+                    depth: lead[end] + 4.0 - 2.0 * position.abs(),
+                });
+            }
             if let Some([s, t]) = member.segments {
                 g.source_offset[s] = source;
                 g.target_offset[t] = target;
             } else {
-                if direct.is_empty() {
+                if result.direct.is_empty() {
                     work.charge(c.links.len())?;
-                    direct = filled(c.links.len(), [0.0; 2])?;
+                    result.direct = filled(c.links.len(), [0.0; 2])?;
                 }
-                direct[member.edge] = [source, target];
+                result.direct[member.edge] = [source, target];
             }
         }
     }
-    Ok(direct)
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -2150,6 +2199,7 @@ mod tests {
                 &mut work,
             )
             .unwrap()
+            .direct
             .is_empty()
         );
         work.finish().unwrap();

@@ -6,7 +6,7 @@ pub(crate) use crossings::{
     CrossingLeg, CrossingSegment, count_crossing_pairs, push_crossing_segment,
 };
 
-use crate::{MarkerMetrics, Point, Rect, Side, Size};
+use crate::{LayoutError, MarkerMetrics, Point, Rect, Side, Size};
 use std::cmp::Ordering;
 
 /// Measure the union of the layout extent and the candidate's individual node paint extents.
@@ -61,6 +61,26 @@ impl Bounds {
             x: [rect.x, rect.x + rect.width],
             y: [rect.y, rect.y + rect.height],
         }
+    }
+
+    pub(crate) fn checked_rect(rect: Rect) -> Result<Self, LayoutError> {
+        if !rect.x.is_finite()
+            || !rect.y.is_finite()
+            || !rect.width.is_finite()
+            || !rect.height.is_finite()
+            || rect.width < 0.0
+            || rect.height < 0.0
+        {
+            return Err(LayoutError::InvalidInput("invalid rectangle"));
+        }
+        let bounds = Self::of(rect);
+        if !bounds.finite()
+            || (rect.width > 0.0 && bounds.x[0] == bounds.x[1])
+            || (rect.height > 0.0 && bounds.y[0] == bounds.y[1])
+        {
+            return Err(LayoutError::Precision("unrepresentable rectangle extent"));
+        }
+        Ok(bounds)
     }
 
     pub(crate) fn centered(at: Point, size: Size) -> Self {

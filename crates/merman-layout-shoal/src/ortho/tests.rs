@@ -710,6 +710,39 @@ fn fixed_polyline_spans_take_a_clear_diagonal_and_keep_blocked_detours() {
 }
 
 #[test]
+fn finite_obstacles_with_collapsed_extents_or_overflowing_halos_report_precision() {
+    let x = 2.0_f64.powi(54);
+    let spans = [OrthogonalSpan {
+        start: (point(x - 4.0, 0.0), Side::Right),
+        end: (point(x + 4.0, 8.0), Side::Left),
+    }];
+    let route = |wall, gap| {
+        route_fixed_spans(
+            &[wall],
+            None,
+            gap,
+            &spans,
+            RoutingStyle::Polyline,
+            &mut NoopWorkControl,
+        )
+    };
+    for wall in [rect(x, 0.0, 1.0, 8.0), rect(0.0, x, 8.0, 1.0)] {
+        assert_eq!(
+            route(wall, 0.0),
+            Err(LayoutError::Precision("unrepresentable rectangle extent"))
+        );
+    }
+    assert_eq!(
+        route(rect(f64::MAX * 0.75, 0.0, f64::MAX * 0.25, 8.0), 2.0e300),
+        Err(LayoutError::Precision("orthogonal obstacle halo overflow"))
+    );
+    assert!(matches!(
+        route(rect(x, 0.0, -1.0, 8.0), 0.0),
+        Err(LayoutError::InvalidInput(_))
+    ));
+}
+
+#[test]
 fn polyline_shortcuts_distinguish_collapsed_crossings_from_exact_tangency() {
     for reach in [20.0, 2.0_f64.powi(54), 1.0e200] {
         let start = (point(-reach, -reach), Side::Right);

@@ -1,6 +1,6 @@
 //! Declarative end-wall apron routing and lateral margin planning for cross-lane edges.
 
-use super::route::{Lanes, clears_closed_lanes, runway};
+use super::route::{ForeignLanes, Lanes, clears_closed_lanes, runway};
 use super::scene::{LaneScene, Proposal, build_knots, fits_runway};
 use super::*;
 use crate::Spacing;
@@ -243,7 +243,7 @@ pub(super) struct ApronState<'a> {
     pub(super) current: &'a [[f64; 2]],
     pub(super) side_used: &'a [[usize; 2]],
     pub(super) can_retry: bool,
-    pub(super) foreign: &'a [usize],
+    pub(super) foreign: ForeignLanes<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -322,11 +322,10 @@ fn build_gate_geometry(
     let face_side = gate.side.resolve_side(axes, apron_side);
     let mut contact = scene.contact(wire, end, slot, face_side)?;
     if gate.is_shifted() {
-        let marker = [wire.spec.start_marker, wire.spec.end_marker][end];
         let (rect, span) = movable_span(
             wire.ends[end],
             face_side,
-            marker,
+            wire.spec.port_widths()[end],
             scene.nodes,
             &lanes.rects,
             scene.graph,
@@ -568,7 +567,7 @@ struct Search<'a, 'scene> {
     guards: [f64; 2],
     half_rail_ink: f64,
     lateral_step: f64,
-    foreign: &'a [usize],
+    foreign: ForeignLanes<'a>,
     lanes: &'a Lanes<'a>,
 }
 
@@ -762,7 +761,6 @@ fn flexible_gates(
     let rects = slots.map(|s| scene.nodes[s]);
     let lane = lanes.owners[slot];
     let shell = lanes.rects[lane].0;
-    let marker = [wire.spec.start_marker, wire.spec.end_marker][end];
     let pitch = scene.spacing.port_pitch.max(edge);
     let mut result = Vec::new();
     for (side, kind) in [
@@ -785,7 +783,7 @@ fn flexible_gates(
         let range = movable_span(
             wire.ends[end],
             face_side,
-            marker,
+            wire.spec.port_widths()[end],
             scene.nodes,
             &lanes.rects,
             scene.graph,

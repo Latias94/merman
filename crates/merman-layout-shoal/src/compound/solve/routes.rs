@@ -265,13 +265,13 @@ fn dist(a: Point, b: Point) -> f64 {
 
 fn stub(
     port: Contact,
-    marker: f64,
+    [runway, marker]: [f64; 2],
     gap: f64,
     walls: LegWalls<'_>,
     bounds: Size,
     work: &mut Work<'_>,
 ) -> LayoutResult<Point> {
-    let mut tip = towards(port.at, port.side, finite(marker + gap)?);
+    let mut tip = towards(port.at, port.side, finite(runway.max(marker + gap))?);
     tip.x = tip.x.clamp(0.0, bounds.width);
     tip.y = tip.y.clamp(0.0, bounds.height);
     walls.hits(
@@ -290,8 +290,8 @@ fn stub(
         work,
     )?;
     let room = dist(port.at, tip);
-    if room < marker
-        && marker - room > f64::EPSILON * (1.0 + port.at.x.abs() + port.at.y.abs()) * 4.0
+    if room < runway
+        && runway - room > f64::EPSILON * (1.0 + port.at.x.abs() + port.at.y.abs()) * 4.0
     {
         return Err(LayoutError::Unroutable(
             "compound port has no room for its marker shaft",
@@ -382,7 +382,7 @@ fn connect(
         Option<Rect>,
         Option<Rect>,
     ),
-    (inner, outer, markers): (Contact, Contact, [f64; 2]),
+    (inner, outer, leads): (Contact, Contact, [[f64; 2]; 2]),
     max_ortho_grid_nodes: usize,
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<Point>> {
@@ -393,15 +393,15 @@ fn connect(
         if inner.side == opposite(outer.side)
             && cross(inner.side, inner.at) == cross(inner.side, outer.at)
             && towards(inner.at, inner.side, len) == outer.at
-            && len >= markers[0] + markers[1]
+            && len >= leads[0][0] + leads[1][0]
             && walls.clear(&[inner.at, outer.at], work)?
         {
             pts.push(outer.at);
             return Ok(pts);
         }
         let rim = fit.corridor[opposite(outer.side) as usize];
-        let start = stub(inner, markers[0], gap, walls, fit.size, work)?;
-        let end = stub(outer, markers[1], gap.max(rim), walls, fit.size, work)?;
+        let start = stub(inner, leads[0], gap, walls, fit.size, work)?;
+        let end = stub(outer, leads[1], gap.max(rim), walls, fit.size, work)?;
         let try_z_levels = |avoid_title: Option<Rect>,
                             require_sep: bool,
                             work: &mut Work<'_>|
@@ -417,10 +417,13 @@ fn connect(
             let (near, far) = (along(inner.side, start), along(inner.side, end));
             let outer_lim = along(
                 inner.side,
-                towards(outer.at, outer.side, markers[1] + min_sep),
+                towards(outer.at, outer.side, leads[1][0].max(leads[1][1] + min_sep)),
             );
-            let outer_stub = along(inner.side, towards(outer.at, outer.side, markers[1] + gap));
-            let inner_lim = along(inner.side, towards(inner.at, inner.side, markers[0]));
+            let outer_stub = along(
+                inner.side,
+                towards(outer.at, outer.side, leads[1][0].max(leads[1][1] + gap)),
+            );
+            let inner_lim = along(inner.side, towards(inner.at, inner.side, leads[0][0]));
             if (outer_lim - inner_lim) * sign < 0.0 {
                 return Ok(None);
             }
@@ -660,7 +663,7 @@ fn title_jog_depth(options: &Options) -> f64 {
 }
 
 fn title_runways(wire: &Wire, border: usize, options: &Options) -> [f64; 2] {
-    let runways = wire.spec.sweep_runways();
+    let runways = wire.spec.marker_runways();
     let member = 1 - border;
     let marker = [wire.spec.start_marker, wire.spec.end_marker][member];
     [
@@ -844,7 +847,9 @@ fn boundary_leg(
             || (outer.at.x - t.center().x).abs()
                 >= t.width / 2.0 + wire.title_clearance(border, fit.title_margin())
     });
-    let markers = [wire.spec.start_marker.length, wire.spec.end_marker.length];
+    let runways = wire.spec.marker_runways();
+    let marker_lengths = [wire.spec.start_marker.length, wire.spec.end_marker.length];
+    let leads = [0, 1].map(|end| [runways[end], marker_lengths[end]]);
     let ports = (
         wire.contacts[0].unwrap().side,
         wire.contacts[1].unwrap().side,
@@ -871,7 +876,7 @@ fn boundary_leg(
             // Direct 1-point projection straight onto the group face (zero border-zone Z-bend).
             if cross(side, at) == cross(side, outer.at)
                 && towards(at, side, len) == outer.at
-                && len >= markers[border]
+                && len >= runways[border]
                 && title_clear
                 && (LegWalls {
                     index: walls.index(work)?,
@@ -961,14 +966,14 @@ fn boundary_leg(
             let gap = options
                 .spacing
                 .edge
-                .min((seam_depth - markers[border]).max(0.0) * 0.5);
+                .min((seam_depth - runways[border]).max(0.0) * 0.5);
             let min_sep = options.spacing.edge.min(options.spacing.port_pitch);
             let path = connect(
                 fit,
                 blockers,
                 prev_legs,
                 (gap, min_sep, protected_title, raw_title, None),
-                (dummy, outer, [0.0, markers[border]]),
+                (dummy, outer, [[0.0; 2], leads[border]]),
                 options.caps.max_ortho_grid_nodes,
                 work,
             )?;
@@ -1021,7 +1026,7 @@ fn boundary_leg(
             raw_title,
             Some(nodes[slot]),
         ),
-        (inner, outer, [markers[member], markers[border]]),
+        (inner, outer, [leads[member], leads[border]]),
         options.caps.max_ortho_grid_nodes,
         work,
     )?;
@@ -1262,8 +1267,8 @@ pub(super) fn straighten_group_contacts(
                 continue;
             }
             let rect = rects[slot];
-            let marker = [wires[wi].spec.start_marker, wires[wi].spec.end_marker][end];
-            let inset = options.spacing.corner_clearance.max(marker.width * 0.5);
+            let width = wires[wi].spec.port_widths()[end];
+            let inset = options.spacing.corner_clearance.max(width * 0.5);
             let lo = cross(
                 side,
                 Point {
@@ -1295,7 +1300,8 @@ pub(super) fn straighten_group_contacts(
                     (oj != wi || oe != end)
                         && matches!(o.ends[oe], End::Item { slot: os, .. } if os == slot)
                         && o.contacts[oe].is_some_and(|oc| {
-                            oc.side == side && (cross(side, oc.at) - new_c).abs() < pitch
+                            let gap = pitch.max(width * 0.5 + o.spec.port_widths()[oe] * 0.5);
+                            oc.side == side && (cross(side, oc.at) - new_c).abs() < gap
                         })
                 })
             });

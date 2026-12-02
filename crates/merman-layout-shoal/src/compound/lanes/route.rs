@@ -53,9 +53,28 @@ pub(super) struct ClosedLanes {
     closed: Vec<usize>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct ForeignLanes<'a> {
+    closed: &'a [usize],
+    endpoints: [usize; 2],
+}
+
+impl<'a> ForeignLanes<'a> {
+    pub(super) fn is_empty(self) -> bool {
+        self.iter().next().is_none()
+    }
+
+    pub(super) fn iter(self) -> impl DoubleEndedIterator<Item = usize> + Clone + 'a {
+        self.closed
+            .iter()
+            .copied()
+            .filter(move |lane| !self.endpoints.contains(lane))
+    }
+}
+
 impl ClosedLanes {
-    pub(super) fn new(ctx: &Pass<'_>, owners: &[usize], work: &mut Work<'_>) -> LayoutResult<Self> {
-        let ids = &ctx.graph.lane_order;
+    pub(super) fn new(graph: &Graph, owners: &[usize], work: &mut Work<'_>) -> LayoutResult<Self> {
+        let ids = &graph.lane_order;
         work.charge(ids.len())?;
         let mut prefix = filled(ids.len(), 0)?;
         for &lane in owners {
@@ -66,7 +85,7 @@ impl ClosedLanes {
         let mut count = 0;
         for (index, (entry, &id)) in prefix.iter_mut().zip(ids).enumerate() {
             work.visit(1)?;
-            if *entry > 0 || ctx.graph.groups[id.0 as usize].title.is_some() {
+            if *entry > 0 || graph.groups[id.0 as usize].title.is_some() {
                 count += 1;
                 closed.push(index);
             }
@@ -80,12 +99,16 @@ impl ClosedLanes {
         lo < hi && self.prefix[lo] < self.prefix[hi - 1]
     }
 
-    pub(super) fn for_wire(&self, wire: &Wire, owners: &[usize]) -> &[usize] {
-        let ends = wire.ends.map(|end| match end {
+    fn endpoints(wire: &Wire, owners: &[usize]) -> [usize; 2] {
+        wire.ends.map(|end| match end {
             End::Lane { index, .. } => index,
             End::Item { slot, .. } => owners[slot],
             End::Border { .. } => unreachable!("the lane bank is the root scope"),
-        });
+        })
+    }
+
+    pub(super) fn for_wire(&self, wire: &Wire, owners: &[usize]) -> &[usize] {
+        let ends = Self::endpoints(wire, owners);
         let (lo, hi) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
         if lo < hi {
             &self.closed[self.prefix[lo]..self.prefix[hi - 1]]
@@ -93,16 +116,23 @@ impl ClosedLanes {
             &[]
         }
     }
+
+    pub(super) fn excluding_endpoints(&self, wire: &Wire, owners: &[usize]) -> ForeignLanes<'_> {
+        ForeignLanes {
+            closed: &self.closed,
+            endpoints: Self::endpoints(wire, owners),
+        }
+    }
 }
 
 pub(super) fn clears_closed_lanes(
     points: impl IntoIterator<Item = Point>,
-    foreign: &[usize],
+    foreign: ForeignLanes<'_>,
     shells: &[(Rect, Option<Point>)],
     half_stroke: f64,
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
-    let (Some(&first), Some(&last)) = (foreign.first(), foreign.last()) else {
+    let (Some(first), Some(last)) = (foreign.iter().next(), foreign.iter().next_back()) else {
         return Ok(true);
     };
     let bank = Bounds::of(shells[first].0).union(Bounds::of(shells[last].0));
@@ -114,7 +144,7 @@ pub(super) fn clears_closed_lanes(
         work.visit(1)?;
         let ink = inflate(Bounds::between(from, to), half_stroke);
         if ink.overlaps_strictly(bank) {
-            for &lane in foreign {
+            for lane in foreign.iter() {
                 work.visit(1)?;
                 let bounds = Bounds::of(shells[lane].0);
                 if bounds.has_area() && ink.overlaps_strictly(bounds) {
@@ -570,9 +600,9 @@ pub(super) fn improve(
                         side_used: &side_used,
                         can_retry: can_retry && interior.is_none(),
                         foreign: if required_exits && needs_exit {
-                            closed.for_wire(wire, lanes.owners)
+                            closed.excluding_endpoints(wire, lanes.owners)
                         } else {
-                            &[]
+                            ForeignLanes::default()
                         },
                     },
                     work,

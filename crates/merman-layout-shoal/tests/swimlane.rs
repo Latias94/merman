@@ -447,8 +447,11 @@ fn shell_to_member_respects_fixed_contacts_inward_marker_shafts_and_mixed_labels
         ] {
             assert!(!interior_overlap(a, b), "{direction:?} {a:?} {b:?}");
         }
-        assert!(!enters(&path.points, start));
-        assert!(!enters(&path.points, end));
+        assert!(
+            !enters(&path.points, start),
+            "{direction:?} {start:?} {path:?}"
+        );
+        assert!(!enters(&path.points, end), "{direction:?} {end:?} {path:?}");
     }
 }
 

@@ -65,7 +65,18 @@ fn ten_parallel_edges_keep_ink_clearance_after_leaving_a_tight_diamond() {
             assert_eq!(drawing.stats.reversed_edges, 2);
             let hub = drawing.nodes[0];
             let target = drawing.nodes[1];
-            for x in [hub.x + hub.width + 1.0, target.x - 1.0] {
+            for (index, wire) in drawing.edges.iter().enumerate() {
+                let first = wire.points.first().unwrap();
+                let last = wire.points.last().unwrap();
+                let [hub_contact, target_contact] = if (6..8).contains(&index) {
+                    [last, first]
+                } else {
+                    [first, last]
+                };
+                assert!((hub_contact.y - hub.center().y).abs() <= hub.height * 0.54 * 0.5 + 1e-6);
+                assert!((target_contact.y - target.center().y).abs() <= span * 0.5 + 1e-6);
+            }
+            for x in [hub.x + hub.width + 10.0, target.x - 10.0] {
                 let mut tracks: Vec<_> = drawing
                     .edges
                     .iter()
@@ -82,6 +93,37 @@ fn ten_parallel_edges_keep_ink_clearance_after_leaving_a_tight_diamond() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn unmarked_parallel_fans_use_explicit_rectangular_contacts_instead_of_widening_them() {
+    let mut source = node(120.0, 88.0, 0);
+    source.port_span = Some(10.0);
+    let mut target = node(120.0, 88.0, 1);
+    target.port_span = Some(10.0);
+    let mut graph = Graph::default();
+    graph.direction = Direction::Right;
+    graph.nodes = vec![source, target];
+    for _ in 0..3 {
+        let mut wire = edge(0, 1);
+        wire.shaft_width = 6.0;
+        graph.edges.push(wire);
+    }
+    let drawing = layout(&graph, &Options::default()).unwrap();
+    let [source, target] = [drawing.nodes[0], drawing.nodes[1]];
+    for wire in &drawing.edges {
+        assert!((wire.points.first().unwrap().y - source.center().y).abs() <= 5.0 + 1e-6);
+        assert!((wire.points.last().unwrap().y - target.center().y).abs() <= 5.0 + 1e-6);
+    }
+    let mut tracks: Vec<_> = drawing
+        .edges
+        .iter()
+        .map(|wire| at_x(&wire.points, source.x + source.width + 10.0))
+        .collect();
+    tracks.sort_unstable_by(f64::total_cmp);
+    for [first, next] in tracks.array_windows() {
+        assert!(next - first + 1e-6 >= 6.0 + PORT_INK_GAP);
     }
 }
 

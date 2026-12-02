@@ -2,7 +2,7 @@ use super::{fit_title as fit, fit_title as ports, fit_title::Fit, *};
 use crate::compound::{hierarchy, sides};
 use crate::{
     Direction, EdgeId, GroupId, GroupSpec, Insets, MarkerMetrics, NoopWorkControl, Options,
-    OrderHint, PackingPolicy, TitlePosition, WidthPolicy, layout,
+    OrderHint, PackingPolicy, RoutingStyle, TitlePosition, WidthPolicy, layout,
 };
 
 fn size(width: f64, height: f64) -> Size {
@@ -1559,6 +1559,53 @@ fn oversized_boundary_marker() -> (Graph, Options) {
         fold_wide_ranks: false,
     };
     (graph, options)
+}
+
+#[test]
+fn compound_boundary_leads_keep_the_measured_runways_and_fixed_slot_width() {
+    let mut group = group(0, None, Direction::Down);
+    group.padding.left = 90.0;
+    group.padding.right = 90.0;
+    let mut pinned = edge(GroupId(0), NodeId(0));
+    pinned.source_port = PortSideHint::FixedOffset {
+        side: Side::Top,
+        offset: 0.0,
+    };
+    pinned.target_port = PortSideHint::Side(Side::Left);
+    pinned.start_marker = MarkerMetrics {
+        width: 12.0,
+        length: 10.0,
+    };
+    pinned.shaft_width = 40.0;
+    pinned.set_marker_runways([80.0, 0.0]);
+    let mut free = pinned;
+    free.source_port = PortSideHint::Side(Side::Top);
+    free.target_port = PortSideHint::Side(Side::Right);
+    let graph = Graph {
+        nodes: vec![node(0, 60.0, 40.0, Some(0))],
+        groups: vec![group],
+        edges: vec![free, pinned],
+        ..Graph::default()
+    };
+    let options = Options {
+        routing: RoutingStyle::Orthogonal,
+        ..Options::default()
+    };
+    let drawing = layout(&graph, &options).unwrap();
+    let group = drawing.groups[0].rect;
+    assert_eq!(tip(&drawing.edges[1], 0).x, group.center().x);
+    assert!((tip(&drawing.edges[0], 0).x - group.center().x).abs() >= 40.0);
+    for route in &drawing.edges {
+        let contact = tip(route, 0);
+        let runway = route
+            .points
+            .iter()
+            .take_while(|knot| knot.x == contact.x)
+            .last()
+            .unwrap();
+        assert_eq!(contact.y, group.y);
+        assert!(runway.y - contact.y >= 80.0, "{route:?}");
+    }
 }
 
 #[test]
