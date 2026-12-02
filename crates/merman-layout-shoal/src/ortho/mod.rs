@@ -196,10 +196,7 @@ fn route_span_batch(
         return Err(LayoutError::InvalidInput("invalid parallel route spacing"));
     }
     router.trails.spacing = parallel_spacing;
-    for track in tracks {
-        work.visit(1)?;
-        router.record_route(track, &mut work)?;
-    }
+    router.trails.seed(tracks, &mut work)?;
     let mut soft = hard.map(|walls| SoftClearance {
         walls,
         tight: None,
