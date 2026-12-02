@@ -6,9 +6,12 @@ use crate::resources::CheckedBytes;
 use crate::runtime::SharedWriter;
 use merman::OperationControl;
 use merman_fs_tx::engine::StageSlot;
-#[cfg(feature = "parallel-markdown")]
-use rayon::prelude::*;
 use std::sync::Mutex;
+#[cfg(feature = "parallel-markdown")]
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicUsize, Ordering},
+};
 
 pub(crate) struct MarkdownRenderContext<'a> {
     renderer: &'a PreparedGraphicalRender,
@@ -52,34 +55,13 @@ pub(crate) fn render_charts(
 
     #[cfg(feature = "parallel-markdown")]
     if charts.len() > 1 && context.jobs > 1 {
-        let mut builder = rayon::ThreadPoolBuilder::new().num_threads(context.jobs);
-        #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-        {
-            let stack_bytes = merman::svg::export::RECURSIVE_SVG_BACKEND_STACK_BYTES;
-            if stack_bytes > 0 {
-                builder = builder.stack_size(stack_bytes).start_handler(|_| {
-                    merman::svg::export::mark_current_thread_has_large_export_stack();
-                });
-            }
-        }
-        #[cfg(not(any(feature = "png", feature = "jpeg", feature = "pdf")))]
-        {
-            builder = builder.stack_size(8 * 1024 * 1024);
-        }
-        let pool = builder.build().map_err(|error| {
-            CliError::InvalidInput(format!("failed to configure Markdown render jobs: {error}"))
-        })?;
-        let rendered = pool.install(|| {
-            charts
-                .par_iter()
-                .zip(slots.into_par_iter())
-                .zip(urls.into_par_iter())
-                .enumerate()
-                .map(|(index, ((chart, slot), url))| {
-                    render_chart(context, chart, slot, url, chart_number(index))
-                })
-                .collect::<Vec<_>>()
-        });
+        let rendered = try_map_render_jobs(
+            context.jobs,
+            charts.iter().zip(slots).zip(urls),
+            |index, ((chart, slot), url)| {
+                Ok(render_chart(context, chart, slot, url, chart_number(index)))
+            },
+        )?;
         return collect_chart_results(rendered);
     }
 
@@ -88,6 +70,77 @@ pub(crate) fn render_charts(
             render_chart(context, chart, slot, url, chart_number(index))
         },
     ))
+}
+
+#[cfg(feature = "parallel-markdown")]
+pub(crate) fn try_map_render_jobs<T: Send, R: Send + Sync>(
+    jobs: usize,
+    items: impl ExactSizeIterator<Item = T>,
+    render: impl Fn(usize, T) -> Result<R, CliError> + Sync,
+) -> Result<Vec<R>, CliError> {
+    let jobs = jobs.min(items.len());
+    if jobs < 2 {
+        return items
+            .enumerate()
+            .map(|(index, item)| render(index, item))
+            .collect();
+    }
+
+    let work: Vec<_> = items
+        .map(|item| (Mutex::new(Some(item)), OnceLock::new()))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let failed = OnceLock::new();
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    let stack_bytes = merman::svg::export::RECURSIVE_SVG_BACKEND_STACK_BYTES;
+    #[cfg(not(any(feature = "png", feature = "jpeg", feature = "pdf")))]
+    let stack_bytes = 8 * 1024 * 1024;
+
+    std::thread::scope(|scope| -> std::io::Result<()> {
+        for _ in 0..jobs {
+            let mut builder = std::thread::Builder::new();
+            if stack_bytes > 0 {
+                builder = builder.stack_size(stack_bytes);
+            }
+            builder.spawn_scoped(scope, || {
+                #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+                if stack_bytes > 0 {
+                    merman::svg::export::mark_current_thread_has_large_export_stack();
+                }
+                while failed.get().is_none() {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((item, completed)) = work.get(index) else {
+                        break;
+                    };
+                    let item = item
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .expect("render job claimed once");
+                    match render(index, item) {
+                        Ok(result) => {
+                            let _ = completed.set(result);
+                        }
+                        Err(error) => {
+                            let _ = failed.set(error);
+                            break;
+                        }
+                    }
+                }
+            })?;
+        }
+        Ok(())
+    })
+    .map_err(|error| {
+        CliError::InvalidInput(format!("failed to configure Markdown render jobs: {error}"))
+    })?;
+    if let Some(error) = failed.into_inner() {
+        return Err(error);
+    }
+    Ok(work
+        .into_iter()
+        .map(|(_, completed)| completed.into_inner().expect("render job completed"))
+        .collect())
 }
 
 fn collect_chart_results(
@@ -157,6 +210,29 @@ mod tests {
         ArtifactNamespace, GenerationDialect, GenerationOwner, LockedRecoveredRoot, RelativeTarget,
         TargetGeneration, TransactionEntryPlan, TransactionPlan, TransactionRole,
     };
+
+    #[test]
+    fn parallel_render_jobs_cannot_yield_into_another_chart_while_admitted() {
+        let policy = ResolvedResourcePolicy::for_profile(
+            merman::model::resources::ResourceProfile::UnboundedForTrustedInput,
+        );
+        let admission = BackendAdmission::for_svg(&policy).unwrap();
+        let control = OperationControl::new();
+        let simultaneous = std::sync::Barrier::new(2);
+        let rendered = try_map_render_jobs(2, 0..8, |index, chart| {
+            let permit = admission.acquire_initial_controlled(1, &control)?;
+            if index < 2 {
+                simultaneous.wait();
+            }
+            assert!(rayon::yield_now().is_none());
+            drop(permit);
+            Ok(chart)
+        })
+        .unwrap();
+
+        assert_eq!(rendered, (0..8).collect::<Vec<_>>());
+        assert!(admission.peak_concurrent_permits() >= 2);
+    }
 
     #[test]
     fn trusted_native_markdown_batch_achieves_parallel_concurrency() {

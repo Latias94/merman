@@ -4,9 +4,12 @@ use crate::io::{is_native_markdown_path, lexical_absolute};
 use crate::markdown::{
     self, MarkdownImage, MarkdownLinkRelocation, NumberedOutputNamespace, ScannedMarkdown,
 };
+use crate::output::transaction_targets::observe_target;
 use crate::output::{AcquiredTransaction, PublicationGuards};
 use crate::render::{MarkdownRenderContext, render_markdown_charts};
-use crate::resources::{ByteLedgerKind, CheckedBytes, CountLedgerKind, ResolvedResourcePolicy};
+use crate::resources::{
+    ByteLedgerKind, CheckedBytes, CliResourceLimitId, CountLedgerKind, ResolvedResourcePolicy,
+};
 use crate::runtime::{RunContext, SharedWriter};
 use merman_fs_tx::engine::{
     ArtifactNamespace, GenerationDialect, GenerationManifest, GenerationOwner, RelativeTarget,
@@ -167,12 +170,48 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
         return Ok(());
     }
 
-    let approved = requested.approve(&publications, &approved_root_path)?;
-    let previous = read_previous_manifest(&approved.manifest_path, &approved.root)?;
-    let previous = previous
-        .as_ref()
-        .map(|previous| validate_previous_generation(previous, &approved))
+    let mut approved = requested.approve(&publications, &approved_root_path)?;
+    let mut backup_bytes = resources.checked_bytes(ByteLedgerKind::StagedOutput);
+    let manifest = observe_target(
+        &approved.manifest_path,
+        approved.manifest.generation.clone(),
+        &mut backup_bytes,
+        Some(GenerationManifest::MAX_ENCODED_BYTES),
+        &control,
+        |_| {},
+    )?;
+    approved.manifest.generation = manifest.generation;
+    let previous = manifest
+        .captured_bytes
+        .map(|bytes| {
+            let previous = GenerationManifest::decode_bounded(&bytes, &approved.root)?;
+            validate_previous_generation(&previous, &approved)
+        })
         .transpose()?;
+    let stale_targets = previous
+        .as_ref()
+        .map_or(&[][..], ValidatedPreviousGeneration::stale_artifacts);
+    let mut stale = approved.approve_stale_targets(&acquired, &publications, stale_targets)?;
+    for target in approved
+        .artifacts
+        .iter_mut()
+        .chain(&mut approved.document)
+        .chain(&mut stale)
+    {
+        let path = target.target.to_path(&approved.root)?;
+        target.generation = observe_target(
+            &path,
+            target.generation.clone(),
+            &mut backup_bytes,
+            None,
+            &control,
+            |_| {},
+        )?
+        .generation;
+    }
+    let plan = transaction_plan(&approved, &stale)?;
+    plan.validate_pinned_backup_bytes(resources.value(CliResourceLimitId::MaxStagedBytes))?;
+
     if !charts.is_empty() {
         materialize_artifact_directory(
             &publications,
@@ -182,13 +221,9 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
         )?;
     }
 
-    let stale_targets = previous
-        .as_ref()
-        .map_or(&[][..], ValidatedPreviousGeneration::stale_artifacts);
-    let stale = approved.approve_stale_targets(&acquired, &publications, stale_targets)?;
-
-    let plan = transaction_plan(&approved, &stale)?;
-    let mut staging = context.publication.begin_transaction(acquired, plan)?;
+    let mut staging = context
+        .publication
+        .begin_transaction(acquired, plan, &control)?;
     let setup = (|| {
         let manifest = GenerationManifest::new(
             staging.transaction_id().to_owned(),
@@ -272,9 +307,7 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
     if let Err(error) = crate::operation::checkpoint(&control, merman::OperationPhase::Emit) {
         return abort_staging(context, staging, error);
     }
-    // This is the final recoverable cancellation boundary. Once readiness starts, the durable
-    // commit state machine must finish or use its existing rollback/recovery protocol.
-    let ready = context.publication.ready_transaction(staging)?;
+    let ready = context.publication.ready_transaction(staging, &control)?;
     context.publication.commit_transaction(ready)?;
     report_chart_count(quiet, charts.len(), &context.stderr);
     report_publication(quiet, &requested, &images, &context.stderr);
@@ -567,24 +600,6 @@ fn materialize_artifact_directory(
         )));
     }
     Ok(())
-}
-
-fn read_previous_manifest(
-    path: &Path,
-    root: &Path,
-) -> Result<Option<GenerationManifest>, CliError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => GenerationManifest::read_bounded(path, root)
-            .map(Some)
-            .map_err(Into::into),
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(merman_fs_tx::engine::TransactionError::Operational {
-            operation: "inspect generation manifest",
-            path: path.to_path_buf(),
-            source,
-        }
-        .into()),
-    }
 }
 
 fn validate_previous_generation(

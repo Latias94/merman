@@ -491,7 +491,7 @@ cat README.md | merman-cli batch - \
   --output-dir README.merman
 ```
 
-The `parallel-markdown` Cargo feature adds Rayon-backed bounded scheduling and the `--jobs` option. It implies `markdown`; it does not affect single renders. Without it, `batch` remains fully supported and renders charts serially.
+The `parallel-markdown` Cargo feature adds bounded scheduling on dedicated chart workers and the `--jobs` option. It implies `markdown` and does not affect single renders. Without it, `batch` remains fully supported and renders charts serially.
 
 Strict `mmdc` Markdown uses the pinned upstream fence scanner and output naming. To keep recovery honest, its rewritten document and artifacts must remain below one transaction root on one filesystem; split-root layouts are rejected before output creation or network access. Changing `-e` or `--artefacts` publishes the new namespace but leaves files from the previous namespace untouched.
 

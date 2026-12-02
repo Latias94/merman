@@ -994,6 +994,7 @@ mod tests {
             source,
             &merman::OperationControl::new(),
             stderr,
+            std::convert::identity,
         )
         .expect("Rustdoc SVG render")
     }

@@ -38,6 +38,9 @@ use std::sync::{Arc, OnceLock};
 #[cfg(feature = "markdown")]
 const NUMBERED_PREFLIGHT_CHECKPOINT_INTERVAL: usize = 64;
 
+#[cfg(feature = "markdown")]
+pub(crate) mod transaction_targets;
+
 pub(crate) struct LocalPreflight {
     invocation: ResolvedInvocation,
     publications: PublicationGuards,
@@ -1994,17 +1997,27 @@ pub(crate) trait PublicationBackend {
         &mut self,
         acquired: AcquiredTransaction,
         plan: merman_fs_tx::engine::TransactionPlan,
+        control: &merman::OperationControl,
     ) -> Result<merman_fs_tx::engine::StagingTransaction, CliError> {
         let (_, locked) = acquired.into_parts();
-        locked.begin(plan).map_err(Into::into)
+        locked
+            .begin_with_checkpoint(plan, || {
+                crate::operation::checkpoint(control, merman::OperationPhase::Emit)
+            })
+            .map_err(transaction_preparation_error)
     }
 
     #[cfg(feature = "markdown")]
     fn ready_transaction(
         &mut self,
         staging: merman_fs_tx::engine::StagingTransaction,
+        control: &merman::OperationControl,
     ) -> Result<merman_fs_tx::engine::ReadyTransaction, CliError> {
-        staging.ready().map_err(Into::into)
+        staging
+            .ready_with_checkpoint(|| {
+                crate::operation::checkpoint(control, merman::OperationPhase::Emit)
+            })
+            .map_err(transaction_preparation_error)
     }
 
     #[cfg(feature = "markdown")]
@@ -2033,6 +2046,16 @@ pub(crate) trait PublicationBackend {
     ) -> Result<(), CliError> {
         staging.abort()?;
         Ok(())
+    }
+}
+
+#[cfg(feature = "markdown")]
+fn transaction_preparation_error(
+    error: merman_fs_tx::engine::PreparationError<CliError>,
+) -> CliError {
+    match error {
+        merman_fs_tx::engine::PreparationError::Transaction(error) => CliError::from(error),
+        merman_fs_tx::engine::PreparationError::Control(error) => error,
     }
 }
 

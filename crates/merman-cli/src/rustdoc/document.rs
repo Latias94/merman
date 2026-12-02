@@ -15,11 +15,9 @@ use merman_doc::{
     write_diagram_html,
 };
 use merman_fs_tx::same_file;
-#[cfg(feature = "parallel-markdown")]
-use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug)]
 pub(crate) struct GeneratedRustdocBundle {
@@ -141,6 +139,37 @@ struct UniqueRenderTask {
     theme: RustdocTheme,
 }
 
+type UniqueRenderResult = Result<String, Arc<CliError>>;
+
+fn collect_rendered_svgs(
+    tasks: &[UniqueRenderTask],
+    resources: &ResolvedResourcePolicy,
+    #[cfg_attr(not(feature = "parallel-markdown"), allow(unused_variables))] jobs: usize,
+    render: impl Fn(&UniqueRenderTask, &Mutex<CheckedBytes>) -> Result<UniqueRenderResult, CliError>
+    + Sync,
+) -> Result<Vec<UniqueRenderResult>, CliError> {
+    let cache_bytes = Mutex::new(resources.checked_bytes(ByteLedgerKind::StagedOutput));
+    #[cfg(feature = "parallel-markdown")]
+    return crate::render::try_map_render_jobs(jobs, tasks.iter(), |_, task| {
+        render(task, &cache_bytes)
+    });
+    #[cfg(not(feature = "parallel-markdown"))]
+    tasks
+        .iter()
+        .map(|task| render(task, &cache_bytes))
+        .collect()
+}
+
+fn retain_cached_svg(cache_bytes: &Mutex<CheckedBytes>, svg: String) -> Result<String, CliError> {
+    let bytes = u64::try_from(svg.len())
+        .map_err(|_| CliError::InvalidOutput("Rustdoc SVG cache size overflow".to_string()))?;
+    cache_bytes
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .try_add(bytes)?;
+    Ok(svg)
+}
+
 struct GenerationState<'a> {
     config: &'a Config,
     resources: &'a ResolvedResourcePolicy,
@@ -210,7 +239,7 @@ pub(crate) fn generate(
         planned_fragments.push(state.plan_fragment(fragment_index, fragment)?);
     }
 
-    // Pass 2: render each unique (source, theme) once, in parallel when Rayon is available.
+    // Pass 2: render and budget each unique (source, theme) once, using dedicated workers.
     let (mut rendered_svgs, unique_render_tasks) =
         state.render_unique_diagrams(&planned_fragments, jobs)?;
 
@@ -490,7 +519,7 @@ impl GenerationState<'_> {
     fn render_unique_diagrams(
         &self,
         fragments: &[PlannedFragment],
-        #[cfg_attr(not(feature = "parallel-markdown"), allow(unused_variables))] jobs: usize,
+        jobs: usize,
     ) -> Result<(Vec<Option<String>>, usize), CliError> {
         if self.unique_sources.is_empty() {
             return Ok((Vec::new(), 0));
@@ -509,7 +538,7 @@ impl GenerationState<'_> {
         }
         let task_count = tasks.len();
 
-        let run_task = |task: &UniqueRenderTask| -> Result<String, Arc<CliError>> {
+        let results = collect_rendered_svgs(&tasks, self.resources, jobs, |task, cache_bytes| {
             let unique = &self.unique_sources[task.unique_index];
             let pipeline = match &unique.single_base_id {
                 Some(base_id) => {
@@ -522,46 +551,18 @@ impl GenerationState<'_> {
                 RustdocTheme::Light => &renderers.light,
                 RustdocTheme::Dark => &renderers.dark,
             };
-            crate::render::execute_rustdoc_svg_raw(
+            match crate::render::execute_rustdoc_svg_raw(
                 renderer,
                 &pipeline,
                 &unique.source,
                 &task_control,
                 self.stderr,
-            )
-            .map_err(Arc::new)
-        };
-
-        #[cfg(feature = "parallel-markdown")]
-        let results: Vec<Result<String, Arc<CliError>>> = {
-            let jobs = jobs.min(tasks.len());
-            if tasks.len() > 1 && jobs > 1 {
-                let mut builder = rayon::ThreadPoolBuilder::new().num_threads(jobs);
-                #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-                {
-                    let stack_bytes = merman::svg::export::RECURSIVE_SVG_BACKEND_STACK_BYTES;
-                    if stack_bytes > 0 {
-                        builder = builder.stack_size(stack_bytes).start_handler(|_| {
-                            merman::svg::export::mark_current_thread_has_large_export_stack();
-                        });
-                    }
-                }
-                #[cfg(not(any(feature = "png", feature = "jpeg", feature = "pdf")))]
-                {
-                    builder = builder.stack_size(8 * 1024 * 1024);
-                }
-                let pool = builder.build().map_err(|error| {
-                    CliError::InvalidInput(format!(
-                        "failed to configure Rustdoc render jobs: {error}"
-                    ))
-                })?;
-                pool.install(|| tasks.par_iter().map(run_task).collect())
-            } else {
-                tasks.iter().map(run_task).collect()
+                |svg| retain_cached_svg(cache_bytes, svg),
+            ) {
+                Ok(retained) => retained.map(Ok),
+                Err(error) => Ok(Err(Arc::new(error))),
             }
-        };
-        #[cfg(not(feature = "parallel-markdown"))]
-        let results: Vec<Result<String, Arc<CliError>>> = tasks.iter().map(run_task).collect();
+        })?;
 
         if results.iter().any(Result::is_err) {
             let failures = self.chart_failures(fragments, &results)?;
@@ -574,7 +575,7 @@ impl GenerationState<'_> {
     fn chart_failures(
         &self,
         fragments: &[PlannedFragment],
-        results: &[Result<String, Arc<CliError>>],
+        results: &[UniqueRenderResult],
     ) -> Result<Vec<CliError>, CliError> {
         struct UniqueFailureSummary {
             entries: Vec<(Arc<str>, Arc<str>, Arc<CliError>)>,
@@ -1291,6 +1292,48 @@ mod tests {
     }
 
     #[test]
+    fn unique_diagram_svg_cache_stops_at_the_first_aggregate_overflow() {
+        use crate::resources::ResourceLedgerError;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut policy = resources();
+        let svg = "<svg/>";
+        let svg_bytes = u64::try_from(svg.len()).unwrap();
+        policy
+            .apply_override("max_staged_bytes", 2 * svg_bytes)
+            .unwrap();
+        let tasks: Vec<_> = (0..3)
+            .flat_map(|unique_index| {
+                [RustdocTheme::Light, RustdocTheme::Dark].map(|theme| UniqueRenderTask {
+                    unique_index,
+                    theme,
+                })
+            })
+            .collect();
+        let rendered = AtomicUsize::new(0);
+        let error = collect_rendered_svgs(&tasks, &policy, 1, |_, cache_bytes| {
+            rendered.fetch_add(1, Ordering::Relaxed);
+            retain_cached_svg(cache_bytes, svg.to_string()).map(Ok)
+        })
+        .unwrap_err();
+
+        assert_eq!(rendered.load(Ordering::Relaxed), 3);
+        assert!(matches!(
+            error,
+            CliError::Resource(source)
+                if matches!(
+                    *source,
+                    ResourceLedgerError::LimitExceeded {
+                        limit: "max_staged_bytes",
+                        actual,
+                        max,
+                        ..
+                    } if actual == 3 * svg_bytes && max == 2 * svg_bytes
+                )
+        ));
+    }
+
+    #[test]
     fn cancellation_stops_markdown_admission() {
         let root = tempfile::tempdir().unwrap();
         let config = write_config(root.path(), "include_mmd!(\"missing.mmd\")\n", "hide");
@@ -1312,6 +1355,7 @@ mod tests {
             "not a diagram",
             &control,
             &stderr(),
+            std::convert::identity,
         )
         .unwrap_err();
         assert!(
@@ -1937,6 +1981,7 @@ mod tests {
                 flowchart,
                 &control,
                 &stderr(),
+                std::convert::identity,
             )
             .unwrap();
             let direct_dark = crate::render::execute_rustdoc_svg_raw(
@@ -1945,6 +1990,7 @@ mod tests {
                 flowchart,
                 &control,
                 &stderr(),
+                std::convert::identity,
             )
             .unwrap();
             let unrebased_light = crate::render::execute_rustdoc_svg_raw(
@@ -1953,6 +1999,7 @@ mod tests {
                 flowchart,
                 &control,
                 &stderr(),
+                std::convert::identity,
             )
             .unwrap();
             let rebased_light = rebase_static_inline_svg(
@@ -1990,6 +2037,7 @@ mod tests {
             sequence,
             &control,
             &stderr(),
+            std::convert::identity,
         )
         .unwrap();
         let direct_seq_dark = crate::render::execute_rustdoc_svg_raw(
@@ -1998,6 +2046,7 @@ mod tests {
             sequence,
             &control,
             &stderr(),
+            std::convert::identity,
         )
         .unwrap();
         let mut expected_raw_html = String::new();
