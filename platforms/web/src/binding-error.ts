@@ -1,6 +1,12 @@
 import { isBindingErrorPayload, type BindingErrorPayload } from "./public-catalog.js";
 
-/** A failed binding operation with the original transport payload fields. */
+/**
+ * A failed binding operation with the original transport payload fields.
+ *
+ * Structured cloning (`structuredClone()`, `MessagePort.postMessage()`) only preserves
+ * standard `Error` properties across realms. Forward `{ ...error }` across Worker or
+ * message boundaries to keep all structured `BindingErrorPayload` fields intact.
+ */
 export class MermanBindingError extends Error implements BindingErrorPayload {
   readonly ok = false as const;
   readonly version: number;

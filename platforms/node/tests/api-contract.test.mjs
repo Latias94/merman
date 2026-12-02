@@ -3223,3 +3223,26 @@ test("sync methods name the blocked caller and Symbol.dispose drains the engine 
   engine[Symbol.dispose]();
   assert.equal(disposeCalls, 1);
 });
+
+test("sync methods re-check lifecycle after reading caller options", async () => {
+  let syncCalls = 0;
+  const factory = transportFactory({
+    executeSvgSync() {
+      syncCalls += 1;
+      return success("<svg />", false);
+    },
+    executeSync() {
+      syncCalls += 1;
+      return success("<svg />", false);
+    },
+  });
+  const engine = await createNodeEngine({}, { loadTransport: factory.loadTransport });
+  const options = {
+    get optionsJson() {
+      void engine.dispose();
+      return "{}";
+    },
+  };
+  assert.throws(() => engine.renderSvgSync("flowchart TD\nA", options), MermanDisposedError);
+  assert.equal(syncCalls, 0);
+});

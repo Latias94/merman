@@ -285,6 +285,7 @@ export class MermanEngine {
       { timeoutMs: options.timeoutMs },
       false,
       options.diagramId,
+      "renderSvgSync",
     );
   }
 
@@ -304,6 +305,7 @@ export class MermanEngine {
       { timeoutMs: options.timeoutMs },
       false,
       options.diagramId,
+      "svgPlanJsonSync",
     );
   }
 
@@ -425,10 +427,10 @@ export class MermanEngine {
 
   executeOperationSync(request, options = {}) {
     this.#executor.assertSyncAvailable("executeOperationSync");
-    return this.#executeSync(request, options, true);
+    return this.#executeSync(request, options, true, undefined, "executeOperationSync");
   }
 
-  #executeSync(request, { timeoutMs } = {}, includeMetadata, diagramId) {
+  #executeSync(request, { timeoutMs } = {}, includeMetadata, diagramId, syncMethod = "executeOperationSync") {
     const directSvg = this.#usesDirectSvg(request, includeMetadata);
     const prepared = prepareOperationRequest(request, { timeoutMs, directSvg });
     const useTypedId = diagramId !== undefined && prepareSvgDiagramId(
@@ -438,6 +440,7 @@ export class MermanEngine {
     if (!useTypedId) {
       payload = directSvg ? prepareDirectSvgOptions(prepared, timeoutMs) : operationRequestJson(prepared, includeMetadata);
     }
+    this.#executor.assertSyncAvailable(syncMethod);
     const wasmSvgResponse = this.#executeWasmSvgResponseSync !== undefined &&
       !includeMetadata && prepared.expectation.operation_id === "svg";
     let response;

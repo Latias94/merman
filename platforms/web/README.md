@@ -93,6 +93,23 @@ path and provide its same-origin URL. Keep package facade, generated glue and bi
 `MERMAN_WASM_URL` remains the default URL for hosts that preserve the package layout.
 
 A module Worker initializes its own runtime with the same pattern and uses non-DOM operations.
+Binding failures throw `MermanBindingError` (`instanceof Error`, preserving all structured
+`BindingErrorPayload` fields as enumerable properties). Because `structuredClone()` and
+`postMessage()` drop custom own fields on `Error` subclasses, forward `{ ...error }` when sending
+binding errors across a Worker message boundary:
+
+```ts
+try {
+  const svg = renderSvg(source, options);
+  self.postMessage({ ok: true, svg });
+} catch (error) {
+  self.postMessage({
+    ok: false,
+    error: isBindingErrorPayload(error) ? { ...error } : String(error),
+  });
+}
+```
+
 Serve WASM with `application/wasm`; a same-origin deployment may need
 `script-src 'self' 'wasm-unsafe-eval'`, `connect-src 'self'`, and `worker-src 'self'`.
 These directives cover WASM loading, not the application's complete SVG/font/style policy.

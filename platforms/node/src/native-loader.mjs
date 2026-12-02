@@ -241,8 +241,9 @@ function linuxLibcFromFilesystem(arch, filesystem) {
   const hasMusl = filesystem.existsSync(`${muslLoader}.1`) || filesystem.existsSync(muslLoader);
   const hasGlibc = filesystem.existsSync(glibcLoader);
   if (hasMusl && hasGlibc) return undefined;
-  if (hasMusl || filesystem.existsSync("/etc/alpine-release")) return "musl";
+  if (hasMusl) return "musl";
   if (hasGlibc) return "gnu";
+  if (filesystem.existsSync("/etc/alpine-release")) return "musl";
 }
 
 function currentProcessReport() {

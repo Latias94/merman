@@ -660,7 +660,7 @@ export function Preview({ active = true, className }: PreviewProps) {
                 capability={asciiCapability}
                 supportLabel={asciiSupportLabel}
                 supportLimit={asciiSupportLimit}
-                canvasTone={canvasTone}
+                canvasTone={automaticCanvasTone}
                 editorTheme={editorTheme}
                 t={t}
               />

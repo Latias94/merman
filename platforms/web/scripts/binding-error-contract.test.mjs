@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { MessageChannel } from "node:worker_threads";
 
 import { callWasm } from "../dist/binding-error.js";
 import { MermanBindingError } from "../dist/index.js";
@@ -30,6 +31,39 @@ test("WASM binding failures are Errors with every payload field still enumerable
     assert.throws(() => callWasm(() => { throw error; }), (rethrown) => rethrown === error);
     return true;
   });
+});
+
+test("spreading a MermanBindingError preserves structured payload fields across MessageChannel", async () => {
+  const payload = {
+    version: 1,
+    ok: false,
+    code: 1,
+    code_name: "MERMAN_INVALID_ARGUMENT",
+    kind: "generic",
+    capability_id: null,
+    details: { diagnostic: { code: "svg.pipeline", span: null, field: "svg.pipeline", diagram_type: null } },
+    message: "unsupported SVG pipeline",
+  };
+  let caught;
+  try {
+    callWasm(() => { throw payload; });
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(caught instanceof MermanBindingError);
+
+  const { port1, port2 } = new MessageChannel();
+  try {
+    const received = await new Promise((resolve) => {
+      port2.once("message", resolve);
+      port1.postMessage({ ...caught });
+    });
+    assert.equal(isBindingErrorPayload(received), true);
+    assert.deepEqual(received, payload);
+  } finally {
+    port1.close();
+    port2.close();
+  }
 });
 
 test("WASM boundaries do not replace unrelated failures", () => {

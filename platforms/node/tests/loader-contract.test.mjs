@@ -201,6 +201,7 @@ test("Linux libc falls back to process maps or unambiguous filesystem markers", 
   assert.equal(detect("arm64", ["/lib/ld-musl-aarch64.so.1"]), "linux-arm64-musl");
   assert.equal(detect("x64", ["/etc/alpine-release"]), "linux-x64-musl");
   assert.equal(detect("x64", [glibcLoader]), "linux-x64-gnu");
+  assert.equal(detect("x64", [glibcLoader, "/etc/alpine-release"]), "linux-x64-gnu");
   assert.throws(() => detect("x64", [muslLoader, glibcLoader]), /refusing to guess/);
 });
 

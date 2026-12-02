@@ -10,7 +10,7 @@ Application developers should start with the [`@mermanjs/node` package guide](pa
 
 ## Quick start
 
-The nine-package group contains the loader, seven native platform packages, and explicit `@mermanjs/node-wasm` transport. Keep wrappers and native/WASM artifacts at the same exact version and source revision. The current source targets Mermaid `12.4.1` and uses Node transport API `3` and Options JSON schema `4`. [Options JSON](../../docs/bindings/OPTIONS_JSON.md) · [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md)
+The nine-package group contains the loader, seven native platform packages, and explicit `@mermanjs/node-wasm` transport. Keep wrappers and native/WASM artifacts at the same exact version and source revision. The current source targets Mermaid `12.4.1` and uses Node transport API `3` and Options JSON schema `4`. ESM `import` supports Node.js 22.0+, and flagless CommonJS `require("@mermanjs/node")` requires Node.js 22.12+ (where `require(esm)` is enabled by default). [Options JSON](../../docs/bindings/OPTIONS_JSON.md) · [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md)
 
 ```sh
 npm install --save-exact @mermanjs/node@0.11.0
