@@ -199,10 +199,23 @@ fn run_tests(root: &Path, packages: &[String]) -> Result<(), XtaskError> {
 }
 
 fn run_ascii(root: &Path) -> Result<(), XtaskError> {
-    println!("==> [ci] Checking merman-ascii feature clippy matrix");
+    const ASCII_PACKAGES: &[&str] = &[
+        "merman-ascii-core",
+        "merman-ascii-graph",
+        "merman-ascii-sequence",
+        "merman-ascii-structured",
+        "merman-ascii",
+    ];
+    println!("==> [ci] Checking merman-ascii workspace clippy matrix");
+    let mut workspace_clippy = vec!["clippy", "--locked", "--no-deps"];
+    for pkg in ASCII_PACKAGES {
+        workspace_clippy.extend(["-p", pkg]);
+    }
+    workspace_clippy.extend(["--all-features", "--all-targets", "--", "-D", "warnings"]);
+    run_cargo(root, &workspace_clippy)?;
+
     for profile in [
-        &["--all-features", "--all-targets"][..],
-        &["--no-default-features", "--features", "diagram-class"],
+        &["--no-default-features", "--features", "diagram-class"][..],
         &["--no-default-features", "--features", "diagram-er"],
         &["--no-default-features", "--features", "diagram-flowchart"],
         &["--no-default-features"],
@@ -213,8 +226,12 @@ fn run_ascii(root: &Path) -> Result<(), XtaskError> {
         run_cargo(root, &args)?;
     }
 
-    println!("==> [ci] Running merman-ascii tests");
-    run_tests(root, &["merman-ascii".to_string()])?;
+    println!("==> [ci] Running merman-ascii cluster tests");
+    let packages: Vec<String> = ASCII_PACKAGES
+        .iter()
+        .map(|pkg| (*pkg).to_string())
+        .collect();
+    run_tests(root, &packages)?;
 
     println!("==> [ci] Checking ASCII capability contract");
     let python = resolve_python(root)?;

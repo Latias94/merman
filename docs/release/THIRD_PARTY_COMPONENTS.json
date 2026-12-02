@@ -254,7 +254,13 @@
         "path": "."
       },
       "relationships": ["behavior-reference"],
-      "local_paths": ["crates/merman-ascii"],
+      "local_paths": [
+        "crates/merman-ascii",
+        "crates/merman-ascii-core",
+        "crates/merman-ascii-graph",
+        "crates/merman-ascii-sequence",
+        "crates/merman-ascii-structured"
+      ],
       "license_expression": "MIT",
       "license_files": [
         {
@@ -710,7 +716,13 @@
         "path": "crates/codegen/xai-grok-markdown/src/mermaid.rs"
       },
       "relationships": ["behavior-reference"],
-      "local_paths": ["crates/merman-ascii"],
+      "local_paths": [
+        "crates/merman-ascii",
+        "crates/merman-ascii-core",
+        "crates/merman-ascii-graph",
+        "crates/merman-ascii-sequence",
+        "crates/merman-ascii-structured"
+      ],
       "license_expression": "Apache-2.0",
       "license_files": [
         {
@@ -976,7 +988,14 @@
         "path": "."
       },
       "relationships": ["fixtures", "modified", "translated"],
-      "local_paths": ["crates/merman-ascii", "crates/merman-ascii/tests/testdata/mermaid-ascii"],
+      "local_paths": [
+        "crates/merman-ascii",
+        "crates/merman-ascii-core",
+        "crates/merman-ascii-graph",
+        "crates/merman-ascii-sequence",
+        "crates/merman-ascii-structured",
+        "crates/merman-ascii/tests/testdata/mermaid-ascii"
+      ],
       "license_expression": "MIT",
       "license_files": [
         {
@@ -1001,7 +1020,13 @@
         "path": "."
       },
       "relationships": ["behavior-reference"],
-      "local_paths": ["crates/merman-ascii"],
+      "local_paths": [
+        "crates/merman-ascii",
+        "crates/merman-ascii-core",
+        "crates/merman-ascii-graph",
+        "crates/merman-ascii-sequence",
+        "crates/merman-ascii-structured"
+      ],
       "license_expression": "MIT",
       "license_files": [
         {
