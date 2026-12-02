@@ -241,10 +241,11 @@ flowchart TB
               (flow_vertex
                 (flow_node_id)
                 (flow_shape_data
-                  (flow_shape_data_content)
-                  (flow_shape_data_string)
-                  (flow_shape_data_content)
-                  (flow_shape_data_string)))))))
+                  (flow_shape_data_yaml
+                    (flow_shape_data_content)
+                    (flow_shape_data_string)
+                    (flow_shape_data_content)
+                    (flow_shape_data_string))))))))
       (flow_line_item
         (flow_statement
           (flow_edge_statement
@@ -669,3 +670,68 @@ flowchart TD
             (flow_node
               (flow_vertex
                 (flow_node_id)))))))))
+==================
+class shorthand before shape metadata
+==================
+
+flowchart TD
+  I:::white@{ shape: fr-rect }
+
+---
+
+(source_file
+  (flowchart_diagram
+    (flowchart_header (diagram_keyword) (direction))
+    (flow_body
+      (flow_line_item
+        (flow_statement
+          (flow_node_statement
+            (flow_node
+              (flow_vertex
+                (flow_node_id)
+                (flow_class_annotation (flow_class_name))
+                (flow_shape_data
+                  (flow_shape_data_yaml (flow_shape_data_content)))))))))))
+
+==================
+concatenated node edge and subgraph labels
+==================
+
+flowchart TD
+  subgraph s["a" b]
+    A["foo" bar] -->|"foo"<br>bar| B
+  end
+
+---
+
+(source_file
+  (flowchart_diagram
+    (flowchart_header (diagram_keyword) (direction))
+    (flow_body
+      (flow_line_item
+        (flow_statement
+          (flow_subgraph
+            (flow_statement_keyword)
+            (flow_node_id)
+            (flow_square_label
+              (flow_shape_delimiter)
+              (flow_quoted_label)
+              (flow_square_label_text)
+              (flow_shape_delimiter))
+            (flow_line_item
+              (flow_statement
+                (flow_edge_statement
+                  (flow_node
+                    (flow_vertex
+                      (flow_node_id)
+                      (flow_shape
+                        (flow_square_label
+                          (flow_shape_delimiter)
+                          (flow_quoted_label)
+                          (flow_square_label_text)
+                          (flow_shape_delimiter)))))
+                  (flow_edge
+                    (flow_arrow)
+                    (flow_edge_label (flow_quoted_label) (flow_edge_label_text)))
+                  (flow_node (flow_vertex (flow_node_id))))))
+            (flow_subgraph_end)))))))

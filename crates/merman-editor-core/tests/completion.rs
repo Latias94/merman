@@ -12,7 +12,7 @@ use support::SnapshotHarness;
 fn completion_trigger_characters_are_owned_by_editor_policy() {
     assert_eq!(
         COMPLETION_TRIGGER_CHARACTERS,
-        &[' ', '\n', '-', '>', '%', '[', '(', '{', '/', '\\', '@', ':']
+        &['\n', '-', '>', '%', '[', '(', '{', '/', '\\', '@', ':']
     );
 }
 
@@ -1016,7 +1016,7 @@ fn flowchart_interaction_payloads_suppress_action_completion() {
 }
 
 #[test]
-fn empty_class_definition_names_keep_directive_helpers_across_families() {
+fn class_definition_slots_do_not_offer_unrelated_directives() {
     for (name, source) in [
         ("flowchart", "flowchart TD\nclassDef "),
         ("class", "classDiagram\nclassDef "),
@@ -1041,11 +1041,11 @@ fn empty_class_definition_names_keep_directive_helpers_across_families() {
         let list = completion_for_snapshot(&snapshot, position);
 
         assert!(
-            list.items.iter().any(|item| item
+            !list.items.iter().any(|item| item
                 .data
                 .as_ref()
                 .is_some_and(|data| data.kind == CompletionDataKind::Directive)),
-            "{name} must keep directive helpers for an empty classDef name"
+            "{name} must not replace an empty classDef name with a directive"
         );
         assert!(list.items.iter().all(|item| {
             item.data
@@ -2203,7 +2203,7 @@ fn completion_offers_snippet_templates_at_diagram_start() {
 }
 
 #[test]
-fn completion_offers_icon_template_from_icon_prefix() {
+fn completion_does_not_offer_body_templates_as_diagram_headers() {
     let harness = SnapshotHarness::new();
     let snapshot = harness
         .analyze(
@@ -2215,13 +2215,59 @@ fn completion_offers_icon_template_from_icon_prefix() {
         .expect("test source should be accepted");
     let list = completion_for_snapshot(&snapshot, Position::new(0, 4));
 
-    let item = list
-        .items
-        .iter()
-        .find(|item| item.label == "icon node template")
-        .expect("icon node template completion");
+    assert!(list.items.is_empty());
+}
 
-    assert_eq!(item.insert_text_format, CompletionInsertTextFormat::Snippet);
+#[test]
+fn header_templates_follow_the_preamble_and_do_not_insert_above_existing_code() {
+    let harness = SnapshotHarness::new();
+    let source = "---\r\nconfig:\r\n  theme: neo\r\n---\r\n%% Notes\r\n\r\n  FlOw";
+    let snapshot = harness
+        .analyze("file:///example.mmd", 1, source, DocumentKind::Diagram)
+        .unwrap();
+    let list = completion_for_snapshot(&snapshot, Position::new(6, 6));
+    for label in ["flowchart TD", "flowchart template"] {
+        let item = list
+            .items
+            .iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| panic!("missing {label:?} in {list:?}"));
+        assert_eq!(
+            item.text_edit.as_ref().unwrap().range,
+            Range::new(Position::new(6, 2), Position::new(6, 6))
+        );
+    }
+    assert!(
+        list.items
+            .iter()
+            .all(|item| item.label != "sequence template")
+    );
+    assert!(
+        completion_for_snapshot(&snapshot, Position::new(5, 0))
+            .items
+            .is_empty()
+    );
+
+    let edited = format!("{source}chart TD\r\nA --> B\r\n");
+    let snapshot = harness
+        .analyze("file:///example.mmd", 2, edited, DocumentKind::Diagram)
+        .unwrap();
+    for position in [
+        Position::new(6, 2),
+        Position::new(6, 14),
+        Position::new(7, 0),
+    ] {
+        assert!(
+            completion_for_snapshot(&snapshot, position)
+                .items
+                .iter()
+                .all(|item| {
+                    item.data
+                        .as_ref()
+                        .is_none_or(|data| data.kind != CompletionDataKind::Template)
+                })
+        );
+    }
 }
 
 #[test]
@@ -2281,7 +2327,7 @@ fn completion_offers_frontmatter_at_the_start_of_a_complete_diagram() {
     );
     assert_eq!(
         edit.new_text,
-        "---\nconfig:\n  theme: ${1|default,dark,forest,neutral,base|}\n---\n"
+        format!("---\nconfig:\n  {}\n---\n", theme_choice_snippet())
     );
 }
 
@@ -2315,7 +2361,7 @@ fn incomplete_frontmatter_opening_keeps_authoring_completion_across_line_endings
         );
         assert_eq!(
             edit.new_text,
-            format!("config:{ending}    theme: ${{1|default,dark,forest,neutral,base|}}")
+            format!("config:{ending}    {}", theme_choice_snippet())
         );
     }
 }
@@ -2530,13 +2576,85 @@ fn completion_frontmatter_start_edit_preserves_bom_and_markdown_offsets() {
     edited.replace_range(start..end, &edit.new_text);
     assert_eq!(
         edited,
-        concat!(
-            "# 图😀\r\n\r\n```mermaid\r\n\u{feff}  ---  \r\n  config:\r\n",
-            "    theme: ${1|default,dark,forest,neutral,base|}\r\n  ---\r\n```\r\nAfter\r\n",
+        format!(
+            "# 图😀\r\n\r\n```mermaid\r\n\u{feff}  ---  \r\n  config:\r\n    {}\r\n  ---\r\n```\r\nAfter\r\n",
+            theme_choice_snippet(),
         )
     );
     assert!(
         completion_for_snapshot(&snapshot, Position::new(4, 0))
+            .items
+            .is_empty()
+    );
+}
+
+fn theme_choice_snippet() -> String {
+    format!(
+        "theme: ${{1|{}|}}",
+        merman_model::config::MermaidThemeId::NAMES.join(",")
+    )
+}
+
+#[test]
+fn frontmatter_value_completion_preserves_keys_quotes_and_comments() {
+    let harness = SnapshotHarness::new();
+    let source = concat!(
+        "---\nconfig:\n  theme:\n  layout: \n  theme: \"redux-dark\" # Keep\n",
+        "  layout: sh # Keep\n  themeVariables:\n    theme: \n---\nflowchart TD\n",
+    );
+    let snapshot = harness
+        .analyze("file:///choices.mmd", 1, source, DocumentKind::Diagram)
+        .unwrap();
+    let theme = completion_for_snapshot(&snapshot, Position::new(2, 8));
+    assert_eq!(
+        theme
+            .items
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect::<Vec<_>>(),
+        merman_model::config::MermaidThemeId::NAMES,
+    );
+    assert_eq!(
+        theme
+            .items
+            .iter()
+            .find(|item| item.label == "neo")
+            .unwrap()
+            .text_edit
+            .as_ref()
+            .unwrap()
+            .new_text,
+        " neo"
+    );
+    let layout = completion_for_snapshot(&snapshot, Position::new(3, 10));
+    assert_eq!(
+        layout
+            .items
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect::<Vec<_>>(),
+        ["dagre", "elk", "grid", "layered", "shoal"],
+    );
+    for (line, cursor, start, end, label) in
+        [(4, 14, 10, 20, "redux-color"), (5, 12, 10, 12, "shoal")]
+    {
+        let list = completion_for_snapshot(&snapshot, Position::new(line, cursor));
+        let edit = list
+            .items
+            .iter()
+            .find(|item| item.label == label)
+            .unwrap()
+            .text_edit
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            edit.range,
+            Range::new(Position::new(line, start), Position::new(line, end))
+        );
+        assert_eq!(edit.new_text, label);
+    }
+    assert!(
+        completion_for_snapshot(&snapshot, Position::new(7, 11))
             .items
             .is_empty()
     );
@@ -2549,11 +2667,11 @@ fn directive_helpers_use_snippet_placeholders() {
         .analyze(
             "file:///tmp/example.mmd",
             1,
-            "flowchart TD\nclassDef ".to_string(),
+            "flowchart TD\n  A:::".to_string(),
             DocumentKind::Diagram,
         )
         .expect("test source should be accepted");
-    let list = completion_for_snapshot(&snapshot, Position::new(1, 9));
+    let list = completion_for_snapshot(&snapshot, Position::new(1, 6));
 
     let item = list
         .items
@@ -2563,4 +2681,60 @@ fn directive_helpers_use_snippet_placeholders() {
 
     assert_eq!(item.insert_text_format, CompletionInsertTextFormat::Snippet);
     assert_eq!(item.insert_text.as_deref(), Some(":::${1:className}"));
+    assert_eq!(
+        item.text_edit.as_ref().unwrap().range,
+        Range::new(Position::new(1, 3), Position::new(1, 6))
+    );
+}
+
+#[test]
+fn directive_completion_respects_text_payloads_and_icon_families() {
+    let harness = SnapshotHarness::new();
+    for (header, line, expected) in [
+        ("flowchart TD", "%% example A:::", None),
+        ("flowchart TD", "accTitle: example A:::", None),
+        ("flowchart TD", "accDescr: example A:::", None),
+        ("flowchart TD", "A::: ", None),
+        ("flowchart TD", "::ico", None),
+        ("sequenceDiagram", "A->>B: ::ico", None),
+        ("mindmap\n  Root", "  ::ico", Some("::icon(name)")),
+        (
+            "kanban\n  todo[Todo]\n    card[Card]",
+            "    ::ico",
+            Some("::icon(name)"),
+        ),
+    ] {
+        let text = format!("{header}\n{line}");
+        let snapshot = harness
+            .analyze("file:///directive.mmd", 1, text, DocumentKind::Diagram)
+            .unwrap();
+        let line_number = header.lines().count();
+        let list = completion_for_snapshot(&snapshot, Position::new(line_number, line.len()));
+        let directives = list
+            .items
+            .iter()
+            .filter(|item| {
+                item.data
+                    .as_ref()
+                    .is_some_and(|data| data.kind == CompletionDataKind::Directive)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            directives
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>(),
+            "{header}\n{line}"
+        );
+        if let Some(item) = directives.first() {
+            assert_eq!(
+                item.text_edit.as_ref().unwrap().range,
+                Range::new(
+                    Position::new(line_number, line.len() - line.trim_start().len()),
+                    Position::new(line_number, line.len())
+                )
+            );
+        }
+    }
 }

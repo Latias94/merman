@@ -58,10 +58,7 @@ fn headers_offer_exactly_the_compiled_parser_aliases() {
         templates.contains("flowchart template"),
         available("flowchart")
     );
-    assert_eq!(
-        templates.contains("icon node template"),
-        available("flowchart")
-    );
+    assert!(!templates.contains("icon node template"));
     assert_eq!(
         templates.contains("frontmatter config template"),
         available("flowchart")

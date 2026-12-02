@@ -554,7 +554,6 @@ fn capabilities_report_the_full_server_envelope() {
         capabilities.completion_provider,
         Some(ref options) if options.resolve_provider == Some(true)
             && options.trigger_characters.as_deref() == Some(&[
-                " ".to_string(),
                 "\n".to_string(),
                 "-".to_string(),
                 ">".to_string(),
@@ -1143,10 +1142,20 @@ async fn diagnostics_include_rich_editor_projection_warnings() {
 async fn code_actions_use_current_diagnostics_after_diagnostic_only_configuration_change() {
     let (_service, _socket, server) = test_service();
     let server = &server;
-    server
-        .client_profile
-        .set(crate::client_profile::ClientProtocolProfile::permissive())
-        .expect("test profile should initialize once");
+    initialize_test_backend(
+        server,
+        serde_json::json!({
+            "textDocument": {
+                "diagnostic": {},
+                "codeAction": {
+                    "codeActionLiteralSupport": {
+                        "codeActionKind": { "valueSet": ["quickfix"] }
+                    }
+                }
+            }
+        }),
+    )
+    .await;
     let uri = Uri::from_str("file:///tmp/current-diagnostic-code-action.mmd").unwrap();
 
     server
@@ -1190,6 +1199,7 @@ async fn code_actions_use_current_diagnostics_after_diagnostic_only_configuratio
                 ))
         })
         .expect("expected current flowchart direction diagnostic");
+    assert!(diagnostic.data.is_some());
 
     let actions = server
         .code_action(CodeActionParams {

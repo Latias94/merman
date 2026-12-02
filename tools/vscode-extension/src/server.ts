@@ -112,7 +112,7 @@ export async function createLanguageClient(
     serverOptions,
     clientOptions,
   );
-  await client.setTrace(toTrace(getTraceSetting()));
+  await applyLanguageClientTrace(client);
   client.onDidChangeState((event: StateChangeEvent) => {
     outputChannel.appendLine(
       `[state] ${event.oldState.toString()} -> ${event.newState.toString()}`,
@@ -195,7 +195,11 @@ async function resolveServerOptions(
   };
 }
 
-function toTrace(value: "off" | "messages" | "verbose"): Trace {
+export function applyLanguageClientTrace(client: LanguageClient): Promise<void> {
+  return client.setTrace(toTrace(getTraceSetting()));
+}
+
+function toTrace(value: ReturnType<typeof getTraceSetting>): Trace {
   switch (value) {
     case "messages":
       return Trace.Messages;

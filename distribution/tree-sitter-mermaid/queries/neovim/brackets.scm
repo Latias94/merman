@@ -34,6 +34,19 @@
   end: (swimlane_subgraph_end) @delimiter) @container
 
 [
+  (agentflow_flow_statement
+    keyword: (agentflow_statement_keyword) @delimiter
+    end: (agentflow_end_statement) @delimiter)
+  (agentflow_global_statement
+    keyword: (agentflow_statement_keyword) @delimiter
+    end: (agentflow_end_statement) @delimiter)
+  (usecase_boundary_statement
+    keyword: (usecase_statement_keyword) @delimiter
+    end: (usecase_end_statement) @delimiter)
+  (usecase_metadata "@{" @delimiter "}" @delimiter)
+] @container
+
+[
   (sequence_alt_block
     keyword: (sequence_block_keyword) @delimiter
     end: (sequence_block_end) @delimiter)

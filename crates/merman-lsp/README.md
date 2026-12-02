@@ -15,11 +15,11 @@ This guide covers `merman-lsp 0.11.0`. Match the documentation and generated art
 
 ## Install The Stdio Server
 
-The crate defaults to a protocol-neutral Rust library. Enable `stdio` when installing the bundled language-server executable:
+The crate defaults to a protocol-neutral Rust library. Enable `stdio` for the language-server executable and `fixes` for Quick Fix support:
 
 ```sh
 cargo install merman-lsp --version 0.11.0 --locked \
-  --no-default-features --features all-diagrams,stdio
+  --no-default-features --features all-diagrams,fixes,stdio
 ```
 
 Configure an editor or LSP client to launch:
@@ -28,7 +28,7 @@ Configure an editor or LSP client to launch:
 merman-lsp
 ```
 
-The server communicates over standard input and output. Logs go to standard error, so protocol messages remain isolated.
+The server communicates over standard input and output. Logs go to standard error, so protocol messages remain isolated. Run `merman-lsp --version` to check the installed version.
 
 For repository development, select families explicitly. Defaults remain empty. Replace `all-diagrams` with the required
 `diagram-*` selectors for a narrower source build:

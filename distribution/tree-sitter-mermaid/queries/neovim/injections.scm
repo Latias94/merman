@@ -8,6 +8,18 @@
   (#set! injection.language "yaml"))
 
 ([
+  (flow_shape_data_yaml)
+  (swimlane_shape_data_yaml)
+  (agentflow_metadata_yaml)
+] @injection.content
+  (#set! injection.language "yaml")
+  (#set! injection.include-children))
+
+((usecase_json_statement value: (usecase_json_object) @injection.content)
+  (#set! injection.language "json")
+  (#set! injection.include-children))
+
+([
   (flow_markdown_label)
   (swimlane_markdown_label)
 ] @injection.content

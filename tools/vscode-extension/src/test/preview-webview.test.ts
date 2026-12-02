@@ -13,26 +13,26 @@ describe("preview webview app", () => {
     app.dispatch({
       type: "renderSucceeded",
       requestId: 1,
-      snapshot: snapshot({ effectiveAppearance: "light", themeSelection: "light-key" }),
+      snapshot: snapshot({ diagramTheme: "studio", effectiveAppearance: "light", themeSelection: "light-key" }),
       content: '<svg viewBox="0 0 100 50"></svg>',
     });
     app.dispatch({
       type: "renderStarted",
       requestId: 2,
-      snapshot: snapshot({ effectiveAppearance: "dark", themeSelection: "dark-key" }),
+      snapshot: snapshot({ diagramTheme: "studio", effectiveAppearance: "dark", themeSelection: "dark-key" }),
     });
     assert.equal(app.document.frame.dataset.background, "paper");
     app.dispatch({
       type: "renderFailed",
       requestId: 2,
-      snapshot: snapshot({ effectiveAppearance: "dark", themeSelection: "dark-key" }),
+      snapshot: snapshot({ diagramTheme: "studio", effectiveAppearance: "dark", themeSelection: "dark-key" }),
       error: "render failed",
     });
     assert.equal(app.document.frame.dataset.background, "paper");
     app.dispatch({
       type: "renderSucceeded",
       requestId: 3,
-      snapshot: snapshot({ effectiveAppearance: "dark", themeSelection: "dark-key" }),
+      snapshot: snapshot({ diagramTheme: "studio", effectiveAppearance: "dark", themeSelection: "dark-key" }),
       content: '<svg viewBox="0 0 100 50"></svg>',
     });
     assert.equal(app.document.frame.dataset.background, "dark");
@@ -87,14 +87,14 @@ describe("preview webview app", () => {
     ]);
   });
 
-  it("preserves viewport state across same-source SVG replacement and resets for a new source", () => {
-    const sourceIdentity = previewSourceIdentity("file:///workspace/notes.md", "fence-1", "hash-a");
+  it("keeps zoom and pan across edits, themes and locked fence renumbering until the source or mode changes", () => {
+    const sourceLocationKey = previewSourceLocation("file:///workspace/notes.md", "fence-1");
     const app = loadPreviewApp({
       zoom: 2,
       panX: 40,
       panY: 20,
       autoFit: false,
-      sourceIdentityKey: sourceIdentity,
+      sourceLocationKey,
     });
 
     app.dispatch({
@@ -108,23 +108,76 @@ describe("preview webview app", () => {
     assert.equal(app.persistedState.panX, 40);
     assert.equal(app.persistedState.panY, 20);
     assert.equal(app.persistedState.autoFit, false);
-    assert.equal(app.persistedState.sourceIdentityKey, sourceIdentity);
+    assert.equal(app.persistedState.sourceLocationKey, sourceLocationKey);
 
     app.dispatch({
       type: "renderSucceeded",
       requestId: 2,
-      snapshot: snapshot({ sourceHash: "hash-b" }),
-      content: '<svg viewBox="0 0 100 50"></svg>',
+      snapshot: snapshot({ sourceHash: "hash-b", diagramTheme: "dark", sourceId: "fence-2", sourceLocationKey }),
+      content: '<svg viewBox="0 0 120 60" style="max-width: 120px"></svg>',
     });
+    assert.equal(app.persistedState.zoom, 2);
+    assert.equal(app.persistedState.panX, 40);
+    assert.equal(app.persistedState.panY, 20);
+    assert.equal(app.persistedState.autoFit, false);
+    assert.equal(app.persistedState.sourceLocationKey, sourceLocationKey);
+    assert.equal(renderedSvg(app)?.getAttribute("width"), "240");
+    assert.equal(renderedSvg(app)?.getAttribute("height"), "120");
+    const shadowStyle = renderedSvgHost(app)?.shadowRoot?.querySelector("style")?.textContent ?? "";
+    assert.match(shadowStyle, /:host\s*>\s*svg\s*\{[^}]*max-width:\s*none\s*!important/);
+    assert.match(shadowStyle, /user-select:\s*none/);
 
+    app.dispatch({
+      type: "renderStarted",
+      requestId: 3,
+      snapshot: snapshot({ sourceId: "fence-3" }),
+    });
     assert.equal(app.persistedState.zoom, 1);
     assert.equal(app.persistedState.panX, 0);
     assert.equal(app.persistedState.panY, 0);
     assert.equal(app.persistedState.autoFit, true);
-    assert.equal(
-      app.persistedState.sourceIdentityKey,
-      previewSourceIdentity("file:///workspace/notes.md", "fence-1", "hash-b"),
-    );
+    assert.equal(renderedSvg(app), null);
+
+    app.dispatch({
+      type: "renderSucceeded",
+      requestId: 3,
+      snapshot: snapshot({ sourceId: "fence-3" }),
+      content: '<svg viewBox="0 0 100 50"></svg>',
+    });
+    app.click(app.document.zoomIn);
+    assert.ok((app.persistedState.zoom as number) > 1);
+    app.dispatch({
+      type: "renderStarted",
+      requestId: 4,
+      snapshot: snapshot({ sourceId: "fence-3", displayMode: "ascii" }),
+    });
+    assert.equal(app.persistedState.zoom, 1);
+    assert.equal(app.persistedState.viewportDisplayMode, "ascii");
+    assert.equal(renderedSvg(app), null);
+  });
+
+  it("matches automatic source backing to the active editor appearance without changing export settings", () => {
+    const app = loadPreviewApp();
+    app.dispatch({
+      type: "renderSucceeded",
+      requestId: 1,
+      snapshot: snapshot({ background: "transparent", hostAppearance: "light" }),
+      content: '<svg viewBox="0 0 100 50"></svg>',
+    });
+    const svg = renderedSvg(app);
+    assert.equal(app.document.frame.dataset.background, "paper");
+    app.dispatch({
+      type: "settingsUpdated",
+      snapshot: snapshot({ background: "transparent", hostAppearance: "dark" }),
+    });
+    assert.equal(app.document.frame.dataset.background, "dark");
+    assert.equal(app.persistedState.background, "transparent");
+    assert.equal(renderedSvg(app), svg);
+    app.dispatch({
+      type: "settingsUpdated",
+      snapshot: snapshot({ background: "transparent", hostAppearance: "dark", viewerBackground: "paper" }),
+    });
+    assert.equal(app.document.frame.dataset.background, "paper");
   });
 
   it("marks the previous SVG as stale when the same source edit fails", () => {
@@ -363,7 +416,6 @@ describe("preview webview app", () => {
     });
 
     assert.equal(renderedSvg(app), initialSvg);
-    assert.equal(app.persistedState.sourceIdentityKey, previewSourceIdentity("file:///workspace/notes.md", "fence-1", "hash-a"));
   });
 
   it("ignores stale empty messages after a newer render succeeds", () => {
@@ -387,7 +439,7 @@ describe("preview webview app", () => {
     assert.equal(renderedSvg(app), visibleSvg);
     assert.equal(app.document.empty.hidden, true);
     assert.equal(app.document.frame.dataset.renderState, "ready");
-    assert.equal(app.persistedState.sourceIdentityKey, previewSourceIdentity("file:///workspace/notes.md", "fence-1", "hash-c"));
+    assert.equal(copiedSourceHash(app), "hash-c");
   });
 
   it("ignores lifecycle messages older than the latest render start", () => {
@@ -431,7 +483,7 @@ describe("preview webview app", () => {
     });
 
     assert.notEqual(renderedSvg(app), initialSvg);
-    assert.equal(app.persistedState.sourceIdentityKey, previewSourceIdentity("file:///workspace/notes.md", "fence-1", "hash-c"));
+    assert.equal(copiedSourceHash(app), "hash-c");
   });
 
   it("keeps render invalidation as a tombstone for older terminal messages", () => {
@@ -462,7 +514,7 @@ describe("preview webview app", () => {
     });
 
     assert.equal(app.document.frame.dataset.renderState, "stale");
-    assert.equal(app.persistedState.sourceIdentityKey, previewSourceIdentity("file:///workspace/notes.md", "fence-1", "hash-a"));
+    assert.equal(renderedSvg(app)?.getAttribute("viewBox"), "0 0 100 50");
   });
 
   it("patches diagnostics without replacing the rendered SVG", () => {
@@ -674,7 +726,7 @@ describe("preview webview app", () => {
       panX: 0,
       panY: 0,
       autoFit: true,
-      sourceIdentityKey: previewSourceIdentity("file:///workspace/notes.md", "fence-1", "hash-a"),
+      sourceLocationKey: previewSourceLocation("file:///workspace/notes.md", "fence-1"),
     });
 
     app.dispatch({
@@ -794,6 +846,50 @@ describe("preview webview app", () => {
     assert.equal(app.persistedState.locked, false);
   });
 
+  it("shows the re-lock banner and disables actions when the locked fence is gone", () => {
+    const app = loadPreviewApp();
+    app.dispatch({
+      type: "renderSucceeded",
+      requestId: 1,
+      snapshot: snapshot({ locked: true }),
+      content: '<svg viewBox="0 0 100 50"></svg>',
+    });
+    app.dispatch({
+      type: "showEmpty",
+      requestId: 2,
+      heading: "Locked Mermaid fence is no longer available",
+      detail: "Unlock the preview, select a valid Mermaid fence, then lock it again.",
+      lockedSourceMissing: true,
+    });
+    assert.equal(app.document.empty.hidden, false);
+    assert.match(app.document.empty.textContentTree(), /lock it again/);
+    assert.equal(renderedSvg(app), null);
+    assert.equal(app.document.exportSvg.disabled, true);
+    assert.equal(app.document.copySvg.disabled, true);
+    assert.equal(app.document.lock.disabled, false);
+    app.click(app.document.lock);
+    assert.equal((app.postedMessages.at(-1) as { locked?: boolean }).locked, false);
+  });
+
+  it("leaves toolbar interactions and selectable error text outside the drag surface", () => {
+    const app = loadPreviewApp({ panX: 10, panY: 12, autoFit: false });
+    app.dispatch({ type: "renderFailed", requestId: 1, snapshot: snapshot({}), error: "Parse error" });
+    const toolbar = new FakeElement("div", { className: "toolbar" });
+    const icon = toolbar.appendChild(new FakeElement("path"));
+    const status = app.document.status.appendChild(new FakeElement("span"));
+    for (const target of [icon, status]) {
+      app.dispatchViewport("pointerdown", { target, button: 0, pointerId: 8, clientX: 0, clientY: 0 });
+      assert.equal(app.document.viewport.classList.contains("is-dragging"), false);
+      app.dispatchDocument("pointermove", { pointerId: 8, clientX: 50, clientY: 50 });
+      assert.equal(app.persistedState.panX, 10);
+      assert.equal(app.persistedState.panY, 12);
+      app.dispatchDocument("pointerup", { pointerId: 8 });
+    }
+    const css = fs.readFileSync(path.join(process.cwd(), "media", "preview.css"), "utf8");
+    assert.match(css, /\.preview-status\s*\{[^}]*user-select:\s*text/);
+    assert.match(css, /\.empty\s*\{[^}]*user-select:\s*text/);
+  });
+
   it("posts preview instance commands from toolbar actions", () => {
     const app = loadPreviewApp();
 
@@ -853,6 +949,7 @@ function loadPreviewApp(initialState: Record<string, unknown> = {}): PreviewAppH
         postedMessages.push(message);
       },
     }),
+    Element: FakeElement,
     HTMLElement: FakeElement,
     SVGElement: FakeElement,
     HTMLSelectElement: FakeSelectElement,
@@ -900,12 +997,14 @@ function loadPreviewApp(initialState: Record<string, unknown> = {}): PreviewAppH
 function snapshot(options: {
   documentUri?: string;
   sourceId?: string;
+  sourceLocationKey?: string;
   sourceHash?: string;
   diagramTheme?: string;
   diagnostics?: unknown;
   displayMode?: string;
   background?: string;
   effectiveAppearance?: string;
+  hostAppearance?: string;
   supportedAppearances?: string[];
   appearancePreference?: string;
   viewerBackground?: string;
@@ -930,6 +1029,7 @@ function snapshot(options: {
   return {
     documentUri,
     sourceId,
+    sourceLocationKey: options.sourceLocationKey ?? previewSourceLocation(documentUri, sourceId),
     title: "notes.md",
     subtitle: "Mermaid fence 1",
     selectionLine: 1,
@@ -938,6 +1038,7 @@ function snapshot(options: {
     displayMode,
     background,
     effectiveAppearance: options.effectiveAppearance,
+    hostAppearance: options.hostAppearance,
     supportedAppearances: options.supportedAppearances,
     appearancePreference: options.appearancePreference,
     viewerBackground: options.viewerBackground,
@@ -982,8 +1083,9 @@ function renderedSvgHost(app: PreviewAppHarness): FakeElement | null {
   return app.document.canvas.children.find((child) => child.shadowRoot?.querySelector("svg")) ?? null;
 }
 
-function previewSourceIdentity(documentUri: string, sourceId: string, sourceHash: string): string {
-  return [documentUri, sourceId, sourceHash].join("\u0000");
+function copiedSourceHash(app: PreviewAppHarness): string | undefined {
+  app.click(app.document.copySvg);
+  return (app.postedMessages.at(-1) as { sourceKey?: { sourceHash?: string } }).sourceKey?.sourceHash;
 }
 
 function previewSourceLocation(documentUri: string, sourceId: string): string {
@@ -1001,8 +1103,8 @@ class FakeDocument {
   readonly canvas = new FakeElement("div", { dataset: { previewCanvas: "" } });
   readonly zoomValue = new FakeElement("span", { dataset: { zoomValue: "" } });
   readonly diagnostics = new FakeElement("section", { dataset: { previewDiagnostics: "" } });
-  readonly status = new FakeElement("p", { dataset: { previewStatus: "" } });
-  readonly empty = new FakeElement("div", { dataset: { previewEmpty: "" } });
+  readonly status = new FakeElement("p", { className: "preview-status", dataset: { previewStatus: "" } });
+  readonly empty = new FakeElement("div", { className: "empty", dataset: { previewEmpty: "" } });
   readonly sourceBar = new FakeElement("div", { dataset: { previewSourcebar: "" } });
   readonly sourceList = new FakeSelectElement({ dataset: { previewSourceList: "", action: "source" } });
   readonly outputControls = new FakeElement("span", { dataset: { previewOutputControls: "" } });

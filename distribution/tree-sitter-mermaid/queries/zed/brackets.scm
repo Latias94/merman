@@ -15,6 +15,17 @@
   close: (flow_shape_delimiter) @close)
 
 (_
+  open: (agentflow_shape_delimiter) @open
+  close: (agentflow_shape_delimiter) @close)
+
+[
+  (flow_shape_data open: "@{" @open close: "}" @close)
+  (swimlane_shape_data open: "@{" @open close: "}" @close)
+  (agentflow_shape_data open: "@{" @open close: "}" @close)
+  (usecase_metadata "@{" @open "}" @close)
+]
+
+(_
   open: (swimlane_shape_delimiter) @open
   close: (swimlane_shape_delimiter) @close)
 

@@ -35,9 +35,11 @@ export interface PreviewSnapshotMessagePayload {
   background: PreviewBackground;
   locked: boolean;
   sourceKey: PreviewSourceKey;
+  sourceLocationKey: string;
   sources: PreviewSourceOption[];
   diagnostics?: PreviewDiagnostics;
   appearancePreference?: ThemeAppearancePreference;
+  hostAppearance?: ThemeAppearance;
   effectiveAppearance?: ThemeAppearance;
   supportedAppearances?: ThemeAppearance[];
   themeLabel?: string;
@@ -52,6 +54,7 @@ export type PreviewToWebviewMessage =
       requestId?: number;
       heading: string;
       detail: string;
+      lockedSourceMissing?: true;
     }
   | {
       type: "sourceListUpdated";
@@ -121,7 +124,9 @@ export function snapshotMessagePayload(snapshot: PreviewSnapshot): PreviewSnapsh
     background: snapshot.background,
     locked: snapshot.locked,
     sourceKey: snapshot.sourceKey,
+    sourceLocationKey: snapshot.sourceLocationKey,
     appearancePreference: snapshot.appearancePreference,
+    hostAppearance: snapshot.hostAppearance,
     effectiveAppearance: snapshot.resolvedTheme?.effectiveAppearance,
     supportedAppearances: snapshot.resolvedTheme?.supportedAppearances,
     themeLabel: snapshot.resolvedTheme?.label,

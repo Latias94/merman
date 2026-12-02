@@ -42,16 +42,20 @@ impl OutlineItem {
         })
     }
 
-    fn hover_markdown(&self, fence: &FenceSnapshot) -> EditorMarkupContent {
+    fn hover_markdown(
+        &self,
+        fence_index: usize,
+        diagram_type: Option<&str>,
+    ) -> EditorMarkupContent {
         let mut value = format!("### {}\n\n", markdown_plain_text(&self.name));
         if let Some(detail) = &self.detail {
             value.push_str(&markdown_plain_text(detail));
             value.push_str("\n\n");
         }
-        if let Some(kind) = fence.diagram_type() {
+        if let Some(kind) = diagram_type {
             value.push_str(&format!("Diagram: {}\n", markdown_plain_text(kind)));
         }
-        value.push_str(&format!("Scope: fence {}\n", fence.index() + 1));
+        value.push_str(&format!("Scope: fence {}\n", fence_index + 1));
 
         EditorMarkupContent { value }
     }
@@ -298,6 +302,27 @@ pub(super) fn is_frontmatter_space(ch: char) -> bool {
     !matches!(ch, '\r' | '\n') && is_ecmascript_whitespace(ch)
 }
 
+pub(super) fn diagram_header_span(fence: &FenceSnapshot) -> Option<ByteSpan> {
+    let source = fence.text();
+    let mut start = match FrontmatterOpening::at_start(source) {
+        Some(opening) => opening.closed_span(fence)?.end,
+        None => 0,
+    };
+    for line in source[start..].split_inclusive(['\r', '\n']) {
+        let content = line.trim_matches(is_ecmascript_whitespace);
+        if !content.is_empty() && !content.starts_with("%%") {
+            let start =
+                start + line.len() - line.trim_start_matches(is_ecmascript_whitespace).len();
+            return Some(ByteSpan {
+                start,
+                end: start + content.len(),
+            });
+        }
+        start += line.len();
+    }
+    None
+}
+
 fn trim_folding_span(text: &str, mut span: ByteSpan) -> ByteSpan {
     while span.end > span.start {
         let previous = text.as_bytes()[span.end - 1];
@@ -314,30 +339,26 @@ pub fn hover(snapshot: &DocumentSnapshot, position: Position) -> Option<EditorHo
     if fence.text_index().source().is_unavailable() {
         return None;
     }
-    let absolute_offset = snapshot.byte_offset_for_position(position)?;
     let relative_offset = fence_relative_offset(snapshot, fence, position)?;
-    let item = fence
-        .text_index()
-        .semantic_item_at_offset(relative_offset)
-        .or_else(|| outline_symbol_at_offset(fence, absolute_offset))
-        .map_or_else(
-            || outline_root(fence),
-            |item| outline_item_from_semantic(fence, item),
-        );
-    let range = range_from_span(snapshot.source_map(), item.selection).or_else(|| {
-        range_from_span(snapshot.source_map(), {
-            let document_range = fence.document_range();
-            ByteSpan {
-                start: document_range.start,
-                end: document_range.end,
-            }
-        })
-    });
+    if is_ecmascript_whitespace(fence.text().get(relative_offset..)?.chars().next()?) {
+        return None;
+    }
+    let (item, diagram_type) =
+        if let Some(item) = fence.text_index().semantic_item_at_offset(relative_offset) {
+            (
+                outline_item_from_semantic(fence, item),
+                fence.diagram_type(),
+            )
+        } else if diagram_header_span(fence).is_some_and(|span| span.contains(relative_offset)) {
+            (outline_root(fence), None)
+        } else {
+            return None;
+        };
 
     Some(EditorHover {
-        contents: item.hover_markdown(fence),
+        contents: item.hover_markdown(fence.index(), diagram_type),
         fact_source: item.fact_source,
-        range,
+        range: range_from_span(snapshot.source_map(), item.selection),
     })
 }
 
@@ -644,13 +665,10 @@ fn outline_root(fence: &FenceSnapshot) -> OutlineItem {
                 end: document_range.end,
             }
         },
-        selection: {
-            let body_range = fence.body_range();
-            ByteSpan {
-                start: body_range.start,
-                end: body_range.end,
-            }
-        },
+        selection: absolute_span(
+            fence,
+            diagram_header_span(fence).unwrap_or(ByteSpan { start: 0, end: 0 }),
+        ),
         children: Vec::new(),
     }
 }
@@ -670,14 +688,6 @@ fn outline_symbols(fence: &FenceSnapshot) -> impl Iterator<Item = &EditorSemanti
 }
 
 fn outline_symbol_at_offset(fence: &FenceSnapshot, offset: usize) -> Option<&EditorSemanticSymbol> {
-    let range = fence.document_range();
-    let root = ByteSpan {
-        start: range.start,
-        end: range.end,
-    };
-    if !root.contains(offset) {
-        return None;
-    }
     outline_symbols(fence).find(|item| absolute_source_span(fence, item.span).contains(offset))
 }
 
@@ -826,26 +836,12 @@ fn fence_name(fence: &FenceSnapshot) -> String {
 }
 
 fn fence_detail(fence: &FenceSnapshot) -> Option<String> {
-    let mut parts = Vec::new();
-
-    if let Some(kind) = fence.diagram_type() {
-        parts.push(format!("diagram type `{kind}`"));
-    }
-
     let prefixes = fence
         .text_index()
         .directive_prefixes()
         .cloned()
         .collect::<Vec<_>>();
-    if !prefixes.is_empty() {
-        parts.push(format!("directives {}", prefixes.join(", ")));
-    }
-
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(" · "))
-    }
+    (!prefixes.is_empty()).then(|| format!("directives {}", prefixes.join(", ")))
 }
 
 pub(super) fn range_from_span(source_map: &SourceMap, span: ByteSpan) -> Option<Range> {

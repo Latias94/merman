@@ -67,13 +67,20 @@ const shapeDelimiter = ($, prefix, delimiter) => alias(
   ref($, prefix, 'shape_delimiter'),
 );
 
-const shape = ($, prefix, open, close, textRule) => seq(
-  field('open', shapeDelimiter($, prefix, open)),
-  optional(field('label', choice(
+const labelParts = ($, prefix, name, textRule) => {
+  const part = (rule) => name ? field(name, rule) : rule;
+  const plain = part(ref($, prefix, textRule));
+  const quoted = part(choice(
     ref($, prefix, 'markdown_label'),
     ref($, prefix, 'quoted_label'),
-    ref($, prefix, textRule),
-  ))),
+  ));
+  const quotedPart = seq(quoted, optional(plain));
+  return seq(choice(plain, quotedPart), repeat(quotedPart));
+};
+
+const shape = ($, prefix, open, close, textRule) => seq(
+  field('open', shapeDelimiter($, prefix, open)),
+  optional(privateRef($, prefix, `${textRule}_parts`)),
   field('close', shapeDelimiter($, prefix, close)),
 );
 
@@ -283,8 +290,16 @@ const createFlowFamilyRules = ({
   [familyRule(prefix, 'vertex')]: ($) => seq(
     field('id', alias(ref($, prefix, 'identifier'), ref($, prefix, 'node_id'))),
     optional(field('shape', ref($, prefix, 'shape'))),
-    optional(field('data', ref($, prefix, 'shape_data'))),
-    optional(field('class', ref($, prefix, 'class_annotation'))),
+    optional(choice(
+      seq(
+        field('data', ref($, prefix, 'shape_data')),
+        optional(field('class', ref($, prefix, 'class_annotation'))),
+      ),
+      seq(
+        field('class', ref($, prefix, 'class_annotation')),
+        optional(field('data', ref($, prefix, 'shape_data'))),
+      ),
+    )),
   ),
 
   [familyRule(prefix, 'shape')]: ($) => choice(
@@ -333,20 +348,28 @@ const createFlowFamilyRules = ({
     'trap_label_text',
   ),
 
-  [familyRule(prefix, 'square_label_text')]: (_) => token(prec(-10, /[^\]\r\n]+/)),
-  [familyRule(prefix, 'round_label_text')]: (_) => token(prec(-10, /[^)\r\n]+/)),
-  [familyRule(prefix, 'curly_label_text')]: (_) => token(prec(-10, /[^}\r\n]+/)),
+  [familyRule(prefix, 'square_label_text')]: (_) => token(prec(-10, /[^"\]\r\n]+/)),
+  [familyRule(prefix, 'round_label_text')]: (_) => token(prec(-10, /[^")\r\n]+/)),
+  [familyRule(prefix, 'curly_label_text')]: (_) => token(prec(-10, /[^"}\r\n]+/)),
   [familyRule(prefix, 'ellipse_label_text')]: ($) => repeat1(choice(
     ref($, prefix, 'ellipse_label_fragment'),
     token.immediate('-'),
   )),
-  [familyRule(prefix, 'ellipse_label_fragment')]: (_) => token.immediate(/[^-)\r\n]+/),
+  [familyRule(prefix, 'ellipse_label_fragment')]: (_) => token.immediate(/[^-")\r\n]+/),
   [familyRule(prefix, 'trap_label_text')]: ($) => repeat1(choice(
     ref($, prefix, 'trap_label_fragment'),
     token.immediate('/'),
     token.immediate('\\'),
   )),
-  [familyRule(prefix, 'trap_label_fragment')]: (_) => token.immediate(/[^/\\\]\r\n]+/),
+  [familyRule(prefix, 'trap_label_fragment')]: (_) => token.immediate(/[^"/\\\]\r\n]+/),
+
+  ...Object.fromEntries([
+    'square_label_text', 'round_label_text', 'curly_label_text',
+    'ellipse_label_text', 'trap_label_text',
+  ].map((textRule) => [
+    privateFamilyRule(prefix, `${textRule}_parts`),
+    ($) => labelParts($, prefix, 'label', textRule),
+  ])),
 
   [familyRule(prefix, 'property_label')]: ($) => seq(
     field('open', shapeDelimiter($, prefix, '[|')),
@@ -364,11 +387,7 @@ const createFlowFamilyRules = ({
 
   [familyRule(prefix, 'property_value')]: (_) => token(prec(-10, /[^|\]\r\n]+/)),
 
-  [familyRule(prefix, 'label')]: ($) => choice(
-    ref($, prefix, 'markdown_label'),
-    ref($, prefix, 'quoted_label'),
-    ref($, prefix, 'label_text'),
-  ),
+  [familyRule(prefix, 'label')]: ($) => labelParts($, prefix, null, 'label_text'),
 
   [familyRule(prefix, 'markdown_label')]: (_) => markdownText(),
   [familyRule(prefix, 'quoted_label')]: (_) => quotedText(),
@@ -379,12 +398,14 @@ const createFlowFamilyRules = ({
 
   [familyRule(prefix, 'shape_data')]: ($) => seq(
     field('open', '@{'),
-    repeat(field('content', choice(
-      ref($, prefix, 'shape_data_string'),
-      ref($, prefix, 'shape_data_content'),
-    ))),
+    optional(field('content', ref($, prefix, 'shape_data_yaml'))),
     field('close', '}'),
   ),
+
+  [familyRule(prefix, 'shape_data_yaml')]: ($) => repeat1(choice(
+    ref($, prefix, 'shape_data_string'),
+    ref($, prefix, 'shape_data_content'),
+  )),
 
   [familyRule(prefix, 'shape_data_string')]: (_) => token(prec(30, choice(
     seq('"', /(?:[^"\\]|\\.)*/, '"'),
@@ -450,15 +471,11 @@ const createFlowFamilyRules = ({
 
   [familyRule(prefix, 'edge_label')]: ($) => seq(
     field('open', '|'),
-    optional(field('text', choice(
-      ref($, prefix, 'markdown_label'),
-      ref($, prefix, 'quoted_label'),
-      ref($, prefix, 'edge_label_text'),
-    ))),
+    optional(labelParts($, prefix, 'text', 'edge_label_text')),
     field('close', '|'),
   ),
 
-  [familyRule(prefix, 'edge_label_text')]: (_) => token(prec(-10, /[^|\r\n]+/)),
+  [familyRule(prefix, 'edge_label_text')]: (_) => token(prec(-10, /[^"|\r\n]+/)),
 
   [familyRule(prefix, 'middle_edge_label')]: ($) => choice(
     ref($, prefix, 'markdown_label'),

@@ -62,7 +62,6 @@ async fn lsp_service_smoke_handles_initialize() {
             .and_then(|options| options.trigger_characters.as_ref())
             .cloned(),
         Some(vec![
-            " ".to_string(),
             "\n".to_string(),
             "-".to_string(),
             ">".to_string(),

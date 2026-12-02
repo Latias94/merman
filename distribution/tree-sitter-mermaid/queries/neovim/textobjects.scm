@@ -5,6 +5,8 @@
     body: (_) @class.inner) @class.outer)
 
 [
+  (agentflow_flow_statement)
+  (agentflow_global_statement)
   (block_composite_statement)
   (c4_boundary_statement)
   (class_member_block)
@@ -30,12 +32,14 @@
   (state_composite_declaration)
   (state_multiline_note)
   (swimlane_subgraph)
+  (usecase_boundary_statement)
   (wardley_pipeline_statement)
   (zenuml_block)
   (zenuml_group_block)
 ] @block.outer
 
 [
+  (agentflow_line_item)
   (c4_boundary_body)
   (class_member)
   (class_namespace_body)
@@ -44,6 +48,7 @@
   (sequence_body)
   (state_body)
   (swimlane_line_item)
+  (usecase_boundary_body)
   (wardley_pipeline_body)
   (zenuml_body)
 ] @block.inner

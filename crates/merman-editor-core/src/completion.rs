@@ -4,6 +4,8 @@ use crate::structure::{FrontmatterOpening, is_frontmatter_space, range_from_span
 use crate::types::{Position, Range};
 use merman_analysis::{ByteSpan, FenceTextIndexSource};
 use merman_core::{EditorExpectedSyntaxKind, diagram_header_facts};
+use merman_model::config::MermaidThemeId;
+use merman_model::family::{DiagramFamilyId, diagram_type_family_id};
 use merman_model::text::is_ecmascript_whitespace;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -66,24 +68,50 @@ const BLOCK_DIRECTION_ITEMS: &[CompletionCandidateSpec] = &[
 ];
 
 pub const COMPLETION_TRIGGER_CHARACTERS: &[char] =
-    &[' ', '\n', '-', '>', '%', '[', '(', '{', '/', '\\', '@', ':'];
-const TEMPLATE_PREFIXES: &[&str] = &[
-    "flow", "seq", "icon", "acc", "class", "state", "er", "gantt", "pie", "journey", "mind",
+    &['\n', '-', '>', '%', '[', '(', '{', '/', '\\', '@', ':'];
+
+#[derive(Clone, Copy)]
+enum FrontmatterField {
+    Config,
+    Snippet(&'static str, &'static str),
+    Choice(&'static str, &'static [&'static str]),
+}
+
+impl FrontmatterField {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Config => "config:",
+            Self::Snippet(label, _) | Self::Choice(label, _) => label,
+        }
+    }
+
+    fn snippet(self) -> Cow<'static, str> {
+        match self {
+            Self::Config => Cow::Owned(format!("config:\n  {}", THEME_FIELD.snippet())),
+            Self::Snippet(_, snippet) => Cow::Borrowed(snippet),
+            Self::Choice(label, values) => Cow::Owned(choice_snippet(label, values)),
+        }
+    }
+}
+
+fn choice_snippet(label: &str, values: &[&str]) -> String {
+    format!("{label} ${{1|{}|}}", values.join(","))
+}
+
+const THEME_FIELD: FrontmatterField = FrontmatterField::Choice("theme:", MermaidThemeId::NAMES);
+const FRONTMATTER_ROOT_ITEMS: &[FrontmatterField] = &[
+    FrontmatterField::Config,
+    FrontmatterField::Snippet("title:", "title: ${1:Diagram title}"),
+    FrontmatterField::Snippet("displayMode:", "displayMode: ${1:compact}"),
 ];
-const FRONTMATTER_CONFIG: &str = "config:\n  theme: ${1|default,dark,forest,neutral,base|}";
-const FRONTMATTER_ROOT_ITEMS: &[(&str, &str)] = &[
-    ("config:", FRONTMATTER_CONFIG),
-    ("title:", "title: ${1:Diagram title}"),
-    ("displayMode:", "displayMode: ${1:compact}"),
-];
-const FRONTMATTER_CONFIG_ITEMS: &[(&str, &str)] = &[
-    ("theme:", "theme: ${1|default,dark,forest,neutral,base|}"),
-    (
+const FRONTMATTER_CONFIG_ITEMS: &[FrontmatterField] = &[
+    THEME_FIELD,
+    FrontmatterField::Snippet(
         "themeVariables:",
         "themeVariables:\n  ${1:primaryColor}: \"${2:#f4f4f4}\"",
     ),
-    ("look:", "look: ${1|classic,neo,handDrawn|}"),
-    ("layout:", "layout: ${1:dagre}"),
+    FrontmatterField::Snippet("look:", "look: ${1|classic,neo,handDrawn|}"),
+    FrontmatterField::Choice("layout:", &["dagre", "elk", "grid", "layered", "shoal"]),
 ];
 
 pub fn completion_for_snapshot(snapshot: &DocumentSnapshot, position: Position) -> CompletionList {
@@ -116,22 +144,18 @@ pub fn completion_for_snapshot(snapshot: &DocumentSnapshot, position: Position) 
         };
     }
 
-    let prefix = if query.prefix_start_offset == query.fence.body_range().start {
-        query
-            .prefix
-            .strip_prefix('\u{feff}')
-            .map_or(query.prefix, |prefix| {
-                prefix.trim_start_matches(is_frontmatter_space)
-            })
-    } else {
-        query.prefix
-    };
+    let prefix = query.prefix;
+    let rest_of_line = &text[cursor..physical_line_end(text, cursor)];
+    let at_line_end = rest_of_line.chars().all(is_frontmatter_space);
     let mut items = Vec::new();
     let expected_syntax = query.expected_syntax.map(|expected| expected.kind);
     let parser_backed = query.source.is_parser_backed();
-    let offer_headers =
-        expected_syntax.is_none() && offer_diagram_headers(query.source_start, prefix);
-    let offer_templates = offer_template_items(&query, prefix);
+    let header_prefix = (query.header_position
+        && at_line_end
+        && prefix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+    .then_some(prefix);
     let offer_operator = expected_syntax == Some(EditorExpectedSyntaxKind::FlowchartOperator);
     let direction_kind = expected_syntax.filter(|kind| {
         matches!(
@@ -145,8 +169,6 @@ pub fn completion_for_snapshot(snapshot: &DocumentSnapshot, position: Position) 
         expected_syntax,
         Some(EditorExpectedSyntaxKind::ShapeValue | EditorExpectedSyntaxKind::ShapeTrigger)
     );
-    let offer_directives =
-        parser_backed && expected_syntax == Some(EditorExpectedSyntaxKind::Directive);
     let offer_class_names =
         parser_backed && expected_syntax == Some(EditorExpectedSyntaxKind::ClassName);
     let offer_styles =
@@ -158,16 +180,15 @@ pub fn completion_for_snapshot(snapshot: &DocumentSnapshot, position: Position) 
         Some(EditorExpectedSyntaxKind::NodeIdentifier | EditorExpectedSyntaxKind::IdList)
     );
 
-    if offer_headers || offer_templates {
-        let range = if prefix.len() == query.prefix.len() {
-            query.prefix_range()
-        } else {
-            frontmatter_edit_range(&query, cursor - prefix.len(), cursor)
-        };
-        if offer_headers {
-            items.extend(diagram_header_items(range));
+    if let Some(prefix) = header_prefix {
+        let range = query.prefix_range();
+        items.extend(diagram_header_items(prefix, range));
+        if text[cursor..]
+            .trim_matches(is_ecmascript_whitespace)
+            .is_empty()
+        {
+            items.extend(template_items(prefix, range));
         }
-        items.extend(template_items(range));
     }
 
     if offer_operator {
@@ -177,14 +198,14 @@ pub fn completion_for_snapshot(snapshot: &DocumentSnapshot, position: Position) 
     items.extend(frontmatter_start_items(
         &query,
         cursor,
-        offer_headers || offer_templates,
+        header_prefix.is_some_and(|prefix| starts_with_ignore_ascii_case("flowchart", prefix)),
     ));
 
     if let Some(direction_kind) = direction_kind {
         items.extend(direction_items(&query, direction_kind));
     }
 
-    if offer_directives {
+    if at_line_end {
         items.extend(directive_items(&query));
     }
 
@@ -223,41 +244,18 @@ pub fn completion_for_snapshot(snapshot: &DocumentSnapshot, position: Position) 
     }
 }
 
-fn offer_diagram_headers(source_start: bool, prefix: &str) -> bool {
-    if !source_start {
-        return false;
-    }
-    let prefix = prefix.trim_end();
-
-    prefix.is_empty()
-        || (!prefix.chars().any(char::is_whitespace)
-            && diagram_header_facts()
-                .iter()
-                .any(|fact| fact.label.starts_with(prefix)))
-}
-
-fn offer_template_items(query: &CompletionQuery<'_>, prefix: &str) -> bool {
-    if !query.source_start || query.in_directive {
-        return false;
-    }
-    let prefix = prefix.trim_end();
-    !prefix.is_empty()
-        && !prefix.chars().any(char::is_whitespace)
-        && TEMPLATE_PREFIXES
-            .iter()
-            .any(|template_prefix| template_prefix.starts_with(prefix))
-}
-
 fn parser_available(diagram_type: &str) -> bool {
     merman_core::diagram_family_capabilities()
         .iter()
         .any(|family| family.diagram_type == diagram_type && family.has_semantic_parser)
 }
 
-fn diagram_header_items(range: Option<Range>) -> Vec<CompletionItem> {
+fn diagram_header_items(prefix: &str, range: Option<Range>) -> Vec<CompletionItem> {
     diagram_header_facts()
         .iter()
-        .filter(|fact| parser_available(fact.diagram_type))
+        .filter(|fact| {
+            starts_with_ignore_ascii_case(fact.label, prefix) && parser_available(fact.diagram_type)
+        })
         .map(|fact| {
             keyword_completion(
                 fact.label,
@@ -268,6 +266,11 @@ fn diagram_header_items(range: Option<Range>) -> Vec<CompletionItem> {
             )
         })
         .collect()
+}
+
+fn starts_with_ignore_ascii_case(text: &str, prefix: &str) -> bool {
+    text.get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
 }
 
 fn operator_items(range: Option<Range>) -> Vec<CompletionItem> {
@@ -296,30 +299,86 @@ fn operator_items(range: Option<Range>) -> Vec<CompletionItem> {
 }
 
 fn directive_items(query: &CompletionQuery<'_>) -> Vec<CompletionItem> {
-    let range = query.prefix_range();
-    vec![
-        snippet_completion(
-            ":::className",
-            "directive helper",
-            range,
-            ":::${1:className}",
-            CompletionDataKind::Directive,
-        ),
-        snippet_completion(
+    let prefix = query.prefix;
+    let source = query.fence.text();
+    if is_directive_text(prefix)
+        || query.expected_syntax.is_some_and(|expected| {
+            expected.kind == EditorExpectedSyntaxKind::Payload
+                || (expected.kind == EditorExpectedSyntaxKind::Directive
+                    && source.get(expected.span.start..).is_some_and(|text| {
+                        is_directive_text(text.trim_start_matches(is_frontmatter_space))
+                    }))
+        })
+    {
+        return Vec::new();
+    }
+
+    let family = query
+        .fence
+        .diagram_type()
+        .filter(|diagram_type| parser_available(diagram_type))
+        .and_then(diagram_type_family_id);
+    let standalone = matches!(
+        family,
+        Some(DiagramFamilyId::MINDMAP | DiagramFamilyId::KANBAN)
+    );
+    let mut items = Vec::new();
+    if standalone && prefix.starts_with("::") && starts_with_ignore_ascii_case("::icon(", prefix) {
+        items.push(snippet_completion(
             "::icon(name)",
             "node icon directive",
-            range,
+            query.prefix_range(),
             "::icon(${1:logos:github-icon})",
             CompletionDataKind::Directive,
-        ),
-        snippet_completion(
+        ));
+    }
+    if let Some(receiver) = prefix.strip_suffix(":::")
+        && (if standalone {
+            receiver.is_empty()
+        } else {
+            !receiver.is_empty()
+                && !receiver.ends_with(':')
+                && matches!(
+                    family,
+                    Some(
+                        DiagramFamilyId::FLOWCHART
+                            | DiagramFamilyId::AGENTFLOW
+                            | DiagramFamilyId::CLASS
+                            | DiagramFamilyId::ER
+                            | DiagramFamilyId::STATE
+                            | DiagramFamilyId::SWIMLANE
+                            | DiagramFamilyId::USECASE
+                    )
+                )
+        })
+    {
+        items.push(snippet_completion(
+            ":::className",
+            "class shorthand",
+            query.suffix_range(":::"),
+            ":::${1:className}",
+            CompletionDataKind::Directive,
+        ));
+    }
+    if prefix == "%" {
+        items.push(snippet_completion(
             "%% comment",
             "comment",
-            range,
+            query.prefix_range(),
             "%% ${1:comment}",
             CompletionDataKind::Directive,
-        ),
-    ]
+        ));
+    }
+    items
+}
+
+fn is_directive_text(text: &str) -> bool {
+    text.starts_with("%%")
+        || text.split_once([':', '{']).is_some_and(|(key, _)| {
+            ["accTitle", "accDescr"]
+                .iter()
+                .any(|name| key.trim_end().eq_ignore_ascii_case(name))
+        })
 }
 
 fn direction_items(
@@ -529,7 +588,7 @@ fn frontmatter_start_items(
     let range = frontmatter_edit_range(query, start, end);
     let ending = frontmatter_line_ending(text, 0, line_end);
     let trailing = &text[start + prefix.len()..end];
-    let block = format!("---\n{FRONTMATTER_CONFIG}\n---");
+    let block = format!("---\n{}\n---", FrontmatterField::Config.snippet());
     let mut items = Vec::new();
     if offer_config {
         let mut snippet = format_frontmatter_snippet(&block, indent, ending, trailing);
@@ -574,16 +633,8 @@ fn frontmatter_body_items(
             .rfind(['\r', '\n'])
             .map_or(0, |offset| offset + 1);
     let line_end = physical_line_end(text, cursor);
-    if !text[cursor..line_end].chars().all(is_frontmatter_space) {
-        return Vec::new();
-    }
-
     let raw_prefix = &text[line_start..cursor];
     let (indent, key) = frontmatter_line(raw_prefix, opening.indent);
-    let prefix = key.trim_end_matches(is_frontmatter_space);
-    if !prefix.bytes().all(|byte| byte.is_ascii_alphabetic()) {
-        return Vec::new();
-    }
     let Some(candidates) = frontmatter_key_candidates(
         &text[opening.body_start..line_start],
         opening.indent,
@@ -593,6 +644,16 @@ fn frontmatter_body_items(
     };
 
     let start = cursor - key.len();
+    if let Some(items) = frontmatter_value_items(query, candidates, start, cursor, line_end) {
+        return items;
+    }
+    let prefix = key.trim_end_matches(is_frontmatter_space);
+    if !prefix.bytes().all(|byte| byte.is_ascii_alphabetic())
+        || !text[cursor..line_end].chars().all(is_frontmatter_space)
+    {
+        return Vec::new();
+    }
+
     let range = frontmatter_edit_range(query, start, line_end);
     let physical_indent = &text[line_start..start];
     let indent = if physical_indent.starts_with(opening.indent) {
@@ -604,17 +665,87 @@ fn frontmatter_body_items(
     let trailing = &text[start + prefix.len()..line_end];
     candidates
         .iter()
-        .filter(|(label, _)| label.starts_with(prefix))
-        .map(|(label, snippet)| {
+        .filter(|field| field.label().starts_with(prefix))
+        .map(|field| {
             snippet_completion(
-                label,
+                field.label(),
                 "frontmatter field",
                 range,
-                &format_frontmatter_snippet(snippet, &indent, ending, trailing),
+                &format_frontmatter_snippet(&field.snippet(), &indent, ending, trailing),
                 CompletionDataKind::Frontmatter,
             )
         })
         .collect()
+}
+
+fn frontmatter_value_items(
+    query: &CompletionQuery<'_>,
+    fields: &[FrontmatterField],
+    start: usize,
+    cursor: usize,
+    line_end: usize,
+) -> Option<Vec<CompletionItem>> {
+    let text = query.fence.text();
+    let (key, after_colon) = text[start..cursor].split_once(':')?;
+    let key = key
+        .trim_end_matches(is_frontmatter_space)
+        .trim_matches(['\'', '"']);
+    let values = fields.iter().find_map(|field| match field {
+        FrontmatterField::Choice(label, values) if label.strip_suffix(':') == Some(key) => {
+            Some(*values)
+        }
+        _ => None,
+    })?;
+
+    let value = after_colon.trim_start_matches(is_frontmatter_space);
+    let quote = value.chars().next().filter(|ch| matches!(ch, '\'' | '"'));
+    let prefix = quote.map_or(value, |quote| &value[quote.len_utf8()..]);
+    let is_value_byte = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+    if !prefix.bytes().all(is_value_byte) {
+        return Some(Vec::new());
+    }
+    let token_end = cursor
+        + text[cursor..line_end]
+            .bytes()
+            .take_while(|byte| is_value_byte(*byte))
+            .count();
+    let suffix = &text[token_end..line_end];
+    let suffix = quote
+        .and_then(|quote| suffix.strip_prefix(quote))
+        .unwrap_or(suffix);
+    if !suffix.is_empty()
+        && (!suffix.starts_with(is_frontmatter_space)
+            || !matches!(
+                suffix
+                    .trim_start_matches(is_frontmatter_space)
+                    .chars()
+                    .next(),
+                None | Some('#')
+            ))
+    {
+        return Some(Vec::new());
+    }
+    let range = frontmatter_edit_range(query, cursor - prefix.len(), token_end);
+    let separator = if value.len() == after_colon.len() && quote.is_none() {
+        " "
+    } else {
+        ""
+    };
+    Some(
+        values
+            .iter()
+            .filter(|value| value.starts_with(prefix))
+            .map(|value| {
+                keyword_completion(
+                    value,
+                    "frontmatter value",
+                    range,
+                    Some(&format!("{separator}{value}")),
+                    CompletionDataKind::Frontmatter,
+                )
+            })
+            .collect(),
+    )
 }
 
 fn frontmatter_line<'a>(line: &'a str, fence_indent: &str) -> (usize, &'a str) {
@@ -627,7 +758,7 @@ fn frontmatter_key_candidates(
     previous: &str,
     fence_indent: &str,
     indent: usize,
-) -> Option<&'static [(&'static str, &'static str)]> {
+) -> Option<&'static [FrontmatterField]> {
     let mut root_indent = None;
     let mut in_config = false;
     let mut child_indent = None;
@@ -759,38 +890,27 @@ fn snippet_completion(
     }
 }
 
-fn template_items(range: Option<Range>) -> Vec<CompletionItem> {
-    let flowchart = parser_available("flowchart-v2");
-    let sequence = parser_available("sequence");
-    let any_parser = merman_core::diagram_family_capabilities()
-        .iter()
-        .any(|family| family.has_semantic_parser && family.logical_family_kind != "error");
+fn template_items(prefix: &str, range: Option<Range>) -> Vec<CompletionItem> {
     let candidates = [
         (
-            flowchart,
+            "flowchart-v2",
+            "flowchart",
             "flowchart template",
             "flowchart ${1|TD,TB,BT,LR,RL|}\n  ${2:A}[${3:Start}] --> ${4:B}[${5:Next}]",
         ),
         (
-            sequence,
+            "sequence",
+            "sequenceDiagram",
             "sequence template",
             "sequenceDiagram\n  participant ${1:A} as ${2:Alice}\n  participant ${3:B} as ${4:Bob}\n  ${1:A}->>${3:B}: ${5:Message}",
-        ),
-        (
-            flowchart,
-            "icon node template",
-            "${1:A}@{ icon: \"${2:logos:github-icon}\", form: \"${3|square,rounded,circle|}\", label: \"${4:Label}\" }",
-        ),
-        (
-            any_parser,
-            "accessibility template",
-            "accTitle: ${1:Diagram title}\naccDescr: ${2:Diagram description}",
         ),
     ];
     candidates
         .into_iter()
-        .filter(|(available, _, _)| *available)
-        .map(|(_, label, snippet)| {
+        .filter(|(diagram_type, header, _, _)| {
+            parser_available(diagram_type) && starts_with_ignore_ascii_case(header, prefix)
+        })
+        .map(|(_, _, label, snippet)| {
             snippet_completion(
                 label,
                 COMMON_TEMPLATE_DETAIL,

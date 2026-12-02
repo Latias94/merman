@@ -7,6 +7,10 @@
   body: (_) @class.inside) @class.around
 
 [
+  (agentflow_flow_statement)
+  (agentflow_global_statement)
+  (agentflow_connector_statement)
+  (agentflow_node_statement)
   (architecture_group_statement)
   (architecture_service_statement)
   (block_composite_statement)
@@ -56,6 +60,10 @@
   (timeline_event_statement)
   (tree_view_node_statement)
   (treemap_item_statement)
+  (usecase_actor_statement)
+  (usecase_boundary_statement)
+  (usecase_node_statement)
+  (usecase_json_statement)
   (venn_set_statement)
   (wardley_component_statement)
   (xy_chart_bar_statement)

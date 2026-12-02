@@ -2,6 +2,7 @@
 ; relation are explicitly N/A in the Neovim applicability evidence.
 
 [
+  (agentflow_body)
   (architecture_body)
   (block_body)
   (c4_body)
@@ -20,6 +21,7 @@
   (sequence_body)
   (state_body)
   (swimlane_body)
+  (usecase_body)
   (venn_body)
   (wardley_body)
   (zenuml_body)
@@ -153,8 +155,13 @@
 ]
 
 ; Gantt and GitGraph.
-(gantt_task_statement
-  name: (gantt_task_name) @local.definition.var)
+(gantt_task_metadata
+  (gantt_task_item !status (_) @local.definition.var)
+  .
+  (gantt_task_item)
+  .
+  (gantt_task_item)
+  .)
 
 (gantt_reference) @local.reference
 
@@ -275,3 +282,25 @@
 
 (zenuml_endpoint
   name: (zenuml_name) @local.reference)
+
+(agentflow_flow_statement id: (agentflow_node_id) @local.definition.namespace)
+(agentflow_connector_statement id: (agentflow_node_id) @local.definition.var)
+(agentflow_node_statement
+  node: (agentflow_node vertex: (agentflow_vertex id: (agentflow_node_id) @local.definition.var)))
+(agentflow_edge_statement
+  source: (agentflow_node vertex: (agentflow_vertex id: (agentflow_node_id) @local.reference)))
+(agentflow_edge_statement
+  target: (agentflow_node vertex: (agentflow_vertex id: (agentflow_node_id) @local.reference)))
+(agentflow_reference) @local.reference
+
+(usecase_boundary_statement id: (usecase_identifier) @local.definition.namespace)
+(usecase_actor_statement (usecase_actor id: (usecase_identifier) @local.definition.var))
+(usecase_node_statement node: (usecase_node id: (usecase_identifier) @local.definition.var))
+(usecase_json_statement id: (usecase_identifier) @local.definition.var)
+(usecase_edge_statement
+  source: [(usecase_node id: (usecase_identifier) @local.reference)
+           (usecase_actor id: (usecase_identifier) @local.reference)])
+(usecase_edge_statement target: (usecase_node id: (usecase_identifier) @local.reference))
+(usecase_note_statement target: (usecase_identifier) @local.reference)
+(usecase_class_statement target: (usecase_identifier) @local.reference)
+(usecase_style_statement target: (usecase_identifier) @local.reference)

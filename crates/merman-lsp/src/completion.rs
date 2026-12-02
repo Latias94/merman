@@ -147,6 +147,7 @@ mod tests {
             .collect();
         let expected: Vec<_> = diagram_header_facts()
             .iter()
+            .filter(|fact| fact.label.starts_with("flow"))
             .map(|fact| fact.label.to_string())
             .collect();
 

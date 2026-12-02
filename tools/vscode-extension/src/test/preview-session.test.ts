@@ -424,9 +424,15 @@ describe("preview session", () => {
     assert.equal(snapshot?.input.sourceId, "fence-3");
     assert.equal(snapshot?.input.source, "sequenceDiagram\nA->>B: hi");
     assert.equal(snapshot?.locked, true);
+    assert.equal(snapshot?.sourceLocationKey, initial?.sourceLocationKey);
+    session.rememberSnapshot(assertDefined(snapshot));
+    assert.equal(session.selectSource(edited, [edited], "fence-2"), true);
+    const switched = session.createSnapshot(edited, [edited], emptyDiagnostics);
+    assert.equal(switched?.input.sourceId, "fence-2");
+    assert.notEqual(switched?.sourceLocationKey, snapshot?.sourceLocationKey);
   });
 
-  it("keeps the locked snapshot when the selected fence is deleted but its old ordinal still exists", () => {
+  it("marks the locked fence missing when a different fence takes its old ordinal", () => {
     const session = new PreviewSession();
     const uri = "file:///workspace/notes.md";
     const original = textEditor(uri, "notes.md", markdownWithTwoFences(), "markdown", 7);
@@ -445,6 +451,7 @@ describe("preview session", () => {
     assert.equal(snapshot?.input.sourceId, "fence-2");
     assert.equal(snapshot?.input.source, "sequenceDiagram\nA->>B: hi");
     assert.equal(snapshot?.locked, true);
+    assert.equal(snapshot?.lockedSourceMissing, true);
   });
 
   it("updates a locked Markdown fence after a tracked body edit", () => {

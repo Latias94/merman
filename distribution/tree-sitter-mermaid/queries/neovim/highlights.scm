@@ -119,3 +119,21 @@
   (zenuml_text_expression)
   (zenuml_title_text)
 ] @spell
+
+[
+  (agentflow_accessibility_block_text)
+  (agentflow_accessibility_text)
+  (agentflow_container_title)
+  (agentflow_curly_label_text)
+  (agentflow_edge_label_text)
+  (agentflow_ellipse_label_text)
+  (agentflow_label_text)
+  (agentflow_markdown_label)
+  (agentflow_middle_edge_label_text)
+  (agentflow_quoted_label)
+  (agentflow_round_label_text)
+  (agentflow_square_label_text)
+  (agentflow_trap_label_text)
+  (usecase_accessibility_text)
+  (usecase_label)
+] @spell

@@ -47,11 +47,10 @@
     displayMode: typeof persisted.displayMode === "string" ? persisted.displayMode : "svg",
     locked: persisted.locked === true,
     sourceKey: undefined,
-    sourceKeyId: typeof persisted.sourceKeyId === "string" ? persisted.sourceKeyId : undefined,
     sourceLocationKey:
       typeof persisted.sourceLocationKey === "string" ? persisted.sourceLocationKey : undefined,
-    sourceIdentityKey:
-      typeof persisted.sourceIdentityKey === "string" ? persisted.sourceIdentityKey : undefined,
+    viewportDisplayMode: persisted.viewportDisplayMode || persisted.displayMode || "svg",
+    renderedAutoBacking: undefined,
     latestRequestId: 0,
     activeRequestId: undefined,
     dragging: false,
@@ -77,9 +76,8 @@
       background: state.background,
       displayMode: state.displayMode,
       locked: state.locked,
-      sourceKeyId: state.sourceKeyId,
       sourceLocationKey: state.sourceLocationKey,
-      sourceIdentityKey: state.sourceIdentityKey,
+      viewportDisplayMode: state.viewportDisplayMode,
     });
   }
 
@@ -133,46 +131,20 @@
     return Math.min(max, Math.max(min, value));
   }
 
-  function sourceKeyId(snapshot) {
-    if (!snapshot?.sourceKey) {
-      return undefined;
+  function updateViewportTarget(snapshot) {
+    if (!snapshot) {
+      return false;
     }
-    const key = snapshot.sourceKey;
-    return [
-      key.documentUri,
-      key.sourceId,
-      key.sourceHash,
-      key.diagramTheme,
-      key.displayMode,
-      key.background,
-      key.themeSelection ?? "",
-      ...(key.fitWidth === undefined ? [] : [key.fitWidth]),
-    ].join("\u0000");
-  }
-
-  function sourceIdentityKey(snapshot) {
-    if (!snapshot?.sourceKey) {
-      return undefined;
+    const locationKey = snapshot.sourceLocationKey;
+    const displayMode = snapshot.displayMode || "svg";
+    const changed = (state.sourceLocationKey !== undefined && state.sourceLocationKey !== locationKey) ||
+      state.viewportDisplayMode !== displayMode;
+    state.sourceLocationKey = locationKey;
+    state.viewportDisplayMode = displayMode;
+    if (changed) {
+      resetViewportForNewContent();
     }
-    const key = snapshot.sourceKey;
-    return [key.documentUri, key.sourceId, key.sourceHash].join("\u0000");
-  }
-
-  function sourceLocationKey(snapshot) {
-    if (!snapshot?.sourceKey) {
-      return undefined;
-    }
-    const key = snapshot.sourceKey;
-    return [key.documentUri, key.sourceId].join("\u0000");
-  }
-
-  function isDifferentSourceLocation(snapshot) {
-    const nextLocationKey = sourceLocationKey(snapshot);
-    return (
-      state.sourceLocationKey !== undefined &&
-      nextLocationKey !== undefined &&
-      state.sourceLocationKey !== nextLocationKey
-    );
+    return changed;
   }
 
   function updateCanvas() {
@@ -246,6 +218,7 @@
     }
     svgRenderHost = undefined;
     svgRenderRoot = undefined;
+    state.renderedAutoBacking = undefined;
   }
 
   function svgContentRoot() {
@@ -264,7 +237,7 @@
   }
 
   function fitToView() {
-    if (state.displayMode !== "svg" || !viewport || !canvas) {
+    if (state.displayMode !== "svg" || !viewport || !renderedSvg()) {
       return;
     }
     normalizeSvgSize();
@@ -485,9 +458,7 @@
       outputControlsElement.hidden = state.displayMode !== "svg";
     }
     updateLockControl(true);
-    if (state.sourceKeyId === sourceKeyId(snapshot)) {
-      patchViewerBacking(snapshot);
-    }
+    patchViewerBacking(snapshot, false);
     persistState();
   }
 
@@ -525,16 +496,18 @@
     }
   }
 
-  function patchViewerBacking(snapshot) {
+  function patchViewerBacking(snapshot, rendered) {
     if (!frame) {
       return;
     }
     const backing = snapshot?.viewerBackground || "auto";
-    frame.dataset.background = backing === "auto"
-      ? snapshot?.effectiveAppearance === "dark" ? "dark"
-        : snapshot?.effectiveAppearance === "light" ? "paper"
-          : snapshot?.background === "dark" ? "dark" : "paper"
-      : backing;
+    const appearance = snapshot?.effectiveAppearance ??
+      (snapshot?.diagramTheme === "source" ? snapshot.hostAppearance : undefined);
+    const autoBacking = (appearance ?? snapshot?.background) === "dark" ? "dark" : "paper";
+    if (rendered || (state.sourceKey?.diagramTheme === "source" && snapshot?.diagramTheme === "source")) {
+      state.renderedAutoBacking = autoBacking;
+    }
+    frame.dataset.background = backing === "auto" ? state.renderedAutoBacking ?? autoBacking : backing;
   }
 
   function updateLockControl(enabled) {
@@ -637,15 +610,12 @@
     }
   }
 
-  function showEmpty(heading, detail, requestId) {
+  function showEmpty(heading, detail, requestId, lockedSourceMissing) {
     if (!observeRenderInvalidated(requestId)) {
       return;
     }
-    state.locked = false;
+    state.locked = lockedSourceMissing === true;
     state.sourceKey = undefined;
-    state.sourceKeyId = undefined;
-    state.sourceLocationKey = undefined;
-    state.sourceIdentityKey = undefined;
     setRenderState("empty");
     if (emptyElement) {
       emptyElement.hidden = false;
@@ -655,21 +625,19 @@
       setText(detailElement, detail);
     }
     clearRenderedContent();
+    patchSourceList({});
+    patchDiagnostics(undefined);
     if (frame) {
-      frame.dataset.locked = "false";
+      frame.dataset.locked = String(state.locked);
     }
-    updateLockControl(false);
+    updateLockControl(state.locked);
     hideStatus();
     persistState();
   }
 
-  function clearPreviewContent(snapshot) {
+  function clearPreviewContent() {
     clearRenderedContent();
-    resetViewportForNewContent();
     state.sourceKey = undefined;
-    state.sourceKeyId = sourceKeyId(snapshot);
-    state.sourceLocationKey = sourceLocationKey(snapshot);
-    state.sourceIdentityKey = sourceIdentityKey(snapshot);
     setRenderState("empty");
     updateCanvas();
   }
@@ -678,20 +646,7 @@
     if (!canvas) {
       return;
     }
-    const nextSourceKeyId = sourceKeyId(snapshot);
-    const nextSourceIdentityKey = sourceIdentityKey(snapshot);
-    const sourceIdentityChanged =
-      state.sourceIdentityKey !== undefined &&
-      nextSourceIdentityKey !== undefined &&
-      state.sourceIdentityKey !== nextSourceIdentityKey;
-    const renderKeyChanged =
-      state.sourceKeyId !== undefined &&
-      nextSourceKeyId !== undefined &&
-      state.sourceKeyId !== nextSourceKeyId;
-    const shouldResetViewport = sourceIdentityChanged || renderKeyChanged;
-    if (shouldResetViewport) {
-      resetViewportForNewContent();
-    }
+    updateViewportTarget(snapshot);
     clearRenderedContent();
     if (snapshot?.displayMode === "svg") {
       const root = svgContentRoot();
@@ -699,6 +654,13 @@
         return;
       }
       root.innerHTML = content;
+      const style = document.createElement("style");
+      style.textContent = `
+        :host { pointer-events: none; user-select: none; }
+        :host > svg { display: block; max-width: none !important; }
+        :host > svg * { user-select: none !important; }
+      `;
+      root.appendChild(style);
       normalizeSvgSize();
       applyVectorZoom();
     } else {
@@ -714,11 +676,8 @@
       state.panX = 0;
       state.panY = 0;
     }
-    state.sourceKeyId = nextSourceKeyId;
     state.sourceKey = snapshot?.sourceKey;
-    state.sourceLocationKey = sourceLocationKey(snapshot);
-    state.sourceIdentityKey = nextSourceIdentityKey;
-    patchViewerBacking(snapshot);
+    patchViewerBacking(snapshot, true);
     setRenderState("ready");
     updateCanvas();
     if (state.autoFit && snapshot?.displayMode === "svg") {
@@ -764,7 +723,7 @@
   function handleMessage(message) {
     switch (message.type) {
       case "showEmpty":
-        showEmpty(message.heading, message.detail, message.requestId);
+        showEmpty(message.heading, message.detail, message.requestId, message.lockedSourceMissing);
         break;
       case "sourceListUpdated":
       case "selectionChanged":
@@ -776,8 +735,8 @@
         if (!observeRenderStarted(message.requestId)) {
           return;
         }
-        if (isDifferentSourceLocation(message.snapshot)) {
-          clearPreviewContent(message.snapshot);
+        if (updateViewportTarget(message.snapshot)) {
+          clearPreviewContent();
         }
         setRenderState("loading");
         patchSnapshot(message.snapshot);
@@ -807,13 +766,13 @@
         if (!shouldAcceptRenderTerminal(message.requestId)) {
           return;
         }
-        const sourceLocationChanged = isDifferentSourceLocation(message.snapshot);
-        if (sourceLocationChanged) {
-          clearPreviewContent(message.snapshot);
+        const viewportChanged = updateViewportTarget(message.snapshot);
+        if (viewportChanged) {
+          clearPreviewContent();
         }
         patchSnapshot(message.snapshot);
         finishRenderTerminal(message.requestId);
-        showRenderFailure(message.error, !sourceLocationChanged && hasPreviewContent());
+        showRenderFailure(message.error, !viewportChanged && hasPreviewContent());
         break;
     }
   }
@@ -922,12 +881,13 @@
     }
   });
 
+  function isPreviewControl(target) {
+    return target instanceof Element &&
+      target.closest(".toolbar, .preview-sourcebar, .preview-status, .empty, .text-preview");
+  }
+
   viewport?.addEventListener("wheel", (event) => {
-    const target = event.target;
-    if (
-      state.displayMode !== "svg" ||
-      (target instanceof HTMLElement && target.closest(".text-preview"))
-    ) {
+    if (state.displayMode !== "svg" || isPreviewControl(event.target)) {
       return;
     }
     event.preventDefault();
@@ -945,7 +905,7 @@
       event.button !== 0 ||
       target instanceof HTMLButtonElement ||
       target instanceof HTMLSelectElement ||
-      (target instanceof HTMLElement && target.closest(".preview-menu, .preview-sourcebar, .text-preview"))
+      isPreviewControl(target)
     ) {
       return;
     }

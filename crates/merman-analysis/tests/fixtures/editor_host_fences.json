@@ -2,11 +2,10 @@
   "contract": [
     "Editor hosts locate line-oriented fences, not full CommonMark or MDX syntax.",
     "Markdown and MDX use the same rules; JSX and JavaScript expressions are not parsed.",
-    "Openers allow zero to three ASCII spaces, at least three backticks, tildes or colons, and an ASCII case-insensitive mermaid language followed by whitespace or end of line.",
-    "Closers use the same marker, at least the opening length, zero to three spaces of indentation and only trailing whitespace.",
-    "Whitespace before and after the language and after closing markers uses Unicode White_Space, matching Rust char::is_whitespace: U+0085 is whitespace and U+FEFF is not. Fence indentation still allows only ASCII spaces.",
-    "Non-Mermaid fences, including bare and colon fences, hide nested examples until a matching closer or EOF.",
-    "Outside fences, HTML comments run from literal <!-- through the next -->, without nesting; all transitions on each physical line are observed.",
+    "Openers allow zero to three ASCII spaces, at least three backticks or tildes, and a case-insensitive mermaid language word separated by ASCII spaces or tabs. Backtick info strings cannot contain backticks.",
+    "Closers use the same marker, at least the opening length, zero to three spaces of indentation and only trailing spaces or tabs.",
+    "Non-Mermaid fences, including bare fences, hide nested examples until a matching closer or EOF. Colon directives are not fences.",
+    "Outside fences, HTML comment blocks start with <!-- after up to three spaces and end after the line containing -->. Inline markers do not open comment blocks.",
     "A line that starts inside a comment cannot open a fence, even when the comment ends on that line. Fence bodies and opening info strings do not change host comment state.",
     "Unfinished Mermaid fences extend to EOF and count even with empty bodies. Unfinished comments and non-Mermaid fences hide later openers.",
     "Rust preserves UTF-8 byte ranges and source line endings. Preview bodies normalize line endings and omit the newline immediately before a closing fence; empty previews are filtered after ordinal assignment."
@@ -24,26 +23,26 @@
     {
       "name": "unfinished_html_comment_hides_fences_to_eof",
       "language": "mdx",
-      "text": "😀 intro <!--\n~~~mermaid\nnot a diagram\n~~~\n:::mermaid\ninvalid",
+      "text": "😀 intro\n   <!--\n~~~mermaid\nnot a diagram\n~~~",
       "valid": true,
       "fences": []
     },
     {
-      "name": "same_line_comment_transitions_do_not_hide_the_next_fence",
+      "name": "inline_and_escaped_comment_markers_do_not_hide_the_next_fence",
       "language": "markdown",
-      "text": "prefix <!-- first --> text <!-- second --> 😀\n```mermaid\nsequenceDiagram\nAlice->>Bob: visible\n```",
+      "text": "prefix <!-- first --> text <!-- 😀\n`<!--`\n\\<!--\n```mermaid\nsequenceDiagram\nAlice->>Bob: visible\n```",
       "valid": true,
       "fences": [
-        { "start_line": 1, "end_line": 4, "opening": "```", "closing": "```", "body": "sequenceDiagram\nAlice->>Bob: visible\n" }
+        { "start_line": 3, "end_line": 6, "opening": "```", "closing": "```", "body": "sequenceDiagram\nAlice->>Bob: visible\n" }
       ]
     },
     {
-      "name": "closing_and_reopening_comments_on_the_same_line",
+      "name": "comment_ends_after_the_full_closing_line",
       "language": "mdx",
-      "text": "<!--\n```mermaid\ninvalid\n```\n--> <!-- again\n~~~mermaid\ninvalid again\n~~~\n--> <!-- closed -->\n:::MERMAID title=Visible\nsequenceDiagram\nAlice->>Bob: visible\n::::",
+      "text": "<!--\n```mermaid\ninvalid\n```\n--> <!-- trailing marker does not reopen\n~~~mermaid\nsequenceDiagram\nAlice->>Bob: visible\n~~~~",
       "valid": true,
       "fences": [
-        { "start_line": 9, "end_line": 12, "opening": ":::", "closing": "::::", "body": "sequenceDiagram\nAlice->>Bob: visible\n" }
+        { "start_line": 5, "end_line": 8, "opening": "~~~", "closing": "~~~~", "body": "sequenceDiagram\nAlice->>Bob: visible\n" }
       ]
     },
     {
@@ -65,11 +64,11 @@
     {
       "name": "literal_comments_in_mermaid_body_do_not_hide_later_fences",
       "language": "mdx",
-      "text": "```mermaid\nsequenceDiagram\n%% <!-- literal\nAlice->>Bob: first\n```\n:::mermaid\nsequenceDiagram\nBob->>Alice: second\n:::",
+      "text": "```mermaid\nsequenceDiagram\n%% <!-- literal\nAlice->>Bob: first\n```\n~~~mermaid\nsequenceDiagram\nBob->>Alice: second\n~~~",
       "valid": true,
       "fences": [
         { "start_line": 0, "end_line": 4, "opening": "```", "closing": "```", "body": "sequenceDiagram\n%% <!-- literal\nAlice->>Bob: first\n" },
-        { "start_line": 5, "end_line": 8, "opening": ":::", "closing": ":::", "body": "sequenceDiagram\nBob->>Alice: second\n" }
+        { "start_line": 5, "end_line": 8, "opening": "~~~", "closing": "~~~", "body": "sequenceDiagram\nBob->>Alice: second\n" }
       ]
     },
     {
@@ -85,10 +84,10 @@
     {
       "name": "unfinished_mermaid_body_is_preserved_to_eof",
       "language": "mdx",
-      "text": "before\n::: mermaid\nsequenceDiagram\n%% <!-- literal\nAlice->>Bob: unfinished",
+      "text": "before\n~~~ mermaid\nsequenceDiagram\n%% <!-- literal\nAlice->>Bob: unfinished",
       "valid": true,
       "fences": [
-        { "start_line": 1, "end_line": 4, "opening": ":::", "closing": null, "body": "sequenceDiagram\n%% <!-- literal\nAlice->>Bob: unfinished" }
+        { "start_line": 1, "end_line": 4, "opening": "~~~", "closing": null, "body": "sequenceDiagram\n%% <!-- literal\nAlice->>Bob: unfinished" }
       ]
     },
     {
@@ -99,12 +98,31 @@
       "fences": []
     },
     {
-      "name": "colon_language_boundary_and_other_fence_contract",
+      "name": "docusaurus_and_vitepress_callouts_are_transparent",
       "language": "mdx",
-      "text": ":::note\n```mermaid\ninvalid\n```\n:::\n:::mermaidx\ninvalid prefix\n:::\n::: MERMAID extra info\nsequenceDiagram\nAlice->>Bob: visible\n:::::  \n",
+      "text": ":::note\n```mermaid\nsequenceDiagram\nAlice->>Bob: first\n```\n:::\n::: tip <!-- inline in callout title\n~~~ MERMAID extra info\nsequenceDiagram\nAlice->>Bob: second\n~~~~~  \n:::\n:::mermaid\nnot code\n:::",
       "valid": true,
       "fences": [
-        { "start_line": 8, "end_line": 11, "opening": ":::", "closing": ":::::", "body": "sequenceDiagram\nAlice->>Bob: visible\n" }
+        { "start_line": 1, "end_line": 4, "opening": "```", "closing": "```", "body": "sequenceDiagram\nAlice->>Bob: first\n" },
+        { "start_line": 7, "end_line": 10, "opening": "~~~", "closing": "~~~~~", "body": "sequenceDiagram\nAlice->>Bob: second\n" }
+      ]
+    },
+    {
+      "name": "inline_code_spans_do_not_open_backtick_fences",
+      "language": "markdown",
+      "text": "   ```mermaid `<!--` example```\nProse with ``` inline ```\n```` use ``` inside ````\n```mermaid\nsequenceDiagram\nAlice->>Bob: visible\n```",
+      "valid": true,
+      "fences": [
+        { "start_line": 3, "end_line": 6, "opening": "```", "closing": "```", "body": "sequenceDiagram\nAlice->>Bob: visible\n" }
+      ]
+    },
+    {
+      "name": "tilde_info_may_contain_backticks_and_use_tabs",
+      "language": "mdx",
+      "text": "  ~~~\tMermaid\t`example`\n  sequenceDiagram\n    Alice->>Bob: visible\n   ~~~~\t ",
+      "valid": true,
+      "fences": [
+        { "start_line": 0, "end_line": 3, "opening": "~~~", "closing": "~~~~", "body": "  sequenceDiagram\n    Alice->>Bob: visible\n" }
       ]
     },
     {
@@ -128,7 +146,7 @@
     {
       "name": "bare_cr_line_endings_remain_supported",
       "language": "markdown",
-      "text": "😀<!-- hidden\r:::mermaid\rinvalid\r:::\r-->\r~~~mermaid\rsequenceDiagram\rAlice->>Bob: visible\r~~~\r",
+      "text": "<!-- hidden\r```mermaid\rinvalid\r```\r-->\r~~~mermaid\rsequenceDiagram\rAlice->>Bob: visible\r~~~\r",
       "valid": true,
       "fences": [
         { "start_line": 5, "end_line": 8, "opening": "~~~", "closing": "~~~", "body": "sequenceDiagram\rAlice->>Bob: visible\r" }
@@ -137,10 +155,10 @@
     {
       "name": "four_spaces_and_tabs_are_not_fence_indentation",
       "language": "markdown",
-      "text": "    ```mermaid\n    invalid\n    ```\n\t~~~mermaid\n\tinvalid\n\t~~~\n   :::mermaid\nsequenceDiagram\nAlice->>Bob: visible\n   :::",
+      "text": "    ```mermaid\n    invalid\n    ```\n\t~~~mermaid\n\tinvalid\n\t~~~\n   ~~~mermaid\nsequenceDiagram\nAlice->>Bob: visible\n   ~~~",
       "valid": true,
       "fences": [
-        { "start_line": 6, "end_line": 9, "opening": ":::", "closing": ":::", "body": "sequenceDiagram\nAlice->>Bob: visible\n" }
+        { "start_line": 6, "end_line": 9, "opening": "~~~", "closing": "~~~", "body": "sequenceDiagram\nAlice->>Bob: visible\n" }
       ]
     },
     {
@@ -153,31 +171,27 @@
       ]
     },
     {
-      "name": "unicode_nel_before_mermaid_language_is_whitespace",
+      "name": "unicode_nel_before_mermaid_language_is_not_a_space_or_tab",
       "language": "markdown",
       "text": "```\u0085mermaid\nsequenceDiagram\nAlice->>Bob: visible\n```",
       "valid": true,
-      "fences": [
-        { "start_line": 0, "end_line": 3, "opening": "```", "closing": "```", "body": "sequenceDiagram\nAlice->>Bob: visible\n" }
-      ]
+      "fences": []
     },
     {
       "name": "unicode_bom_before_mermaid_language_is_not_whitespace",
       "language": "mdx",
-      "text": "~~~\ufeffmermaid\nnot a diagram\n~~~\n:::mermaid\nsequenceDiagram\nAlice->>Bob: visible\n:::",
+      "text": "~~~\ufeffmermaid\nnot a diagram\n~~~\n```mermaid\nsequenceDiagram\nAlice->>Bob: visible\n```",
       "valid": true,
       "fences": [
-        { "start_line": 3, "end_line": 6, "opening": ":::", "closing": ":::", "body": "sequenceDiagram\nAlice->>Bob: visible\n" }
+        { "start_line": 3, "end_line": 6, "opening": "```", "closing": "```", "body": "sequenceDiagram\nAlice->>Bob: visible\n" }
       ]
     },
     {
-      "name": "unicode_nel_after_mermaid_language_is_whitespace",
+      "name": "unicode_nel_after_mermaid_language_is_not_a_space_or_tab",
       "language": "mdx",
-      "text": ":::mermaid\u0085title=Visible\nsequenceDiagram\nAlice->>Bob: visible\n:::",
+      "text": "~~~mermaid\u0085title=Visible\nsequenceDiagram\nAlice->>Bob: visible\n~~~",
       "valid": true,
-      "fences": [
-        { "start_line": 0, "end_line": 3, "opening": ":::", "closing": ":::", "body": "sequenceDiagram\nAlice->>Bob: visible\n" }
-      ]
+      "fences": []
     },
     {
       "name": "unicode_bom_after_mermaid_language_is_not_whitespace",
@@ -189,77 +203,76 @@
       ]
     },
     {
-      "name": "unicode_nel_after_closing_marker_is_whitespace",
+      "name": "unicode_nel_after_closing_marker_is_body_text",
       "language": "markdown",
-      "text": "~~~mermaid\nsequenceDiagram\nAlice->>Bob: first\n~~~\u0085\n:::mermaid\nsequenceDiagram\nBob->>Alice: second\n:::",
-      "valid": true,
+      "text": "~~~mermaid\nsequenceDiagram\nAlice->>Bob: first\n~~~\u0085\n~~~\t\n```mermaid\nsequenceDiagram\nBob->>Alice: second\n```",
       "fences": [
-        { "start_line": 0, "end_line": 3, "opening": "~~~", "closing": "~~~", "body": "sequenceDiagram\nAlice->>Bob: first\n" },
-        { "start_line": 4, "end_line": 7, "opening": ":::", "closing": ":::", "body": "sequenceDiagram\nBob->>Alice: second\n" }
+        { "start_line": 0, "end_line": 4, "opening": "~~~", "closing": "~~~", "body": "sequenceDiagram\nAlice->>Bob: first\n~~~\u0085\n" },
+        { "start_line": 5, "end_line": 8, "opening": "```", "closing": "```", "body": "sequenceDiagram\nBob->>Alice: second\n" }
       ]
     },
     {
       "name": "unicode_bom_after_closing_marker_is_body_text",
       "language": "mdx",
-      "text": ":::mermaid\nsequenceDiagram\nAlice->>Bob: first\n:::\ufeff\nBob->>Alice: continued\n:::\n~~~mermaid\nsequenceDiagram\nAlice->>Bob: second\n~~~",
+      "text": "```mermaid\nsequenceDiagram\nAlice->>Bob: first\n```\ufeff\nBob->>Alice: continued\n```\n~~~mermaid\nsequenceDiagram\nAlice->>Bob: second\n~~~",
       "fences": [
-        { "start_line": 0, "end_line": 5, "opening": ":::", "closing": ":::", "body": "sequenceDiagram\nAlice->>Bob: first\n:::\ufeff\nBob->>Alice: continued\n" },
+        { "start_line": 0, "end_line": 5, "opening": "```", "closing": "```", "body": "sequenceDiagram\nAlice->>Bob: first\n```\ufeff\nBob->>Alice: continued\n" },
         { "start_line": 6, "end_line": 9, "opening": "~~~", "closing": "~~~", "body": "sequenceDiagram\nAlice->>Bob: second\n" }
       ]
     },
     {
-      "name": "unicode_nel_closer_restores_comment_state_before_second_fence",
+      "name": "space_and_tab_closer_restores_comment_detection",
       "language": "markdown",
-      "text": "```mermaid\nsequenceDiagram\nAlice->>Bob: first\n```\u0085\n<!--\n:::mermaid\nhidden invalid\n:::\n-->\n:::mermaid\nsequenceDiagram\nBob->>Alice: visible\n:::",
+      "text": "```mermaid\nsequenceDiagram\nAlice->>Bob: first\n``` \t\n<!--\n~~~mermaid\nhidden invalid\n~~~\n-->\n~~~mermaid\nsequenceDiagram\nBob->>Alice: visible\n~~~",
       "valid": true,
       "fences": [
         { "start_line": 0, "end_line": 3, "opening": "```", "closing": "```", "body": "sequenceDiagram\nAlice->>Bob: first\n" },
-        { "start_line": 9, "end_line": 12, "opening": ":::", "closing": ":::", "body": "sequenceDiagram\nBob->>Alice: visible\n" }
+        { "start_line": 9, "end_line": 12, "opening": "~~~", "closing": "~~~", "body": "sequenceDiagram\nBob->>Alice: visible\n" }
       ]
     },
     {
       "name": "unicode_bom_noncloser_keeps_comment_literal_until_real_closer",
       "language": "mdx",
-      "text": "```mermaid\nsequenceDiagram\nAlice->>Bob: first\n```\ufeff\n<!-- literal\n```\n:::mermaid\nsequenceDiagram\nBob->>Alice: second\n:::",
+      "text": "```mermaid\nsequenceDiagram\nAlice->>Bob: first\n```\ufeff\n<!-- literal\n```\n~~~mermaid\nsequenceDiagram\nBob->>Alice: second\n~~~",
       "fences": [
         { "start_line": 0, "end_line": 5, "opening": "```", "closing": "```", "body": "sequenceDiagram\nAlice->>Bob: first\n```\ufeff\n<!-- literal\n" },
-        { "start_line": 6, "end_line": 9, "opening": ":::", "closing": ":::", "body": "sequenceDiagram\nBob->>Alice: second\n" }
+        { "start_line": 6, "end_line": 9, "opening": "~~~", "closing": "~~~", "body": "sequenceDiagram\nBob->>Alice: second\n" }
       ]
     },
     {
       "name": "empty_fences_count_before_preview_filtering",
       "language": "markdown",
-      "text": "<!--\n```mermaid\ninvalid\n```\n-->\n```mermaid\n```\n~~~mermaid\nsequenceDiagram\nAlice->>Bob: visible\n~~~\n:::mermaid",
+      "text": "<!--\n```mermaid\ninvalid\n```\n-->\n```mermaid\n```\n~~~mermaid\nsequenceDiagram\nAlice->>Bob: visible\n~~~\n```mermaid",
       "fences": [
         { "start_line": 5, "end_line": 6, "opening": "```", "closing": "```", "body": "" },
         { "start_line": 7, "end_line": 10, "opening": "~~~", "closing": "~~~", "body": "sequenceDiagram\nAlice->>Bob: visible\n" },
-        { "start_line": 11, "end_line": 11, "opening": ":::", "closing": null, "body": "" }
+        { "start_line": 11, "end_line": 11, "opening": "```", "closing": null, "body": "" }
       ]
     },
     {
       "name": "short_and_nonblank_closers_remain_body_text",
       "language": "markdown",
-      "text": "````mermaid\nsequenceDiagram\n```\n~~~~\n```` trailing\nAlice->>Bob: body\n`````",
+      "text": "````mermaid\nsequenceDiagram\n```\n~~~~\n```` trailing\n    ````\n\t````\nAlice->>Bob: body\n`````",
       "fences": [
-        { "start_line": 0, "end_line": 6, "opening": "````", "closing": "`````", "body": "sequenceDiagram\n```\n~~~~\n```` trailing\nAlice->>Bob: body\n" }
+        { "start_line": 0, "end_line": 8, "opening": "````", "closing": "`````", "body": "sequenceDiagram\n```\n~~~~\n```` trailing\n    ````\n\t````\nAlice->>Bob: body\n" }
       ]
     },
     {
       "name": "unfinished_invalid_mermaid_preserves_body_and_diagnostic",
       "language": "mdx",
-      "text": "<!-- hidden -->\r\n:::mermaid\r\nsequenceDiagram\r\nAlice->>",
+      "text": "<!-- hidden -->\r\n~~~mermaid\r\nsequenceDiagram\r\nAlice->>",
       "valid": false,
       "fences": [
-        { "start_line": 1, "end_line": 3, "opening": ":::", "closing": null, "body": "sequenceDiagram\r\nAlice->>" }
+        { "start_line": 1, "end_line": 3, "opening": "~~~", "closing": null, "body": "sequenceDiagram\r\nAlice->>" }
       ]
     },
     {
       "name": "invalid_visible_diagram_after_hidden_invalid_diagram",
       "language": "mdx",
-      "text": "😀 intro\r\n<!--\r\n```mermaid\r\nhidden invalid\r\n```\r\n-->\r\n  :::mermaid\r\nvisible invalid\r\n  :::\r\n",
+      "text": "😀 intro\r\n<!--\r\n```mermaid\r\nhidden invalid\r\n```\r\n-->\r\n  ~~~mermaid\r\nvisible invalid\r\n  ~~~\r\n",
       "valid": false,
       "fences": [
-        { "start_line": 6, "end_line": 8, "opening": ":::", "closing": ":::", "body": "visible invalid\r\n" }
+        { "start_line": 6, "end_line": 8, "opening": "~~~", "closing": "~~~", "body": "visible invalid\r\n" }
       ]
     }
   ]
