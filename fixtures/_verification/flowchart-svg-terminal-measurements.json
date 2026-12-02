@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "mermaid_version": "12.4.0",
-  "mermaid_source_commit": "9f93a44a36e46a36b1379f9de72fb1ee5684ee3f",
+  "mermaid_version": "12.4.1",
+  "mermaid_source_commit": "9667c1be1b0735890aa3d2663b4bc3a9cd5be613",
   "browser": "HeadlessChrome/156.0.8078.47",
   "measurement_source": "Independent browser measurement of the 78 retained literal terminal probe identities from five regenerated SVGs. Computed typography and literal textContent drive single-tspan height and row-zero createFormattedText bbox y. The probe removes responsive viewBox scaling after loading the unmodified reference SVG. No fonts or dimensions are injected during reference rendering. Historical collection metadata remains archival.",
   "capture": {
     "node_version": "v26.13.0",
-    "mermaid_version": "12.4.0",
+    "mermaid_version": "12.4.1",
     "browser": {
       "product": "HeadlessChrome",
       "version": "156.0.8078.47",
@@ -29,8 +29,8 @@
     "batched_renderer_sha256": "e3cc04107391fe26defecc7e22c5225f90b62ba1df45361e0fb5f8aa795ba256",
     "seeded_renderer_sha256": "ce4093ffe0100f9da018dbbcd273ed99d33d801468d1a6c582ef35b7a224101e",
     "terminal_harness_sha256": "5e321d056b74bc2914b6e211d61920f4e5ec70dabb92801cc1c28acf45046016",
-    "package_json_sha256": "5f638289fd05a3f23e20ca18dfbba3d46d97d117d7471559e5802cc19cb83458",
-    "package_lock_sha256": "1f0ca38a5fb1a39125f887d17c8eb01965e69e002e13bdb1c2cea91987142cdf",
+    "package_json_sha256": "48acd5c6263ca16f446dcb7703c44875665f3dd5d1ebcc4fd71745dc56b8cb68",
+    "package_lock_sha256": "b10c84598d5a1de302441c8ae6a117f195c623ef21b659a8eaae18da7e3b93c0",
     "mermaid_config_sha256": "da34e9d1dae1882d3b32a479e6223bad495f31877e6d0a3f0a3e3a157832eacc",
     "viewport": {
       "width": 800,
@@ -43,9 +43,9 @@
     },
     "seed": "1",
     "fixed_wall_clock_ms": 1704067200000,
-    "mermaid_source_commit": "9f93a44a36e46a36b1379f9de72fb1ee5684ee3f",
+    "mermaid_source_commit": "9667c1be1b0735890aa3d2663b4bc3a9cd5be613",
     "elkjs_version": "0.12.1",
-    "elk_source_path": "repo-ref/mermaid-12.4.0/packages/mermaid/src/rendering-util/layout-algorithms/elk/render.ts",
+    "elk_source_path": "repo-ref/mermaid-12.4.1/packages/mermaid/src/rendering-util/layout-algorithms/elk/render.ts",
     "elk_source_sha256": "231709952fd61d48dcd374519ab31089447d6ce4403995ff0c8d4d13195ffa20",
     "elk_adapter_path": "tools/mermaid-cli/node_modules/mermaid/dist/chunks/mermaid.core/elk-O5DQBFGD.mjs",
     "elk_adapter_sha256": "c7a714de4ea48052abd64cbc18779c546628ee86ea569743c209a6c90382b965",

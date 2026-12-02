@@ -103,20 +103,21 @@ pub fn unsupported_html_style_with_topology(
 
     // Grid keeps the ordinary ER title mode even though it uses LabelRect for relationships.
     let group_html_labels = view.relationship_html_labels(swimlane);
-    // Match the provider's parent lookup once, rather than searching all groups per label.
-    let mut children = HashSet::new();
+    // Match the provider's acyclic reverse-order parent lookup so swimlane title admission and
+    // layout agree on which groups are top-level lanes.
+    let mut forest = merman_model::ContainmentForest::new();
     if swimlane {
-        for group in &model.subgraphs {
+        for group in model.subgraphs.iter().rev() {
             control.checkpoint()?;
             for member in &group.nodes {
-                control.checkpoint()?;
-                children.insert(member.as_str());
+                forest
+                    .try_set_parent(member.as_str(), group.id.as_str(), || control.checkpoint())?;
             }
         }
     }
     for group in &model.subgraphs {
         control.checkpoint()?;
-        let is_lane = swimlane && !children.contains(group.id.as_str());
+        let is_lane = swimlane && !forest.contains_child(group.id.as_str());
         if !view.subgraph_html_labels(is_lane, group_html_labels)
             || (!is_lane && matches!(group.label_type.as_str(), "string" | "text"))
         {

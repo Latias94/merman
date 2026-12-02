@@ -21,9 +21,10 @@ use serde_json::Value;
 
 use super::measured::{MeasurementTarget, RelationTerminals, measure_into};
 use super::{
-    ClassDiagramLayout, ClassDiagramModel, ClassPreparedLabels, ClassRenderConfig, ClassRenderItem,
-    ClassRenderRoot, ClassRenderRootId, ClassRenderTree, EdgeTerminalMetrics,
-    apply_class_terminal_labels, class_namespace_label, compute_bounds, normalize_dir,
+    ClassDiagramLayout, ClassDiagramModel, ClassNamespaceLayoutIds, ClassPreparedLabels,
+    ClassRenderConfig, ClassRenderItem, ClassRenderRoot, ClassRenderRootId, ClassRenderTree,
+    EdgeTerminalMetrics, apply_class_terminal_labels, class_namespace_label, compute_bounds,
+    normalize_dir,
 };
 
 const GROUP_PAD: f64 = 20.0;
@@ -94,6 +95,7 @@ fn layout_inner(
     let edge_count = work_control.checked_add(model.notes().len(), model.relations().len())?;
     work.charge(work_control.checked_add(namespace_count, node_count)?)?;
     work.charge(edge_count)?;
+    let namespace_layout_ids = ClassNamespaceLayoutIds::new(model);
     let mut measured = ClassMeasurement {
         groups: buffer(namespace_count)?,
         nodes: buffer(node_count)?,
@@ -102,6 +104,7 @@ fn layout_inner(
     };
     let mut labels = measure_into(
         model,
+        &namespace_layout_ids,
         config,
         measurer,
         math_renderer,
@@ -166,7 +169,7 @@ fn layout_inner(
         let id = source.id;
         let rect = group.rect;
         let center = rect.center();
-        let title = class_namespace_label(model, id);
+        let title = class_namespace_label(model, namespace_layout_ids.semantic_id(id));
         work.charge(id.len().max(1))?;
         work.charge(title.len().max(1))?;
         let size = source.size;

@@ -1,7 +1,7 @@
 Merman npm production dependency licenses
 Package: merman-playground
 Generator: npm ls --omit=dev --parseable --all / Merman license report
-package-lock.json SHA-256: 6b316feceb47464736ef28d3c16b8593eedd3ce18e063382c93a3fe61b529d47
+package-lock.json SHA-256: e7d5ba6644c053782e4243b09b2d913f55059437f76081d1f5f4f5ec6e65266b
 
 The following npm package may be included in this product:
 
@@ -790,7 +790,7 @@ The following npm packages may be included in this product:
 
  - @mermaid-js/layout-tidy-tree@1.0.1
  - @mermaid-js/mermaid-zenuml@1.0.1
- - mermaid@12.4.0
+ - mermaid@12.4.1
 
 These packages each contain the following license:
 

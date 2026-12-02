@@ -1,12 +1,12 @@
 {
   "schema_version": 4,
   "source": {
-    "mermaid_version": "12.4.0",
+    "mermaid_version": "12.4.1",
     "mermaid_cli_version": "12.2.0",
-    "mermaid_source_tag": "mermaid@12.4.0",
-    "mermaid_source_commit": "9f93a44a36e46a36b1379f9de72fb1ee5684ee3f",
-    "package_json_sha256": "5f638289fd05a3f23e20ca18dfbba3d46d97d117d7471559e5802cc19cb83458",
-    "package_lock_sha256": "1f0ca38a5fb1a39125f887d17c8eb01965e69e002e13bdb1c2cea91987142cdf",
+    "mermaid_source_tag": "mermaid@12.4.1",
+    "mermaid_source_commit": "9667c1be1b0735890aa3d2663b4bc3a9cd5be613",
+    "package_json_sha256": "48acd5c6263ca16f446dcb7703c44875665f3dd5d1ebcc4fd71745dc56b8cb68",
+    "package_lock_sha256": "b10c84598d5a1de302441c8ae6a117f195c623ef21b659a8eaae18da7e3b93c0",
     "mermaid_config_sha256": "da34e9d1dae1882d3b32a479e6223bad495f31877e6d0a3f0a3e3a157832eacc",
     "renderer_revision": "xtask-upstream-svg-v5"
   },
@@ -29,13 +29,13 @@
         "release": "10.0.26300"
       },
       "mermaid_runtime": {
-        "mermaid_version": "12.4.0",
+        "mermaid_version": "12.4.1",
         "dompurify_version": "3.4.17",
         "compiler_version": "0.28.2",
-        "artifact_sha256": "1683f26875fc5ed4ce134b7c76252add15dbc5053d1301ff6eb22970971fb408",
+        "artifact_sha256": "097abdf37ec6964ed3038ca5a6c7ced06765ab637cb35dff919ac63eabb16e2b",
         "dompurify_package_sha256": "2a67a4d0cb2f51dbde8e63138391edd707e0d4bef608b1ad19c509d162e75bb6",
         "compiler_package_sha256": "0e4a34c8580ead6721d606c22db93fe468cec72ca21824be4dfe4c770e23100e",
-        "mermaid_package_sha256": "e104992b5e4a0c794dd7f3834757173583836a9ee0387ee7460032327bc2ce63",
+        "mermaid_package_sha256": "a454e1192d940651ab9eabc640f55aef3dd5a7652fb4810a33a73e945ea1072c",
         "mermaid_cli_package_sha256": "7d43b6fab89acc14a4d1164d59675ceccbdcfe5d68944229461597031688ac5d"
       },
       "font_probe": {
@@ -83,12 +83,12 @@
     },
     "upstream_docs_radar_axis_007": {
       "input_sha256": "b71dd3545f380022b09e46278fb5f627fd6a5202e31e3d5a7443cc51625467f6",
-      "svg_sha256": "7691dae640babe8c13b125c827c047cf2c41ad17f5c2be8a370d599c4c90693b",
+      "svg_sha256": "76ef0babafb050635f976941d93e9a14ff052adc56d10ffcb072bd5c04019741",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_docs_radar_curve_008": {
       "input_sha256": "4c5bc55b704ea6e368e48d24f1d9562cdcbf4048c2be560c7fabbae1e8b539cc",
-      "svg_sha256": "b9d14ffa95890472428db82f8ab5412a5687cc67c94337b3da58c32eb0341e77",
+      "svg_sha256": "210028566d8b9e1325ffe2596d295e43931c124cfa7319d709df32d993c27386",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_docs_radar_example_on_config_and_theme_011": {
@@ -108,17 +108,17 @@
     },
     "upstream_docs_radar_examples_005": {
       "input_sha256": "5b830cbd36a04ebf82dd4d744c8a7cd8517568270edd8b70b2422aa405e29c9b",
-      "svg_sha256": "ef3e1173979b633bbfa15308edf229323da90811eaf0151e11c337cf7c62d5e4",
+      "svg_sha256": "df82a888303b9ddf48d526cc4fcc295dcbbffd7705ed276492eb0e90f60d4bc6",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_docs_radar_options_009": {
       "input_sha256": "6f8062be2324be9a28b316282613d02234f026b43af96178d66cd36aa1fdc023",
-      "svg_sha256": "8b2f2a96aae091e4f7df26c9c2ea69f5d2e621e5e869fe8071395e7e3a047cb1",
+      "svg_sha256": "c27494cafd13300d2f713a4f59bf4bf1a2d85fd2e4682e1fe38daed9fad252ca",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_docs_radar_title_006": {
       "input_sha256": "39d1fe2243dc4239c226e14824844b88d8453180932956a95aff12cc72846d7e",
-      "svg_sha256": "47aae802877bdbd04f6144165404afc4e845b6c01f2423b3a90dcbb65f434a71",
+      "svg_sha256": "584b7721c2aa164d5a5c8fadd93dad148fd3a0a485ab793e21d8a9f394998e92",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_html_demos_radar_radar_diagram_demo_001": {

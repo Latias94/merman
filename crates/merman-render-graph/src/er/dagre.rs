@@ -116,15 +116,34 @@ pub fn layout(
         .collect();
     let mut subgraph_title_metrics: HashMap<String, (f64, f64)> = HashMap::new();
 
+    // Precompute acyclic parent links in Mermaid 12.4.1 `ErDB.getData()` reverse subgraph order
+    // so groups whose only members were dropped as cycles still receive non-empty dimensions.
+    let mut parent_forest = merman_model::ContainmentForest::new();
+    let mut accepted_memberships: Vec<(&str, &str)> = Vec::new();
+    for subgraph in model.subgraphs.iter().rev() {
+        work_control.charge_adapter(1)?;
+        for member in &subgraph.nodes {
+            let child_id = if subgraph_ids.contains(member.as_str()) {
+                member.as_str()
+            } else if let Some(entity_id) = entity_id_by_name.get(member.as_str()) {
+                *entity_id
+            } else {
+                continue;
+            };
+            if parent_forest.try_set_parent(child_id, subgraph.id.as_str(), || {
+                work_control.charge_adapter(1)
+            })? {
+                accepted_memberships.push((child_id, subgraph.id.as_str()));
+            }
+        }
+    }
+
     // Insert groups in reverse declaration order, matching Mermaid's `getData()` projection and
     // keeping nested group order deterministic for Dagre's compound ranking.
     for subgraph in model.subgraphs.iter().rev() {
         let metrics =
             er_subgraph_title_metrics(subgraph, measurer, &label_style, relationship_html_labels);
-        let has_children = subgraph.nodes.iter().any(|member| {
-            subgraph_ids.contains(member.as_str())
-                || entity_id_by_name.contains_key(member.as_str())
-        });
+        let has_children = parent_forest.has_children(subgraph.id.as_str());
         let node_label = if has_children {
             NodeLabel::default()
         } else {
@@ -172,26 +191,14 @@ pub fn layout(
         );
     }
 
-    // Retain the last membership assignment in its original mutation order. Graphlib's checked
-    // batch requires each child once; replaying only its last assignment preserves reparenting and
-    // ordinary child-key order without a potentially quadratic ancestor scan per declaration.
+    // Retain the last acyclic membership assignment in Mermaid 12.4.1 `ErDB.getData()` reverse
+    // subgraph order. Graphlib's checked batch requires each child once.
     let mut parent_assignments = Vec::new();
     let mut last_parent_assignment = HashMap::new();
-    for subgraph in &model.subgraphs {
-        for member in &subgraph.nodes {
-            let child_id = if subgraph_ids.contains(member.as_str()) {
-                member.clone()
-            } else if let Some(entity_id) = entity_id_by_name.get(member.as_str()) {
-                (*entity_id).to_string()
-            } else {
-                continue;
-            };
-            if child_id != subgraph.id
-                && let (Some(child), Some(parent)) = (g.node_ix(&child_id), g.node_ix(&subgraph.id))
-            {
-                last_parent_assignment.insert(child, parent_assignments.len());
-                parent_assignments.push((child, parent));
-            }
+    for (child_id, parent_id) in accepted_memberships {
+        if let (Some(child), Some(parent)) = (g.node_ix(child_id), g.node_ix(parent_id)) {
+            last_parent_assignment.insert(child, parent_assignments.len());
+            parent_assignments.push((child, parent));
         }
     }
 

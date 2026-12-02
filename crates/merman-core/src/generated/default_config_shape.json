@@ -1,5 +1,5 @@
 {
-  "baselineVersion": "12.4.0",
+  "baselineVersion": "12.4.1",
   "configPaths": [
     "agentflow",
     "agentflow.defaultRenderer",

@@ -180,24 +180,33 @@ pub fn unsupported_flowchart_html_style(
         }
     }
     let swimlane_title_html = view.swimlane_title_html_labels();
-    let mut subgraph_children = std::collections::HashSet::new();
+    let mut forest = merman_model::ContainmentForest::new();
     if swimlane {
-        for subgraph in &model.subgraphs {
+        for subgraph in model.subgraphs.iter().rev() {
             control.checkpoint()?;
+            if context.collapsed_replacement(&subgraph.id).is_some() {
+                continue;
+            }
             for child in &subgraph.nodes {
-                control.checkpoint()?;
-                subgraph_children.insert(child.as_str());
+                forest.try_set_parent(child.as_str(), subgraph.id.as_str(), || {
+                    control.checkpoint()
+                })?;
             }
         }
     }
     for (ordinal, subgraph) in model.subgraphs.iter().enumerate() {
         control.checkpoint()?;
-        let (title_html, label_type) =
-            if swimlane && !subgraph_children.contains(subgraph.id.as_str()) {
-                (swimlane_title_html, Some("markdown"))
-            } else {
-                (edge_html, subgraph.label_type.as_deref())
-            };
+        if context.collapsed_replacement(&subgraph.id).is_some() {
+            continue;
+        }
+        let is_lane = swimlane
+            && !context.is_subgraph_collapsed(&subgraph.id)
+            && !forest.contains_child(subgraph.id.as_str());
+        let (title_html, label_type) = if is_lane {
+            (swimlane_title_html, Some("markdown"))
+        } else {
+            (edge_html, subgraph.label_type.as_deref())
+        };
         if title_html
             && let Some(property) = inspect(
                 context.subgraph_title_for_render(ordinal, subgraph),

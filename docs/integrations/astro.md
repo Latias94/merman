@@ -1,6 +1,6 @@
 # Astro host integration
 
-This guide targets current `main` (Mermaid `12.4.0` and Binding Options JSON version **4**).
+This guide targets current `main` (Mermaid `12.4.1` and Binding Options JSON version **4**).
 Keep browser, Node, and runtime artifacts built from the same revision.
 The published `0.11.0` release uses Options JSON version **3**; the maintained `release/0.9.x`
 branch keeps its own guide and version **2** options. Keep each branch's configuration and

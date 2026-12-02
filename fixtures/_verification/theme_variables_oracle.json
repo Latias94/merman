@@ -3550,10 +3550,10 @@
   ],
   "provenance": {
     "generator": "cargo run -p xtask -- gen-theme-snapshot",
-    "mermaidPackageSha256": "e104992b5e4a0c794dd7f3834757173583836a9ee0387ee7460032327bc2ce63",
-    "mermaidSourceCommit": "9f93a44a36e46a36b1379f9de72fb1ee5684ee3f",
-    "mermaidSourceTag": "mermaid@12.4.0",
-    "mermaidVersion": "12.4.0"
+    "mermaidPackageSha256": "a454e1192d940651ab9eabc640f55aef3dd5a7652fb4810a33a73e945ea1072c",
+    "mermaidSourceCommit": "9667c1be1b0735890aa3d2663b4bc3a9cd5be613",
+    "mermaidSourceTag": "mermaid@12.4.1",
+    "mermaidVersion": "12.4.1"
   },
   "schemaVersion": 3,
   "stageOracleCases": [

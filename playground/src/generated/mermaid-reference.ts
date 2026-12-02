@@ -2,7 +2,7 @@
 // Do not edit it directly; edit tools/upstreams/MERMAID_REFERENCE_BUNDLE.json.
 
 export const MERMAID_REFERENCE_BUNDLE_SCHEMA_VERSION = 6 as const;
-export const MERMAID_JS_VERSION = "12.4.0" as const;
+export const MERMAID_JS_VERSION = "12.4.1" as const;
 export const MERMAID_PARSER_VERSION = "2.0.1" as const;
 export const MERMAID_ZENUML_VERSION = "1.0.1" as const;
 export const ZENUML_CORE_VERSION = "3.50.1" as const;
@@ -10,7 +10,7 @@ export const MERMAID_LAYOUT_ELK_VERSION = null;
 export const MERMAID_LAYOUT_TIDY_TREE_VERSION = "1.0.1" as const;
 export const MERMAID_REFERENCE_CLI_VERSION = "12.2.0" as const;
 export const MERMAID_SOURCE_COMMIT =
-  "9f93a44a36e46a36b1379f9de72fb1ee5684ee3f" as const;
+  "9667c1be1b0735890aa3d2663b4bc3a9cd5be613" as const;
 export const MERMAID_EXTERNAL_DIAGRAM_MODULE_IDS = [
   "zenuml"
 ] as const;

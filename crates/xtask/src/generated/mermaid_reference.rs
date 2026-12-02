@@ -2,15 +2,15 @@
 // Do not edit it directly; edit tools/upstreams/MERMAID_REFERENCE_BUNDLE.json.
 
 pub(crate) const PINNED_MERMAID_PACKAGE_SHA256: &str =
-    "e104992b5e4a0c794dd7f3834757173583836a9ee0387ee7460032327bc2ce63";
-pub(crate) const PINNED_MERMAID_VERSION: &str = "12.4.0";
+    "a454e1192d940651ab9eabc640f55aef3dd5a7652fb4810a33a73e945ea1072c";
+pub(crate) const PINNED_MERMAID_VERSION: &str = "12.4.1";
 pub(crate) const PINNED_DOMPURIFY_VERSION: &str = "3.4.17";
 pub(crate) const PINNED_MERMAID_CLI_VERSION: &str = "12.2.0";
-pub(crate) const MERMAID_SOURCE_TAG: &str = "mermaid@12.4.0";
-pub(crate) const MERMAID_SOURCE_COMMIT: &str = "9f93a44a36e46a36b1379f9de72fb1ee5684ee3f";
+pub(crate) const MERMAID_SOURCE_TAG: &str = "mermaid@12.4.1";
+pub(crate) const MERMAID_SOURCE_COMMIT: &str = "9667c1be1b0735890aa3d2663b4bc3a9cd5be613";
 pub(crate) const REFERENCE_CLI_PACKAGE_JSON_SHA256: &str =
-    "5f638289fd05a3f23e20ca18dfbba3d46d97d117d7471559e5802cc19cb83458";
+    "48acd5c6263ca16f446dcb7703c44875665f3dd5d1ebcc4fd71745dc56b8cb68";
 pub(crate) const REFERENCE_CLI_PACKAGE_LOCK_SHA256: &str =
-    "1f0ca38a5fb1a39125f887d17c8eb01965e69e002e13bdb1c2cea91987142cdf";
+    "b10c84598d5a1de302441c8ae6a117f195c623ef21b659a8eaae18da7e3b93c0";
 pub(crate) const REFERENCE_CLI_CONFIG_SHA256: &str =
     "da34e9d1dae1882d3b32a479e6223bad495f31877e6d0a3f0a3e3a157832eacc";

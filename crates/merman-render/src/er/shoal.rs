@@ -266,13 +266,38 @@ fn measure<'a>(
         entity_by_name.insert(name.as_str(), node);
     }
 
-    for (ordinal, subgraph) in groups.iter().enumerate().rev() {
+    let mut group_child_counts = vec![0usize; graph.groups.len()];
+    for (ordinal, subgraph) in groups.iter().enumerate() {
         let parent = index(ordinal, work)?;
         for member in &subgraph.nodes {
             work.charge_adapter(0)?;
             if let Some(&Endpoint::Group(child)) = endpoints.get(member.as_str()) {
-                if child != parent {
-                    graph.groups[child as usize].parent = Some(parent);
+                if child == parent || graph.groups[child as usize].parent == Some(parent) {
+                    continue;
+                }
+                let mut creates_cycle = false;
+                if group_child_counts[child as usize] > 0 {
+                    let mut cursor = graph.groups[parent as usize].parent;
+                    let mut steps = 0usize;
+                    while let Some(current) = cursor {
+                        work.charge_adapter(1)?;
+                        if current == child {
+                            creates_cycle = true;
+                            break;
+                        }
+                        steps += 1;
+                        if steps > graph.groups.len() {
+                            break;
+                        }
+                        cursor = graph.groups[current as usize].parent;
+                    }
+                }
+                if !creates_cycle {
+                    if let Some(old_parent) = graph.groups[child as usize].parent.replace(parent) {
+                        group_child_counts[old_parent as usize] =
+                            group_child_counts[old_parent as usize].saturating_sub(1);
+                    }
+                    group_child_counts[parent as usize] += 1;
                 }
             } else if let Some(&child) = entity_by_name.get(member.as_str()) {
                 graph.nodes[child as usize].parent = Some(parent);

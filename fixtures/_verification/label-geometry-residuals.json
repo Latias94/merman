@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
-  "mermaid_version": "12.4.0",
-  "mermaid_source_commit": "9f93a44a36e46a36b1379f9de72fb1ee5684ee3f",
+  "mermaid_version": "12.4.1",
+  "mermaid_source_commit": "9667c1be1b0735890aa3d2663b4bc3a9cd5be613",
   "comparator_revision": "semantic-label-v3",
   "decimals": 3,
   "entries": [
