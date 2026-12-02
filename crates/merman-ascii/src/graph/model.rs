@@ -364,6 +364,7 @@ pub(super) struct AsciiGraphGroup {
     pub(super) id: String,
     pub(super) title: String,
     pub(super) title_break_policy: LabelBreakPolicy,
+    pub(super) wrap_title: bool,
     pub(super) kind: GraphGroupKind,
     pub(super) direction: Option<GraphDirection>,
     pub(super) nodes: Vec<String>,
@@ -405,7 +406,7 @@ pub(crate) enum GraphEdgeMarker {
     Cross,
     /// A one-row symbol with a private berth, selected by the physical direction toward the node.
     #[cfg_attr(
-        not(test),
+        not(any(test, feature = "diagram-er")),
         expect(dead_code, reason = "Reserved for relation projections")
     )]
     Terminal {
@@ -591,6 +592,11 @@ impl AsciiGraph {
         });
     }
 
+    #[cfg(feature = "diagram-er")]
+    pub(crate) fn clear_edges(&mut self) {
+        self.edges.clear();
+    }
+
     pub(crate) fn add_group_with_style(
         &mut self,
         id: impl Into<String>,
@@ -622,6 +628,7 @@ impl AsciiGraph {
             id: id.into(),
             title: title.into(),
             title_break_policy: LabelBreakPolicy::MermaidLabelBreaks,
+            wrap_title: true,
             kind,
             direction,
             nodes,
@@ -642,5 +649,27 @@ impl AsciiGraph {
         if let Some(group) = self.groups.last_mut() {
             group.title_break_policy = title_break_policy;
         }
+    }
+
+    #[cfg(feature = "diagram-er")]
+    pub(crate) fn add_group_with_unwrapped_title(
+        &mut self,
+        id: String,
+        title: String,
+        direction: GraphDirection,
+        nodes: Vec<String>,
+    ) {
+        self.add_group_with_title_policy(
+            id,
+            title,
+            Some(direction),
+            nodes,
+            GraphGroupStyle::default(),
+            LabelBreakPolicy::LiteralRows,
+        );
+        self.groups
+            .last_mut()
+            .expect("the group was just added")
+            .wrap_title = false;
     }
 }

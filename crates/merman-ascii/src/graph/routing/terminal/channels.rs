@@ -76,7 +76,7 @@ impl ChannelAxes {
             for coord in [port.berth, port.attachment.contact] {
                 // Include the first possible bend after departure and before arrival,
                 // including contacts inset from a nonrectangular node's bounding box.
-                for offset in 0..=2 {
+                for offset in 0..=port.marker_span.max(2) {
                     execution.checkpoint(OperationPhase::Layout)?;
                     resources.charge_layout_work(1)?;
                     for x in [coord.x.checked_sub(offset), coord.x.checked_add(offset)]

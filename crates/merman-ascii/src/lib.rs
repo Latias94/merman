@@ -55,6 +55,7 @@ mod git_graph;
     feature = "diagram-usecase",
     feature = "diagram-agentflow",
     feature = "diagram-requirement",
+    feature = "diagram-er",
     feature = "diagram-block",
     feature = "diagram-architecture",
     feature = "diagram-c4"
@@ -66,7 +67,8 @@ mod git_graph;
         feature = "diagram-state",
         feature = "diagram-usecase",
         feature = "diagram-agentflow",
-        feature = "diagram-requirement"
+        feature = "diagram-requirement",
+        feature = "diagram-er"
     )),
     allow(
         dead_code,
@@ -103,13 +105,11 @@ mod output;
 mod packet;
 #[cfg(feature = "diagram-pie")]
 mod pie;
-#[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
-#[cfg_attr(
-    not(all(feature = "diagram-class", feature = "diagram-er")),
-    allow(
-        dead_code,
-        reason = "Class and ER use different operations of the shared relation layout"
-    )
+#[cfg(feature = "diagram-class")]
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "Legacy relation operations are retained until Class moves to graph"
 )]
 mod relation_graph;
 #[cfg(feature = "diagram-requirement")]

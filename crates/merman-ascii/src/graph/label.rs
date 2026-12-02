@@ -264,14 +264,6 @@ impl GraphLabel {
         }
     }
 
-    pub(super) fn is_tabular_body(&self, index: usize) -> bool {
-        self.tabular
-            && self
-                .compartment_breaks
-                .first()
-                .is_some_and(|&title| index >= title)
-    }
-
     pub(super) const fn is_tabular(&self) -> bool {
         self.tabular
     }

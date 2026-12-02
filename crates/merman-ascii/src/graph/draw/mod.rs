@@ -9,7 +9,20 @@ use crate::canvas::Canvas as RawCanvas;
 use crate::color::AsciiColorRole;
 use crate::error::{AsciiError, Result};
 use crate::operation::AsciiExecution;
-use crate::options::{AsciiRenderOptions, GraphLayoutPolicy};
+#[cfg(any(
+    test,
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane",
+    feature = "diagram-state",
+    feature = "diagram-usecase",
+    feature = "diagram-agentflow",
+    feature = "diagram-requirement",
+    feature = "diagram-block",
+    feature = "diagram-architecture",
+    feature = "diagram-c4"
+))]
+use crate::options::AsciiRenderOptions;
+use crate::options::GraphLayoutPolicy;
 #[cfg(test)]
 use crate::resource::AsciiResourcePolicy;
 use crate::resource::{AsciiResourceLimitPhase, ResourceContext};
@@ -168,6 +181,15 @@ fn render_graph_with_resources_and_execution(
     )
 }
 
+#[cfg(any(
+    test,
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane",
+    feature = "diagram-state",
+    feature = "diagram-usecase",
+    feature = "diagram-agentflow",
+    feature = "diagram-requirement"
+))]
 pub(crate) fn render_graph_with_resolved_policy_and_execution(
     graph: &AsciiGraph,
     options: &AsciiRenderOptions,
@@ -199,6 +221,15 @@ pub(crate) fn render_graph_with_resolved_policy_and_execution(
     })?
 }
 
+#[cfg(any(
+    test,
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane",
+    feature = "diagram-state",
+    feature = "diagram-usecase",
+    feature = "diagram-agentflow",
+    feature = "diagram-requirement"
+))]
 fn render_graph_with_resolved_policy_and_execution_inner(
     graph: &AsciiGraph,
     options: &AsciiRenderOptions,
@@ -218,7 +249,36 @@ fn render_graph_with_resolved_policy_and_execution_inner(
         prepare_graph_render_controlled(graph, &layout_policy, &mut layout_resources, execution)?;
     let mut emit_resources =
         execution.resource_context(&layout_resources, merman_model::OperationPhase::Emit);
-    paint_graph_render_controlled(prepared, options, &mut emit_resources, execution)
+    paint_graph_render_controlled(prepared, &mut emit_resources, execution)?
+        .finish_with_options_with_execution(options, execution)
+}
+
+/// Paints one component for a caller that admits and encodes the combined document.
+#[cfg(feature = "diagram-er")]
+pub(crate) fn render_graph_canvas(
+    graph: &AsciiGraph,
+    layout_policy: &GraphLayoutPolicy,
+    resources: &ResourceContext,
+    execution: AsciiExecution<'_>,
+    planning_allowance: Option<usize>,
+    admit_extent: impl FnOnce(usize, usize) -> Result<()>,
+) -> Result<RawCanvas> {
+    let budget = crate::operation::GraphPlanningBudget::for_presentation_and_policy(
+        crate::AsciiGraphPresentation::Strict,
+        resources.policy(),
+    );
+    let execution = execution
+        .with_viewport(crate::AsciiViewportPolicy::unrestricted())
+        .with_component_graph_planning(&budget);
+    let layout = execution.resource_context(resources, merman_model::OperationPhase::Layout);
+    let mut planning = match planning_allowance {
+        Some(work) => layout.clone().with_planning_work_allowance(work),
+        None => layout.clone(),
+    };
+    let prepared = prepare_graph_render_controlled(graph, layout_policy, &mut planning, execution)?;
+    admit_extent(prepared.width, prepared.height)?;
+    let mut emit = execution.resource_context(&layout, merman_model::OperationPhase::Emit);
+    paint_graph_render_controlled(prepared, &mut emit, execution)
 }
 
 fn prepare_graph_render_controlled(
@@ -285,7 +345,8 @@ pub(super) fn render_positioned_graph(
             )?;
             let mut emit_resources =
                 execution.resource_context(resources, merman_model::OperationPhase::Emit);
-            paint_graph_render_controlled(prepared, options, &mut emit_resources, execution)
+            paint_graph_render_controlled(prepared, &mut emit_resources, execution)?
+                .finish_with_options_with_execution(options, execution)
         });
         match result {
             Err(error)
@@ -344,10 +405,9 @@ fn prepare_routed_graph_render(
 
 fn paint_graph_render_controlled(
     prepared: PreparedGraphRender,
-    options: &AsciiRenderOptions,
     resources: &mut ResourceContext,
     execution: AsciiExecution<'_>,
-) -> Result<String> {
+) -> Result<RawCanvas> {
     let PreparedGraphRender {
         charset,
         layout_policy,
@@ -463,7 +523,7 @@ fn paint_graph_render_controlled(
     }
 
     execution.checkpoint(merman_model::OperationPhase::Emit)?;
-    canvas.finish_with_options_with_execution(options, execution)
+    Ok(canvas)
 }
 
 impl OutputTransform {

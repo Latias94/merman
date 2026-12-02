@@ -8,7 +8,7 @@ use crate::error::Result;
 use crate::graph::charset::GraphCharset;
 use crate::graph::label::try_measure_edge_label;
 use crate::graph::layout::{CanvasCoord, GraphLayout, NodeLayout, charge_sort_work};
-use crate::graph::model::{AsciiGraph, AsciiGraphEdge, GraphDirection};
+use crate::graph::model::{AsciiGraph, AsciiGraphEdge, GraphDirection, GraphEdgeMarker};
 use crate::operation::AsciiExecution;
 use crate::resource::ResourceContext;
 use merman_model::OperationPhase;
@@ -16,6 +16,13 @@ use rustc_hash::FxHashMap as HashMap;
 
 const READING_MARGIN: usize = 1;
 const TURN_CELLS: usize = 1;
+
+fn edge_forbids_branch_allocation(edge: &AsciiGraphEdge) -> bool {
+    edge.start_label.is_some()
+        || edge.end_label.is_some()
+        || matches!(edge.start_marker, GraphEdgeMarker::Terminal { .. })
+        || matches!(edge.end_marker, GraphEdgeMarker::Terminal { .. })
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct BranchAllocation {
@@ -170,6 +177,10 @@ impl BranchAllocation {
             if source == target {
                 blocked_endpoints[source] = [true; 2];
             }
+            if edge_forbids_branch_allocation(edge) {
+                blocked_endpoints[source][0] = true;
+                blocked_endpoints[target][1] = true;
+            }
             indexed.push(IndexedEdge {
                 canonical,
                 source,
@@ -283,12 +294,13 @@ impl AllocationScene<'_> {
         branches: &mut [Option<AllocatedBranch>],
     ) -> Result<()> {
         self.resources.charge_layout_work_product(group.len(), 2)?;
-        if group
+        if group.iter().any(|edge| {
+            branches[edge.canonical].is_some()
+                || edge.source == edge.target
+                || edge_forbids_branch_allocation(&self.edges[edge.canonical])
+        }) || !group
             .iter()
-            .any(|edge| branches[edge.canonical].is_some() || edge.source == edge.target)
-            || !group
-                .iter()
-                .any(|edge| edge.source == group[0].target && edge.target == group[0].source)
+            .any(|edge| edge.source == group[0].target && edge.target == group[0].source)
         {
             return Ok(());
         }
@@ -436,6 +448,12 @@ impl AllocationScene<'_> {
         group: &[IndexedEdge],
         branches: &mut [Option<AllocatedBranch>],
     ) -> Result<()> {
+        if group
+            .iter()
+            .any(|edge| edge_forbids_branch_allocation(&self.edges[edge.canonical]))
+        {
+            return Ok(());
+        }
         let source = &self.layout.nodes[group[0].source];
         let target = &self.layout.nodes[group[0].target];
         let (first, last, source_main, target_main, outward) = if self.horizontal {

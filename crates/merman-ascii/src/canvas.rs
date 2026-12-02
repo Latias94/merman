@@ -1048,6 +1048,35 @@ fn finish_styled_line_iter_with_observer<'a, I>(
 where
     I: Iterator<Item = &'a crate::text::StyledLine>,
 {
+    finish_surface_rows(
+        lines.map(crate::text::StyledLine::surface_row),
+        options,
+        trim,
+        resources,
+        execution,
+        before_materialize,
+    )
+}
+
+pub(crate) type SurfaceRow<'a> = (&'a [TerminalCell], &'a GlyphArena);
+
+#[cfg(feature = "diagram-er")]
+impl Canvas {
+    pub(crate) fn surface_rows(&self) -> impl Iterator<Item = SurfaceRow<'_>> {
+        self.cells
+            .chunks(self.width.max(1))
+            .map(|row| (row, &self.arena))
+    }
+}
+
+pub(crate) fn finish_surface_rows<'a>(
+    rows: impl Iterator<Item = SurfaceRow<'a>>,
+    options: &AsciiRenderOptions,
+    trim: bool,
+    resources: &ResourceContext,
+    execution: AsciiExecution<'_>,
+    before_materialize: impl FnOnce(),
+) -> crate::Result<String> {
     let resources = execution.resource_context(resources, merman_model::OperationPhase::Emit);
     resources.transaction(|resources| {
         let document_resources = resources.scoped();
@@ -1056,36 +1085,24 @@ where
             mode: options.color_mode,
             theme: options.color_theme,
         };
-        let capacity_hint = lines.size_hint().0.saturating_mul(32);
+        let capacity_hint = rows.size_hint().0.saturating_mul(32);
         let mut output = CheckedOutput::try_streaming(resources, capacity_hint)?;
         let mut line_count = 0usize;
         let mut max_width = 0usize;
-        for line in lines {
+        for (cells, arena) in rows {
             execution.checkpoint(merman_model::OperationPhase::Emit)?;
             line_count = resources.checked_grid_add(line_count, 1)?;
-            max_width = max_width.max(line.len());
+            max_width = max_width.max(cells.len());
             if max_width > 0 {
                 document_resources.grid_extent(max_width, line_count)?;
             }
             let row_end = if trim {
-                admit_trimmed_row(
-                    line.surface_cells(),
-                    preserve_color,
-                    &document_resources,
-                    execution,
-                )?
-                .end
+                admit_trimmed_row(cells, preserve_color, &document_resources, execution)?.end
             } else {
-                line.len()
+                cells.len()
             };
             document_resources.charge_usage(row_end.max(1), row_end)?;
-            encode_surface_row(
-                &mut output,
-                &line.surface_cells()[..row_end],
-                line.surface_arena(),
-                style,
-                execution,
-            )?;
+            encode_surface_row(&mut output, &cells[..row_end], arena, style, execution)?;
             output.push_char('\n')?;
         }
         if line_count == 0 {

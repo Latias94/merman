@@ -48,6 +48,10 @@ impl PartialEq for StyledLine {
 impl Eq for StyledLine {}
 
 impl StyledLine {
+    pub(crate) fn surface_row(&self) -> crate::canvas::SurfaceRow<'_> {
+        (self.surface_cells(), self.surface_arena())
+    }
+
     /// Test-only convenience. Production renderers must pass their selected resource policy.
     #[cfg(test)]
     pub(crate) fn with_width_profile(width_profile: TerminalWidthProfile) -> Self {

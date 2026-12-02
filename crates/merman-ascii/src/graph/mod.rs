@@ -43,6 +43,8 @@ mod topology;
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 pub(crate) use adapter::from_flowchart_model_with_execution;
+#[cfg(feature = "diagram-er")]
+pub(crate) use draw::render_graph_canvas;
 #[cfg(test)]
 pub(crate) use draw::render_graph_with_execution;
 #[cfg(any(
@@ -59,6 +61,7 @@ pub(crate) use draw::render_graph_with_resolved_policy_and_execution;
     feature = "diagram-usecase",
     feature = "diagram-agentflow",
     feature = "diagram-requirement",
+    feature = "diagram-er",
     feature = "diagram-block",
     feature = "diagram-architecture",
     feature = "diagram-c4"
@@ -71,7 +74,8 @@ pub(crate) use model::{
 #[cfg(any(
     feature = "diagram-usecase",
     feature = "diagram-agentflow",
-    feature = "diagram-requirement"
+    feature = "diagram-requirement",
+    feature = "diagram-er"
 ))]
 pub(crate) use model::GraphEdgeStroke;
 #[cfg(feature = "diagram-state")]
@@ -82,13 +86,14 @@ pub(crate) use model::GraphGroupKind;
     feature = "diagram-agentflow"
 ))]
 pub(crate) use model::GraphGroupStyle;
-#[allow(unused_imports, reason = "Available to relation projections")]
+#[cfg(feature = "diagram-er")]
 pub(crate) use model::GraphMarkerGlyphs;
 #[cfg(any(
     feature = "diagram-state",
     feature = "diagram-usecase",
     feature = "diagram-agentflow",
-    feature = "diagram-requirement"
+    feature = "diagram-requirement",
+    feature = "diagram-er"
 ))]
 pub(crate) use model::{GraphEdgeAttrs, GraphEdgeMarker, GraphNodeShape, GraphNodeStyle};
 

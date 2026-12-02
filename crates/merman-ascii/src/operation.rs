@@ -182,6 +182,15 @@ impl<'a> AsciiExecution<'a> {
         self.graph_planning
     }
 
+    #[cfg(feature = "diagram-er")]
+    pub(crate) const fn with_component_graph_planning(
+        mut self,
+        budget: &'a GraphPlanningBudget,
+    ) -> Self {
+        self.graph_planning = Some(budget);
+        self
+    }
+
     /// Binds the execution to the render-wide ledger owned by the top-level request.
     ///
     /// Standalone family tests keep the historical disposable ledger behavior, while a complete
