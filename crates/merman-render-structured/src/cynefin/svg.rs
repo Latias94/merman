@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use merman_model::{OperationPhase, families::cynefin::CynefinDiagramModel};
 use merman_render_core::{
-    Result,
+    Error, Result,
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
     root_svg,
@@ -182,14 +182,14 @@ fn push_boundaries(
         layout.height,
         seed,
         Some(layout.boundary_amplitude),
-    );
+    )?;
     let horizontal_path = super::generate_horizontal_boundary(
         layout.width,
         layout.height,
         seed + 100.0,
         Some(layout.boundary_amplitude),
-    );
-    let cliff_path = super::generate_cliff_path(layout.width, layout.height);
+    )?;
+    let cliff_path = super::generate_cliff_path(layout.width, layout.height)?;
     for (class, path) in [
         ("cynefinBoundary", &fold_path),
         ("cynefinBoundary", &horizontal_path),
@@ -216,7 +216,7 @@ fn push_boundaries(
     } else {
         [layout.width, layout.height].map(|span| span * CONFUSION_RADIUS_FRACTION)
     };
-    let confusion_path = super::generate_confusion_path(cx, cy, rx, ry);
+    let confusion_path = super::generate_confusion_path(cx, cy, rx, ry)?;
     let _ = write!(
         out,
         r#"<path class="cynefinConfusion" d="{}" fill="{}" fill-opacity="{CONFUSION_OPACITY}"></path>"#,
@@ -421,15 +421,21 @@ fn push_transitions(
     out.checkpoint()?;
     for transition in &layout.transitions {
         work_meter.checkpoint(OperationPhase::Emit)?;
-        let d = format!(
-            "M{},{} Q{},{} {},{}",
-            fmt(transition.x1),
-            fmt(transition.y1),
-            fmt(transition.cpx),
-            fmt(transition.cpy),
-            fmt(transition.x2),
-            fmt(transition.y2)
-        );
+        let coordinates = [
+            transition.x1,
+            transition.y1,
+            transition.cpx,
+            transition.cpy,
+            transition.x2,
+            transition.y2,
+        ];
+        if !coordinates.into_iter().all(f64::is_finite) {
+            return Err(Error::InvalidModel {
+                message: "Cynefin transition path coordinates exceed finite geometry".to_owned(),
+            });
+        }
+        let [start_x, start_y, control_x, control_y, end_x, end_y] = coordinates.map(fmt);
+        let d = format!("M{start_x},{start_y} Q{control_x},{control_y} {end_x},{end_y}");
         let _ = write!(
             out,
             r#"<path class="cynefinArrowLine" d="{}" fill="none" marker-end="url(#cynefin-arrow-{diagram_id})"></path>"#,
@@ -544,4 +550,50 @@ fn write_cynefin_css(
     }
     common_css.write_root(out, CssSelectorDiagramId(diagram_id), diagram_id)?;
     out.checkpoint()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_model::{
+        families::cynefin::CynefinTransitionModel, presentation::PresentationConfig,
+    };
+    use merman_render_core::{resources::RenderResourcePolicy, text::DeterministicTextMeasurer};
+
+    #[test]
+    fn cynefin_transition_paths_reject_non_finite_coordinates() {
+        let model = CynefinDiagramModel {
+            transitions: vec![CynefinTransitionModel {
+                from: "complex".into(),
+                to: "complicated".into(),
+                label: None,
+            }],
+            ..Default::default()
+        };
+        let style = CynefinStyle::resolve(&PresentationConfig::default(), None);
+        let diagram_id = SvgId::new("cynefin-transition").unwrap();
+        let work_meter =
+            OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let emit = |width| {
+            let layout = super::super::layout_cynefin_diagram_typed(
+                &model,
+                &serde_json::json!({"cynefin": {"width": width}}),
+                &DeterministicTextMeasurer::default(),
+            )
+            .unwrap();
+            let mut out = BoundedSvgOutput::new(&work_meter);
+            push_transitions(&mut out, &layout, &style, diagram_id, &work_meter)?;
+            out.finish()
+        };
+
+        let finite = emit(800.0).unwrap();
+        assert!(
+            finite.contains(r#"d="M200,150 Q400,210 600,150""#),
+            "{finite}"
+        );
+        assert!(matches!(
+            emit(1e200),
+            Err(Error::InvalidModel { message }) if message.contains("transition path coordinates")
+        ));
+    }
 }
