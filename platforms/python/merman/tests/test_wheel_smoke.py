@@ -98,15 +98,17 @@ class EngineShimTests(unittest.TestCase):
 
     def test_theme_notice_types_include_appearance_polarity_with_optional_family(self):
         namespace = vars(self.theme)
-        (notice,) = [
-            variant
-            for variant in get_args(self.theme.ThemeNotice)
-            if get_type_hints(variant, namespace)["kind"]
-            == Literal["appearance_polarity_mismatch"]
-        ]
-        self.assertEqual(
-            get_type_hints(notice, namespace)["appearance"], Literal["light", "dark"]
-        )
+        with patch.dict(sys.modules, {self.theme.__name__: self.theme}):
+            (notice,) = [
+                variant
+                for variant in get_args(self.theme.ThemeNotice)
+                if get_type_hints(variant, namespace, namespace)["kind"]
+                == Literal["appearance_polarity_mismatch"]
+            ]
+            self.assertEqual(
+                get_type_hints(notice, namespace, namespace)["appearance"],
+                Literal["light", "dark"],
+            )
         self.assertEqual(notice.__required_keys__, {"kind", "appearance"})
         self.assertEqual(notice.__optional_keys__, {"family"})
 

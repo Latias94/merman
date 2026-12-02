@@ -74,9 +74,14 @@ pub(super) fn render_sequence_backgrounds(
         };
         let box_layout = &options.boxes[box_index];
         out.push_str("<g>");
+        let stroke = if options.native_frames.is_some() {
+            "rgba(0, 0, 0, 0.5)"
+        } else {
+            "rgb(0,0,0, 0.5)"
+        };
         let _ = write!(
             out,
-            r#"<rect x="{x}" y="{y}" fill="{fill}" stroke="rgba(0, 0, 0, 0.5)" width="{w}" height="{h}" class="rect"/>"#,
+            r#"<rect x="{x}" y="{y}" fill="{fill}" stroke="{stroke}" width="{w}" height="{h}" class="rect"/>"#,
             x = fmt(box_layout.x),
             y = fmt(box_layout.y),
             w = fmt(box_layout.width),
