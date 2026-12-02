@@ -10,6 +10,7 @@ import {
 } from "./analysis-config-contract.js";
 import { getDiagnosticsSettings, getLanguageIntelligenceSettings } from "./config.js";
 import {
+  applyLanguageClientTrace,
   createLanguageClient,
   type LspRuleCatalogEntry,
   fetchConfigSchema,
@@ -47,6 +48,7 @@ let isDeactivating = false;
 let desiredLanguageIntelligenceSettings: LanguageIntelligenceSettings = { enabled: false };
 let stopRequired = false;
 let configurationRequired = false;
+let traceRequired = false;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   isDeactivating = false;
@@ -117,6 +119,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (diagnosticsEnabledChanged && !diagnosticsSettings.enabled) {
         client?.diagnostics?.clear();
       }
+      traceRequired ||= event.affectsConfiguration("merman.trace.server");
 
       await requestLanguageClientReconcile(
         context,
@@ -299,17 +302,26 @@ async function applyLanguageClientConfiguration(context: vscode.ExtensionContext
   }
   if (!desiredLanguageIntelligenceSettings.enabled) {
     configurationRequired = false;
+    traceRequired = false;
     updateDisabledStatus();
     return;
   }
   if (!client) {
     configurationRequired = false;
+    traceRequired = false;
     await startClient(
       context,
       restarting ? "Restarting language server" : "Starting language server",
       generation,
     );
     return;
+  }
+  if (traceRequired) {
+    traceRequired = false;
+    await applyLanguageClientTrace(client);
+    if (!isCurrentLifecycleGeneration(generation)) {
+      return;
+    }
   }
   if (configurationRequired) {
     const contract = analysisConfigContract;

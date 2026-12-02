@@ -13,7 +13,9 @@ The format is based on Keep a Changelog, and this package follows the merman wor
 ### Changed and fixed
 
 - Share strict native icon-pack byte preflight validation with the other native bindings.
-- Advance to Mermaid `12.4.0` semantics, including crowded ELK arrowhead spreading, Unicode LB30 East Asian line breaking, and geometry and contrast fixes across diagram families. [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md), [#348](https://github.com/Latias94/merman/pull/348), [#385](https://github.com/Latias94/merman/pull/385), [#410](https://github.com/Latias94/merman/pull/410)
+- Advance to Mermaid `12.4.1`, including containment-cycle recovery, crowded ELK arrowhead spreading, Unicode LB30 East Asian line breaking, and geometry and contrast fixes across diagram families. [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md)
+- Release abandoned engine and operation-control handles, and avoid retaining text-measurement callbacks after their engines are collected. JNI argument failures, malformed UTF-16, and use of closed engines report structured `MermanException` errors.
+- Add Java overloads for constructors and methods with default arguments. Custom AAR builds can opt into Shoal with `layout-shoal` without changing the default layout selection.
 
 ## [0.11.0] - 2026-11-21
 

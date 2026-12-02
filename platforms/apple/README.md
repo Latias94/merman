@@ -2,9 +2,9 @@
 
 Parse, analyze, lay out, and render Mermaid diagrams from Swift on iOS and macOS without a WebView or JavaScript runtime. The `Merman` SwiftPM product is a direct UniFFI binding packaged as a binary XCFramework plus generated Swift source.
 
-The current source examples use Options JSON schema `4`, facts schema `3`, and Theme v2. For migration from `0.10.0` to the published `0.11.0` release, see the [upgrade index](../../docs/release/README.md#merman-0110).
+The current source examples use the [Mermaid `12.4.1` baseline](../../docs/release/PACKAGE_SURFACES.md#release-versions), Options JSON schema `4`, facts schema `3`, and Theme v2. For migration from `0.10.0` to the published `0.11.0` release, see the [upgrade index](../../docs/release/README.md#merman-0110).
 
-> **Binding contract:** Current source uses direct UniFFI binding API `8` and ASCII output schema `4`; published Merman `0.10.0` wrappers retain API `7`. Options JSON remains schema `3`. Use the Swift source and XCFramework produced by the same Merman build. UniFFI rejects incompatible contract or API checksum pairs, but it does not compare Merman release versions when the generated interface is unchanged.
+> **Binding contract:** Current source uses direct UniFFI binding API `8` and ASCII output schema `4`. The published `0.11.0` archive also uses API `8` but takes Options JSON schema `3`. Use the Swift source and XCFramework produced by the same Merman build. UniFFI rejects incompatible contract or API checksum pairs, but it does not compare Merman release versions when the generated interface is unchanged.
 
 ## Requirements
 
@@ -223,6 +223,8 @@ precondition(svg.hasPrefix("<svg"))
 
 `resourceOptionsJson` emits Options JSON schema `4`. Pass `nil` as the profile for a reusable request overlay that must inherit its constructor ceiling; generated override records accept only `MermanResourceOverrideId` values.
 
+Use `renderSvgResult(source:optionsJson:)` instead of `renderSvg` to read the SVG bytes and operation metadata together. Both `Merman` and `MermanEngine` provide the helper, and `optionsJson` defaults to `nil`.
+
 Use `MermanOperationRequestV4` and `client.execute(request:)` when the selected output is dynamic; put its options in the request's `optionsJson` field and pass `control: nil` when cancellation is not needed. The generated `MermanOperationResult` carries binary-safe bytes, media type, and typed operation metadata. For repeated work, construct `try MermanEngine(optionsJson:services:)` directly with baseline options and an optional immutable `MermanEngineServices` bundle. Per-operation options deep-merge over that baseline but cannot change the constructor-owned runtime policy. Call `close()` deterministically when an engine may retain foreign services; close is idempotent and retryable after busy or reentrant failures.
 
 The current-source binding API is 8. `MermanOperationRequestV4` remains the request record name;
@@ -235,11 +237,12 @@ was produced. Preserve measured `0` and `false`; use emitted dimensions and over
 the actual output without filling missing primary fields. `requestedLayoutProfile` and
 `compactAttempted` retain native selection evidence. Discover policies through capability
 `graphPresentations` and request `ascii.graph_presentation` (`strict` by default, or `adaptive`
-for admitted families); the native renderer owns layout and fallback selection. Options JSON
-schema `3`, outer operation metadata schema `1`, and C ABI `3` are unchanged.
+for admitted families). The native renderer owns layout and fallback selection. The outer
+operation metadata uses schema `1` independently of ASCII output plan versions.
 `MermanError.Binding` includes an optional
 `MermanDiagnosticErrorDetails` payload with a stable code, optional source span, field, and diagram
-type. Use those structured details for parser and ASCII failures rather than matching display text.
+type. Read `error.codeName` and `error.kind` for programmatic handling. `MermanError` conforms to
+`LocalizedError`, so `error.localizedDescription` exposes the native message for display.
 
 Create `MermanOperationControl(timeoutMs:)` and attach it to a generic request when an editor or
 preview host must stop stale work. The host may retain the same object and call `cancel()` from
@@ -274,7 +277,7 @@ Decode `client.themeCatalogJson()` to discover the schema-2 catalog with 13 buil
 
 ```swift
 let document = try client.exportThemePreset("studio")
-let checked = try client.resolveTheme(document, appearance: .dark)
+let checked = try client.resolveTheme(document, appearance: .dark, expand: true)
 if case let .diagnostic(diagnostic) = checked {
     throw MermanThemeAuthoringError.invalidThemeDocument(diagnostic.message)
 }
@@ -291,6 +294,10 @@ let metadata = try JSONSerialization.jsonObject(with: Data(rendered.metadata.raw
 ```
 
 Both `Merman` and `MermanEngine` provide typed `exportThemePreset(_:control:)` and `resolveTheme(_:appearance:autoFixContrast:expand:control:)` helpers (plus a `MermanThemeResolveOptions` overload). `MermanThemeDocument(jsonText:)` retains the exact source text so document diagnostics preserve `line`, `column`, and `path` even for malformed JSON or duplicate keys; edit a fresh `try document.jsonObject()` copy and snapshot it with `try MermanThemeDocument(jsonObject:)`. Resolution returns `.success(MermanThemeResolutionSuccess)` or `.diagnostic(MermanThemeResolutionDiagnostic)`, while transport and execution errors still throw `MermanError`. SVG results describe the actual theme in `metadata.rawJson` under `theme_outcome`. [Authoring smoke](examples/smoke/Sources/MermanAppleSmoke/ThemeAuthoring.swift)
+
+Successful checks expose a contrast grade and rows. `expand: true` includes the editable
+`expandedDocument`, and `autoFixContrast: true` includes `fixedDocument` when the compiler adjusts
+colors. Use the returned document explicitly to apply those changes to a later render.
 
 For rendering, `theme` accepts a preset ID, an inline Theme v2 document, or a selector with `preset` or `document` and optional `appearance` and `precedence`. For a reusable engine, omit `theme` to inherit the selection or pass `"none"` to clear it for one request. Choose classic Mermaid themes with `site_config.theme`. Use `background` to replace the canvas with a color or `"transparent"`. On custom artifacts with PNG, JPEG, or PDF export, use `export_matte` for an opaque export backing color. [Theme v2 schema](../../schemas/theme-v2.schema.json)
 

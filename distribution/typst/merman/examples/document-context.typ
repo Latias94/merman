@@ -5,7 +5,6 @@
 
 #show raw.where(lang: "mermaid"): show-mermaid-blocks(
   document-context: true,
-  width: 100%,
 )
 
 = Document context example
@@ -16,7 +15,6 @@
     B --> C[Respects container width]
   ",
   document-context: true,
-  width: 100%,
 )
 
 ```mermaid

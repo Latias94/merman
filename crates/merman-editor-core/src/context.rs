@@ -1,18 +1,18 @@
 use crate::snapshot::{DocumentSnapshot, FenceSnapshot};
+use crate::structure::diagram_header_span;
 use crate::types::{Position, Range};
 use merman_analysis::FenceTextIndexSource;
 use merman_core::{EditorExpectedSyntax, EditorExpectedSyntaxKind};
+use merman_model::text::is_ecmascript_whitespace;
 
 #[derive(Debug)]
 pub(crate) struct CompletionQuery<'a> {
     pub(crate) snapshot: &'a DocumentSnapshot,
     pub(crate) fence: &'a FenceSnapshot,
     pub(crate) prefix: &'a str,
-    pub(crate) prefix_start_offset: usize,
     pub(crate) cursor_offset: usize,
     pub(crate) source: FenceTextIndexSource,
-    pub(crate) source_start: bool,
-    pub(crate) in_directive: bool,
+    pub(crate) header_position: bool,
     pub(crate) expected_syntax: Option<EditorExpectedSyntax>,
 }
 
@@ -38,9 +38,8 @@ impl<'a> CompletionQuery<'a> {
             .text()
             .floor_char_boundary(relative_cursor.min(fence.text().len()));
         let (prefix_start, prefix) = current_line_prefix(fence.text(), cursor);
-        let prefix_start_offset = body_range.start + prefix_start;
         let cursor_offset = body_range.start + cursor;
-        let (expected_syntax, in_directive) = completion_evidence_at_cursor(
+        let expected_syntax = completion_evidence_at_cursor(
             fence.text_index().expected_syntax(),
             fence.text(),
             cursor,
@@ -50,11 +49,10 @@ impl<'a> CompletionQuery<'a> {
             snapshot,
             fence,
             prefix,
-            prefix_start_offset,
             cursor_offset,
             source: fence.text_index().source(),
-            source_start: is_source_start_context(fence.text(), prefix_start),
-            in_directive,
+            header_position: diagram_header_span(fence)
+                .is_none_or(|header| prefix_start == header.start),
             expected_syntax,
         })
     }
@@ -64,7 +62,11 @@ impl<'a> CompletionQuery<'a> {
     }
 
     pub(crate) fn prefix_range(&self) -> Option<Range> {
-        self.range_for_offsets(self.prefix_start_offset, self.cursor_offset)
+        self.suffix_range(self.prefix)
+    }
+
+    pub(crate) fn suffix_range(&self, suffix: &str) -> Option<Range> {
+        self.range_for_offsets(self.cursor_offset - suffix.len(), self.cursor_offset)
     }
 
     pub(crate) fn direction_value_range(&self) -> Option<Range> {
@@ -207,21 +209,17 @@ fn current_line_prefix(text: &str, cursor: usize) -> (usize, &str) {
         .map(|index| index + 1)
         .unwrap_or(0);
     let raw_prefix = &before[line_start..];
-    let trimmed = raw_prefix.trim_start();
+    let trimmed = raw_prefix.trim_start_matches(is_ecmascript_whitespace);
     let prefix_start = line_start + raw_prefix.len().saturating_sub(trimmed.len());
 
     (prefix_start, trimmed)
-}
-
-fn is_source_start_context(text: &str, prefix_start: usize) -> bool {
-    text[..prefix_start].trim().is_empty()
 }
 
 fn completion_evidence_at_cursor(
     expected_syntax: &[EditorExpectedSyntax],
     text: &str,
     cursor: usize,
-) -> (Option<EditorExpectedSyntax>, bool) {
+) -> Option<EditorExpectedSyntax> {
     let bytes = text.as_bytes();
     let insertion = match bytes.get(cursor).copied() {
         Some(b'\r') if bytes.get(cursor + 1) == Some(&b'\n') => cursor.checked_add(2),
@@ -230,11 +228,9 @@ fn completion_evidence_at_cursor(
     };
     let mut primary = None;
     let mut insertion_best = None;
-    let mut in_directive = false;
 
     for expected in expected_syntax.iter().copied() {
         if expected.span.start <= cursor && cursor <= expected.span.end {
-            in_directive |= expected.kind == EditorExpectedSyntaxKind::Directive;
             retain_narrower_expected(&mut primary, expected);
         }
         if insertion
@@ -247,12 +243,7 @@ fn completion_evidence_at_cursor(
     let fallback = insertion_best.filter(|expected| {
         insertion.is_some_and(|offset| expected.span.start == offset && expected.span.end == offset)
     });
-    if !in_directive {
-        in_directive =
-            fallback.is_some_and(|expected| expected.kind == EditorExpectedSyntaxKind::Directive);
-    }
-
-    (primary.or(fallback), in_directive)
+    primary.or(fallback)
 }
 
 fn retain_narrower_expected(

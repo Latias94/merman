@@ -116,12 +116,33 @@ fn full_and_minimal_exports_check_to_the_same_palette() {
     assert_eq!(minimal["resolved"]["appearance"], "dark");
     assert_eq!(minimal["resolved"]["roles"], full["resolved"]["roles"]);
     assert_eq!(minimal["contrast"], full["contrast"]);
-    assert_eq!(minimal["contrast"].as_array().unwrap().len(), 13);
+    let rows = minimal["contrast"].as_array().unwrap();
+    assert_eq!(rows.len(), 13);
+    for (row, (foreground, background)) in rows[9..].iter().zip([
+        ("stroke.connector", "canvas"),
+        ("data.ink[0]", "canvas"),
+        ("data.fill_ink[0]", "data.fill"),
+        ("data.fill_ink[0]", "pie.data.fill"),
+    ]) {
+        assert_eq!(row["foreground"], foreground);
+        assert_eq!(row["background"], background);
+    }
+    let details = minimal["detailed_contrast"].as_array().unwrap();
+    assert_eq!(minimal["detailed_contrast"], full["detailed_contrast"]);
+    assert!(rows.iter().all(|row| details.contains(row)));
+    for role in ["stroke.connector", "stroke.border", "status.info"] {
+        assert!(
+            details
+                .iter()
+                .any(|row| row["foreground"] == role && row["background"] == "surface.node")
+        );
+    }
 
     let text = run(directory.path(), &["theme", "check", "theme.json"]);
     success(&text);
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(text.contains("WCAG ratio") && text.contains("text.primary"));
+    assert!(text.contains("Theme appearance: light") && text.contains("Theme appearance: dark"));
 }
 
 #[test]
@@ -150,7 +171,7 @@ fn check_reports_syntax_location_and_strict_contrast() {
     let low_contrast = r##"{
         "schema_version": 2,
         "extends": "studio",
-        "roles": {"text.primary": "#FFFFFF"}
+        "appearances": {"dark": {"roles": {"text.primary": "#0F141C"}}}
     }"##;
     let advisory = run_with_stdin(&["theme", "check", "-", "--json"], low_contrast);
     success(&advisory);
@@ -162,16 +183,98 @@ fn check_reports_syntax_location_and_strict_contrast() {
     assert_eq!(exit_code(strict.status), 1);
     let result = json(&strict);
     assert_eq!(result["ok"], false);
+    let reports = result["appearances"].as_array().unwrap();
+    let [light, dark] = reports.as_slice() else {
+        panic!("expected one report per appearance: {reports:?}");
+    };
+    assert_eq!(light["resolved"]["appearance"], "light");
+    assert_eq!(light["ok"], true);
+    assert_eq!(dark["resolved"]["appearance"], "dark");
+    assert_eq!(dark["ok"], false);
+    for field in ["resolved", "contrast", "notices", "detailed_contrast"] {
+        assert_eq!(result[field], light[field], "top-level {field}");
+    }
     assert_eq!(result["contrast"].as_array().unwrap().len(), 13);
-    assert!(result["notices"].as_array().unwrap().iter().any(|notice| {
+    assert_eq!(dark["contrast"].as_array().unwrap().len(), 13);
+    assert!(dark["notices"].as_array().unwrap().iter().any(|notice| {
         notice["kind"] == "low_contrast" && notice["foreground"] == "text.primary"
     }));
+    for (appearance, report, status) in [("light", light, 0), ("dark", dark, 1)] {
+        let selected = run_with_stdin(
+            &[
+                "theme",
+                "check",
+                "-",
+                "--strict-contrast",
+                "--json",
+                "--appearance",
+                appearance,
+            ],
+            low_contrast,
+        );
+        assert_eq!(exit_code(selected.status), status);
+        let selected = json(&selected);
+        assert!(selected.get("appearances").is_none());
+        assert_eq!(&selected, report);
+    }
+}
+
+#[test]
+fn check_accepts_all_standalone_appearances_without_a_default() {
+    let output = run_with_stdin(
+        &["theme", "check", "-", "--json"],
+        r##"{
+            "schema_version":2,
+            "seed":{"accent":"#666"},
+            "appearances":{
+                "light":{"seed":{"canvas":"transparent","ink":"#111"}},
+                "dark":{"seed":{"canvas":"#FFF","ink":"#111"}}
+            }
+        }"##,
+    );
+    success(&output);
+    let result = json(&output);
+    let [light, dark] = result["appearances"].as_array().unwrap().as_slice() else {
+        panic!("expected light and dark reports: {result}");
+    };
+    assert_eq!(light["resolved"]["appearance"], "light");
+    assert_eq!(dark["resolved"]["appearance"], "dark");
+    assert_eq!(result["resolved"], light["resolved"]);
+    assert!(dark["notices"].as_array().unwrap().iter().any(|notice| {
+        notice["kind"] == "appearance_polarity_mismatch" && notice["appearance"] == "dark"
+    }));
+}
+
+#[test]
+fn check_uses_the_declared_default_for_the_top_level_report() {
+    let output = run_with_stdin(
+        &["theme", "check", "-", "--json"],
+        r#"{"schema_version":2,"extends":"studio","default_appearance":"dark"}"#,
+    );
+    success(&output);
+    let result = json(&output);
+    let [light, dark] = result["appearances"].as_array().unwrap().as_slice() else {
+        panic!("expected light and dark reports: {result}");
+    };
+    assert_eq!(light["resolved"]["appearance"], "light");
+    assert_eq!(dark["resolved"]["appearance"], "dark");
+    for field in ["ok", "resolved", "contrast", "notices", "detailed_contrast"] {
+        assert_eq!(result[field], dark[field], "top-level {field}");
+    }
 }
 
 #[test]
 fn check_reports_shared_and_pie_fill_contrast_at_their_rendered_opacities() {
     let output = run_with_stdin(
-        &["theme", "check", "-", "--strict-contrast", "--json"],
+        &[
+            "theme",
+            "check",
+            "-",
+            "--appearance",
+            "light",
+            "--strict-contrast",
+            "--json",
+        ],
         r##"{
             "schema_version":2,"extends":"studio",
             "form":{"chart":{"pie_opacity":0.65}},
@@ -182,7 +285,7 @@ fn check_reports_shared_and_pie_fill_contrast_at_their_rendered_opacities() {
     );
     success(&output);
     let result = json(&output);
-    let rows = result["contrast"].as_array().unwrap();
+    let rows = result["detailed_contrast"].as_array().unwrap();
     for (background, expected) in [("data.fill", 9.30), ("pie.data.fill", 4.76)] {
         let ratio = rows
             .iter()
@@ -214,13 +317,21 @@ fn check_reports_the_same_gradient_contrast_in_rows_and_notices() {
         }}}
     }"##;
     let strict = run_with_stdin(
-        &["theme", "check", "-", "--strict-contrast", "--json"],
+        &[
+            "theme",
+            "check",
+            "-",
+            "--appearance",
+            "light",
+            "--strict-contrast",
+            "--json",
+        ],
         document,
     );
     assert_eq!(exit_code(strict.status), 1);
     let result = json(&strict);
     assert_eq!(result["ok"], false);
-    let rows = result["contrast"].as_array().unwrap();
+    let rows = result["detailed_contrast"].as_array().unwrap();
     assert!(
         rows.iter()
             .all(|row| row["ratio"].as_f64().is_some_and(f64::is_finite))

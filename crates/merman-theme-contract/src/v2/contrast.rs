@@ -1,13 +1,17 @@
 use super::color::{
     dot, luminance_gradient, luminance_ratio, normalize_channel, relative_luminance,
 };
+#[cfg(feature = "compile")]
+use super::document::RoleOverrides;
 use super::{Appearance, Color, GradientStop, Paint};
 #[cfg(feature = "compile")]
 use super::{
-    FamilyTheme, PIE_FAMILY_ID, ResolvedThemeV2, ThemeNotice, family_fill_contrast_context,
+    FamilyTheme, PIE_FAMILY_ID, ResolvedThemeV2, Roles, ThemeNotice, family_fill_contrast_context,
 };
 
 pub(super) const TEXT_CONTRAST: f64 = 4.5;
+#[cfg(feature = "compile")]
+pub(super) const GRAPHIC_CONTRAST: f64 = 3.0;
 #[cfg(feature = "compile")]
 const AAA_TEXT_CONTRAST: f64 = 7.0;
 pub(super) const DARK_INK: Color = Color::rgb(15, 23, 42);
@@ -51,6 +55,147 @@ pub struct ContrastRow {
 }
 
 #[cfg(feature = "compile")]
+#[derive(Clone, Copy)]
+pub(super) enum ContrastSurface {
+    Canvas,
+    Node,
+    Container,
+    Callout,
+    Emphasis,
+}
+
+#[cfg(feature = "compile")]
+const GRAPHIC_SURFACES: &[ContrastSurface] = &[
+    ContrastSurface::Canvas,
+    ContrastSurface::Node,
+    ContrastSurface::Container,
+];
+
+#[cfg(feature = "compile")]
+pub(super) type ContrastBackground<'a> = (&'static str, &'a Paint, Option<&'a Paint>);
+
+#[cfg(feature = "compile")]
+pub(super) struct ContrastSurfaces<'a> {
+    canvas: &'a Paint,
+    node: Paint,
+    container: Paint,
+    callout: Paint,
+    emphasis: Paint,
+}
+
+#[cfg(feature = "compile")]
+impl<'a> ContrastSurfaces<'a> {
+    pub(super) fn new(roles: &'a Roles) -> Self {
+        Self {
+            canvas: &roles.canvas,
+            node: Paint::Solid(roles.surface_node),
+            container: Paint::Solid(roles.surface_container),
+            callout: Paint::Solid(roles.surface_callout),
+            emphasis: Paint::Solid(roles.surface_emphasis),
+        }
+    }
+
+    pub(super) fn get(&self, surface: ContrastSurface) -> ContrastBackground<'_> {
+        use ContrastSurface::*;
+        let (name, paint) = match surface {
+            Canvas => return ("canvas", self.canvas, None),
+            Node => ("surface.node", &self.node),
+            Container => ("surface.container", &self.container),
+            Callout => ("surface.callout", &self.callout),
+            Emphasis => ("surface.emphasis", &self.emphasis),
+        };
+        (name, paint, Some(self.canvas))
+    }
+
+    fn row(
+        &self,
+        roles: &Roles,
+        appearance: Appearance,
+        role: ContrastRole,
+        surface: ContrastSurface,
+    ) -> ContrastRow {
+        let background = self.get(surface);
+        ContrastRow {
+            foreground: role.name(),
+            background: background.0,
+            ratio: contrast_ratio(role.color(roles), background, 1.0, appearance),
+        }
+    }
+}
+
+#[cfg(feature = "compile")]
+macro_rules! contrast_roles {
+    ($($variant:ident => $field:ident, $name:literal, $minimum:ident, $surfaces:expr;)*) => {
+        #[derive(Clone, Copy)]
+        pub(super) enum ContrastRole { $($variant),* }
+
+        impl ContrastRole {
+            pub(super) const ALL: &'static [Self] = &[$(Self::$variant),*];
+
+            pub(super) const fn name(self) -> &'static str {
+                match self { $(Self::$variant => $name),* }
+            }
+
+            pub(super) const fn minimum(self) -> f64 {
+                match self { $(Self::$variant => $minimum),* }
+            }
+
+            pub(super) const fn surfaces(self) -> &'static [ContrastSurface] {
+                use ContrastSurface::*;
+                match self { $(Self::$variant => $surfaces),* }
+            }
+
+            pub(super) fn color_mut(self, roles: &mut Roles) -> &mut Color {
+                match self { $(Self::$variant => &mut roles.$field),* }
+            }
+
+            pub(super) const fn color(self, roles: &Roles) -> Color {
+                match self { $(Self::$variant => roles.$field),* }
+            }
+
+            pub(super) const fn get_override(self, roles: &RoleOverrides) -> Option<Color> {
+                match self { $(Self::$variant => roles.$field),* }
+            }
+
+            pub(super) fn override_mut(self, roles: &mut RoleOverrides) -> &mut Option<Color> {
+                match self { $(Self::$variant => &mut roles.$field),* }
+            }
+        }
+    };
+}
+
+#[cfg(feature = "compile")]
+contrast_roles! {
+    Primary => text_primary, "text.primary", TEXT_CONTRAST, &[Canvas, Node, Container];
+    Muted => text_muted, "text.muted", TEXT_CONTRAST, &[Canvas, Node];
+    Title => text_title, "text.title", TEXT_CONTRAST, &[Canvas, Container];
+    Callout => text_callout, "text.callout", TEXT_CONTRAST, &[Callout];
+    OnEmphasis => text_on_emphasis, "text.on_emphasis", TEXT_CONTRAST, &[Emphasis];
+    Connector => stroke_connector, "stroke.connector", GRAPHIC_CONTRAST, GRAPHIC_SURFACES;
+    Border => stroke_border, "stroke.border", GRAPHIC_CONTRAST, GRAPHIC_SURFACES;
+    Info => status_info, "status.info", GRAPHIC_CONTRAST, GRAPHIC_SURFACES;
+    Success => status_success, "status.success", GRAPHIC_CONTRAST, GRAPHIC_SURFACES;
+    Warn => status_warn, "status.warn", GRAPHIC_CONTRAST, GRAPHIC_SURFACES;
+    Danger => status_danger, "status.danger", GRAPHIC_CONTRAST, GRAPHIC_SURFACES;
+}
+
+#[cfg(feature = "compile")]
+pub(super) fn contrast_ratio(
+    color: Color,
+    (_, paint, canvas): ContrastBackground<'_>,
+    opacity: f64,
+    appearance: Appearance,
+) -> f64 {
+    Paint::Solid(color).minimum_contrast_over(paint, opacity, canvas, appearance)
+}
+
+#[cfg(feature = "compile")]
+pub(super) fn canvas_polarity_mismatch(paint: &Paint, appearance: Appearance) -> bool {
+    let opposite_ink = backdrop(appearance);
+    Paint::Solid(opposite_ink).minimum_contrast_over(paint, 1.0, None, appearance) > 21.0_f64.sqrt()
+}
+
+#[cfg(feature = "compile")]
 impl ResolvedThemeV2 {
     /// Classifies the resolved theme's overall contrast grade using the same compositor
     /// and gradient lower-bound solver as compilation notices.
@@ -65,55 +210,21 @@ impl ResolvedThemeV2 {
         let mode_backdrop = backdrop(self.appearance());
         let family_meets_aaa = |family_id: Option<&str>, family: &FamilyTheme| -> bool {
             let roles = &family.roles;
-            let text_ok =
-                contrast_over_paint(roles.text_primary, &roles.canvas, 1.0, mode_backdrop)
-                    >= AAA_TEXT_CONTRAST
-                    && contrast_over_surface(
-                        roles.text_primary,
-                        roles.surface_node,
-                        1.0,
-                        &roles.canvas,
-                        mode_backdrop,
-                    ) >= AAA_TEXT_CONTRAST
-                    && contrast_over_surface(
-                        roles.text_primary,
-                        roles.surface_container,
-                        1.0,
-                        &roles.canvas,
-                        mode_backdrop,
-                    ) >= AAA_TEXT_CONTRAST
-                    && contrast_over_paint(roles.text_muted, &roles.canvas, 1.0, mode_backdrop)
-                        >= AAA_TEXT_CONTRAST
-                    && contrast_over_surface(
-                        roles.text_muted,
-                        roles.surface_node,
-                        1.0,
-                        &roles.canvas,
-                        mode_backdrop,
-                    ) >= AAA_TEXT_CONTRAST
-                    && contrast_over_paint(roles.text_title, &roles.canvas, 1.0, mode_backdrop)
-                        >= AAA_TEXT_CONTRAST
-                    && contrast_over_surface(
-                        roles.text_title,
-                        roles.surface_container,
-                        1.0,
-                        &roles.canvas,
-                        mode_backdrop,
-                    ) >= AAA_TEXT_CONTRAST
-                    && contrast_over_surface(
-                        roles.text_callout,
-                        roles.surface_callout,
-                        1.0,
-                        &roles.canvas,
-                        mode_backdrop,
-                    ) >= AAA_TEXT_CONTRAST
-                    && contrast_over_surface(
-                        roles.text_on_emphasis,
-                        roles.surface_emphasis,
-                        1.0,
-                        &roles.canvas,
-                        mode_backdrop,
-                    ) >= AAA_TEXT_CONTRAST;
+            let surfaces = ContrastSurfaces::new(roles);
+            let text_ok = ContrastRole::ALL
+                .iter()
+                .copied()
+                .filter(|role| role.minimum() == TEXT_CONTRAST)
+                .all(|role| {
+                    role.surfaces().iter().all(|&surface| {
+                        contrast_ratio(
+                            role.color(roles),
+                            surfaces.get(surface),
+                            1.0,
+                            self.appearance(),
+                        ) >= AAA_TEXT_CONTRAST
+                    })
+                });
             if !text_ok {
                 return false;
             }
@@ -147,73 +258,70 @@ impl ResolvedThemeV2 {
         }
     }
 
-    /// Measures the authoring report's ordered shared roles and the first data slot.
+    /// Measures the fixed-size authoring summary for shared roles and the first data slot.
+    ///
+    /// Use [`Self::detailed_contrast_rows`] for all checked shared role pairs.
+    pub fn contrast_rows(&self) -> [ContrastRow; 13] {
+        use ContrastRole::{Connector, Muted, OnEmphasis, Primary, Title};
+        use ContrastSurface::{Callout, Canvas, Container, Emphasis, Node};
+
+        let roles = self.roles();
+        let surfaces = ContrastSurfaces::new(roles);
+        let row = |role, surface| surfaces.row(roles, self.appearance(), role, surface);
+        let [data_ink, data_fill, pie_fill] = self.palette_contrast_rows();
+        [
+            row(Primary, Canvas),
+            row(Primary, Node),
+            row(Primary, Container),
+            row(Muted, Canvas),
+            row(Muted, Node),
+            row(Title, Canvas),
+            row(Title, Container),
+            row(ContrastRole::Callout, Callout),
+            row(OnEmphasis, Emphasis),
+            row(Connector, Canvas),
+            data_ink,
+            data_fill,
+            pie_fill,
+        ]
+    }
+
+    /// Measures every shared contrast role pair and the first data slot.
     ///
     /// The final row uses Pie's actual fill, opacity, and canvas. [`Self::notices`]
     /// covers additional slots and family overrides.
-    pub fn contrast_rows(&self) -> [ContrastRow; 13] {
+    pub fn detailed_contrast_rows(&self) -> Vec<ContrastRow> {
         let roles = self.roles();
-        let appearance = self.appearance();
+        let surfaces = ContrastSurfaces::new(roles);
+        ContrastRole::ALL
+            .iter()
+            .flat_map(|&role| role.surfaces().iter().map(move |&surface| (role, surface)))
+            .map(|(role, surface)| surfaces.row(roles, self.appearance(), role, surface))
+            .chain(self.palette_contrast_rows())
+            .collect()
+    }
+
+    fn palette_contrast_rows(&self) -> [ContrastRow; 3] {
+        let roles = self.roles();
         let pie = self.family(PIE_FAMILY_ID);
-        let mode_backdrop = backdrop(appearance);
-        let on_canvas = |foreground, color| ContrastRow {
-            foreground,
-            background: "canvas",
-            ratio: contrast_over_paint(color, &roles.canvas, 1.0, mode_backdrop),
-        };
-        let on_surface = |foreground, color, background, surface| ContrastRow {
-            foreground,
-            background,
-            ratio: contrast_over_surface(color, surface, 1.0, &roles.canvas, mode_backdrop),
-        };
+        let mode_backdrop = backdrop(self.appearance());
         [
-            on_canvas("text.primary", roles.text_primary),
-            on_surface(
-                "text.primary",
-                roles.text_primary,
-                "surface.node",
-                roles.surface_node,
-            ),
-            on_surface(
-                "text.primary",
-                roles.text_primary,
-                "surface.container",
-                roles.surface_container,
-            ),
-            on_canvas("text.muted", roles.text_muted),
-            on_surface(
-                "text.muted",
-                roles.text_muted,
-                "surface.node",
-                roles.surface_node,
-            ),
-            on_canvas("text.title", roles.text_title),
-            on_surface(
-                "text.title",
-                roles.text_title,
-                "surface.container",
-                roles.surface_container,
-            ),
-            on_surface(
-                "text.callout",
-                roles.text_callout,
-                "surface.callout",
-                roles.surface_callout,
-            ),
-            on_surface(
-                "text.on_emphasis",
-                roles.text_on_emphasis,
-                "surface.emphasis",
-                roles.surface_emphasis,
-            ),
-            on_canvas("stroke.connector", roles.stroke_connector),
-            on_canvas("data.ink[0]", self.data().ink(0)),
-            on_surface(
-                "data.fill_ink[0]",
-                self.data().fill_ink(0),
-                "data.fill",
-                self.data().fill(0),
-            ),
+            ContrastRow {
+                foreground: "data.ink[0]",
+                background: "canvas",
+                ratio: contrast_over_paint(self.data().ink(0), &roles.canvas, 1.0, mode_backdrop),
+            },
+            ContrastRow {
+                foreground: "data.fill_ink[0]",
+                background: "data.fill",
+                ratio: contrast_over_surface(
+                    self.data().fill_ink(0),
+                    self.data().fill(0),
+                    1.0,
+                    &roles.canvas,
+                    mode_backdrop,
+                ),
+            },
             ContrastRow {
                 foreground: "data.fill_ink[0]",
                 background: "pie.data.fill",

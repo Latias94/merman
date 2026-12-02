@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::invocation::{ResolvedDestination, ResolvedThemeCheck};
 use crate::runtime::{RunContext, SharedWriter};
-use merman::theme::{Category, ResolvedThemeV2, ThemeNotice};
+use merman::theme::{Category, ContrastRow, ResolvedThemeV2, ThemeNotice};
 #[cfg(feature = "svg")]
 use merman::theme::{Color, ThemeOutcome, ThemeOutcomeNotice};
 use serde::Serialize;
@@ -61,7 +61,10 @@ pub(crate) fn validate_bare_document_name(
     let Some(ThemeInput::Document(ResolvedInput::File(path))) = &args.theme else {
         return Ok(());
     };
-    if bare_theme_name(path).is_none() || cwd.join(path).is_file() {
+    let Some(id) = bare_theme_name(path) else {
+        return Ok(());
+    };
+    if cwd.join(path).is_file() {
         return Ok(());
     }
     let presets = BuiltinPreset::ALL
@@ -69,8 +72,11 @@ pub(crate) fn validate_bare_document_name(
         .map(|preset| preset.as_str())
         .collect::<Vec<_>>()
         .join(", ");
+    let suggestion = BuiltinPreset::suggest_id(id)
+        .map(|suggestion| format!(". Did you mean `{suggestion}`?"))
+        .unwrap_or_default();
     Err(CliError::InvalidInput(format!(
-        "invalid value {} for '--theme <ID_OR_PATH>': expected a Theme v2 JSON file, '-' for stdin, a Merman preset ({presets}), or a Mermaid theme ({})",
+        "invalid value {} for '--theme <ID_OR_PATH>': expected a Theme v2 JSON file, '-' for stdin, a Merman preset ({presets}), or a Mermaid theme ({}){suggestion}",
         crate::error::safe_path(path),
         merman::supported_themes().join(", ")
     )))
@@ -217,9 +223,23 @@ pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Resul
         &compiler,
         &control,
     )?;
-    let resolved = compiler.compile_json(&document, args.appearance);
+    let resolved = compiler.parse_json(&document).and_then(|document| {
+        let appearances = match args.appearance {
+            Some(appearance) => vec![appearance],
+            None => compiler.available_appearances(&document)?,
+        };
+        let primary = match appearances.as_slice() {
+            [appearance] => Some(*appearance),
+            _ => compiler.default_appearance(&document)?,
+        };
+        let resolved = appearances
+            .into_iter()
+            .map(|appearance| compiler.compile(&document, Some(appearance)))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((primary, resolved))
+    });
     crate::operation::checkpoint(&control, OperationPhase::Emit)?;
-    let resolved = match resolved {
+    let (primary, resolved) = match resolved {
         Ok(resolved) => resolved,
         Err(error) if args.json => {
             crate::diagnostics::write_json_stdout(
@@ -242,46 +262,89 @@ pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Resul
             )));
         }
     };
-    let contrast = resolved.contrast_rows();
-    let notices = resolved.notices();
-    let ok = !args.strict_contrast
-        || !notices
-            .iter()
-            .any(|notice| matches!(notice, ThemeNotice::LowContrast { .. }));
+    #[derive(Serialize)]
+    struct AppearanceDetails<'a> {
+        resolved: &'a ResolvedThemeV2,
+        contrast: [ContrastRow; 13],
+        notices: &'a [ThemeNotice],
+        detailed_contrast: Vec<ContrastRow>,
+    }
+
+    #[derive(Serialize)]
+    struct AppearanceReport<'a> {
+        ok: bool,
+        #[serde(flatten)]
+        details: AppearanceDetails<'a>,
+    }
+
+    let reports = resolved
+        .iter()
+        .map(|theme| {
+            let notices = theme.notices();
+            AppearanceReport {
+                ok: !args.strict_contrast
+                    || !notices
+                        .iter()
+                        .any(|notice| matches!(notice, ThemeNotice::LowContrast { .. })),
+                details: AppearanceDetails {
+                    resolved: theme,
+                    contrast: theme.contrast_rows(),
+                    notices,
+                    detailed_contrast: theme.detailed_contrast_rows(),
+                },
+            }
+        })
+        .collect::<Vec<_>>();
+    let ok = reports.iter().all(|report| report.ok);
     if args.json {
         #[derive(Serialize)]
-        struct CheckResult<'a, Row> {
+        struct CheckResult<'a> {
             ok: bool,
-            resolved: &'a ResolvedThemeV2,
-            contrast: &'a [Row],
-            notices: &'a [ThemeNotice],
+            #[serde(flatten)]
+            details: &'a AppearanceDetails<'a>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            appearances: Option<&'a [AppearanceReport<'a>]>,
         }
+
+        let primary = reports
+            .iter()
+            .find(|report| Some(report.details.resolved.appearance()) == primary)
+            .unwrap_or(&reports[0]);
         crate::diagnostics::write_json_stdout(
             &CheckResult {
                 ok,
-                resolved: &resolved,
-                contrast: &contrast,
-                notices,
+                details: &primary.details,
+                appearances: (reports.len() > 1).then_some(reports.as_slice()),
             },
             true,
             &context.stdout,
         )?;
     } else {
-        let mut output = format!("Theme appearance: {}\n\n", resolved.appearance());
-        let _ = writeln!(
-            output,
-            "{:<22} {:<20} WCAG ratio",
-            "Foreground", "Background"
-        );
-        for row in contrast {
+        let mut output = String::new();
+        for (index, report) in reports.iter().enumerate() {
+            if index > 0 {
+                output.push('\n');
+            }
             let _ = writeln!(
                 output,
-                "{:<22} {:<20} {:.2}:1",
-                row.foreground, row.background, row.ratio
+                "Theme appearance: {}\n",
+                report.details.resolved.appearance()
             );
-        }
-        for notice in notices {
-            let _ = writeln!(output, "Warning: {}", format_notice(notice));
+            let _ = writeln!(
+                output,
+                "{:<22} {:<20} WCAG ratio",
+                "Foreground", "Background"
+            );
+            for row in &report.details.detailed_contrast {
+                let _ = writeln!(
+                    output,
+                    "{:<22} {:<20} {:.2}:1",
+                    row.foreground, row.background, row.ratio
+                );
+            }
+            for notice in report.details.notices {
+                let _ = writeln!(output, "Warning: {}", format_notice(notice));
+            }
         }
         crate::io::write_stdout(output.as_bytes(), &context.stdout)?;
     }
@@ -298,6 +361,14 @@ fn format_notice(notice: &ThemeNotice) -> String {
         } => format!("{foreground} on {background} has {ratio:.2}:1 contrast (target {minimum}:1)"),
         ThemeNotice::ContrastAdjusted { foreground, color } => {
             format!("adjusted {foreground} to {color} for contrast")
+        }
+        ThemeNotice::AppearancePolarityMismatch { appearance, family } => {
+            family.as_ref().map_or_else(
+                || format!("canvas polarity does not match the {appearance} appearance"),
+                |family| {
+                    format!("{family} canvas polarity does not match the {appearance} appearance")
+                },
+            )
         }
     }
 }

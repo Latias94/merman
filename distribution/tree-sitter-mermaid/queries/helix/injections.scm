@@ -5,6 +5,18 @@
 ((frontmatter_body) @injection.content
  (#set! injection.language "yaml"))
 
+([
+  (flow_shape_data_yaml)
+  (swimlane_shape_data_yaml)
+  (agentflow_metadata_yaml)
+] @injection.content
+ (#set! injection.language "yaml")
+ (#set! injection.include-children))
+
+((usecase_json_statement value: (usecase_json_object) @injection.content)
+ (#set! injection.language "json")
+ (#set! injection.include-children))
+
 ((comment) @injection.content
  (#set! injection.language "comment"))
 

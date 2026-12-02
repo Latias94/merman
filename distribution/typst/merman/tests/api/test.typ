@@ -40,6 +40,7 @@
 #assert(not failed-analysis.valid, message: "invalid input should stay inside the analysis schema")
 #assert.eq(failed-analysis.summary.errors, 1)
 #assert.eq(failed-analysis.diagnostics.at(0).code_name, "MERMAN_NO_DIAGRAM")
+#assert.eq(analyze-mermaid(raw(source, lang: "mermaid", block: true)), analysis)
 
 #let svg-profile = mermaid-profile(
   id: "api-profile",
@@ -163,7 +164,7 @@
 
 #let stricter-layout-result = mermaid-result(
   layout-work-source,
-  options: (resources: (limits: (max_layout_work_units: 125000))),
+  max-layout-work-units: 125000,
 )
 #assert(not stricter-layout-result.ok, message: "an explicit stricter layout allowance should still apply")
 #assert.eq(stricter-layout-result.code_name, "MERMAN_RESOURCE_LIMIT_EXCEEDED")
@@ -202,8 +203,6 @@
 
 #let options-svg = mermaid-svg(
   source,
-  profile: svg-profile,
-  id: "api-direct",
   options: (
     version: 4,
     theme: (
@@ -214,9 +213,21 @@
     svg: (diagram_id: "api-options", pipeline: "readable"),
   ),
 )
-#assert(options-svg.contains("api-options"), message: "options should override direct and profile id")
-#assert(options-svg.contains("API Options Sans"), message: "options should bypass high-level fields")
-#assert(not options-svg.contains("api-direct"), message: "direct id should not override options")
+#assert(options-svg.contains("api-options"), message: "raw options should set a diagram ID")
+#assert(options-svg.contains("API Options Sans"), message: "raw options should set native typography")
+
+#let raw-default = mermaid-result(source, options: (svg: (diagram_id: "raw-default")))
+#assert(raw-default.ok)
+#assert(not raw-default.svg.contains("<foreignObject"))
+#assert(raw-default.svg.contains(">Canonical API</text>"))
+#assert(mermaid-svg(source, options: (svg: (pipeline: "parity"))).contains("<foreignObject"))
+
+#let source-limited = mermaid-result(
+  source,
+  profile: mermaid-profile(resources: (limits: (max_layout_work_units: 125000))),
+  max-source-bytes: 1,
+)
+#assert.eq(source-limited.details.resource.limit_id, "max_source_bytes")
 
 #let raw-scoped-css-result = mermaid-result(
   source,
@@ -293,8 +304,10 @@
   message: "capabilities should stay exported",
 )
 #assert(
-  capabilities.capabilities.capability_ids.contains("layout-dagre"),
-  message: "the packaged runtime should expose Dagre",
+  ("layout-cytoscape", "layout-dagre", "layout-elk").all(
+    id => id in capabilities.capabilities.capability_ids,
+  ),
+  message: "the packaged runtime should expose Cytoscape, Dagre, and ELK",
 )
 #let dagre-result = mermaid-result(source, site-config: (layout: "dagre"))
 #assert(dagre-result.ok, message: "the packaged runtime should render an explicit Dagre request")

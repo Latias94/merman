@@ -75,8 +75,12 @@ impl NativeRenderConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ThemePortabilityRequirement {
+    /// Render with the capabilities available to the family and target.
     #[default]
     BestEffort,
+    /// Enforce the target's portability guarantees and explicitly requested treatments.
+    /// Treatments inherited by a custom theme are optional. A directly selected preset is
+    /// checked as a complete design.
     RequirePortable,
 }
 
@@ -436,13 +440,13 @@ pub fn family_capabilities(family: crate::DiagramFamilyId) -> ThemeCapabilityFla
     }
 }
 
-/// Reports requested visual treatments that the family does not implement.
+/// Reports explicitly requested visual treatments that the family does not implement.
 pub fn unsupported_features(
     theme: &ResolvedThemeV2,
     family: crate::DiagramFamilyId,
 ) -> impl Iterator<Item = &'static str> {
     use crate::DiagramFamilyId;
-    use merman_theme_contract::v2::{Elevation, Form};
+    use merman_theme_contract::v2::{Elevation, Form, Paint, Texture};
 
     let caps = family_capabilities(family);
     let uses_chart_settings = matches!(
@@ -454,29 +458,102 @@ pub fn unsupported_features(
             | DiagramFamilyId::WARDLEY
             | DiagramFamilyId::XY_CHART
     );
+    let canvas = theme.canvas();
     let theme = theme.family(family.as_str());
+    let authored = theme.authored_features();
+    let unsupported = |feature| authored.contains(feature) && !caps.contains(feature);
     let defaults = Form::default();
     [
-        (!matches!(theme.elevation, Elevation::Flat)
-            && !caps.contains(ThemeCapabilityFlags::ELEVATION))
-        .then_some("This diagram family does not support theme elevation."),
-        (theme.data.pattern_encoding && !caps.contains(ThemeCapabilityFlags::PATTERN_ENCODING))
+        (!matches!(theme.elevation, Elevation::Flat) && unsupported(Cap::ELEVATION))
+            .then_some("This diagram family does not support theme elevation."),
+        (theme.data.pattern_encoding && unsupported(Cap::PATTERN_ENCODING))
             .then_some("This diagram family does not support categorical theme patterns."),
-        ((theme.form.radius != defaults.radius
-            || theme.form.container_radius != defaults.container_radius)
-            && !caps.contains(ThemeCapabilityFlags::RADIUS))
-        .then_some("This diagram family does not support theme corner radii."),
-        (theme.form.edge_style != defaults.edge_style
-            && !caps.contains(ThemeCapabilityFlags::EDGE_STYLE))
-        .then_some("This diagram family does not support theme connector styles."),
-        (theme.form.marker_style != defaults.marker_style
-            && !caps.contains(ThemeCapabilityFlags::MARKER_STYLE))
-        .then_some("This diagram family does not support theme marker styles."),
+        (unsupported(Cap::RADIUS)
+            && (theme.form.radius != defaults.radius
+                || theme.form.container_radius != defaults.container_radius))
+            .then_some("This diagram family does not support theme corner radii."),
+        (unsupported(Cap::EDGE_STYLE) && theme.form.edge_style != defaults.edge_style)
+            .then_some("This diagram family does not support theme connector styles."),
+        (unsupported(Cap::MARKER_STYLE) && theme.form.marker_style != defaults.marker_style)
+            .then_some("This diagram family does not support theme marker styles."),
         (uses_chart_settings
-            && theme.form.chart != defaults.chart
-            && !caps.contains(ThemeCapabilityFlags::CHART_POLISH))
-        .then_some("This diagram family does not support theme chart styling."),
+            && unsupported(Cap::CHART_POLISH)
+            && theme.form.chart != defaults.chart)
+            .then_some("This diagram family does not support theme chart styling."),
+        (unsupported(Cap::CANVAS)
+            && !matches!(&theme.roles.canvas, Paint::Solid(color) if color.channels()[3] == 0)
+            && canvas
+                .textures
+                .iter()
+                .any(|texture| !matches!(texture, Texture::None)))
+        .then_some("This diagram family does not support theme canvas textures."),
     ]
     .into_iter()
     .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_model::family::diagram_family_selectors;
+    use merman_theme_contract::v2::THEME_FAMILY_IDS;
+
+    #[test]
+    fn theme_validation_uses_the_logical_diagram_family_catalog() {
+        let catalog = diagram_family_selectors()
+            .iter()
+            .map(|family| family.logical_family_kind);
+        assert!(catalog.eq(THEME_FAMILY_IDS));
+    }
+
+    #[test]
+    fn inherited_design_treatments_are_optional_for_all_families() {
+        let theme = ThemeCompiler::new()
+            .compile_json(
+                br##"{"schema_version":2,"extends":"studio","seed":{"accent":"#2563EB"}}"##,
+                None,
+            )
+            .unwrap();
+        for family in diagram_family_selectors() {
+            let family = DiagramFamilyId::from_id(family.logical_family_kind).unwrap();
+            assert_eq!(
+                unsupported_features(&theme, family).next(),
+                None,
+                "{family}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_treatments_are_checked_for_the_appearance_and_family_that_own_them() {
+        let compiler = ThemeCompiler::new();
+        let document = compiler
+            .parse_json(
+                br#"{
+            "schema_version":2,"extends":"studio",
+            "appearances":{"dark":{"elevation":"soft"}},
+            "overrides":[{"families":["info"],"appearance":"dark","form":{"radius":12}}]
+        }"#,
+            )
+            .unwrap();
+        let light = compiler
+            .compile(&document, Some(Appearance::Light))
+            .unwrap();
+        let dark = compiler.compile(&document, Some(Appearance::Dark)).unwrap();
+        let info = DiagramFamilyId::INFO;
+        assert_eq!(unsupported_features(&light, info).next(), None);
+        assert_eq!(
+            unsupported_features(&dark, info).collect::<Vec<_>>(),
+            [
+                "This diagram family does not support theme elevation.",
+                "This diagram family does not support theme corner radii.",
+            ]
+        );
+        assert!(
+            !dark
+                .family("packet")
+                .authored_features()
+                .contains(Cap::RADIUS)
+        );
+    }
 }

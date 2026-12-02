@@ -18,19 +18,19 @@ use jni::objects::Global;
 use jni::{
     Env, JavaVM, NativeMethod,
     errors::{Error as JniError, Result as JniResult},
-    objects::{JClass, JObject, JObjectArray, JString, JValue},
-    strings::JNIString,
+    objects::{JClass, JObject, JObjectArray, JString, JValue, Weak},
+    strings::{JNIStr, JNIString},
     sys::{JNI_ERR, JNI_FALSE, JNI_TRUE, JNI_VERSION_1_6, jboolean, jint, jlong},
 };
 use merman_bindings_core::transport_boundary::catch_transport_unwind;
 use merman_bindings_core::transport_handles::HandleRegistry;
 use merman_bindings_core::{
     BindingEngineAdmission, BindingEngineAdmissionMode, BindingEngineServices, BindingEngineSlot,
-    BindingError, BindingOperationRequest, BindingOperationResult, OperationControl,
+    BindingError, BindingOperationRequest, BindingOperationResult, BindingStatus, OperationControl,
 };
 #[cfg(feature = "svg")]
 use merman_bindings_core::{
-    BindingIconRegistry, BindingStatus, IconPack, IconRegistryResourceLimitId, build_icon_registry,
+    BindingIconRegistry, IconPack, IconRegistryResourceLimitId, build_icon_registry,
     preflight_icon_pack_json_bytes, preflight_icon_pack_registration_name_bytes,
 };
 use operation_control::JniOperationControlRegistry;
@@ -43,6 +43,17 @@ use std::{
 
 const ANDROID_TRANSPORT_API_VERSION: u32 = 2;
 
+struct JniClasses {
+    exception: Weak<JClass<'static>>,
+    strings: Weak<JClass<'static>>,
+    operation_result: Weak<JClass<'static>>,
+    #[cfg(feature = "svg")]
+    text_measure_request: Weak<JClass<'static>>,
+    #[cfg(feature = "svg")]
+    boxed_double: Global<JClass<'static>>,
+}
+
+static JNI_CLASSES: Mutex<Option<Arc<JniClasses>>> = Mutex::new(None);
 static ENGINE_REGISTRY: Mutex<HandleRegistry<Arc<BindingEngineSlot>>> =
     Mutex::new(HandleRegistry::new(i64::MAX as u64));
 static OPERATION_CONTROL_REGISTRY: Mutex<JniOperationControlRegistry> =
@@ -51,7 +62,7 @@ static OPERATION_CONTROL_REGISTRY: Mutex<JniOperationControlRegistry> =
 #[cfg(feature = "svg")]
 struct JniHostTextMeasurer {
     vm: JavaVM,
-    callback: Global<JObject<'static>>,
+    callback: Weak<JObject<'static>>,
     admission: Arc<BindingEngineAdmission>,
 }
 
@@ -62,7 +73,7 @@ impl JniHostTextMeasurer {
 
     fn new(
         vm: JavaVM,
-        callback: Global<JObject<'static>>,
+        callback: Weak<JObject<'static>>,
         admission: Arc<BindingEngineAdmission>,
     ) -> Self {
         Self {
@@ -84,10 +95,11 @@ impl JniHostTextMeasurer {
             .vm
             .attach_current_thread(
                 |env| -> JniResult<Option<merman_bindings_core::HostTextMeasurementRecord>> {
+                    let callback = self.callback.upgrade_local(env)?.ok_or(JniError::ObjectFreed)?;
                     let request_object = new_text_measure_request(env, request)?;
                     let result = env
                         .call_method(
-                            self.callback.as_obj(),
+                            &callback,
                             jni::jni_str!("measure"),
                             jni::jni_sig!(
                                 (request: io.merman.MermanTextMeasureRequest) -> io.merman.MermanTextMeasureResult
@@ -300,6 +312,25 @@ pub unsafe extern "system" fn JNI_OnLoad(
     }
 }
 
+/// Releases the cached JNI class references when the JVM unloads the library.
+///
+/// # Safety
+///
+/// `vm` must be the live `JavaVM` pointer supplied by the JVM for this unload event.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn JNI_OnUnload(vm: *mut jni::sys::JavaVM, _reserved: *mut c_void) {
+    if !vm.is_null() {
+        let _ = catch_transport_unwind(|| {
+            let vm = unsafe { JavaVM::from_raw(vm) };
+            vm.with_top_local_frame(|_env| -> JniResult<()> {
+                let classes = jni_classes_slot().take();
+                drop(classes);
+                Ok(())
+            })
+        });
+    }
+}
+
 #[allow(
     deprecated,
     reason = "jni-macros 0.22.4 uses AtomicBool::fetch_update in its generated ABI checks"
@@ -399,6 +430,18 @@ const ENGINE_METHODS: &[NativeMethod] = &[
 ];
 
 fn register_native_methods(env: &mut Env<'_>) -> JniResult<()> {
+    let classes = JniClasses {
+        exception: cache_app_class(env, jni::jni_str!("io/merman/MermanException"))?,
+        strings: cache_app_class(env, jni::jni_str!("io/merman/MermanJniStrings"))?,
+        operation_result: cache_app_class(env, jni::jni_str!("io/merman/MermanOperationResult"))?,
+        #[cfg(feature = "svg")]
+        text_measure_request: cache_app_class(
+            env,
+            jni::jni_str!("io/merman/MermanTextMeasureRequest"),
+        )?,
+        #[cfg(feature = "svg")]
+        boxed_double: cache_bootstrap_class(env, jni::jni_str!("java/lang/Double"))?,
+    };
     let merman_class = env.find_class(jni::jni_str!("io/merman/Merman"))?;
     // Safety: `jni::native_method!` generates an ABI-checked wrapper for every descriptor.
     unsafe { env.register_native_methods(merman_class, MERMAN_METHODS)? };
@@ -412,7 +455,44 @@ fn register_native_methods(env: &mut Env<'_>) -> JniResult<()> {
 
     let engine_class = env.find_class(jni::jni_str!("io/merman/MermanEngine"))?;
     // Safety: `jni::native_method!` generates an ABI-checked wrapper for every descriptor.
-    unsafe { env.register_native_methods(engine_class, ENGINE_METHODS) }
+    unsafe { env.register_native_methods(engine_class, ENGINE_METHODS)? };
+    *jni_classes_slot() = Some(Arc::new(classes));
+    Ok(())
+}
+
+fn cache_app_class(env: &mut Env<'_>, name: &JNIStr) -> JniResult<Weak<JClass<'static>>> {
+    let class = env.find_class(name)?;
+    env.new_weak_ref(&class)
+}
+
+#[cfg(feature = "svg")]
+fn cache_bootstrap_class(env: &mut Env<'_>, name: &JNIStr) -> JniResult<Global<JClass<'static>>> {
+    let class = env.find_class(name)?;
+    env.new_global_ref(class)
+}
+
+fn resolve_app_class<'local>(
+    env: &mut Env<'local>,
+    cached: &Weak<JClass<'static>>,
+    fallback_name: &JNIStr,
+) -> JniResult<JClass<'local>> {
+    if let Some(class) = cached.upgrade_local(env)? {
+        return Ok(class);
+    }
+    env.find_class(fallback_name)
+}
+
+fn jni_classes_slot() -> MutexGuard<'static, Option<Arc<JniClasses>>> {
+    JNI_CLASSES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn jni_classes() -> JniResult<Arc<JniClasses>> {
+    jni_classes_slot()
+        .as_ref()
+        .cloned()
+        .ok_or(JniError::NullPtr("Merman JNI class cache"))
 }
 
 fn native_runtime_catalog_json<'local>(
@@ -500,7 +580,7 @@ fn native_operation_control_new<'local>(
     match result {
         Ok(token) => Ok(token as jlong),
         Err(error) => {
-            throw_merman_exception(env, binding_error_text(error));
+            throw_binding_error(env, error);
             Ok(0)
         }
     }
@@ -513,7 +593,7 @@ fn native_operation_control_cancel<'local>(
 ) -> JniResult<()> {
     match acquire_operation_control(token) {
         Ok(control) => control.cancel(),
-        Err(error) => throw_merman_exception(env, binding_error_text(error)),
+        Err(error) => throw_binding_error(env, error),
     }
     Ok(())
 }
@@ -530,7 +610,7 @@ fn native_operation_control_is_cancelled<'local>(
             JNI_FALSE
         }),
         Err(error) => {
-            throw_merman_exception(env, binding_error_text(error));
+            throw_binding_error(env, error);
             Ok(JNI_FALSE)
         }
     }
@@ -544,7 +624,7 @@ fn native_operation_control_release<'local>(
     let result = operation_control_token(token)
         .and_then(|token| operation_control_registry().release(token));
     if let Err(error) = result {
-        throw_merman_exception(env, binding_error_text(error));
+        throw_binding_error(env, error);
     }
     Ok(())
 }
@@ -571,7 +651,7 @@ fn native_engine_new<'local>(
     let options_json = match bounded_options_java_string(env, options_json) {
         Ok(options_json) => options_json,
         Err(error) => {
-            throw_merman_exception(env, binding_error_text(error));
+            throw_binding_error(env, error);
             return Ok(0);
         }
     };
@@ -592,7 +672,7 @@ fn native_engine_new<'local>(
         }
         #[cfg(feature = "svg")]
         if !measurer.is_null() {
-            let callback = env.new_global_ref(&measurer).map_err(jni_binding_error)?;
+            let callback = env.new_weak_ref(&measurer).map_err(jni_binding_error)?;
             let vm = env.get_java_vm().map_err(jni_binding_error)?;
             services = services.with_host_text_measurer(Arc::new(JniHostTextMeasurer::new(
                 vm,
@@ -629,7 +709,7 @@ fn native_engine_new<'local>(
     match result {
         Ok(handle) => Ok(handle),
         Err(error) => {
-            throw_merman_exception(env, binding_error_text(error));
+            throw_binding_error(env, error);
             Ok(0)
         }
     }
@@ -654,7 +734,7 @@ fn native_engine_try_close<'local>(
     match close {
         Ok(()) | Err(merman_bindings_core::BindingEngineAdmissionError::Closed) => Ok(JNI_TRUE),
         Err(error) => {
-            throw_merman_exception(env, binding_error_text(error.into()));
+            throw_binding_error(env, error.into());
             Ok(JNI_FALSE)
         }
     }
@@ -802,7 +882,7 @@ fn operation_control_for_execution(env: &mut Env<'_>, token: jlong) -> Option<Op
     match acquire_operation_control(token) {
         Ok(operation_control) => Some(operation_control),
         Err(error) => {
-            throw_merman_exception(env, binding_error_text(error));
+            throw_binding_error(env, error);
             None
         }
     }
@@ -815,7 +895,10 @@ fn jni_token(handle: jlong) -> Option<u64> {
 fn engine_token(env: &mut Env<'_>, handle: jlong) -> Option<u64> {
     let token = jni_token(handle);
     if token.is_none() {
-        throw_merman_exception(env, "Merman engine is closed");
+        throw_binding_error(
+            env,
+            BindingError::invalid_argument("Merman engine is closed"),
+        );
     }
     token
 }
@@ -823,17 +906,23 @@ fn engine_token(env: &mut Env<'_>, handle: jlong) -> Option<u64> {
 fn acquire_engine_state(env: &mut Env<'_>, token: u64) -> Option<Arc<BindingEngineSlot>> {
     let state = engine_registry().get(token).cloned();
     if state.is_none() {
-        throw_merman_exception(env, "Merman engine is closed");
+        throw_binding_error(
+            env,
+            BindingError::invalid_argument("Merman engine is closed"),
+        );
     }
     state
 }
 
 fn required_java_string(env: &mut Env<'_>, value: JString<'_>, name: &str) -> Option<String> {
     if value.is_null() {
-        throw_merman_exception(env, format!("{name} must not be null"));
+        throw_binding_error(
+            env,
+            BindingError::invalid_argument(format!("{name} must not be null")),
+        );
         return None;
     }
-    java_string(env, value)
+    java_string(env, value, name)
 }
 
 fn bounded_options_java_string(
@@ -886,24 +975,22 @@ fn nullable_java_string(
     if value.is_null() {
         return Some(None);
     }
-    java_string(env, value).map(Some).or_else(|| {
-        throw_merman_exception(env, format!("{name} was not a valid Java string"));
-        None
-    })
+    java_string(env, value, name).map(Some)
 }
 
-fn java_string(env: &mut Env<'_>, value: JString<'_>) -> Option<String> {
-    match decode_java_string_strict(env, &value) {
-        Ok(value) => Some(value),
+fn java_string(env: &mut Env<'_>, value: JString<'_>, name: &str) -> Option<String> {
+    let error = match decode_java_string_strict(env, &value) {
+        Ok(value) => return Some(value),
         Err(JavaStringDecodeError::Jni(error)) => {
-            throw_merman_exception(env, format!("failed to read Java string: {error}"));
-            None
+            BindingError::internal(format!("failed to read {name}: {error}"))
         }
-        Err(JavaStringDecodeError::InvalidModifiedUtf8(error)) => {
-            throw_merman_exception(env, format!("Java string was not valid Unicode: {error}"));
-            None
-        }
-    }
+        Err(JavaStringDecodeError::InvalidModifiedUtf8(error)) => BindingError::new(
+            BindingStatus::Utf8Error,
+            format!("{name} was not valid Unicode: {error}"),
+        ),
+    };
+    throw_binding_error(env, error);
+    None
 }
 
 enum JavaStringDecodeError {
@@ -921,9 +1008,16 @@ fn measure_java_string_utf8(
     env: &mut Env<'_>,
     value: &JString<'_>,
 ) -> Result<usize, JavaStringMeasureError> {
+    let classes = jni_classes().map_err(JavaStringMeasureError::Jni)?;
+    let strings_class = resolve_app_class(
+        env,
+        &classes.strings,
+        jni::jni_str!("io/merman/MermanJniStrings"),
+    )
+    .map_err(JavaStringMeasureError::Jni)?;
     let utf8_bytes = env
         .call_static_method(
-            jni::jni_str!("io/merman/MermanJniStrings"),
+            &strings_class,
             jni::jni_str!("utf8Length"),
             jni::jni_sig!((value: java.lang.String) -> jlong),
             &[JValue::Object(value)],
@@ -1160,15 +1254,17 @@ fn result_to_java_operation_result<'local>(
         Ok(result) => match new_operation_result(env, result) {
             Ok(result) => Ok(result),
             Err(error) => {
-                throw_merman_exception(
+                throw_binding_error(
                     env,
-                    format!("failed to allocate Java operation result: {error}"),
+                    BindingError::internal(format!(
+                        "failed to allocate Java operation result: {error}"
+                    )),
                 );
                 Ok(JObject::null())
             }
         },
         Err(error) => {
-            throw_merman_exception(env, binding_error_text(error));
+            throw_binding_error(env, error);
             Ok(JObject::null())
         }
     }
@@ -1178,6 +1274,13 @@ fn new_operation_result<'local>(
     env: &mut Env<'local>,
     result: BindingOperationResult,
 ) -> Result<JObject<'local>, String> {
+    let classes = jni_classes().map_err(|error| error.to_string())?;
+    let operation_result_class = resolve_app_class(
+        env,
+        &classes.operation_result,
+        jni::jni_str!("io/merman/MermanOperationResult"),
+    )
+    .map_err(|error| error.to_string())?;
     let (operation, media_type, data, metadata) = result.into_parts();
     let operation_id = env
         .new_string(operation.operation_id())
@@ -1195,7 +1298,7 @@ fn new_operation_result<'local>(
         .map_err(|error| error.to_string())?;
 
     env.new_object(
-        jni::jni_str!("io/merman/MermanOperationResult"),
+        &operation_result_class,
         jni::jni_sig!("(Ljava/lang/String;Ljava/lang/String;[BLjava/lang/String;)V"),
         &[
             JValue::Object(&JObject::from(operation_id)),
@@ -1223,24 +1326,37 @@ fn result_to_java_string<'local>(
         Ok(bytes) => match String::from_utf8(bytes) {
             Ok(text) => env.new_string(text),
             Err(error) => {
-                throw_merman_exception(env, format!("native metadata was not UTF-8: {error}"));
+                throw_binding_error(
+                    env,
+                    BindingError::internal(format!("native metadata was not UTF-8: {error}")),
+                );
                 Ok(JString::null())
             }
         },
         Err(error) => {
-            throw_merman_exception(env, binding_error_text(error));
+            throw_binding_error(env, error);
             Ok(JString::null())
         }
     }
 }
 
-fn throw_merman_exception(env: &mut Env<'_>, message: impl AsRef<str>) {
-    let message = JNIString::new(message.as_ref());
-    let _ = env.throw_new(jni::jni_str!("io/merman/MermanException"), &message);
+fn throw_binding_error(env: &mut Env<'_>, error: BindingError) {
     if env.exception_check() {
-        return;
+        env.exception_clear();
     }
-    let _ = env.throw_new(jni::jni_str!("java/lang/RuntimeException"), &message);
+    let exception_class = jni_classes()
+        .and_then(|classes| {
+            resolve_app_class(
+                env,
+                &classes.exception,
+                jni::jni_str!("io/merman/MermanException"),
+            )
+        })
+        .or_else(|_| env.find_class(jni::jni_str!("io/merman/MermanException")));
+    if let Ok(exception_class) = exception_class {
+        let message = JNIString::new(binding_error_text(error));
+        let _ = env.throw_new(&exception_class, &message);
+    }
 }
 
 #[cfg(feature = "svg")]
@@ -1248,6 +1364,12 @@ fn new_text_measure_request<'local>(
     env: &mut Env<'local>,
     request: merman_bindings_core::HostTextMeasurementRequest<'_>,
 ) -> JniResult<JObject<'local>> {
+    let classes = jni_classes()?;
+    let request_class = resolve_app_class(
+        env,
+        &classes.text_measure_request,
+        jni::jni_str!("io/merman/MermanTextMeasureRequest"),
+    )?;
     let transport = merman_bindings_core::host_text_measurement_transport_fields(request);
     let style = request.style;
     let text = env.new_string(request.text)?;
@@ -1267,7 +1389,7 @@ fn new_text_measure_request<'local>(
     let max_width = request.max_width.unwrap_or(0.0);
     let max_width_object = if request.max_width.is_some() {
         env.call_static_method(
-            jni::jni_str!("java/lang/Double"),
+            &*classes.boxed_double,
             jni::jni_str!("valueOf"),
             jni::jni_sig!((v: f64) -> java.lang.Double),
             &[JValue::Double(max_width)],
@@ -1278,7 +1400,7 @@ fn new_text_measure_request<'local>(
     };
 
     env.new_object(
-        jni::jni_str!("io/merman/MermanTextMeasureRequest"),
+        &request_class,
         jni::jni_sig!(
             "(Ljava/lang/String;Ljava/lang/String;DLjava/lang/String;Ljava/lang/String;Ljava/lang/Double;DDDIIIII)V"
         ),

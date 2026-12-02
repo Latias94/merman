@@ -40,6 +40,33 @@
   name: (event_data_name) @name
   (#set! "kind" "Variable")) @symbol
 
+[
+  (agentflow_flow_statement
+    id: (agentflow_node_id) @name
+    (#set! "kind" "Namespace"))
+  (usecase_boundary_statement
+    id: (usecase_identifier) @name
+    (#set! "kind" "Namespace"))
+] @symbol
+
+[
+  (agentflow_connector_statement
+    id: (agentflow_node_id) @name
+    (#set! "kind" "Object"))
+  (agentflow_node_statement
+    node: (agentflow_node (agentflow_vertex id: (agentflow_node_id) @name))
+    (#set! "kind" "Object"))
+  (usecase_actor
+    id: (usecase_identifier) @name
+    (#set! "kind" "Object"))
+  (usecase_node_statement
+    node: (usecase_node id: (usecase_identifier) @name)
+    (#set! "kind" "Object"))
+  (usecase_json_statement
+    id: (usecase_identifier) @name
+    (#set! "kind" "Variable"))
+] @symbol
+
 (gantt_section_statement
   name: (gantt_line_text) @name
   (#set! "kind" "Namespace")) @symbol

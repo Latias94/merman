@@ -54,8 +54,18 @@ class MermanOperationResult {
 /// [MermanEngine.createOperationControl] with a timeout for deadline-driven
 /// cancellation. Message-driven mid-call cancellation requires a host-owned
 /// native or worker bridge that can invoke the native control concurrently.
-final class MermanOperationControl {
-  MermanOperationControl._(this._native, this._token);
+///
+/// Always call [release] or [dispose] explicitly (for example in a `finally`
+/// block). A Dart [Finalizer] can release abandoned controls in a live isolate,
+/// but short-lived worker isolates (such as `Isolate.run`) skip Dart finalizers
+/// on exit.
+final class MermanOperationControl implements ffi.Finalizable {
+  MermanOperationControl._(this._native, int token) : _token = token {
+    _nativeHandleFinalizer.attach(this, (
+      handle: token,
+      free: _native._operationControlRelease,
+    ), detach: this);
+  }
 
   final _NativeApi _native;
   int? _token;
@@ -71,7 +81,11 @@ final class MermanOperationControl {
     }
     _native.releaseOperationControl(token);
     _token = null;
+    _nativeHandleFinalizer.detach(this);
   }
+
+  /// Releases the native token. Repeated calls are no-ops.
+  void dispose() => release();
 
   int _borrowFor(_NativeApi nativeApi) {
     if (!identical(_native, nativeApi)) {
@@ -1249,6 +1263,9 @@ class MermanThemeFamilyCapabilities {
   }
 }
 
+/// The appearance to compile from a Theme v2 document.
+enum MermanThemeAppearance { light, dark }
+
 /// An editable Theme v2 document carried as JSON text.
 final class MermanThemeDocument {
   /// Keeps the original text without parsing it, even if it is not valid JSON.
@@ -1285,11 +1302,34 @@ sealed class MermanThemeResolution {
       'resolved': Map<String, Object?> resolved,
       'notices': List<Object?> notices,
     } when notices.every((notice) => notice is Map<String, Object?>)) {
-      return MermanThemeResolutionSuccess._(
-        output,
-        resolved,
-        notices.cast<Map<String, Object?>>(),
-      );
+      if ((
+            output['contrast_grade'],
+            output['contrast_rows'],
+            output['expanded_document'],
+            output['fixed_document'],
+          )
+          case (
+            String? grade,
+            List<Object?>? rows,
+            Map<String, Object?>? expanded,
+            Map<String, Object?>? fixed,
+          )
+          when rows == null ||
+              rows.every((row) => row is Map<String, Object?>)) {
+        return MermanThemeResolutionSuccess._(
+          output,
+          resolved,
+          notices.cast<Map<String, Object?>>(),
+          contrastGrade: grade,
+          contrastRows: rows?.cast<Map<String, Object?>>(),
+          expandedDocument: expanded == null
+              ? null
+              : MermanThemeDocument.fromJson(expanded),
+          fixedDocument: fixed == null
+              ? null
+              : MermanThemeDocument.fromJson(fixed),
+        );
+      }
     }
     if ((
           output['ok'],
@@ -1319,11 +1359,19 @@ final class MermanThemeResolutionSuccess extends MermanThemeResolution {
   const MermanThemeResolutionSuccess._(
     super.jsonObject,
     this.resolved,
-    this.notices,
-  ) : super._();
+    this.notices, {
+    required this.contrastGrade,
+    required this.contrastRows,
+    required this.expandedDocument,
+    required this.fixedDocument,
+  }) : super._();
 
   final Map<String, Object?> resolved;
   final List<Map<String, Object?>> notices;
+  final String? contrastGrade;
+  final List<Map<String, Object?>>? contrastRows;
+  final MermanThemeDocument? expandedDocument;
+  final MermanThemeDocument? fixedDocument;
 }
 
 /// A compiler diagnostic for an invalid document, with any source location.
@@ -2233,16 +2281,16 @@ bool _isThemeAuthoringOperation(MermanOperation operation) =>
 
 String _themeResolutionRequestJson(
   MermanThemeDocument document, {
-  required String? appearance,
+  required MermanThemeAppearance? appearance,
   required bool? autoFixContrast,
+  required bool expand,
 }) => jsonEncode({
   'document': document.jsonText,
-  if (appearance != null) 'appearance': appearance,
+  if (appearance != null) 'appearance': appearance.name,
   if (autoFixContrast != null) 'auto_fix_contrast': autoFixContrast,
+  if (expand) 'expand': true,
 });
 
-// dart:convert validates syntax; this scanner only locates raw object members.
-// Nested values are scanned iteratively and never decoded or reconstructed here.
 Iterable<({String key, String prefix, String value})> _rawOptionsMembers(
   String object,
 ) sync* {
@@ -2287,15 +2335,41 @@ Iterable<({String key, String prefix, String value})> _rawOptionsMembers(
   }
 }
 
-String? _oneShotRequestOptionsJson(String? optionsJson) {
-  if (optionsJson == null) return null;
-  _asObject(jsonDecode(optionsJson), 'options_json');
-  var hasPolicy = false;
+({String? engine, String? request}) _oneShotOptionsJson(
+  String? optionsJson,
+  MermanRuntimeCatalog catalog,
+) {
+  if (optionsJson == null || optionsJson.trim().isEmpty) {
+    return (engine: null, request: null);
+  }
+  final byteCeiling = catalog
+      .resourceProfilesById[catalog.generalBindingDefaultProfile]
+      ?.limits[MermanResourceLimitId.maxOptionsJsonBytes];
+  final originalBytes = _boundedUtf8Length(
+    optionsJson,
+    byteCeiling: byteCeiling ?? optionsJson.length * 3,
+  ).byteLength;
+  if (byteCeiling != null && originalBytes > byteCeiling) {
+    return (engine: null, request: optionsJson);
+  }
+  try {
+    if (jsonDecode(optionsJson) is! Map<String, Object?>) {
+      return (engine: null, request: optionsJson);
+    }
+  } on FormatException {
+    return (engine: null, request: optionsJson);
+  }
 
-  String project(String object, {required bool wrappers}) {
-    final members = <String>[];
-    var changed = false;
+  var hasPolicy = false;
+  ({String? engine, String request}) project(
+    String object, {
+    required bool atRoot,
+  }) {
+    final engine = <String>[];
+    final request = <String>[];
+    var removedPolicy = false;
     for (final member in _rawOptionsMembers(object)) {
+      final encoded = '${member.prefix}${member.value}';
       if (member.key == 'runtime_policy') {
         if (hasPolicy) {
           throw const FormatException(
@@ -2303,31 +2377,44 @@ String? _oneShotRequestOptionsJson(String? optionsJson) {
           );
         }
         hasPolicy = true;
-        changed = true;
+        removedPolicy = true;
+        if (atRoot) engine.add(encoded);
         continue;
       }
-      var value = member.value;
-      if (wrappers &&
+      if (member.key == 'resources') engine.add(encoded);
+      if (atRoot &&
           (member.key == 'analysis' || member.key == 'merman') &&
-          value.trimLeft().startsWith('{')) {
-        value = project(value, wrappers: false);
-        changed |= value != member.value;
+          member.value.trimLeft().startsWith('{')) {
+        final wrapped = project(member.value, atRoot: false);
+        if (wrapped.engine case final String engineOptions) {
+          engine.add('${member.prefix}$engineOptions');
+        }
+        removedPolicy |= wrapped.request != member.value;
+        request.add('${member.prefix}${wrapped.request}');
+      } else {
+        request.add(encoded);
       }
-      members.add('${member.prefix}$value');
     }
-    return changed ? '{${members.join(',')}}' : object;
+    return (
+      engine: engine.isEmpty ? null : '{${engine.join(',')}}',
+      request: removedPolicy ? '{${request.join(',')}}' : object,
+    );
   }
 
-  final request = project(optionsJson, wrappers: true);
-  if (!hasPolicy) return optionsJson;
-  // Retain the original byte charge when the constructor owns runtime_policy.
+  final options = project(optionsJson, atRoot: true);
+  if (!hasPolicy) return options;
   final removedBytes =
+      originalBytes -
       _boundedUtf8Length(
-        optionsJson,
-        byteCeiling: optionsJson.length * 3,
-      ).byteLength -
-      _boundedUtf8Length(request, byteCeiling: request.length * 3).byteLength;
-  return removedBytes > 0 ? request + ' ' * removedBytes : request;
+        options.request,
+        byteCeiling: originalBytes,
+      ).byteLength;
+  return (
+    engine: options.engine,
+    request: removedBytes > 0
+        ? options.request + ' ' * removedBytes
+        : options.request,
+  );
 }
 
 /// Discovery and one-shot facade for Flutter and standalone Dart hosts.
@@ -2382,13 +2469,12 @@ class Merman {
     String? optionsJson,
     MermanOperationControl? control,
   }) {
-    final authoring = _isThemeAuthoringOperation(operation);
-    final rawOptionsJson = optionsJson == null || optionsJson.trim().isEmpty
-        ? null
-        : optionsJson;
+    final options = _isThemeAuthoringOperation(operation)
+        ? (engine: null, request: optionsJson)
+        : _oneShotOptionsJson(optionsJson, runtimeCatalog);
     final engine = _native.createEngine(
       runtimeCatalog: runtimeCatalog,
-      optionsJson: authoring ? null : rawOptionsJson,
+      optionsJson: options.engine,
       services: const MermanEngineServices(),
     );
     try {
@@ -2396,11 +2482,7 @@ class Merman {
         operation,
         source,
         uri: uri,
-        // Theme operations validate their own request options. Keep the source
-        // and options intact so the native compiler can report duplicate keys.
-        optionsJson: authoring
-            ? optionsJson
-            : _oneShotRequestOptionsJson(rawOptionsJson),
+        optionsJson: options.request,
         control: control,
       );
     } finally {
@@ -2423,8 +2505,9 @@ class Merman {
   /// Resolves a theme document without changing any render options.
   MermanThemeResolution resolveTheme(
     MermanThemeDocument document, {
-    String? appearance,
+    MermanThemeAppearance? appearance,
     bool? autoFixContrast,
+    bool expand = false,
     MermanOperationControl? control,
   }) => MermanThemeResolution.fromJson(
     execute(
@@ -2433,6 +2516,7 @@ class Merman {
         document,
         appearance: appearance,
         autoFixContrast: autoFixContrast,
+        expand: expand,
       ),
       control: control,
     ).jsonObject,
@@ -2597,14 +2681,36 @@ class Merman {
 
 enum _MermanEngineState { open, closing, closed }
 
+final _nativeHandleFinalizer =
+    Finalizer<({int handle, int Function(int) free})>((token) {
+      token.free(token.handle);
+    });
+
+int operationControlTimeoutMilliseconds(Duration? timeout) {
+  if (timeout?.isNegative ?? false) {
+    throw ArgumentError.value(timeout, 'timeout', 'must not be negative');
+  }
+  final micros = timeout?.inMicroseconds ?? 0;
+  return micros > 0 && micros < 1000 ? 1 : micros ~/ 1000;
+}
+
 /// A reusable native engine with immutable constructor-owned services.
-class MermanEngine {
+///
+/// Always call [close] explicitly (for example in a `finally` block). A Dart
+/// [Finalizer] can close abandoned engines in a live isolate, but short-lived
+/// worker isolates (such as `Isolate.run`) skip Dart finalizers on exit.
+class MermanEngine implements ffi.Finalizable {
   MermanEngine._(
     this._native,
     this.runtimeCatalog,
-    this._token,
+    int token,
     this._textMeasurement,
-  );
+  ) : _token = token {
+    _nativeHandleFinalizer.attach(this, (
+      handle: token,
+      free: _native._engineCloser.close,
+    ), detach: this);
+  }
 
   /// Opens the package-owned library and constructs one reusable engine.
   factory MermanEngine({
@@ -2651,7 +2757,7 @@ class MermanEngine {
   final _NativeApi _native;
   final MermanRuntimeCatalog runtimeCatalog;
   int? _token;
-  final _TextMeasurementRegistration? _textMeasurement;
+  _TextMeasurementRegistration? _textMeasurement;
   bool _activeCall = false;
   _MermanEngineState _state = _MermanEngineState.open;
 
@@ -2703,8 +2809,9 @@ class MermanEngine {
   /// Resolves a theme document without changing this engine's render options.
   MermanThemeResolution resolveTheme(
     MermanThemeDocument document, {
-    String? appearance,
+    MermanThemeAppearance? appearance,
     bool? autoFixContrast,
+    bool expand = false,
     MermanOperationControl? control,
   }) => MermanThemeResolution.fromJson(
     execute(
@@ -2713,6 +2820,7 @@ class MermanEngine {
         document,
         appearance: appearance,
         autoFixContrast: autoFixContrast,
+        expand: expand,
       ),
       control: control,
     ).jsonObject,
@@ -2827,7 +2935,9 @@ class MermanEngine {
     }
     _token = null;
     _state = _MermanEngineState.closed;
+    _nativeHandleFinalizer.detach(this);
     _textMeasurement?.dispose();
+    _textMeasurement = null;
   }
 
   Map<String, Object?> _json(
@@ -3224,10 +3334,7 @@ class _NativeApi {
   }
 
   MermanOperationControl createOperationControl({Duration? timeout}) {
-    final timeoutMs = timeout?.inMilliseconds ?? 0;
-    if (timeoutMs < 0) {
-      throw RangeError.value(timeoutMs, 'timeout', 'must not be negative');
-    }
+    final timeoutMs = operationControlTimeoutMilliseconds(timeout);
     final control = calloc<native.MermanNativeOperationControlToken>();
     final result = _NativeResult.allocate(_resultFree);
     var unownedControl = 0;
@@ -3502,16 +3609,26 @@ class _NativeAllocationScope {
 }
 
 class _TextMeasurementRegistration {
-  _TextMeasurementRegistration._(this._key, this._callback);
+  _TextMeasurementRegistration._(this._key, this._measurer);
 
-  static final Map<int, MermanTextMeasurer> _measurers = {};
+  static int _nextKey = 1;
+  static final Map<int, WeakReference<_TextMeasurementRegistration>>
+  _registrations = {};
+  static final _registrationCleanup = Finalizer<int>(_registrations.remove);
+  static final _callback =
+      ffi.NativeCallable<
+          native.MermanNativeTextMeasureCallbackFunction
+        >.isolateLocal(
+          _invoke,
+          exceptionalReturn: native.MERMAN_NATIVE_STATUS_CALLBACK_ERROR,
+        )
+        ..keepIsolateAlive = false;
 
-  final ffi.Pointer<ffi.Uint8> _key;
-  final ffi.NativeCallable<native.MermanNativeTextMeasureCallbackFunction>
-  _callback;
+  final int _key;
+  final MermanTextMeasurer _measurer;
   bool _disposed = false;
 
-  ffi.Pointer<ffi.Void> get userData => _key.cast<ffi.Void>();
+  ffi.Pointer<ffi.Void> get userData => ffi.Pointer<ffi.Void>.fromAddress(_key);
 
   ffi.Pointer<
     ffi.NativeFunction<native.MermanNativeTextMeasureCallbackFunction>
@@ -3519,22 +3636,14 @@ class _TextMeasurementRegistration {
   get nativeFunction => _callback.nativeFunction;
 
   static _TextMeasurementRegistration create(MermanTextMeasurer measurer) {
-    final key = calloc<ffi.Uint8>();
-    _measurers[key.address] = measurer;
-    try {
-      final callback =
-          ffi.NativeCallable<
-            native.MermanNativeTextMeasureCallbackFunction
-          >.isolateLocal(
-            _invoke,
-            exceptionalReturn: native.MERMAN_NATIVE_STATUS_CALLBACK_ERROR,
-          );
-      return _TextMeasurementRegistration._(key, callback);
-    } catch (_) {
-      _measurers.remove(key.address);
-      calloc.free(key);
-      rethrow;
+    final key = _nextKey++;
+    if (_nextKey <= 0) {
+      _nextKey = 1;
     }
+    final registration = _TextMeasurementRegistration._(key, measurer);
+    _registrations[key] = WeakReference(registration);
+    _registrationCleanup.attach(registration, key, detach: registration);
+    return registration;
   }
 
   static int _invoke(
@@ -3558,7 +3667,7 @@ class _TextMeasurementRegistration {
     output.raw_width = 0;
     output.line_count = 0;
 
-    final measurer = _measurers[userData.address];
+    final measurer = _registrations[userData.address]?.target?._measurer;
     if (measurer == null) {
       return native.MERMAN_NATIVE_STATUS_CALLBACK_ERROR;
     }
@@ -3588,9 +3697,8 @@ class _TextMeasurementRegistration {
       return;
     }
     _disposed = true;
-    _measurers.remove(_key.address);
-    _callback.close();
-    calloc.free(_key);
+    _registrationCleanup.detach(this);
+    _registrations.remove(_key);
   }
 }
 

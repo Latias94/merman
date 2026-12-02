@@ -1,5 +1,22 @@
-use merman_theme_contract::v2::{Appearance, ThemeCompiler, ThemeDocumentV2};
+use merman_theme_contract::v2::{
+    Appearance, Color, THEME_FAMILY_IDS, ThemeCompiler, ThemeDocumentV2,
+};
 use serde_json::json;
+
+#[test]
+fn schema_family_enum_matches_the_accepted_diagram_family_catalog() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/theme-v2.schema.json");
+    let schema = match std::fs::read_to_string(path) {
+        Ok(schema) => schema,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => panic!("could not read the workspace theme schema: {error}"),
+    };
+    let schema: serde_json::Value = serde_json::from_str(&schema).unwrap();
+    let family = &schema["$defs"]["theme_family_id"];
+    assert_eq!(family["enum"], family["examples"]);
+    assert_eq!(family["enum"], json!(THEME_FAMILY_IDS.as_slice()));
+}
 
 #[test]
 fn reordered_fields_keep_the_same_theme_and_wire_shape() {
@@ -457,6 +474,82 @@ fn unknown_enum_spelling_keeps_the_source_diagnostic() {
         error.to_string(),
         "unknown variant `SERIF`, expected one of `sans`, `serif`, `mono` at line 3 column 40"
     );
+}
+
+#[test]
+fn role_and_family_typos_point_to_the_authored_field() {
+    let compiler = ThemeCompiler::new();
+    for (location, document) in [
+        (
+            "roles",
+            r##"{"schema_version":2,"roles":{"text.titel":"#abc"}}"##,
+        ),
+        (
+            "appearances.light.roles",
+            r##"{"schema_version":2,"appearances":{"light":{"roles":{"text.titel":"#abc"}}}}"##,
+        ),
+        (
+            "overrides[0].roles",
+            r##"{"schema_version":2,"overrides":[{"families":["sequence"],"roles":{"text.titel":"#abc"}}]}"##,
+        ),
+    ] {
+        let error = compiler.parse_json(document.as_bytes()).unwrap_err();
+        assert_eq!(
+            error.path(),
+            Some(format!("{location}.text.titel").as_str())
+        );
+        assert_eq!(error.line(), Some(1));
+        assert!(
+            error.to_string().contains("Did you mean `text.title`?"),
+            "{error}"
+        );
+    }
+
+    let error = compiler
+        .compile_json(
+            br##"{
+        "schema_version":2,"seed":{"canvas":"#fff","ink":"#111","accent":"#246"},
+        "appearances":{"light":{}},
+        "overrides":[{"families":["gantt","sequnce"]}]
+    }"##,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(error.path(), Some("overrides[0].families[1]"));
+    assert!(error.to_string().contains("Did you mean `sequence`?"));
+}
+
+#[test]
+fn standalone_appearances_inherit_shared_seed_colors() {
+    let compiler = ThemeCompiler::new();
+    let input = br##"{
+        "schema_version":2,
+        "seed":{"canvas":"transparent","ink":"#123","accent":"#2266AAff"},
+        "appearances":{"light":{},"dark":{"seed":{"ink":"#EeEf","accent":"#9cf"}}}
+    }"##;
+    let document = compiler.parse_json(input).unwrap();
+    assert_eq!(
+        compiler.available_appearances(&document).unwrap(),
+        [Appearance::Light, Appearance::Dark]
+    );
+    for (appearance, ink, info) in [
+        (Appearance::Light, "#112233", "#2266AA"),
+        (Appearance::Dark, "#EEEEEE", "#99CCFF"),
+    ] {
+        let theme = compiler.compile(&document, Some(appearance)).unwrap();
+        assert_eq!(theme.roles().canvas.first_color(), Color::TRANSPARENT);
+        assert_eq!(theme.roles().text_primary.to_string(), ink);
+        assert_eq!(theme.roles().status_info.to_string(), info);
+    }
+
+    let missing = br##"{
+        "schema_version":2,"seed":{"canvas":"transparent","ink":"#123"},
+        "appearances":{"light":{"seed":{"accent":"#2266AA"}},"dark":{}}
+    }"##;
+    let error = compiler
+        .compile_json(missing, Some(Appearance::Dark))
+        .unwrap_err();
+    assert_eq!(error.path(), Some("appearances.dark.seed"));
 }
 
 #[test]

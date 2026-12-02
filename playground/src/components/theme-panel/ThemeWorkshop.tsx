@@ -15,6 +15,7 @@ import type { MermanDomainFacade } from "@/src/runtime/merman-core";
 import { useAppStore } from "@/src/store";
 import { contrastGrade } from "@/src/themes/authoring";
 import { formatThemeDocument, parseThemeDocument, THEME_DOCUMENT_BYTE_LIMIT } from "@/src/themes/v2";
+import { compatibleAppearancePreference } from "./authoring";
 import { ThemeCustomize } from "./ThemeCustomize";
 import { ThemeNotices } from "./ThemeNotices";
 
@@ -60,12 +61,9 @@ export function ThemeWorkshop({ catalog, facade, workspace, hostAppearance, view
     setMessage(null);
     importGeneration.current += 1;
     const selection = resolveThemeSelection({ ...workspace, themeDocumentJson: next, themeAppearance: nextPreference }, hostAppearance, catalog);
+    nextPreference = compatibleAppearancePreference(nextPreference, selection.supported_appearances);
     const appearance = nextPreference === "default" ? undefined : selection.appearance ?? undefined;
-    let checked = resolve(facade, next, { appearance });
-    if (!checked.ok && appearance && checked.path === "appearance") {
-      checked = resolve(facade, next, {});
-      if (checked.ok) nextPreference = "default";
-    }
+    const checked = resolve(facade, next, { appearance });
     if (!checked.ok) {
       setPending({ origin, value: next, label, preference: nextPreference });
       showJson();

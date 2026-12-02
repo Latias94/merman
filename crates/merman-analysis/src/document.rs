@@ -1438,17 +1438,12 @@ mod tests {
             source,
         );
 
-        assert_eq!(document.diagrams().len(), 3);
+        assert_eq!(document.diagrams().len(), 2);
         assert!(document.diagrams()[0].text.contains("flowchart LR"));
         assert_eq!(
             document.diagrams()[1].fence_delimiter.unwrap().marker(),
             FenceMarker::Tilde
         );
-        assert_eq!(
-            document.diagrams()[2].fence_delimiter.unwrap().marker(),
-            FenceMarker::Colon
-        );
-        assert!(document.diagrams()[2].text.contains("pie title Work"));
     }
 
     #[test]
@@ -1457,9 +1452,9 @@ mod tests {
             "  ````mermaid\n",
             "flowchart LR\n",
             "   ``````\n",
-            ":::MERMAID\n",
+            "~~~MERMAID\n",
             "pie title Work\n",
-            ":::::\n",
+            "~~~~~\n",
             "~~~mermaid\n",
             "sequenceDiagram\n",
         );
@@ -1481,11 +1476,11 @@ mod tests {
         let second = document.diagrams()[1]
             .fence_delimiter_spans
             .as_ref()
-            .expect("colon marker spans");
-        assert_eq!(&text[second.opening.clone()], ":::");
+            .expect("tilde marker spans");
+        assert_eq!(&text[second.opening.clone()], "~~~");
         assert_eq!(
-            &text[second.closing.clone().expect("colon closing")],
-            ":::::"
+            &text[second.closing.clone().expect("tilde closing")],
+            "~~~~~"
         );
         let third = document.diagrams()[2]
             .fence_delimiter_spans

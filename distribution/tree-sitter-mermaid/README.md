@@ -34,7 +34,11 @@ The grammar has its own version line, independent of Merman. Its npm and Cargo a
 grammar version, but their registry names differ: the npm package is scoped under `@mermanjs`, while
 the Rust crate and C library retain the standard `tree-sitter-mermaid` name.
 
-Version `0.3.5` improves highlighting for dot-prefixed node IDs and compact Flowchart-style edges. The installation examples below use the published `0.3.4` packages. Check [Publish Order](https://github.com/Latias94/merman/blob/main/docs/release/PUBLISH_ORDER.md) for current registry availability.
+Version `0.3.5` improves highlighting for dot-prefixed node IDs and compact Flowchart-style edges.
+It also accepts both Agentflow headers, mixed quoted and plain Flowchart labels, and class
+shorthand before node metadata. The installation examples below use the published `0.3.4`
+packages. Check [Publish Order](https://github.com/Latias94/merman/blob/main/docs/release/PUBLISH_ORDER.md)
+for registry availability.
 Portable queries, Mermaid/ZenUML baselines, language ABI 15, runtime versions, and the Rust
 `cc` minimum of `1.10.0` remain unchanged. See [CHANGELOG.md](CHANGELOG.md) for package changes.
 Match the examples to the version installed in your project; earlier versions have their own tagged

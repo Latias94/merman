@@ -3,6 +3,8 @@
 ; N/A until their CST exposes nested parent ranges Helix can traverse.
 
 [
+  (agentflow_flow_statement)
+  (agentflow_global_statement)
   (block_composite_statement)
   (c4_boundary_statement)
   (class_namespace_declaration)
@@ -22,15 +24,18 @@
   (sequence_rect_block)
   (state_composite_declaration)
   (swimlane_subgraph)
+  (usecase_boundary_statement)
   (zenuml_block)
   (zenuml_group_block)
 ] @indent
 
 [
+  (agentflow_end_statement)
   (block_end)
   (flow_subgraph_end)
   (sequence_block_end)
   (swimlane_subgraph_end)
+  (usecase_end_statement)
 ] @outdent
 
 (c4_boundary_statement close: "}" @outdent)

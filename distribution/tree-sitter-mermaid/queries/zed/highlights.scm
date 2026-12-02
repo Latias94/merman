@@ -567,6 +567,8 @@
 ] @operator
 
 (flow_shape_delimiter) @punctuation.bracket
+(flow_shape_data open: "@{" @punctuation.bracket close: "}" @punctuation.bracket)
+(flow_class_annotation operator: ":::" @operator)
 
 (flow_edge_id delimiter: "@" @punctuation.delimiter)
 (flow_edge_label open: "|" @punctuation.delimiter)
@@ -666,6 +668,8 @@
 ] @operator
 
 (swimlane_shape_delimiter) @punctuation.bracket
+(swimlane_shape_data open: "@{" @punctuation.bracket close: "}" @punctuation.bracket)
+(swimlane_class_annotation operator: ":::" @operator)
 
 (swimlane_edge_id delimiter: "@" @punctuation.delimiter)
 (swimlane_edge_label open: "|" @punctuation.delimiter)
@@ -979,6 +983,8 @@
   (agentflow_square_label_text)
   (agentflow_round_label_text)
   (agentflow_curly_label_text)
+  (agentflow_ellipse_label_text)
+  (agentflow_trap_label_text)
   (agentflow_edge_label_text)
   (agentflow_middle_edge_label_text)
   (agentflow_style_value)
@@ -1002,6 +1008,8 @@
 ] @operator
 
 (agentflow_shape_delimiter) @punctuation.bracket
+(agentflow_shape_data open: "@{" @punctuation.bracket close: "}" @punctuation.bracket)
+(agentflow_class_annotation operator: ":::" @operator)
 
 (agentflow_edge_id delimiter: "@" @punctuation.delimiter)
 (agentflow_edge_label open: "|" @punctuation.delimiter)
@@ -1030,3 +1038,8 @@
 (usecase_json_string) @string
 (usecase_json_number) @number
 (usecase_json_literal) @constant
+
+(usecase_metadata "@{" @punctuation.bracket "}" @punctuation.bracket)
+(usecase_metadata_property ":" @punctuation.delimiter)
+(usecase_json_statement "@" @punctuation.delimiter)
+(usecase_class_suffix ":::" @operator class: (usecase_identifier) @type)

@@ -10,16 +10,12 @@
 #let svg = mermaid-svg(source, pipeline: "readable")
 #let result = mermaid-result(source, pipeline: "readable")
 
-Render result: `#result.code_name`
+Render result: #raw(result.code_name)
 
 SVG starts with:
 
-```text
-#svg.slice(0, 120)
-```
+#raw(svg.slice(0, 120), block: true)
 
 Result SVG starts with:
 
-```text
-#result.svg.slice(0, 120)
-```
+#raw(result.svg.slice(0, 120), block: true)

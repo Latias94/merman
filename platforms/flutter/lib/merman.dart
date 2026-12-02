@@ -53,6 +53,7 @@ export 'src/merman_ffi.dart'
         MermanOperation,
         MermanOperationControl,
         MermanOperationResult,
+        MermanThemeAppearance,
         MermanThemeCatalog,
         MermanThemeDocument,
         MermanThemeFamilyCapabilities,

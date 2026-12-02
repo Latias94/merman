@@ -60,6 +60,7 @@ class FakePreviewHost {
     themeAppearance?: string;
     themeFileContent?: string;
     previewFitWidth?: number;
+    previousLayoutFrame?: Buffer;
   }> = [];
   readonly renderSignals: AbortSignal[] = [];
   readonly clipboardWrites: string[] = [];
@@ -107,6 +108,7 @@ class FakePreviewHost {
   activeColorThemeKind = 1;
   themeDiscovery: ThemeDiscovery = { choices: [SOURCE_THEME] };
   themeDiscoveryCalls = 0;
+  previewLayoutFrame: Buffer | undefined;
   saveDialogDelay: Promise<void> | undefined;
   importDelay: Promise<void> | undefined;
   importError: Error | undefined;
@@ -374,9 +376,17 @@ class FakePreviewHost {
   }
 
   changePreviewSetting(key: string, value: unknown): void {
-    this.previewSettings.set(key, value);
+    this.changePreviewSettings({ [key]: value });
+  }
+
+  changePreviewSettings(settings: Record<string, unknown>): void {
+    const keys = Object.keys(settings).map((key) => `merman.${key}`);
+    for (const [key, value] of Object.entries(settings)) {
+      this.previewSettings.set(key, value);
+    }
     const event = {
-      affectsConfiguration: (section: string) => section === `merman.${key}` || `merman.${key}`.startsWith(`${section}.`),
+      affectsConfiguration: (section: string) =>
+        keys.some((key) => key === section || key.startsWith(`${section}.`)),
     };
     for (const listener of this.configurationListeners) {
       listener(event);
@@ -1491,6 +1501,57 @@ describe("preview manager", () => {
     for (const subscription of host.subscriptions) subscription.dispose();
   });
 
+  it("applies coalesced configuration changes and drops cached layout state when the CLI changes", async () => {
+    const host = new FakePreviewHost();
+    host.themeDiscovery = v2ThemeDiscovery();
+    host.previewLayoutFrame = Buffer.from("initial renderer state");
+    const { registerPreview } = loadPreviewModule(host);
+    registerPreview({ extensionUri: uri("file:///extension"), subscriptions: host.subscriptions } as unknown as vscode.ExtensionContext);
+    try {
+      await host.commands.get("merman.openPreview")?.(host.targetDocument.uri);
+      const panel = host.panels[0]!;
+      await panel.receive({ type: "ready" });
+      await flushPreviewWork();
+      await host.commands.get("merman.refreshPreview")?.();
+      await flushPreviewWork();
+      assert.deepEqual(host.renderCalls.at(-1)?.previousLayoutFrame, host.previewLayoutFrame);
+
+      const beforeViewerChange = host.renderCalls.length;
+      host.changePreviewSetting("preview.viewerBackground", "dark");
+      await flushPreviewWork();
+      assert.equal(host.renderCalls.length, beforeViewerChange);
+      assert.equal((panel.postedMessages.at(-1) as { snapshot?: PreviewSnapshotMessagePayload }).snapshot?.viewerBackground, "dark");
+
+      host.changePreviewSettings({
+        "preview.diagramTheme": "studio",
+        "preview.appearance": "dark",
+        "preview.background": "transparent",
+        "preview.viewerBackground": "paper",
+        "preview.fitWidth": 640,
+      });
+      await flushPreviewWork();
+      assert.equal(host.renderCalls.length, beforeViewerChange + 1);
+      const rendered = host.renderCalls.at(-1)!;
+      assert.deepEqual([rendered.theme, rendered.themeAppearance, rendered.background, rendered.previewFitWidth],
+        ["studio", "dark", "transparent", 640]);
+      assert.equal(lastRenderedSnapshot(panel).viewerBackground, "paper");
+
+      host.changePreviewSetting("cli.path", "/different/merman-cli");
+      await flushPreviewWork();
+      assert.equal(host.themeDiscoveryCalls, 2);
+      assert.equal(host.renderCalls.length, beforeViewerChange + 2);
+      assert.equal(host.renderCalls.at(-1)?.previousLayoutFrame, undefined);
+      assert.equal(lastRenderedSnapshot(panel).diagramTheme, "studio");
+
+      host.changePreviewSetting("preview.displayMode", "unicode");
+      await flushPreviewWork();
+      assert.equal(host.renderCalls.at(-1)?.format, "unicode");
+      assert.equal(host.renderCalls.at(-1)?.previewFitWidth, undefined);
+    } finally {
+      for (const subscription of host.subscriptions) subscription.dispose();
+    }
+  });
+
   it("keeps a matching render queued while its settings update is still posting", async () => {
     const host = new FakePreviewHost();
     const { registerPreview } = loadPreviewModule(host);
@@ -1713,6 +1774,47 @@ describe("preview manager", () => {
     assert.notDeepEqual(lastRenderedSourceKey(host.panels[0]), staleSourceKey);
     for (const subscription of host.subscriptions) {
       subscription.dispose();
+    }
+  });
+
+  it("posts a re-lock banner instead of rendering a different fence at the same ordinal", async () => {
+    const host = new FakePreviewHost();
+    const documentUri = "file:///workspace/notes.md";
+    const original = textDocument(documentUri, "notes.md", "```mermaid\nflowchart LR\n```", "markdown");
+    const replacement = textDocument(documentUri, "notes.md", "```mermaid\nsequenceDiagram\n```", "markdown", 2);
+    host.setActiveDocument(original);
+    const { registerPreview } = loadPreviewModule(host);
+    registerPreview({ extensionUri: uri("file:///extension"), subscriptions: host.subscriptions } as unknown as vscode.ExtensionContext);
+    try {
+      await host.commands.get("merman.openPreview")?.();
+      const panel = host.panels[0]!;
+      await panel.receive({ type: "ready" });
+      await flushPreviewWork();
+      await panel.receive({ type: "setLocked", locked: true });
+      await flushPreviewWork();
+      const oldKey = lastRenderedSourceKey(panel);
+      const renderCount = host.renderCalls.length;
+
+      host.setActiveDocument(replacement);
+      host.fireDocumentChange(replacement);
+      await host.commands.get("merman.refreshPreview")?.();
+      await flushPreviewWork();
+      const banner = panel.postedMessages.at(-1) as { type: string; lockedSourceMissing: boolean; detail: string };
+      assert.equal(banner.type, "showEmpty");
+      assert.equal(banner.lockedSourceMissing, true);
+      assert.match(banner.detail, /select a valid Mermaid fence, then lock it again/);
+      await panel.receive({ type: "exportRendered", format: "svg", sourceKey: oldKey });
+      assert.deepEqual(host.writtenFiles, []);
+      assert.equal(host.renderCalls.length, renderCount);
+
+      await panel.receive({ type: "setLocked", locked: false });
+      await flushPreviewWork();
+      assert.equal(lastRenderedSnapshot(panel).locked, false);
+      assert.equal(host.renderCalls.at(-1)?.source, "sequenceDiagram");
+      await panel.receive({ type: "setLocked", locked: true });
+      assert.equal((panel.postedMessages.at(-1) as { snapshot?: PreviewSnapshotMessagePayload }).snapshot?.locked, true);
+    } finally {
+      for (const subscription of host.subscriptions) subscription.dispose();
     }
   });
 
@@ -2353,6 +2455,7 @@ function loadPreviewModule(
           themeAppearance?: string;
           themeFileContent?: string;
           previewFitWidth?: number;
+          previewLayoutFrame?: { previous: Buffer | undefined };
           signal?: AbortSignal;
         }) => {
           host.renderCalls.push({
@@ -2364,6 +2467,7 @@ function loadPreviewModule(
             ...(renderRequest.themeAppearance ? { themeAppearance: renderRequest.themeAppearance } : {}),
             ...(renderRequest.themeFileContent ? { themeFileContent: renderRequest.themeFileContent } : {}),
             ...(renderRequest.previewFitWidth !== undefined ? { previewFitWidth: renderRequest.previewFitWidth } : {}),
+            ...(renderRequest.previewLayoutFrame?.previous ? { previousLayoutFrame: renderRequest.previewLayoutFrame.previous } : {}),
           });
           if (renderRequest.signal) {
             host.renderSignals.push(renderRequest.signal);
@@ -2375,6 +2479,7 @@ function loadPreviewModule(
           return {
             stdout: Buffer.from("<svg viewBox=\"0 0 10 10\"></svg>"),
             stderr: "",
+            previewLayoutFrame: renderRequest.previewLayoutFrame ? host.previewLayoutFrame : undefined,
             invocation: {
               command: "merman-cli",
               args: [],

@@ -566,6 +566,8 @@
 ] @operator
 
 (flow_shape_delimiter) @punctuation.bracket
+(flow_shape_data open: "@{" @punctuation.bracket close: "}" @punctuation.bracket)
+(flow_class_annotation operator: ":::" @operator)
 
 (flow_edge_id delimiter: "@" @punctuation.delimiter)
 (flow_edge_label open: "|" @punctuation.delimiter)
@@ -665,6 +667,8 @@
 ] @operator
 
 (swimlane_shape_delimiter) @punctuation.bracket
+(swimlane_shape_data open: "@{" @punctuation.bracket close: "}" @punctuation.bracket)
+(swimlane_class_annotation operator: ":::" @operator)
 
 (swimlane_edge_id delimiter: "@" @punctuation.delimiter)
 (swimlane_edge_label open: "|" @punctuation.delimiter)
@@ -958,3 +962,80 @@
 (zenuml_nil) @constant
 (zenuml_emoji) @string.special
 (zenuml_comment) @comment
+
+; Agentflow. The shared direction node is captured once in the Flowchart section.
+(agentflow_statement_keyword) @keyword
+
+[
+  (agentflow_node_id)
+  (agentflow_reference)
+] @variable
+
+(agentflow_edge_name) @variable.other.member
+(agentflow_class_name) @type
+(agentflow_callback_name) @function
+
+[
+  (agentflow_quoted_label)
+  (agentflow_markdown_label)
+  (agentflow_label_text)
+  (agentflow_square_label_text)
+  (agentflow_round_label_text)
+  (agentflow_curly_label_text)
+  (agentflow_ellipse_label_text)
+  (agentflow_trap_label_text)
+  (agentflow_edge_label_text)
+  (agentflow_middle_edge_label_text)
+  (agentflow_style_value)
+  (agentflow_accessibility_text)
+  (agentflow_accessibility_block_text)
+  (agentflow_metadata_string)
+  (agentflow_container_title)
+] @string
+
+[
+  (agentflow_direction)
+  (agentflow_link_target)
+] @constant
+
+(agentflow_style_property) @variable.other.member
+(agentflow_edge_index) @constant.numeric
+
+[
+  (agentflow_arrow)
+  (agentflow_arrow_start)
+  (agentflow_continued_arrow)
+  (agentflow_continued_arrow_start)
+] @operator
+
+(agentflow_shape_delimiter) @punctuation.bracket
+(agentflow_shape_data open: "@{" @punctuation.bracket close: "}" @punctuation.bracket)
+(agentflow_class_annotation operator: ":::" @operator)
+(agentflow_edge_id delimiter: "@" @punctuation.delimiter)
+(agentflow_edge_label open: "|" @punctuation.delimiter)
+(agentflow_edge_label close: "|" @punctuation.delimiter)
+(agentflow_identifier_list delimiter: "," @punctuation.delimiter)
+(agentflow_number_list delimiter: "," @punctuation.delimiter)
+(agentflow_style_list delimiter: "," @punctuation.delimiter)
+(agentflow_style_declaration delimiter: ":" @punctuation.delimiter)
+
+; Usecase.
+(usecase_statement_keyword) @keyword
+(usecase_identifier) @variable
+(usecase_operator) @operator
+(usecase_relation_kind) @keyword
+(usecase_label_text) @string
+(usecase_string) @string
+(usecase_stereotype) @type
+(usecase_metadata_property key: (_) @variable.other.member)
+(usecase_style_name) @variable.other.member
+(usecase_style_value) @string
+(usecase_accessibility_text) @string
+(usecase_json_property key: (usecase_json_string) @variable.other.member)
+(usecase_json_string) @string
+(usecase_json_number) @constant.numeric
+(usecase_json_literal) @constant
+(usecase_metadata "@{" @punctuation.bracket "}" @punctuation.bracket)
+(usecase_metadata_property ":" @punctuation.delimiter)
+(usecase_json_statement "@" @punctuation.delimiter)
+(usecase_class_suffix ":::" @operator class: (usecase_identifier) @type)

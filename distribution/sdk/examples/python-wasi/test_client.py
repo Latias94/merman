@@ -40,12 +40,13 @@ def png_info(data):
     return width, height, bytes(row[1:5])
 
 
-@unittest.skipUnless(MODULE, "set MERMAN_WASI_MODULE to a real ABI 1 reactor")
+@unittest.skipUnless(MODULE and FONT, "set MERMAN_WASI_MODULE and MERMAN_WASI_FONT")
 class ClientTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.module = Path(MODULE).read_bytes()
-        cls.client = Client(cls.module, options=OPTIONS)
+        cls.fonts = [Path(FONT).read_bytes()]
+        cls.client = Client(cls.module, options=OPTIONS, fonts=cls.fonts)
         cls.addClassCleanup(cls.client.close)
 
     def test_catalog(self):
@@ -69,9 +70,14 @@ class ClientTests(unittest.TestCase):
         for key, value in zip(("min_x", "min_y", "width", "height"), viewbox):
             self.assertAlmostEqual(viewport[key], value, delta=0.001)
         outputs = []
+        schema, = self.client.catalog()["options_schema_versions"]
         for scale in (1, 2):
-            png, meta = self.client.execute("png", SOURCE, {
-                "svg": OPTIONS["svg"], "raster": {"scale": scale, "matte": "#f1e2d3"}})
+            options = {"svg": OPTIONS["svg"], "raster": {"scale": scale}}
+            if schema == 4:
+                options["export_matte"] = "#f1e2d3"
+            else:
+                options["raster"]["background" if schema == 2 else "matte"] = "#f1e2d3"
+            png, meta = self.client.execute("png", SOURCE, options)
             width, height, pixel = png_info(png)
             self.assertEqual(pixel, bytes((241, 226, 211, 255)))
             self.assertEqual(meta["media_type"], "image/png")
@@ -102,9 +108,8 @@ class ClientTests(unittest.TestCase):
         self.assertIn(b"Memory fonts", data)
         self.assertEqual(metadata["operation_id"], "svg")
 
-    @unittest.skipUnless(FONT, "set MERMAN_WASI_FONT to an actual supported font file")
-    def test_extra_font_bytes(self):
-        with Client(self.module, options=OPTIONS, fonts=[Path(FONT).read_bytes()]) as client:
+    def test_context_manager_closes_caller_font_engine(self):
+        with Client(self.module, options=OPTIONS, fonts=self.fonts, bundled_fonts=False) as client:
             svg, metadata = client.execute("svg", SOURCE)
             self.assertIn(b"Memory fonts", svg)
             self.assertEqual(metadata["media_type"], "image/svg+xml")
@@ -115,12 +120,12 @@ class ClientTests(unittest.TestCase):
     def test_trap_requires_replacement(self):
         import wasmtime
 
-        with Client(self.module) as client:
+        with Client(self.module, fonts=self.fonts) as client:
             with mock.patch.object(client, "_fuel", 0), self.assertRaises(wasmtime.Trap):
                 client.catalog()
             with self.assertRaisesRegex(RuntimeError, "unusable"):
                 client.execute("svg", SOURCE)
-        with Client(self.module) as replacement:
+        with Client(self.module, fonts=self.fonts) as replacement:
             self.assertEqual(replacement.catalog()["transport_api_version"], 1)
 
 

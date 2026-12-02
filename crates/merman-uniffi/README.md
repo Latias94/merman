@@ -4,7 +4,7 @@
 
 Generate high-level native bindings for Merman's headless Mermaid parser, analyzer, layout engine, and renderers with [UniFFI](https://mozilla.github.io/uniffi-rs/). This crate is the source of the published Python package and the Apple SwiftPM package; native hosts that need a stable language-neutral C boundary should use [`merman-ffi`](https://crates.io/crates/merman-ffi).
 
-> Current source uses direct UniFFI binding API `8` and ASCII output schema `4`. Published Merman `0.10.0` wrappers retain API `7`. Options JSON remains schema `3`; the C ABI and text-measurement protocol have independent versions. Regenerate bindings and ship them with the exact native library used to generate them.
+> Current source uses direct UniFFI binding API `8`, Options JSON schema `4`, and ASCII output schema `4`. The published `0.11.0` wrappers use Options JSON schema `3`. The C ABI and text-measurement protocol have independent versions. Regenerate bindings and ship them with the matching native library.
 
 ## Use A Language Wrapper
 
@@ -49,7 +49,11 @@ Normally use `bash scripts/build-apple-xcframework.sh`, which performs both step
 
 Generated bindings provide `Merman` for discovery and one-shot calls and `MermanEngine` for reusable calls that share options or constructor-owned services. They expose semantic JSON and, when the matching output capability is selected, SVG, PNG, JPEG, PDF, terminal rendering, layout JSON, validation, diagram/document analysis, parser facts, Mermaid themes, the versioned theme catalog, lint metadata, ASCII support grades, and diagram-family capability discovery.
 
-The generated API shape remains stable for smaller feature profiles. Lint catalog calls return a structured `analysis` missing-capability error when analysis is absent. `MermanTextMeasurer` and its reusable-engine entrypoints remain generated when SVG is absent and return a structured `svg` missing-capability error when called.
+`render_svg_result(source, options_json=None)` is generated for both clients when `svg` is
+enabled. It returns bytes and operation metadata in the same `MermanOperationResult` as
+`execute()`. Lint catalog calls return a structured `analysis` missing-capability error when
+analysis is absent. `MermanTextMeasurer` and its reusable-engine entrypoints remain generated
+when SVG is absent and return a structured `svg` missing-capability error when called.
 
 `MermanOperationRequestV4` and `execute()` are the transport-neutral path for every output. Named methods such as `render_svg()` and `render_png()` are convenience wrappers over that same descriptor-owned dispatch. Generic request options live in `MermanOperationRequestV4.options_json`; `execute()` has no parallel options argument. Set `MermanOperationRequestV4.control` to a `MermanOperationControl` when the host needs to cancel or deadline one operation. Construct the control with an optional relative `timeout_ms`, retain another reference, and call `cancel()` from a worker or callback thread; the request clones the shared control before synchronous execution and does not hold a registry lock while rendering. Cancellation is cooperative, so an opaque callback may finish before the next checkpoint. One-shot requests construct a fresh engine and may select `runtime_policy`. Reusable request options deeply merge over the construction baseline without mutating it and cannot change its constructor-owned runtime policy. The package uses the same versioned options as the C ABI. Diagnostics remain schema `1` and parser facts use schema `3`, independently of UniFFI binding API `8`; other facts versions are rejected at the boundary, the removed TextScan shape is not retained, and the Flowchart-only rich graph is no longer part of the facts payload.
 
@@ -67,8 +71,8 @@ primary geometry with emitted dimensions. Emitted dimensions and overflow descri
 output. `requested_layout_profile` and `compact_attempted` retain the native selection evidence.
 Discover supported policies through `MermanAsciiCapability.graph_presentations` and request one
 with `ascii.graph_presentation` (`strict` by default, or `adaptive` for admitted families).
-The native renderer owns layout and fallback selection. Options JSON schema `4`, operation
-metadata schema `1`, and C ABI `3` are unchanged.
+The native renderer owns layout and fallback selection. Operation metadata uses schema `1`
+independently of ASCII output plan versions.
 
 API 6 added `layout_profiles`, `width_profiles`, `encodings`, and `fallback_encodings` to
 `MermanAsciiCapability`. It introduced ASCII output schema `2` and an explicit
@@ -116,7 +120,10 @@ Use `theme_catalog_json()` to read the schema-2 catalog. Paired designs accept a
 
 The one-shot and reusable `execute()` methods expose `export-theme-preset` and `resolve-theme`. For preset export, set `MermanOperationRequestV4.operation_id` to `export-theme-preset` and `source` to the plain ID `paper-cut`. Decode the result data as an editable JSON document. For resolution, set the operation to `resolve-theme` and pass a JSON object with `document` and optional `appearance` or `auto_fix_contrast`. Send the original JSON text in `document` to retain line and column diagnostics. Graphical results report `metadata.theme_outcome`.
 
-The API 8 records continue to carry these JSON payloads. [Options JSON](../../docs/bindings/OPTIONS_JSON.md#diagram-theme) · [Theme guide](../../docs/rendering/custom-diagram-themes.md)
+Pass `expand: true` to include `expanded_document`. A successful response includes
+`contrast_grade` and `contrast_rows`, and includes `fixed_document` when `auto_fix_contrast`
+changes the document. The API 8 records continue to carry these JSON payloads.
+[Options JSON](../../docs/bindings/OPTIONS_JSON.md#diagram-theme) · [Theme guide](../../docs/rendering/custom-diagram-themes.md)
 
 ## Text Measurement Ownership
 

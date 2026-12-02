@@ -205,6 +205,7 @@ class SdkArchiveTests(unittest.TestCase):
         self.assertIn("include/merman_text_measurement_abi.h", members)
         self.assertIn("examples/render.cpp", members)
         self.assertIn("lib/cmake/Merman/MermanConfig.cmake", members)
+        self.assertIn("lib/cmake/Merman/MermanConfigVersion.cmake", members)
         self.assertIn("lib/pkgconfig/merman.pc", members)
         self.assertIn("THIRD_PARTY_LICENSES/roxmltree-dom/LICENSE", members)
         self.assertIn(b"Full MPL text", members["THIRD_PARTY_LICENSES/rust-cargo-dependencies.json"])

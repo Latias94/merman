@@ -8,6 +8,8 @@
 
 #assert.eq(typst-length-to-css-px(72pt), 96)
 #assert.eq(context-width-css-px(float.inf * 1pt), none)
+#assert.eq(context-width-css-px(0pt), none)
+#assert.eq(context-width-css-px(-1pt), none)
 #assert.eq(context-text-style("Arial", 12pt).font_size_px, 16)
 #assert.eq(context-text-style("Arial", 16).font_size_px, 16)
 #assert.eq(context-text-style("Arial", 16.5).font_size_px, 16.5)
@@ -36,15 +38,15 @@
   (container_width: 96, container_height: 222),
 )
 #let profile-with-layout-width = mermaid-profile(layout: (container_width: 333))
-#for config in (
-  render-config(profile: profile-with-layout-width, layout: height-only),
-  render-config(profile: mermaid-profile(container-width: 333), layout: height-only),
-  render-config(layout: height-only, container-width: 444),
+#for (config, width) in (
+  (render-config(profile: profile-with-layout-width, layout: height-only), 333),
+  (render-config(profile: mermaid-profile(container-width: 333), layout: height-only), 333),
+  (render-config(layout: height-only, container-width: 444), 444),
 ) {
   assert.eq(
     config-with-context-width(config, 96).binding_options.layout,
-    (container_width: 96, container_height: 222),
-    message: "a replacement layout without width should inherit the document width",
+    (container_width: width, container_height: 222),
+    message: "layout and container shorthands should retain unrelated fields",
   )
 }
 #let explicit-layout = (container_width: 444, container_height: 222)
@@ -54,8 +56,8 @@
 )
 #let opaque = (version: 4, layout: height-only)
 #for config in (
-  render-config(options: opaque, typography: (font: "")),
-  render-config(profile: mermaid-profile(options: opaque), typography: (font: "")),
+  render-config(options: opaque),
+  render-config(profile: mermaid-profile(options: opaque)),
 ) {
   assert.eq(config-with-context-width(config, 96).binding_options, opaque)
 }
@@ -64,8 +66,9 @@
 #assert.eq(preset-config.binding_options.theme, (
   document: (
     schema_version: 2,
+    id: "studio",
     extends: "studio",
-    typography: (sans: ("Arial", "sans-serif"), base_size_px: 16),
+    typography: (sans: ("Arial", "Inter", "Segoe UI", "Noto Sans SC", "sans-serif"), base_size_px: 16),
   ),
   appearance: "dark",
 ))
@@ -77,7 +80,7 @@
 )
 #assert.eq(themed-config.binding_options.theme.typography, (
   title_weight: 700,
-  sans: ("Direct Sans", "sans-serif"),
+  sans: ("Direct Sans", "Inter", "Segoe UI", "Arial", "Noto Sans SC", "sans-serif"),
   base_size_px: 18,
 ))
 #let inherited-theme = (
@@ -87,11 +90,11 @@
 )
 #assert.eq(
   render-config(theme: inherited-theme, typography: (font: "Courier New")).binding_options.theme.typography,
-  (body_family: "mono", serif: ("Georgia", "serif"), title_weight: 700, mono: ("Courier New", "monospace")),
+  inherited-theme.typography,
 )
 #let large-text-config = render-config(theme: explicit-theme, context-text-style: context-text-style("Arial", 30pt))
-#assert.eq(large-text-config.binding_options.theme.typography.base_size_px, 24)
-#assert.eq(large-text-config.binding_options.theme.typography.sans, ("Arial", "sans-serif"))
+#assert.eq(large-text-config.binding_options.theme, explicit-theme)
+#assert.eq(context-text-style("Arial", 30pt).font_size_px, 24)
 #let classic-config = render-config(theme: "forest", context-text-style: inferred-style)
 #assert(not "theme" in classic-config.binding_options)
 #assert.eq(classic-config.binding_options.site_config, (
@@ -161,7 +164,6 @@
       let result = render-svg-result-with-config(source, config)
       assert(result.ok, message: repr(result))
     },
-    profile: profile-with-layout-width,
     layout: height-only,
   )
 ]
@@ -169,15 +171,11 @@
 #let quoted-svg = mermaid-svg(source, theme: "forest", pipeline: "readable", typography: (font: classic-stack))
 #assert(quoted-svg.contains("font-family:\"Source Serif 4\",'Comma, \"Quotes\"',SeRiF"))
 
-#for (preset, role, fallback) in (("monograph", "serif", "serif"), ("blueprint", "mono", "monospace")) {
-  let config = render-config(theme: preset, pipeline: "readable", context-text-style: context-text-style("Document Font", 12pt))
-  let patch = config.binding_options.theme.typography
-  assert.eq(patch.at(role), ("Document Font", fallback))
-  assert(not "body_family" in patch)
-  let result = render-svg-result-with-config(source, config)
-  assert(result.ok, message: repr(result))
-  assert(result.svg.contains("\"Document Font\", " + fallback))
-}
+#block(width: 0pt)[
+  #with-document-render-config(config => {
+    assert(not "container_width" in config.binding_options.layout)
+  })
+]
 
 #let null-typography = mermaid-result(
   source,

@@ -29,6 +29,8 @@
 #assert(dark.ok)
 #assert.eq(dark.resolved.appearance, "dark")
 #assert.eq(type(dark.notices), array)
+#assert(not "expanded_document" in dark)
+#assert(resolve-theme(studio, expand: true).expanded_document != none)
 #let invalid = resolve-theme((schema_version: 2, extends: "studio", typography: (base_size_px: "large")))
 #assert(not invalid.ok)
 #assert.eq(invalid.path, "typography.base_size_px")
@@ -52,16 +54,34 @@
 #assert.eq(type(dark-outcome.notices), array)
 #let source-first = mermaid-result(
   "---\nconfig:\n  theme: forest\n---\n" + source,
-  options: (version: 4, theme: (preset: "studio", precedence: "source")),
+  theme: (preset: "studio", precedence: "source"),
 )
 #assert(source-first.ok)
 #assert.eq(source-first.metadata.theme_outcome.mode, "mermaid_parity")
+#assert.eq(
+  mermaid-result(
+    "---\nconfig:\n  theme: forest\n---\n" + source,
+    theme: "studio",
+    theme-precedence: "source",
+  ).metadata.theme_outcome.mode,
+  "mermaid_parity",
+)
+#assert.eq(
+  mermaid-result(
+    "---\nconfig:\n  theme: forest\n---\n" + source,
+    theme: (preset: "studio", precedence: "source"),
+    theme-precedence: "host",
+  ).metadata.theme_outcome.preset_id,
+  "studio",
+)
 
 #let opaque = (version: 4, theme: (preset: "studio", appearance: "dark"), svg: (diagram_id: "opaque", pipeline: "readable"))
-#assert.eq(svg(source, options: opaque), svg(source, options: opaque, theme: "ignored", appearance: "ignored"))
+#assert.eq(mermaid-svg(source, options: opaque), mermaid-svg(source, profile: mermaid-profile(options: opaque)))
 
 #let custom = (schema_version: 2, extends: "studio", seed: (accent: "#0052CC"))
 #assert(analyze-mermaid(source, theme: custom, typography: (font: "Arial")).valid)
+#assert.eq(svg(source, theme: (version: 2, extends: "studio", seed: (accent: rgb("#0052cc")))), svg(source, theme: custom))
+#assert.eq(svg(source, theme: (document: custom, appearance: "dark")), svg(source, theme: custom, appearance: "dark"))
 #let background = "#123ABC"
 #let opaque-svg = svg(source, theme: custom, background: background)
 #let canvas = output => output.split("class=\"merman-theme-canvas\"").at(1).split("</g>").first()
@@ -80,6 +100,97 @@
   appearance: "dark",
   pipeline: "readable",
 )
+
+#let authored = (
+  schema_version: 2,
+  extends: "studio",
+  typography: (sans: ("Authored Face", "sans-serif"), base_size_px: 12),
+)
+#with-document-render-config(
+  config => {
+    assert.eq(config.binding_options.theme, (document: authored, precedence: "host"))
+    let result = render-svg-result-with-config(source, config)
+    assert(result.ok, message: repr(result))
+    assert(result.svg.contains("Authored Face"))
+    assert(not lower(result.svg).contains("libertinus serif"))
+  },
+  theme: (document: authored, precedence: "host"),
+)
+#with-document-render-config(
+  config => {
+    let result = render-svg-result-with-config(source, config)
+    assert(result.ok, message: repr(result))
+    assert(result.svg.contains("Explicit Face"))
+    assert(result.svg.contains("font-size:18px"))
+  },
+  theme: (document: authored),
+  typography: (font: "Explicit Face", size: 13.5pt),
+)
+
+#let cjk-source = "flowchart LR\nA[中文] --> B[図表]"
+#for preset in catalog.presets {
+  let base = export-theme-preset(preset.id).typography
+  let role = base.body_family
+  with-document-render-config(
+    config => {
+      let result = render-svg-result-with-config(cjk-source, config)
+      assert(result.ok, message: preset.id + ": " + repr(result))
+      assert.eq(result.metadata.theme_outcome.preset_id, preset.id)
+      assert.eq(result.metadata.theme_outcome.appearance, preset.default_appearance)
+      assert(result.svg.contains(">中文</text>") and result.svg.contains(">図表</text>"))
+      for font in base.at(role) {
+        assert(lower(result.svg).contains(lower(font)), message: preset.id + " lost fallback " + font)
+      }
+      if role == "mono" {
+        assert(not lower(result.svg).contains("libertinus serif"))
+      } else {
+        assert(lower(result.svg).contains("libertinus serif"))
+      }
+    },
+    theme: (preset: preset.id, precedence: "host"),
+  )
+}
+
+#page(fill: rgb("#111827"))[
+  #with-document-render-config(
+    config => {
+      let result = render-svg-result-with-config(source, config)
+      assert(result.ok, message: repr(result))
+      assert.eq(result.metadata.theme_outcome.preset_id, "studio")
+      assert.eq(result.metadata.theme_outcome.appearance, "dark")
+    },
+    theme: "studio",
+  )
+  #context {
+    with-document-render-config(
+      config => {
+        let result = render-svg-result-with-config(source, config)
+        assert(result.ok, message: repr(result))
+        assert.eq(result.metadata.theme_outcome.appearance, "light")
+        assert.eq(config.binding_options.background, "#111827")
+      },
+      theme: (preset: "studio", appearance: "light"),
+      background: page.fill,
+    )
+  }
+  #with-document-render-config(
+    config => {
+      assert.eq(config.binding_options.site_config.theme, "redux-dark-color")
+      let result = render-svg-result-with-config(source, config)
+      assert(result.ok, message: repr(result))
+      assert.eq(result.metadata.theme_outcome.mode, "mermaid_parity")
+    },
+  )
+  #with-document-render-config(
+    config => assert.eq(config.binding_options.site_config.theme, "dark"),
+    theme: "default",
+  )
+  #with-document-render-config(
+    config => assert.eq(config.binding_options.background, "#ffffff"),
+    theme: "forest",
+  )
+  #mermaid(source, theme: "studio", document-context: true)
+]
 
 #let unknown = mermaid-result(source, theme: "unknown-typst-preset")
 #assert(not unknown.ok)

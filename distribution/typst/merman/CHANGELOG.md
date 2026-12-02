@@ -4,18 +4,23 @@ The Typst package has its own version axis; its bundled Merman version is record
 
 ## [Unreleased]
 
-The `0.7.0` source package bundles Merman `0.11.0` with Mermaid `12.3.0` behavior. The minimum compiler is Typst `0.15.0`.
+The `0.7.0` source package bundles Merman `0.11.0` with Mermaid `12.4.1` behavior and the Cytoscape, Dagre, and ELK layout engines. The minimum compiler is Typst `0.15.0`.
 
 ### Breaking changes
 
 - Update imports to `@preview/merman:0.7.0` and use the wrapper with its bundled plugin. The plugin advances from ABI `3` to `4` for the Theme v2 payloads and Binding Options JSON schema `4`. Set `version: 4` in explicitly versioned raw options. [Upgrading from 0.6.0](README.md#upgrading-from-060)
 - Use `theme` for a Merman preset, a Theme v2 document, or a classic Mermaid theme. Use `appearance` for the light or dark mode of a Merman theme. Move Mermaid variables to `site-config.themeVariables`. See [Theme v2 migration](README.md#theme-v2-migration).
 - Use `theme-catalog()` for schema 2 metadata, `export-theme-preset` for an editable Theme v2 document, and `resolve-theme` for validation and contrast notices.
+- Raw `options` and render shorthands are mutually exclusive. Move shorthand settings into the raw options dictionary or remove `options` to use the shorthand API.
+- `analyze-mermaid` and `export-theme-preset` now panic on transport, options, and missing-capability errors so valid calls always return one consistent shape (invalid Mermaid syntax stays in `analyze-mermaid` output with `valid: false`).
 
 ### Changed
 
-- A `background` color overrides the canvas base for classic and native themes. Use `"transparent"` to clear that paint.
-- `document-context: true` combines available width and current typography with the selected theme in one render call.
+- Raw Mermaid blocks now use natural image width. Set `width: 100%` to opt into full-width scaling.
+- SVG output defaults to compact static `resvg-safe`, including raw options that omit `svg.pipeline`.
+- Use Typst colors for backgrounds and absolute lengths for pixel dimensions such as `container-width` and `typography.size`.
+- `document-context: true` adapts diagrams to dark pages without overriding authored typography or dropping preset font fallbacks.
+- Figure overrides preserve explicit `none` values and native captions. Parse errors report `line:column` when available, and text errors stay legible on dark pages.
 
 ## [0.6.0] - 2026-11-12
 

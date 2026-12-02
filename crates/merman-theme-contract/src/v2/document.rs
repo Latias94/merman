@@ -346,7 +346,7 @@ patch!(merge AppearanceLayer {
 });
 #[cfg(feature = "compile")]
 patch!(merge SeedPatch {
-    canvas: Color,
+    canvas: SeedCanvas,
     ink: Color,
     accent: Color,
     surface: Color,
@@ -356,6 +356,25 @@ patch!(merge SeedPatch {
     warn: Color,
     danger: Color,
 });
+
+#[cfg(feature = "compile")]
+impl SeedPatch {
+    pub(super) fn required_colors(&self) -> Option<(Color, Color, Color)> {
+        Some((self.canvas?.0, self.ink?, self.accent?))
+    }
+}
+
+#[cfg(feature = "compile")]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(transparent)]
+pub(super) struct SeedCanvas(Color);
+
+#[cfg(feature = "compile")]
+impl<'de> Deserialize<'de> for SeedCanvas {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_solid_color(deserializer).map(Self)
+    }
+}
 
 macro_rules! role_fields {
     ($($(#[$doc:meta])* $field:ident : $kind:ty = $key:literal => $decode:literal),+ $(,)?) => {
@@ -378,6 +397,8 @@ macro_rules! role_fields {
 
         #[cfg(feature = "compile")]
         impl RoleOverrides {
+            pub(super) const KEYS: &'static [&'static str] = &[$($key),+];
+
             pub(super) fn merge(&mut self, patch: &Self) {
                 merge!(self, patch, $($field),+);
             }
@@ -433,6 +454,11 @@ role_fields! {
 fn present_solid_role<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Color>, D::Error> {
+    deserialize_solid_color(deserializer).map(Some)
+}
+
+#[cfg(feature = "compile")]
+fn deserialize_solid_color<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Color, D::Error> {
     struct SolidRoleVisitor;
 
     impl de::Visitor<'_> for SolidRoleVisitor {
@@ -447,7 +473,7 @@ fn present_solid_role<'de, D: Deserializer<'de>>(
         }
     }
 
-    deserializer.deserialize_str(SolidRoleVisitor).map(Some)
+    deserializer.deserialize_str(SolidRoleVisitor)
 }
 
 #[cfg(feature = "compile")]
@@ -475,7 +501,7 @@ impl<'de> Deserialize<'de> for FillInk {
             type Value = FillInk;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("`auto` or a #RRGGBB or #RRGGBBAA color string")
+                formatter.write_str("`auto` or a hexadecimal color string")
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<FillInk, E> {

@@ -3,6 +3,7 @@
 ; are included; label-only and record-only families are explicit N/A cells.
 
 [
+  (agentflow_body)
   (architecture_body)
   (block_body)
   (c4_body)
@@ -19,6 +20,7 @@
   (state_composite_declaration)
   (swimlane_body)
   (swimlane_subgraph)
+  (usecase_body)
   (venn_body)
   (railroad_body)
   (railroad_abnf_body)
@@ -132,3 +134,25 @@
 (zenuml_group_declaration name: (zenuml_name) @local.definition.namespace)
 (zenuml_endpoint name: (zenuml_name) @local.reference)
 (zenuml_reference_list participant: (zenuml_name) @local.reference)
+
+(agentflow_flow_statement id: (agentflow_node_id) @local.definition.namespace)
+(agentflow_connector_statement id: (agentflow_node_id) @local.definition.variable)
+(agentflow_node_statement
+  node: (agentflow_node vertex: (agentflow_vertex id: (agentflow_node_id) @local.definition.variable)))
+(agentflow_edge_statement
+  source: (agentflow_node vertex: (agentflow_vertex id: (agentflow_node_id) @local.reference)))
+(agentflow_edge_statement
+  target: (agentflow_node vertex: (agentflow_vertex id: (agentflow_node_id) @local.reference)))
+(agentflow_reference) @local.reference
+
+(usecase_boundary_statement id: (usecase_identifier) @local.definition.namespace)
+(usecase_actor_statement (usecase_actor id: (usecase_identifier) @local.definition.variable))
+(usecase_node_statement node: (usecase_node id: (usecase_identifier) @local.definition.variable))
+(usecase_json_statement id: (usecase_identifier) @local.definition.variable)
+(usecase_edge_statement
+  source: [(usecase_node id: (usecase_identifier) @local.reference)
+           (usecase_actor id: (usecase_identifier) @local.reference)])
+(usecase_edge_statement target: (usecase_node id: (usecase_identifier) @local.reference))
+(usecase_note_statement target: (usecase_identifier) @local.reference)
+(usecase_class_statement target: (usecase_identifier) @local.reference)
+(usecase_style_statement target: (usecase_identifier) @local.reference)

@@ -4,7 +4,9 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use super::contrast::{automatic_fill_ink_over, backdrop, is_opaque};
-use super::{Appearance, Color, Form, Paint, Roles, ShadowLayer, Texture, Typography};
+use super::{
+    Appearance, Color, Form, Paint, Roles, ShadowLayer, Texture, ThemeCapabilityFlags, Typography,
+};
 
 /// Concrete canvas decorations and extra padding. The base paint is in [`Roles::canvas`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -113,7 +115,7 @@ pub enum Elevation {
     },
 }
 
-/// A contrast result reported when resolving a theme.
+/// An advisory result reported when resolving a theme.
 ///
 /// Family-specific foregrounds are qualified as `family_overrides["<id>"].<role>`.
 /// Shared results use the role or data slot directly.
@@ -138,6 +140,14 @@ pub enum ThemeNotice {
         /// The replacement color.
         color: Color,
     },
+    /// The canvas reads as the opposite of the declared appearance.
+    AppearancePolarityMismatch {
+        /// The declared appearance being resolved.
+        appearance: Appearance,
+        /// The family with a different canvas, if the mismatch is not shared.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        family: Option<String>,
+    },
 }
 
 /// Values a family can read directly while measuring or rendering a diagram.
@@ -156,6 +166,15 @@ pub struct FamilyTheme {
     pub elevation: Elevation,
     /// Apply categorical fills to ordinary nodes in source order.
     pub node_ordinal_palette: bool,
+    #[serde(skip)]
+    pub(super) authored_features: ThemeCapabilityFlags,
+}
+
+impl FamilyTheme {
+    /// Optional treatments requested by the document rather than inherited from a preset.
+    pub const fn authored_features(&self) -> ThemeCapabilityFlags {
+        self.authored_features
+    }
 }
 
 /// An immutable theme compiled for one appearance, normally shared through `Arc`.
@@ -218,7 +237,7 @@ impl ResolvedThemeV2 {
         self.family_overrides.get(id).unwrap_or(&self.base)
     }
 
-    /// Contrast results from compilation.
+    /// Advisory results from compilation.
     pub fn notices(&self) -> &[ThemeNotice] {
         &self.notices
     }

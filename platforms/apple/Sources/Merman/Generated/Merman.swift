@@ -696,6 +696,11 @@ public protocol MermanProtocol: AnyObject, Sendable {
     func renderSvg(source: String, optionsJson: String?) throws  -> String
 
     /**
+     * Renders SVG and returns its bytes and operation metadata.
+     */
+    func renderSvgResult(source: String, optionsJson: String?) throws  -> MermanOperationResult
+
+    /**
      * Returns the complete, self-validating runtime catalog for this artifact.
      *
      * The catalog atomically combines the artifact's runtime contract with the
@@ -1038,6 +1043,20 @@ open func renderSvg(source: String, optionsJson: String?)throws  -> String  {
 }
 
     /**
+     * Renders SVG and returns its bytes and operation metadata.
+     */
+open func renderSvgResult(source: String, optionsJson: String? = nil)throws  -> MermanOperationResult  {
+    return try  FfiConverterTypeMermanOperationResult_lift(try rustCallWithError(FfiConverterTypeMermanError_lift) {
+        uniffiCallStatus in
+    uniffi_merman_uniffi_fn_method_merman_render_svg_result(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(source),
+        FfiConverterOptionString.lower(optionsJson),uniffiCallStatus
+    )
+})
+}
+
+    /**
      * Returns the complete, self-validating runtime catalog for this artifact.
      *
      * The catalog atomically combines the artifact's runtime contract with the
@@ -1214,6 +1233,11 @@ public protocol MermanEngineProtocol: AnyObject, Sendable {
     func renderPngResult(source: String, optionsJson: String?) throws  -> MermanOperationResult
 
     func renderSvg(source: String, optionsJson: String?) throws  -> String
+
+    /**
+     * Renders SVG and returns its bytes and operation metadata.
+     */
+    func renderSvgResult(source: String, optionsJson: String?) throws  -> MermanOperationResult
 
     func svgPlanJson(source: String, optionsJson: String?) throws  -> String
 
@@ -1504,6 +1528,20 @@ open func renderSvg(source: String, optionsJson: String?)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeMermanError_lift) {
         uniffiCallStatus in
     uniffi_merman_uniffi_fn_method_mermanengine_render_svg(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(source),
+        FfiConverterOptionString.lower(optionsJson),uniffiCallStatus
+    )
+})
+}
+
+    /**
+     * Renders SVG and returns its bytes and operation metadata.
+     */
+open func renderSvgResult(source: String, optionsJson: String? = nil)throws  -> MermanOperationResult  {
+    return try  FfiConverterTypeMermanOperationResult_lift(try rustCallWithError(FfiConverterTypeMermanError_lift) {
+        uniffiCallStatus in
+    uniffi_merman_uniffi_fn_method_mermanengine_render_svg_result(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(source),
         FfiConverterOptionString.lower(optionsJson),uniffiCallStatus
@@ -3933,7 +3971,7 @@ public func FfiConverterTypeMermanValidationResult_lower(_ value: MermanValidati
 
 
 public
-enum MermanError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+enum MermanError: Swift.Error, Equatable, Hashable {
 
 
 
@@ -3947,10 +3985,6 @@ enum MermanError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
 
 
 
-
-    public var errorDescription: String? {
-        String(reflecting: self)
-    }
 
 }
 
@@ -5674,6 +5708,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_merman_uniffi_checksum_method_merman_render_svg() != 57670) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_merman_uniffi_checksum_method_merman_render_svg_result() != 21131) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_merman_uniffi_checksum_method_merman_runtime_catalog_json() != 40306) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -5747,6 +5784,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_merman_uniffi_checksum_method_mermanengine_render_svg() != 41641) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_merman_uniffi_checksum_method_mermanengine_render_svg_result() != 13650) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_merman_uniffi_checksum_method_mermanengine_svg_plan_json() != 56398) {

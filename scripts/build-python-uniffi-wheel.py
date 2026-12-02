@@ -35,6 +35,7 @@ PYTHON_SUPPORT_TEMPLATES = {
     "src/merman/_binding_contract.py": "binding_contract.py",
     "src/merman/_resource_options.py": "resource_options.py",
     "src/merman/_runtime_catalog.py": "runtime_catalog.py",
+    "src/merman/theme/__init__.py": "theme.py",
 }
 PYTHON_TEXT_MEASUREMENT_MODULE = "src/merman/_text_measurement_protocol.py"
 PYTHON_GENERATED_SUPPORT_FILES = (
@@ -54,6 +55,7 @@ PYTHON_STAGING_IGNORE = shutil.ignore_patterns(
     "*.egg-info",
     "__pycache__",
     "merman_uniffi.py",
+    "*.pyi",
     "*.dll",
     "*.dylib",
     "*.so",
@@ -393,9 +395,12 @@ def require_native_platform_wheel(wheel: Path) -> None:
                 f"{wheel.name} stores native libraries under purelib: {joined}"
             )
 
-        for marker in ("merman/py.typed", "merman/theme/py.typed"):
+        for marker in (
+            "merman/py.typed", "merman/__init__.pyi", "merman/merman_uniffi.pyi",
+            "merman/theme/py.typed", "merman/theme/__init__.pyi",
+        ):
             if marker not in names:
-                raise RuntimeError(f"{wheel.name} is missing PEP 561 marker {marker}")
+                raise RuntimeError(f"{wheel.name} is missing typing support file {marker}")
 
 
 def main() -> int:
@@ -412,6 +417,7 @@ def main() -> int:
     validate_python_native_recipe(recipe)
     target = select_python_wheel_target(recipe, args.expected_target)
     environment = wheel_build_environment(target)
+    environment["MERMAN_PYTHON"] = args.python
     run(cargo_build_args(recipe, locked=True, target=target), env=environment)
     target_directory = cargo_target_directory()
     metadata_library = production_metadata_library_path(recipe, target, target_directory)

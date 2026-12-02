@@ -126,22 +126,6 @@ summary {
   box-shadow: 0 8px 24px rgba(120, 90, 0, 0.16);
 }
 
-.canvas svg {
-  display: block;
-  max-width: none !important;
-  height: auto;
-  pointer-events: none;
-  user-select: none;
-}
-
-.canvas svg * {
-  user-select: none;
-}
-
-.canvas svg text {
-  pointer-events: none;
-}
-
 .frame[data-display-mode="ascii"] [data-preview-zoom-controls],
 .frame[data-display-mode="unicode"] [data-preview-zoom-controls] {
   display: none;
@@ -413,7 +397,9 @@ summary {
   transform: translate(-50%, -50%);
   padding: 18px;
   z-index: 2;
-  pointer-events: none;
+  cursor: text;
+  user-select: text;
+  touch-action: auto;
   border: 1px solid color-mix(in srgb, var(--vscode-panel-border) 70%, transparent 30%);
   border-radius: 6px;
   background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
@@ -451,6 +437,9 @@ summary {
   font-size: 12px;
   line-height: 1.4;
   white-space: pre-wrap;
+  cursor: text;
+  user-select: text;
+  touch-action: auto;
 }
 
 .preview-status[hidden] {

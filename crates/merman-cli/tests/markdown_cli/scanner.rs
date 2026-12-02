@@ -122,7 +122,20 @@ fn native_accepts_mdx_and_mmdc_accepts_uppercase_markdown() {
         &["mmdc", "-i", "input.MD", "-o", "uppercase.SVG", "--quiet"],
     );
     assert_eq!(exit_code(uppercase.status), 0, "{:?}", uppercase.stderr);
-    assert!(tmp.path().join("uppercase-1.svg").exists());
+    let entries: Vec<String> = fs::read_dir(tmp.path())
+        .expect("read tempdir")
+        .map(|entry| {
+            entry
+                .expect("dir entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert!(
+        entries.iter().any(|name| name == "uppercase-1.SVG"),
+        "expected exact uppercase-1.SVG preserving output extension case, found: {entries:?}"
+    );
 }
 
 #[test]

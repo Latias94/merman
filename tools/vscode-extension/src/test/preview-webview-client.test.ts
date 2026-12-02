@@ -151,6 +151,7 @@ function previewSnapshot(): PreviewSnapshot {
     background: sourceKey.background,
     locked: false,
     sourceKey,
+    sourceLocationKey: "file:///tmp/example.mmd\u0000document",
   };
 }
 

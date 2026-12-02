@@ -1500,7 +1500,7 @@ fn mdx_document_diagram_limit_counts_only_canonical_mermaid_fences() {
     let source = concat!(
         "````text\n```mermaid\nflowchart LR\nA-->B\n```\n````\n",
         "~~~ Mermaid\nflowchart TD\nA-->B\n~~~\n",
-        ":::MERMAID\nsequenceDiagram\nA->>B: hi\n",
+        ":::tip\n```MERMAID\nsequenceDiagram\nA->>B: hi\n",
     );
     let analyzer =
         Analyzer::with_options(AnalysisOptions::default().with_max_document_diagrams(Some(1)));

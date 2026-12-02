@@ -46,7 +46,7 @@
       },
       "roles": {
         "surface.container": "#EFF4FA",
-        "stroke.border": "#CBD5E1",
+        "stroke.border": "#848A92",
         "stroke.connector": "#475569",
         "text.muted": "#475569",
         "text.callout": "#713F12"
@@ -67,7 +67,7 @@
       },
       "roles": {
         "surface.container": "#141B25",
-        "stroke.border": "#334155",
+        "stroke.border": "#626D7C",
         "stroke.connector": "#94A3B8",
         "text.muted": "#9FB0C7",
         "text.callout": "#FDE68A"

@@ -188,9 +188,9 @@
 (agentflow_connector_statement
   id: (agentflow_node_id) @name) @definition.var
 
-(agentflow_vertex
-  id: (agentflow_node_id) @name
-  shape: (_)) @definition.var
+(agentflow_node_statement
+  node: (agentflow_node
+    vertex: (agentflow_vertex id: (agentflow_node_id) @name))) @definition.var
 
 ; Usecase.
 (usecase_boundary_statement
@@ -198,6 +198,6 @@
 
 [
   (usecase_actor id: (usecase_identifier) @name)
-  (usecase_node id: (usecase_identifier) @name label: (_))
+  (usecase_node_statement node: (usecase_node id: (usecase_identifier) @name))
   (usecase_json_statement id: (usecase_identifier) @name)
 ] @definition.var

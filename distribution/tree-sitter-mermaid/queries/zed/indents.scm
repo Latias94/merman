@@ -89,6 +89,12 @@
   end: (swimlane_subgraph_end) @end) @indent
 
 [
+  (agentflow_flow_statement end: (agentflow_end_statement) @end)
+  (agentflow_global_statement end: (agentflow_end_statement) @end)
+  (usecase_boundary_statement end: (usecase_end_statement) @end)
+] @indent
+
+[
   (sequence_alt_block
     end: (sequence_block_end) @end)
   (sequence_box_block

@@ -424,9 +424,15 @@ describe("preview session", () => {
     assert.equal(snapshot?.input.sourceId, "fence-3");
     assert.equal(snapshot?.input.source, "sequenceDiagram\nA->>B: hi");
     assert.equal(snapshot?.locked, true);
+    assert.equal(snapshot?.sourceLocationKey, initial?.sourceLocationKey);
+    session.rememberSnapshot(assertDefined(snapshot));
+    assert.equal(session.selectSource(edited, [edited], "fence-2"), true);
+    const switched = session.createSnapshot(edited, [edited], emptyDiagnostics);
+    assert.equal(switched?.input.sourceId, "fence-2");
+    assert.notEqual(switched?.sourceLocationKey, snapshot?.sourceLocationKey);
   });
 
-  it("keeps the locked snapshot when the selected fence is deleted but its old ordinal still exists", () => {
+  it("marks the locked fence missing when a different fence takes its old ordinal", () => {
     const session = new PreviewSession();
     const uri = "file:///workspace/notes.md";
     const original = textEditor(uri, "notes.md", markdownWithTwoFences(), "markdown", 7);
@@ -445,6 +451,7 @@ describe("preview session", () => {
     assert.equal(snapshot?.input.sourceId, "fence-2");
     assert.equal(snapshot?.input.source, "sequenceDiagram\nA->>B: hi");
     assert.equal(snapshot?.locked, true);
+    assert.equal(snapshot?.lockedSourceMissing, true);
   });
 
   it("updates a locked Markdown fence after a tracked body edit", () => {
@@ -615,6 +622,65 @@ describe("preview session", () => {
     assert.equal(snapshot?.input.sourceId, "fence-1");
     assert.equal(snapshot?.locked, false);
     assert.equal(snapshot?.selected, false);
+  });
+
+  it("preserves a locked Markdown fence when switching tabs after editing before refresh debounce", () => {
+    const session = new PreviewSession();
+    const uri = "file:///workspace/notes.md";
+    const originalText = [
+      "```mermaid",
+      "flowchart LR",
+      "A --> B",
+      "```",
+      "",
+      "```mermaid",
+      "flowchart LR",
+      "A --> B",
+      "```",
+    ].join("\n");
+    const editedText = [
+      "```mermaid",
+      "flowchart TD",
+      "A --> B",
+      "```",
+      "",
+      "```mermaid",
+      "flowchart LR",
+      "A --> B",
+      "```",
+    ].join("\n");
+    const original = textEditor(uri, "notes.md", originalText, "markdown", 1, 1);
+    const edited = textEditor(uri, "notes.md", editedText, "markdown", 1, 2);
+    const otherTab = textEditor("file:///workspace/other.md", "other.md", "# Notes\n", "markdown", 0, 1);
+
+    session.rememberResource(original.document.uri);
+    assert.equal(session.selectSource(original, [original], "fence-1"), true);
+    const initial = session.createSnapshot(original, [original], emptyDiagnostics);
+    assert.equal(initial?.input.sourceId, "fence-1");
+    session.rememberSnapshot(assertDefined(initial));
+    assert.equal(session.setLocked(true), true);
+
+    // Edit fence-1 body from LR to TD, then run the read-only trackedDocumentUri query
+    // (resolveSource without commit) that onDidChangeTextDocument executes before the 180ms debounce.
+    session.trackDocumentChange(documentChange(edited.document, 1, 2, "flowchart TD\n"));
+    const readOnlySource = session.resolveSource(edited, [edited]);
+    assert.equal(readOnlySource?.editor.document.uri.toString(), uri);
+
+    // Switch to another tab in the same editor group before the refresh debounce fires.
+    const snapshot = session.createSnapshot(
+      otherTab,
+      [otherTab],
+      emptyDiagnostics,
+      false,
+      [edited.document, otherTab.document],
+    );
+
+    assert.equal(snapshot?.documentUri, uri);
+    assert.equal(snapshot?.documentVersion, 2);
+    assert.equal(snapshot?.locked, true);
+    assert.equal(snapshot?.lockedSourceMissing, undefined);
+    assert.equal(snapshot?.input.sourceId, "fence-1");
+    assert.equal(snapshot?.input.source, "flowchart TD\nA --> B");
   });
 });
 

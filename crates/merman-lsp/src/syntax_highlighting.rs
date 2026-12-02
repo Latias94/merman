@@ -628,7 +628,7 @@ mod tests {
                 fixture
                     .fences
                     .iter()
-                    .filter(|expected| { expected.body.starts_with("sequenceDiagram") })
+                    .filter(|expected| expected.body.trim_start().starts_with("sequenceDiagram"))
                     .count(),
                 "{}",
                 fixture.name
@@ -819,7 +819,7 @@ mod tests {
             "  ``` Mermaid title=Main\n",
             "flowchart TD\nC-->D\n",
             "  `````\n",
-            ":::mermaid\n",
+            "~~~mermaid\n",
             "pie title Work\n",
         ));
         let state = SyntaxDocumentState::parse(

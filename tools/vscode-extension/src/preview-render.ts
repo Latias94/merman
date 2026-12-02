@@ -57,6 +57,10 @@ export class PreviewRenderQueue {
 
   reset(): void {
     this.cancelPending();
+    this.discardLayoutFrame();
+  }
+
+  discardLayoutFrame(): void {
     this.layoutFrame = undefined;
   }
 

@@ -29,6 +29,8 @@ pub use document::{
 #[cfg(feature = "presets")]
 pub use presets::BuiltinPreset;
 pub use resolved::{Canvas, DataPalette, Elevation, FamilyTheme, ResolvedThemeV2, ThemeNotice};
+#[cfg(feature = "compile")]
+pub use validate::THEME_FAMILY_IDS;
 
 /// Version carried by a native theme document.
 pub const SCHEMA_VERSION: u32 = 2;

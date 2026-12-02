@@ -2,8 +2,10 @@
 
 Parse, analyze, lay out, and render Mermaid diagrams in Android apps without a WebView or a JavaScript runtime. The Kotlin API uses a direct JNI transport over Merman's shared binding engine.
 
-The installation examples use `0.11.0`. The Theme v2 examples target a build from the current
-source. See the [upgrade index](../../docs/release/README.md) for version-specific guidance.
+The installation examples use the published `0.11.0` AAR, which takes Options JSON schema `3`.
+The Theme v2 examples require a build from the [current Mermaid `12.4.1` baseline](../../docs/release/PACKAGE_SURFACES.md#release-versions)
+and use Options JSON schema `4`. Both use Android JNI transport API `2`, independent of the C ABI.
+See the [upgrade index](../../docs/release/README.md) for version-specific guidance.
 
 > Use Kotlin classes and `libmerman_android_jni.so` from the same AAR. The download below provides
 > `io.merman:merman-android:0.11.0` through an extracted local Maven repository.
@@ -133,6 +135,10 @@ val svg = Merman.renderSvg(
 `MermanResourceOptionsBuilder` emits Options JSON schema `4`. Its profile is unset by default so reusable request overlays inherit their constructor ceiling; limits accept only `MermanResourceOverrideId`, while `MermanResourceLimitId` describes the full runtime catalog.
 
 The default AAR is deterministic and does not bundle native clock, time-zone, or random adapters. A source build may enable the atomic `native-runtime` feature and then select `"runtime_policy":"native"`; requesting native policy from the default AAR fails with a typed unsupported-operation error. Runtime discovery reports concrete adapter IDs only when the loaded artifact contains them.
+
+The `android-native` recipe selects Dagre, ELK, and Cytoscape. For an experimental Shoal build,
+enable `layout-shoal` in `merman-android-jni` with the diagram families you need. The default AAR
+does not include Shoal.
 
 Use `Merman.runtimeCatalogJson()` to inspect the loaded artifact's options and payload schemas, operations, capabilities, constructor services, and resource limits. Use `Merman.themeCatalogJson()` to discover native presets, their appearances, classic Mermaid theme IDs, and native capabilities by family. A custom Android build that changes the selected SKU must regenerate and package its matching Kotlin artifact contract with the native library.
 

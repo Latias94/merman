@@ -19,7 +19,6 @@
 
 #show raw.where(lang: "mermaid"): show-mermaid-blocks(
   profile: diagram-profile,
-  width: 100%,
 )
 
 #mermaid(
@@ -28,7 +27,6 @@
     Profile --> Raw[Raw block]
   ",
   profile: diagram-profile,
-  width: 100%,
 )
 
 ```mermaid

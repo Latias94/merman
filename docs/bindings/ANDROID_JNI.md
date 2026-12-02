@@ -26,8 +26,9 @@ JNI_OnLoad + RegisterNatives (libmerman_android_jni.so)
 merman-bindings-core BindingEngine::execute
 ```
 
-The Android transport API version is `2`. It is independent of the native C ABI, UniFFI, or browser
-WASM transport versions.
+The Android transport API version is `2`. Current-source AARs take Options JSON schema `4`
+and Theme v2 documents. Published `0.11.0` AARs take Options JSON schema `3`. The transport API
+is independent of native C ABI, UniFFI, and browser WASM transport versions.
 
 ## Kotlin Surface
 
@@ -70,6 +71,10 @@ and can contain an optional text measurer and immutable icon-pack snapshot. A ca
 concurrent calls. An engine with a callback rejects a competing operation immediately with `BUSY`;
 a call or close from its callback returns `REENTRANT_CALL`. `close()` is nonblocking and idempotent,
 and retains the Kotlin handle when it fails so callers can retry after the active operation returns.
+Use `use { ... }` or close explicitly. Finalization is a fallback for abandoned engines and controls.
+A closed-engine call or JNI argument error reports `MermanException` with `code` and `codeName`.
+Public default arguments have Java overloads; Java callers needing short controlled overloads use
+`executeControlled(...)` while existing 4- and 5-argument `execute(...)` signatures stay unambiguous.
 
 ## Runtime Catalog
 
@@ -168,7 +173,10 @@ with `MermanTextMeasureResult.metrics`, `.length`, `.horizontalExtents`, or
 `.wrappedWithRawWidth`; each factory validates its required fields. Return `null` when a request
 cannot be answered accurately and Merman falls back per request. Callback exceptions are cleared at
 the JNI boundary and likewise fall back for that request, but hosts should log them because repeated
-fallback can change geometry.
+fallback can change geometry. The Kotlin engine keeps the callback alive while it owns the handle.
+The native side holds weak global references to both the callback and the `io.merman.*` classes
+cached in `JNI_OnLoad` (so custom class loaders can still be unloaded), with cache cleanup in
+`JNI_OnUnload`.
 
 ## Immutable Icon Pack Snapshots
 

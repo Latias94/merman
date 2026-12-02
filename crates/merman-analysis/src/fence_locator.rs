@@ -1,16 +1,14 @@
 //! Lightweight line-oriented fence location for Markdown and MDX editor buffers.
 //!
-//! This is an editor-host contract, not a CommonMark parser or an MDX transform. Both hosts
-//! accept backtick, tilde and colon fences with zero to three ASCII spaces of indentation.
-//! The case-insensitive `mermaid` language must end at whitespace or the end of the line.
+//! Both hosts follow CommonMark §4.5 for top-level backtick and tilde fence boundaries.
+//! The case-insensitive `mermaid` language must end at a space, tab, or the end of the line.
 //! Other languages and bare fences hide nested examples. Closers need the same marker, at
-//! least the opening length and only trailing whitespace. Unfinished fences extend to EOF.
+//! least the opening length and only trailing spaces or tabs. Unfinished fences extend to EOF.
 //!
-//! Outside fences, literal `<!--` opens a non-nesting HTML comment through the next `-->`.
-//! Every transition on a physical line is observed, but a line that starts inside a comment
-//! cannot open a fence. Fence bodies and info strings never change host comment state.
-//! Locations retain the original UTF-8 bytes, including LF, CRLF and bare CR line endings.
-//! No semantic capture, source map, CommonMark tree or JavaScript/JSX parsing is required.
+//! Outside fences, only a line beginning with `<!--` (after optional indentation) starts
+//! an HTML comment block. The full line containing `-->` ends it (CommonMark §4.6).
+//! Locations retain the original UTF-8 bytes, indentation and line endings for source mapping.
+//! This locator does not parse Markdown containers or JavaScript/JSX.
 
 use crate::{AnalysisCancellationToken, AnalysisCancelled};
 use std::ops::{ControlFlow, Range};
@@ -19,6 +17,7 @@ use std::ops::{ControlFlow, Range};
 pub enum FenceMarker {
     Backtick,
     Tilde,
+    /// Legacy marker retained for existing delimiter consumers. The locator no longer emits it.
     Colon,
 }
 
@@ -119,8 +118,9 @@ pub(crate) fn visit_editor_host_fences<B>(
                 }
                 active = None;
             }
-        } else if in_comment {
-            in_comment = comment_state_after_line(line, in_comment, cancellation)?;
+        } else if in_comment || trim_fence_indent(line).is_some_and(|line| line.starts_with("<!--"))
+        {
+            in_comment = !contains_marker_cancellable(line, b"-->", cancellation)?;
         } else if let Some(opening) = fence_opening(line, cancellation)? {
             let marker_start = cursor + opening.marker_offset;
             let opening_marker = marker_start..marker_start + opening.delimiter.marker_len();
@@ -135,8 +135,6 @@ pub(crate) fn visit_editor_host_fences<B>(
                 opening_marker,
                 opening,
             });
-        } else {
-            in_comment = comment_state_after_line(line, in_comment, cancellation)?;
         }
         cursor = line_end;
     }
@@ -165,29 +163,21 @@ struct FenceOpening {
 
 const FENCE_SCAN_CHECKPOINT_BYTES: usize = 4 * 1024;
 
-fn comment_state_after_line(
+fn contains_marker_cancellable(
     line: &str,
-    mut in_comment: bool,
+    marker: &[u8],
     cancellation: &AnalysisCancellationToken,
 ) -> Result<bool, AnalysisCancelled> {
-    let bytes = line.as_bytes();
-    let mut cursor = 0;
-    let mut next_checkpoint = 0;
-    while cursor < bytes.len() {
-        if cursor >= next_checkpoint {
+    for (offset, window) in line.as_bytes().windows(marker.len()).enumerate() {
+        if offset.is_multiple_of(FENCE_SCAN_CHECKPOINT_BYTES) {
             cancellation.checkpoint()?;
-            next_checkpoint = cursor.saturating_add(FENCE_SCAN_CHECKPOINT_BYTES);
         }
-        let marker: &[u8] = if in_comment { b"-->" } else { b"<!--" };
-        if bytes[cursor..].starts_with(marker) {
-            in_comment = !in_comment;
-            cursor += marker.len();
-        } else {
-            cursor += 1;
+        if window == marker {
+            return Ok(true);
         }
     }
     cancellation.checkpoint()?;
-    Ok(in_comment)
+    Ok(false)
 }
 
 fn fence_opening(
@@ -205,23 +195,26 @@ fn fence_opening(
     let marker = match first {
         b'`' => FenceMarker::Backtick,
         b'~' => FenceMarker::Tilde,
-        b':' => FenceMarker::Colon,
         _ => return Ok(None),
     };
     let len = repeated_marker_len_cancellable(trimmed.as_bytes(), first, cancellation)?;
     if len < 3 {
         return Ok(None);
     }
-    let rest = trim_start_whitespace_cancellable(&trimmed[len..], cancellation)?;
+    let info = &trimmed[len..];
+    if marker == FenceMarker::Backtick && contains_marker_cancellable(info, b"`", cancellation)? {
+        return Ok(None);
+    }
+    let rest = trim_start_whitespace_cancellable(info, cancellation)?;
     let language = "mermaid";
     let is_mermaid = rest
         .as_bytes()
         .get(..language.len())
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(language.as_bytes()))
-        && rest[language.len()..]
-            .chars()
-            .next()
-            .is_none_or(char::is_whitespace);
+        && rest
+            .as_bytes()
+            .get(language.len())
+            .is_none_or(is_fence_space);
     cancellation.checkpoint()?;
     Ok(Some(FenceOpening {
         delimiter: FenceDelimiter::new(marker, len),
@@ -245,8 +238,11 @@ fn matching_closing_fence_marker(
     if len < delimiter.marker_len() {
         return Ok(None);
     }
-    Ok(all_whitespace_cancellable(&trimmed[len..], cancellation)?
-        .then_some(marker_offset..marker_offset + len))
+    Ok(
+        trim_start_whitespace_cancellable(&trimmed[len..], cancellation)?
+            .is_empty()
+            .then_some(marker_offset..marker_offset + len),
+    )
 }
 
 fn trim_fence_indent(line: &str) -> Option<&str> {
@@ -283,38 +279,20 @@ fn trim_start_whitespace_cancellable<'a>(
     text: &'a str,
     cancellation: &AnalysisCancellationToken,
 ) -> Result<&'a str, AnalysisCancelled> {
-    let mut trimmed_start = 0usize;
-    let mut next_checkpoint = 0usize;
-    for (offset, character) in text.char_indices() {
-        if offset >= next_checkpoint {
+    for (offset, byte) in text.as_bytes().iter().enumerate() {
+        if offset.is_multiple_of(FENCE_SCAN_CHECKPOINT_BYTES) {
             cancellation.checkpoint()?;
-            next_checkpoint = offset.saturating_add(FENCE_SCAN_CHECKPOINT_BYTES);
         }
-        if !character.is_whitespace() {
+        if !is_fence_space(byte) {
             return Ok(&text[offset..]);
         }
-        trimmed_start = offset + character.len_utf8();
     }
     cancellation.checkpoint()?;
-    Ok(&text[trimmed_start..])
+    Ok("")
 }
 
-fn all_whitespace_cancellable(
-    text: &str,
-    cancellation: &AnalysisCancellationToken,
-) -> Result<bool, AnalysisCancelled> {
-    let mut next_checkpoint = 0usize;
-    for (offset, character) in text.char_indices() {
-        if offset >= next_checkpoint {
-            cancellation.checkpoint()?;
-            next_checkpoint = offset.saturating_add(FENCE_SCAN_CHECKPOINT_BYTES);
-        }
-        if !character.is_whitespace() {
-            return Ok(false);
-        }
-    }
-    cancellation.checkpoint()?;
-    Ok(true)
+fn is_fence_space(byte: &u8) -> bool {
+    matches!(byte, b' ' | b'\t')
 }
 
 fn trim_line_ending(line: &str) -> &str {
@@ -365,7 +343,7 @@ mod tests {
 
     #[test]
     fn markdown_fence_opening_info_indent_scan_observes_scheduled_cancellation() {
-        let line = format!("```{}mermaid", " ".repeat(32 * 1024));
+        let line = format!("~~~{}mermaid", " ".repeat(32 * 1024));
         let cancellation = AnalysisCancellationToken::new();
         cancellation.cancel_after_checkpoints(4);
         assert!(matches!(
@@ -392,12 +370,20 @@ mod tests {
     }
 
     #[test]
+    fn backtick_info_validation_observes_scheduled_cancellation() {
+        let line = format!("```mermaid {}`", " ".repeat(32 * 1024));
+        let cancellation = AnalysisCancellationToken::new();
+        cancellation.cancel_after_checkpoints(4);
+        assert_eq!(fence_opening(&line, &cancellation), Err(AnalysisCancelled));
+    }
+
+    #[test]
     fn host_comment_scan_observes_scheduled_cancellation() {
-        let line = format!("{}<!--", "😀".repeat(32 * 1024));
+        let line = format!("<!--{}-->", "😀".repeat(32 * 1024));
         let cancellation = AnalysisCancellationToken::new();
         cancellation.cancel_after_checkpoints(2);
         assert_eq!(
-            comment_state_after_line(&line, false, &cancellation),
+            contains_marker_cancellable(&line, b"-->", &cancellation),
             Err(AnalysisCancelled)
         );
     }

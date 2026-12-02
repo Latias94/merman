@@ -41,7 +41,7 @@ data class MermanDiagnosticSpan(
     val kind: String,
 )
 
-data class MermanDiagnosticErrorDetails(
+data class MermanDiagnosticErrorDetails @JvmOverloads constructor(
     val code: String,
     val span: MermanDiagnosticSpan?,
     val field: String?,
@@ -166,6 +166,16 @@ class MermanException private constructor(
             payload = null,
             localCode = INTERNAL_ERROR_CODE,
             localCodeName = INTERNAL_ERROR_CODE_NAME,
+            localResourceDetails = null,
+            localDiagnosticDetails = null,
+            localIconRegistryDetails = null,
+        )
+
+        fun invalidArgument(message: String): MermanException = MermanException(
+            rawMessage = message,
+            payload = null,
+            localCode = 1,
+            localCodeName = STATUS_CODE_NAMES.getValue(1),
             localResourceDetails = null,
             localDiagnosticDetails = null,
             localIconRegistryDetails = null,

@@ -2,7 +2,7 @@
 
 #let show-mermaid-blocks(
   document-context: false,
-  width: 100%,
+  width: auto,
   height: auto,
   fit: "contain",
   scale: none,
@@ -10,7 +10,7 @@
   error-mode: "placeholder",
   ..args,
 ) = block => mermaid(
-  block.text,
+  block,
   document-context: document-context,
   width: width,
   height: height,

@@ -63,8 +63,17 @@ fn has_native_sdk_operation_features() -> bool {
 
 fn matches_native_sdk_artifact_profile() -> bool {
     has_native_sdk_operation_features()
-        && cfg!(feature = "all-diagrams")
-        && cfg!(feature = "system-fonts")
+        && cfg!(all(
+            feature = "all-diagrams",
+            feature = "fixes",
+            feature = "system-fonts",
+            not(any(
+                feature = "bundled-fonts",
+                feature = "layout-grid",
+                feature = "layout-layered",
+                feature = "layout-shoal",
+            )),
+        ))
 }
 
 fn hash_size_t(mut hash: u64, value: usize) -> u64 {

@@ -1,4 +1,15 @@
 cmake_minimum_required(VERSION 3.20)
+
+if(DEFINED MERMAN_SDK_PACKAGE_VERSION)
+  include(CMakePackageConfigHelpers)
+  write_basic_package_version_file(
+    "${MERMAN_SDK_VERSION_FILE}"
+    VERSION "${MERMAN_SDK_PACKAGE_VERSION}"
+    COMPATIBILITY SameMajorVersion
+  )
+  return()
+endif()
+
 project(MermanSdkConsumer LANGUAGES C)
 option(MERMAN_BUILD_CPP_EXAMPLES "Build C++17 shared and static consumers" OFF)
 

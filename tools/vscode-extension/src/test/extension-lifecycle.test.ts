@@ -14,6 +14,7 @@ class FakeLanguageClient {
   state = states.Stopped;
   stopped = false;
   readonly notifications: unknown[] = [];
+  readonly traces: number[] = [];
   readonly initializeResult = {
     capabilities: {
       experimental: { merman: { requests: { configSchema: "merman/configSchema" } } },
@@ -27,7 +28,9 @@ class FakeLanguageClient {
     readonly outputChannel: { appendLine(): void; warn(): void },
   ) {}
 
-  async setTrace(): Promise<void> {}
+  async setTrace(trace: number): Promise<void> {
+    this.traces.push(trace);
+  }
 
   onDidChangeState(listener: (event: { newState: number; oldState: number }) => void): void {
     this.stateListeners.push(listener);
@@ -149,6 +152,25 @@ class FakeExtensionHost {
 
 if (process.env.MERMAN_LIFECYCLE_EXTENSION_HOST !== "1") {
   describe("extension configuration lifecycle", () => {
+    it("updates trace messages and verbose logging without restarting the active client", async () => {
+      const host = new FakeExtensionHost();
+      const extension = loadExtension(host);
+      try {
+        await extension.activate(host.context);
+        const client = host.clients[0]!;
+        const notifications = client.notifications.length;
+        for (const trace of ["messages", "verbose", "off"]) {
+          await host.changeSetting("merman.trace.server", trace);
+        }
+        assert.deepEqual(client.traces, [0, 1, 2, 0]);
+        assert.equal(host.clients.length, 1);
+        assert.equal(client.stopped, false);
+        assert.equal(client.notifications.length, notifications);
+      } finally {
+        await extension.deactivate();
+      }
+    });
+
     it("starts with the latest arguments after configuration changes during a blocked stop", async () => {
       const host = new FakeExtensionHost();
       const extension = loadExtension(host);
@@ -430,7 +452,7 @@ function loadExtension(host: FakeExtensionHost): typeof import("../extension.js"
     if (request === "vscode-languageclient/node") {
       return {
         State: states,
-        Trace: { Off: 0 },
+        Trace: { Off: 0, Messages: 1, Verbose: 2 },
         TransportKind: { stdio: 0 },
         RevealOutputChannelOn: { Never: 0 },
         LanguageClient: class extends FakeLanguageClient {

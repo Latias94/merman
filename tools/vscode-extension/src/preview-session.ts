@@ -77,6 +77,7 @@ export class PreviewSession {
   private appearance: ThemeAppearancePreference;
   private viewerBackground: PreviewViewerBackground;
   private themeRevision = 0;
+  private sourceLocationRevision = 0;
 
   constructor(
     defaults: Partial<PreviewSessionDefaults> = {},
@@ -230,11 +231,11 @@ export class PreviewSession {
     retainSource = false,
     openDocuments: readonly vscode.TextDocument[] = [],
   ): PreviewSnapshot | undefined {
-    const preferred = this.resolvePreferredSource(visibleEditors);
+    const preferred = this.resolvePreferredSource(visibleEditors, { commit: true });
     if (!this.locked) {
       this.preferredEditorUri = undefined;
     }
-    const source = preferred ?? this.resolveSource(activeEditor, visibleEditors);
+    const source = preferred ?? this.resolveSource(activeEditor, visibleEditors, { commit: true });
     if (!source) {
       return this.locked || retainSource
         ? this.createSnapshotFromCurrentState(openDocuments, diagnosticsProvider)
@@ -242,16 +243,18 @@ export class PreviewSession {
     }
 
     const { editor, input, inputs, selected } = source;
+    const documentUri = editor.document.uri.toString();
     const diagnostics = diagnosticsProvider(
       editor.document.uri,
       input.diagnosticRange,
       editor.document.version,
     );
     return createPreviewSnapshot({
-      documentUri: editor.document.uri.toString(),
+      documentUri,
       documentVersion: editor.document.version,
       input,
       sources: inputs,
+      sourceLocationKey: this.trackedLockedMarkdownSource?.locationKey ?? this.locationKey(documentUri, input),
       diagnostics,
       selectionLine: editor.selection.active.line,
       selected,
@@ -259,7 +262,7 @@ export class PreviewSession {
       displayMode: this.displayMode,
       background: this.background,
       locked: this.locked,
-      fitWidth: this.fitWidthForDocument?.(editor.document.uri.toString()),
+      fitWidth: this.fitWidthForDocument?.(documentUri),
       ...this.themeSnapshotSettings(),
     });
   }
@@ -278,9 +281,10 @@ export class PreviewSession {
   resolveSource(
     activeEditor: vscode.TextEditor | undefined,
     visibleEditors: readonly vscode.TextEditor[],
+    options: { commit?: boolean } = {},
   ): PreviewSourceResolution | undefined {
     if (!this.locked && activeEditor) {
-      const source = this.resolveEditorSource(activeEditor);
+      const source = this.resolveEditorSource(activeEditor, options);
       if (source) {
         return source;
       }
@@ -292,7 +296,7 @@ export class PreviewSession {
 
     for (const editor of visibleEditors) {
       if (editor.document.uri.toString() === this.lastPreviewEditorUri) {
-        const source = this.resolveEditorSource(editor);
+        const source = this.resolveEditorSource(editor, options);
         if (source) {
           return source;
         }
@@ -327,7 +331,9 @@ export class PreviewSession {
     };
     this.lockedSourceSelection = undefined;
     this.trackedLockedMarkdownSource = this.locked
-      ? trackedMarkdownSourceForInput(this.selectedSource.uri, input, editor.document.version)
+      ? trackedMarkdownSourceForInput(
+        this.selectedSource.uri, input, editor.document.version, this.locationKey(this.selectedSource.uri, input),
+      )
       : undefined;
     return true;
   }
@@ -364,7 +370,11 @@ export class PreviewSession {
     const appearances = this.theme === "file"
       ? this.fileTheme?.theme
       : this.discovery.choices.find((entry) => entry.id === this.theme)?.appearances;
-    if (appearances?.supportedAppearances.length !== 2 || this.appearance === preference) {
+    return appearances?.supportedAppearances.length === 2 && this.setAppearancePreference(preference);
+  }
+
+  setAppearancePreference(preference: ThemeAppearancePreference): boolean {
+    if (this.appearance === preference) {
       return false;
     }
     this.appearance = preference;
@@ -388,6 +398,7 @@ export class PreviewSession {
     const resolvedTheme = resolveThemeSelection(this.discovery, this.theme, this.appearance, this.hostAppearance, this.fileTheme?.theme);
     return {
       appearancePreference: this.appearance,
+      hostAppearance: this.hostAppearance,
       resolvedTheme,
       themeChoices: this.discovery.choices,
       themeNotice: resolvedTheme.notice ?? this.discovery.notice,
@@ -411,22 +422,23 @@ export class PreviewSession {
     return true;
   }
 
-  private resolveEditorSource(editor: vscode.TextEditor): PreviewSourceResolution | undefined {
+  private resolveEditorSource(
+    editor: vscode.TextEditor,
+    options: { commit?: boolean } = {},
+  ): PreviewSourceResolution | undefined {
     const { inputs } = getPreviewSourceSnapshot(editor.document);
     const editorUri = editor.document.uri.toString();
     if (this.selectedSource?.uri === editorUri) {
-      if (this.trackedLockedMarkdownSource?.invalid) {
-        return undefined;
-      }
-      const hadTrackedContentChange = this.trackedLockedMarkdownSource?.contentChanged === true;
-      const tracked = this.resolveTrackedMarkdownInput(editorUri, editor.document.version, inputs);
-      const selected =
-        tracked ??
-        (hadTrackedContentChange
-          ? null
-          : resolvePreviewInputIdentity(inputs, this.selectedSource.identity));
+      const selected = this.resolveSelectedInput(
+        editor.document,
+        inputs,
+        this.selectedSource.identity,
+        options,
+      );
       if (selected) {
-        this.rememberResolvedSelectedInput(selected, editor.document.version);
+        if (options.commit) {
+          this.rememberResolvedSelectedInput(selected, editor.document.version);
+        }
         return {
           editor,
           inputs,
@@ -437,7 +449,9 @@ export class PreviewSession {
       if (this.locked) {
         return undefined;
       }
-      this.selectedSource = undefined;
+      if (options.commit) {
+        this.selectedSource = undefined;
+      }
     }
     const input = selectPreviewInput(inputs, { activeLine: editor.selection.active.line });
     return input ? { editor, inputs, input, selected: false } : undefined;
@@ -445,6 +459,7 @@ export class PreviewSession {
 
   private resolvePreferredSource(
     visibleEditors: readonly vscode.TextEditor[],
+    options: { commit?: boolean } = {},
   ): PreviewSourceResolution | undefined {
     if (this.locked || !this.preferredEditorUri) {
       return undefined;
@@ -452,7 +467,7 @@ export class PreviewSession {
 
     for (const editor of visibleEditors) {
       if (editor.document.uri.toString() === this.preferredEditorUri) {
-        const source = this.resolveEditorSource(editor);
+        const source = this.resolveEditorSource(editor, options);
         if (source) {
           return source;
         }
@@ -471,12 +486,15 @@ export class PreviewSession {
 
     const document = openDocuments.find((candidate) => candidate.uri.toString() === this.currentSnapshot!.documentUri);
     const inputs = document ? getPreviewSourceSnapshot(document).inputs : undefined;
-    const trackedInvalid = this.trackedLockedMarkdownSource?.invalid;
-    const contentChanged = this.trackedLockedMarkdownSource?.contentChanged;
-    const updated = document && inputs && !trackedInvalid
-      ? this.resolveTrackedMarkdownInput(document.uri.toString(), document.version, inputs) ??
-        (contentChanged ? undefined : resolvePreviewInputIdentity(inputs, previewSourceIdentity(this.currentSnapshot.input)))
-      : undefined;
+    const identity = this.selectedSource?.uri === this.currentSnapshot.documentUri
+      ? this.selectedSource.identity
+      : previewSourceIdentity(this.currentSnapshot.input);
+    const updated = document && inputs
+      ? this.resolveSelectedInput(document, inputs, identity, { commit: true })
+      : null;
+    const lockedSourceMissing = this.locked && this.currentSnapshot.input.kind === "markdown-fence" &&
+      !updated && (!!document || this.currentSnapshot.lockedSourceMissing === true ||
+        this.trackedLockedMarkdownSource?.invalid === true);
     if (updated && document) {
       this.rememberResolvedSelectedInput(updated, document.version);
     }
@@ -485,6 +503,7 @@ export class PreviewSession {
       documentVersion: updated && document ? document.version : this.currentSnapshot.documentVersion,
       input: updated ?? this.currentSnapshot.input,
       sources: updated && inputs ? inputs : this.currentSnapshot.sources,
+      sourceLocationKey: this.trackedLockedMarkdownSource?.locationKey ?? this.currentSnapshot.sourceLocationKey,
       diagnostics: updated && document
         ? diagnosticsProvider(document.uri, updated.diagnosticRange, document.version)
         : this.currentSnapshot.diagnostics,
@@ -494,6 +513,7 @@ export class PreviewSession {
       displayMode: this.displayMode,
       background: this.background,
       locked: this.locked,
+      ...(lockedSourceMissing ? { lockedSourceMissing: true } : {}),
       fitWidth: this.fitWidthForDocument?.(this.currentSnapshot.documentUri),
       ...this.themeSnapshotSettings(),
     });
@@ -516,6 +536,7 @@ export class PreviewSession {
       selection.uri,
       this.currentSnapshot.input,
       this.currentSnapshot.documentVersion,
+      this.currentSnapshot.sourceLocationKey,
     );
     this.lastPreviewEditorUri = selection.uri;
   }
@@ -538,34 +559,46 @@ export class PreviewSession {
         nextSelection.uri,
         input,
         documentVersion,
+        this.trackedLockedMarkdownSource?.locationKey ?? this.locationKey(nextSelection.uri, input),
       );
     }
   }
 
-  private resolveTrackedMarkdownInput(
-    editorUri: string,
-    documentVersion: number,
+  private locationKey(uri: string, input: PreviewInput): string {
+    const current = this.currentSnapshot;
+    if (current?.documentUri === uri && current.input.sourceId === input.sourceId && !current.lockedSourceMissing) {
+      return current.sourceLocationKey;
+    }
+    return [uri, input.sourceId, ++this.sourceLocationRevision].join("\u0000");
+  }
+
+  private resolveSelectedInput(
+    document: vscode.TextDocument,
     inputs: readonly PreviewInput[],
+    identity: PreviewSourceIdentity,
+    options: { commit?: boolean } = {},
   ): PreviewInput | null {
     const tracked = this.trackedLockedMarkdownSource;
     if (
       !tracked ||
-      tracked.uri !== editorUri ||
-      tracked.documentVersion !== documentVersion ||
-      !tracked.contentChanged
+      tracked.uri !== document.uri.toString()
     ) {
+      return resolvePreviewInputIdentity(inputs, identity);
+    }
+    if (tracked.invalid) {
       return null;
     }
 
-    const input =
-      inputs.find(
+    const input = tracked.edited && tracked.documentVersion === document.version
+      ? inputs.find(
         (candidate) =>
           candidate.kind === "markdown-fence" &&
           candidate.sourceRange.startLine === tracked.sourceRange.startLine &&
           candidate.sourceRange.endLine === tracked.sourceRange.endLine,
-      ) ?? null;
-    if (!input) {
-      this.trackedLockedMarkdownSource = undefined;
+      ) ?? null
+      : resolvePreviewInputIdentity(inputs, identity);
+    if (!input && options.commit) {
+      this.trackedLockedMarkdownSource = invalidateTrackedMarkdownSource(tracked, document.version);
     }
     return input;
   }
@@ -583,10 +616,11 @@ interface LineRange {
 
 interface TrackedMarkdownSource {
   uri: string;
+  locationKey: string;
   sourceRange: LineRange;
   contentRange: LineRange;
   documentVersion: number;
-  contentChanged: boolean;
+  edited?: boolean;
   invalid?: boolean;
 }
 
@@ -610,6 +644,7 @@ function trackedMarkdownSourceForInput(
   uri: string,
   input: PreviewInput,
   documentVersion: number,
+  locationKey: string,
 ): TrackedMarkdownSource | undefined {
   if (input.kind !== "markdown-fence") {
     return undefined;
@@ -617,6 +652,7 @@ function trackedMarkdownSourceForInput(
 
   return {
     uri,
+    locationKey,
     sourceRange: {
       startLine: input.sourceRange.startLine,
       endLine: input.sourceRange.endLine,
@@ -626,7 +662,6 @@ function trackedMarkdownSourceForInput(
       endLine: input.diagnosticRange.endLine,
     },
     documentVersion,
-    contentChanged: false,
   };
 }
 
@@ -646,7 +681,7 @@ function trackMarkdownSourceChanges(
   changes: readonly vscode.TextDocumentContentChangeEvent[],
   documentVersion: number,
 ): TrackedMarkdownSource | undefined {
-  let next = { ...tracked, documentVersion };
+  let next: TrackedMarkdownSource = { ...tracked, documentVersion, edited: true };
   for (const change of changes) {
     const trackedAfterChange = trackMarkdownSourceChange(next, change);
     if (!trackedAfterChange) {
@@ -683,7 +718,6 @@ function trackMarkdownSourceChange(
       startLine: tracked.contentRange.startLine,
       endLine: tracked.contentRange.endLine + lineDelta,
     },
-    contentChanged: true,
   };
 }
 

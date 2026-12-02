@@ -494,9 +494,10 @@ impl SvgPipeline {
 
     /// Selects the generation policy for renderer-owned Mermaid SVG drafts.
     ///
-    /// Ordinary SVG defaults to [`SvgGeneration::Full`]. Encoded export targets default to
-    /// [`SvgGeneration::Static`]. Opaque postprocessors receive the full draft because they can
-    /// introduce new palette slots. Processing existing SVG runs the same stages in either mode.
+    /// Ordinary SVG defaults to [`SvgGeneration::Full`]. Resvg-safe SVG and encoded export
+    /// targets default to [`SvgGeneration::Static`]. Opaque postprocessors receive the full
+    /// draft because they can introduce new palette slots. Processing existing SVG runs the
+    /// same stages in either mode.
     pub fn with_generation(mut self, generation: SvgGeneration) -> Self {
         self.generation = Some(generation);
         self
@@ -507,6 +508,11 @@ impl SvgPipeline {
         family: crate::DiagramFamilyId,
         default: SvgGeneration,
     ) -> SvgGeneration {
+        let default = if self.preset == SvgPipelinePreset::ResvgSafe {
+            SvgGeneration::Static
+        } else {
+            default
+        };
         match self.generation.unwrap_or(default) {
             SvgGeneration::Static
                 if self.inline_contract != Some(InlineContract::Browser)

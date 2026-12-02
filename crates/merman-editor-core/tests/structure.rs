@@ -177,6 +177,39 @@ fn hover_reports_the_active_outline_entry() {
 }
 
 #[test]
+fn diagram_root_selects_the_header_and_hover_ignores_non_symbols() {
+    let snapshot = SnapshotHarness::new()
+        .analyze(
+            "file:///example.md",
+            1,
+            "# Note\n```mermaid\n---\ntitle: Demo\n---\n%% Comment\n  flowchart TD\n  A --> B\n\n```\n",
+            DocumentKind::Markdown,
+        )
+        .unwrap();
+    let symbols = document_symbols(&snapshot);
+    let root = &symbols[0];
+    let header = Range::new(Position::new(6, 2), Position::new(6, 14));
+    assert_eq!(root.selection_range, header);
+    assert_eq!(root.range.start, Position::new(1, 0));
+    let header_hover = hover(&snapshot, Position::new(6, 3)).unwrap();
+    assert_eq!(header_hover.range, Some(header));
+    assert!(header_hover.contents.value.contains("flowchart"));
+    assert!(!header_hover.contents.value.contains("\\`"));
+    assert!(!header_hover.contents.value.contains("Diagram:"));
+    for position in [
+        Position::new(3, 0),
+        Position::new(5, 0),
+        Position::new(6, 0),
+        Position::new(7, 3),
+        Position::new(7, 5),
+        Position::new(8, 0),
+        Position::new(9, 0),
+    ] {
+        assert!(hover(&snapshot, position).is_none(), "{position:?}");
+    }
+}
+
+#[test]
 fn opening_fence_has_no_body_navigation_target() {
     let snapshot = SnapshotHarness::new()
         .analyze(
