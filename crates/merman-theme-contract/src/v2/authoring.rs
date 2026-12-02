@@ -124,9 +124,10 @@ impl ThemeDocumentV2 {
                 }
             }
         }
-        let with_shared_fixes = (has_role_changes && !after.family_overrides.is_empty())
-            .then(|| ThemeCompiler::new().compile(&next, Some(appearance)))
-            .transpose()?;
+        let with_shared_fixes = ((has_role_changes || ink_changed || fill_ink_changed)
+            && !after.family_overrides.is_empty())
+        .then(|| ThemeCompiler::new().compile(&next, Some(appearance)))
+        .transpose()?;
         let Some(overrides) = fix_family_overrides(
             &next.fields.overrides,
             base.map_or(&[], |inherited| inherited.overrides.as_slice()),
@@ -141,8 +142,43 @@ impl ThemeDocumentV2 {
             return Ok(None);
         }
         validate::document(&next.fields)?;
+        let recompiled = ThemeCompiler::new().compile(&next, Some(appearance))?;
+        if !fixed_document_matches_preview(&recompiled, after) {
+            return Ok(None);
+        }
         Ok(Some(next))
     }
+}
+
+fn fixed_document_matches_preview(recompiled: &ResolvedThemeV2, preview: &ResolvedThemeV2) -> bool {
+    if recompiled.data().ink != preview.data().ink
+        || recompiled.data().fill_ink != preview.data().fill_ink
+    {
+        return false;
+    }
+    for &role in ContrastRole::ALL {
+        if role.color(recompiled.roles()) != role.color(preview.roles()) {
+            return false;
+        }
+    }
+    for (id, preview_family) in &preview.family_overrides {
+        let recompiled_family = recompiled.family(id);
+        if recompiled_family.data.ink != preview_family.data.ink
+            || recompiled_family.data.fill_ink != preview_family.data.fill_ink
+        {
+            return false;
+        }
+        for &role in ContrastRole::ALL {
+            if role.color(&recompiled_family.roles) != role.color(&preview_family.roles) {
+                return false;
+            }
+        }
+    }
+    let recompiled_has_new_low_contrast = recompiled.notices().iter().any(|notice| {
+        matches!(notice, super::ThemeNotice::LowContrast { .. })
+            && !preview.notices().contains(notice)
+    });
+    !recompiled_has_new_low_contrast
 }
 
 fn changed_contrast_roles(before: &Roles, after: &Roles) -> RoleOverrides {

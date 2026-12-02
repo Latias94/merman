@@ -166,6 +166,51 @@ fn apply_contrast_fix_preserves_passing_family_ink_when_shared_ink_changes() {
 }
 
 #[test]
+fn apply_contrast_fix_omits_document_when_family_data_ink_cannot_be_represented() {
+    let compiler = ThemeCompiler::new();
+    let document = compiler
+        .parse_json(
+            br##"{
+                "schema_version":2,
+                "seed":{"canvas":"#fff","ink":"#111","accent":"#333"},
+                "appearances":{"light":{"data":{"ink":["#ddd","#ddd","#ddd","#ddd"]}}},
+                "roles":{
+                    "canvas":{
+                        "kind":"linear_gradient",
+                        "angle_deg":0,
+                        "stops":[
+                            {"offset":0.0,"color":"#000"},
+                            {"offset":0.5,"color":"#000"},
+                            {"offset":0.5,"color":"#fff"},
+                            {"offset":1.0,"color":"#fff"}
+                        ]
+                    }
+                },
+                "overrides":[{"families":["xychart"],"roles":{"canvas":"#666"}}]
+            }"##,
+        )
+        .unwrap();
+    let before = compiler
+        .compile(&document, Some(Appearance::Light))
+        .unwrap();
+    let after = compiler
+        .clone()
+        .with_auto_fix_contrast(true)
+        .compile(&document, Some(Appearance::Light))
+        .unwrap();
+    let authored_ink = Color::parse("#ddd").unwrap();
+    assert_ne!(after.data().ink[0], authored_ink);
+    assert_eq!(after.family("xychart").data.ink[0], authored_ink);
+    assert!(
+        document
+            .apply_contrast_fix(&before, &after)
+            .unwrap()
+            .is_none(),
+        "must omit fixed_document rather than regressing xychart data.ink on reopen"
+    );
+}
+
+#[test]
 fn canvas_polarity_notices_use_the_resolved_canvas_and_appearance() {
     let compiler = ThemeCompiler::new();
     let document = compiler
