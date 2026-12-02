@@ -1,12 +1,12 @@
 use super::projection::{ClassComponent, ClassEndpoint, ClassProjection, FAMILY};
 use super::summary::build_summary;
-use super::text::{multiplicity_lines, namespace_title, node_sections, relation_label};
+use super::text::{multiplicity_lines, namespace_title, node_sections, routed_relation_label};
 use crate::canvas::finish_surface_rows;
 use crate::graph::relation::{allocation_failed, join_text_rows, reserved, try_push};
 use crate::graph::{
     AsciiGraph, DeferredGraphLabelSectionPlan, DeferredGraphNodeLabelPlan, GraphEdgeAttrs,
     GraphEdgeMarker, GraphEdgeStroke, GraphNodeSemantics, GraphNodeShape, GraphNodeStyle,
-    render_graph_canvas,
+    prepare_graph_canvas,
 };
 use crate::operation::AsciiExecution;
 use crate::options::{AsciiGraphRoutingSpace, AsciiRenderOptions, GraphLayoutPolicy};
@@ -64,7 +64,7 @@ fn render_class_diagram(
         structural_charset: options.structural_charset(),
         terminal_width_profile: options.terminal_width_profile,
     };
-    let mut regions = reserved(projection.components.len())?;
+    let mut planned = reserved(projection.components.len())?;
     let mut extent = resources.grid_extent(0, 0)?;
     for component in &projection.components {
         resources.checkpoint()?;
@@ -74,7 +74,7 @@ fn render_class_diagram(
             component_policy.rank_gap_x = 7;
             component_policy.rank_gap_y = 4;
         }
-        let gap = usize::from(!regions.is_empty());
+        let gap = usize::from(!planned.is_empty());
         let mut append_extent = |width, height| {
             extent = extend_document(
                 extent,
@@ -84,7 +84,7 @@ fn render_class_diagram(
             )?;
             Ok(())
         };
-        let (canvas, summarize_all) = match render_graph_canvas(
+        let (prepared, summarize_all) = match prepare_graph_canvas(
             &graph,
             &component_policy,
             &resources,
@@ -92,7 +92,7 @@ fn render_class_diagram(
             Some(COMPONENT_ROUTING_WORK),
             &mut append_extent,
         ) {
-            Ok(canvas) => (canvas, false),
+            Ok(prepared) => (prepared, false),
             Err(
                 AsciiError::PortCapacityExceeded { .. }
                 | AsciiError::RoutingSearchExhausted { .. }
@@ -104,7 +104,7 @@ fn render_class_diagram(
                 summary_policy.rank_gap_x = 4;
                 summary_policy.rank_gap_y = 1;
                 add_component_order(&mut graph, &projection, component, true, &resources)?;
-                let canvas = render_graph_canvas(
+                let prepared = prepare_graph_canvas(
                     &graph,
                     &summary_policy,
                     &resources,
@@ -112,7 +112,7 @@ fn render_class_diagram(
                     None,
                     &mut append_extent,
                 )?;
-                (canvas, true)
+                (prepared, true)
             }
             Err(error) => return Err(error),
         };
@@ -126,13 +126,18 @@ fn render_class_diagram(
                 &resources,
             )?;
         }
-        regions.push((canvas, summary));
+        planned.push((prepared, summary));
     }
     execution.admit_primary_extent(
         extent.width(),
         extent.height(),
         policy.terminal_width_profile,
     )?;
+    let mut regions = reserved(planned.len())?;
+    for (prepared, summary) in planned {
+        let canvas = prepared.paint(&resources, execution)?;
+        regions.push((canvas, summary));
+    }
     let blank = StyledLine::with_resources(policy.terminal_width_profile, &resources);
     let rows = regions
         .iter()
@@ -264,7 +269,7 @@ fn project_component(
         if edge.summary_only {
             continue;
         }
-        let mut lines = relation_label(edge.label, profile, resources)?;
+        let mut lines = routed_relation_label(edge.label, profile, resources)?;
         for (end, route) in edge.ends.into_iter().zip(edge.routes) {
             if end.multiplicity == Some("") {
                 let prefix = if end.authored_position == 1 {

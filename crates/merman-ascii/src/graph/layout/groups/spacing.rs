@@ -45,7 +45,7 @@ struct GroupEnvelope {
     members: Vec<usize>,
     grid: GridBounds,
     canvas: RawBounds,
-    gutter: isize,
+    gutter: (isize, isize),
 }
 
 /// Convert measured frame overhang into shared axis dimensions before final projection. A
@@ -191,7 +191,10 @@ fn reserve_envelope_spacing(
                 other.grid,
                 other.canvas,
                 direction,
-                envelope.gutter.max(other.gutter),
+                (
+                    envelope.gutter.0.max(other.gutter.0),
+                    envelope.gutter.1.max(other.gutter.1),
+                ),
                 column_widths,
                 row_heights,
                 &mut column_requirements,
@@ -227,7 +230,7 @@ fn reserve_pair_spacing(
     right_grid: GridBounds,
     right_canvas: RawBounds,
     direction: GraphDirection,
-    gutter: isize,
+    gutter: (isize, isize),
     columns: &AxisSizes,
     rows: &AxisSizes,
     column_requirements: &mut AxisSizes,
@@ -257,6 +260,7 @@ fn reserve_pair_spacing(
     }
     let horizontal =
         separated_x && (!separated_y || direction.canonical() == GraphDirection::LeftRight);
+    let gutter = if horizontal { gutter.0 } else { gutter.1 };
     let (before_end, after_start, before_border, after_border, sizes, requirements) = if horizontal
     {
         if left_grid.right < right_grid.x {
@@ -374,7 +378,7 @@ mod tests {
         ];
         let envelopes = vec![
             GroupEnvelope {
-                gutter: COMPOUND_READING_GUTTER,
+                gutter: (COMPOUND_READING_GUTTER, COMPOUND_READING_GUTTER),
                 members: vec![0],
                 grid: GridBounds {
                     x: 0,
@@ -390,7 +394,7 @@ mod tests {
                 },
             },
             GroupEnvelope {
-                gutter: COMPOUND_READING_GUTTER,
+                gutter: (COMPOUND_READING_GUTTER, COMPOUND_READING_GUTTER),
                 members: vec![1],
                 grid: GridBounds {
                     x: 4,
@@ -442,7 +446,7 @@ mod tests {
                 bottom: 8,
             },
             GraphDirection::LeftRight,
-            COMPOUND_READING_GUTTER,
+            (COMPOUND_READING_GUTTER, 7),
             &columns,
             &rows,
             &mut column_requirements,
@@ -451,10 +455,9 @@ mod tests {
         )
         .unwrap();
         assert!(column_requirements.is_empty());
-        assert!(
-            row_requirements
-                .get(&3)
-                .is_some_and(|height| *height > separator_expansion_base(&rows, 3))
+        assert_eq!(
+            row_requirements.get(&3),
+            Some(&(separator_expansion_base(&rows, 3) + 10))
         );
     }
 

@@ -46,7 +46,7 @@ mod topology;
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 pub(crate) use adapter::from_flowchart_model_with_execution;
 #[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
-pub(crate) use draw::render_graph_canvas;
+pub(crate) use draw::prepare_graph_canvas;
 #[cfg(test)]
 pub(crate) use draw::render_graph_with_execution;
 #[cfg(any(

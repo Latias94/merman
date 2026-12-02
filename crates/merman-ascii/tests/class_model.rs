@@ -1289,16 +1289,6 @@ fn class_local_semantic_fixture_covers_namespace_qualified_relationships() {
     let rendered = render_class(&input, &AsciiRenderOptions::unicode())
         .expect("namespace-qualified class relationships should render");
 
-    for (framing, authored_endpoint) in [
-        ("targetRef(bytes=24)=", "Platform.FFI.DartBinding"),
-        ("targetRef(bytes=26)=", "Platform.FFI.PythonBinding"),
-        ("targetRef(bytes=22)=", "Platform.Core.Renderer"),
-    ] {
-        assert!(
-            rendered.contains(framing) && rendered.contains(authored_endpoint),
-            "qualified relation endpoint should retain {authored_endpoint:?}:\n{rendered}"
-        );
-    }
     assert!(rendered.contains("Platform Layer"));
     assert!(rendered.contains("FFI"));
     assert!(rendered.contains("Core"));
@@ -1306,14 +1296,14 @@ fn class_local_semantic_fixture_covers_namespace_qualified_relationships() {
     assert!(rendered.contains("PythonBinding"));
     assert!(rendered.contains("Renderer"));
     assert!(rendered.contains("relations:"), "{rendered}");
-    for endpoint in [
-        r#"id(bytes=11)="DartBinding""#,
-        r#"id(bytes=13)="PythonBinding""#,
-        r#"id(bytes=8)="Renderer""#,
+    for paired in [
+        r#"id(bytes=11)="DartBinding" targetRef(bytes=24)="Platform.FFI.DartBinding""#,
+        r#"id(bytes=13)="PythonBinding" targetRef(bytes=26)="Platform.FFI.PythonBinding""#,
+        r#"id(bytes=8)="Renderer" targetRef(bytes=22)="Platform.Core.Renderer""#,
     ] {
         assert!(
-            rendered.contains(endpoint),
-            "namespace relation summaries should preserve injective endpoint framing {endpoint:?}:\n{rendered}"
+            rendered.contains(paired),
+            "namespace relation summaries should keep paired resolved/authored framing {paired:?}:\n{rendered}"
         );
     }
     assert_eq!(rendered.matches("calls").count(), 2, "{rendered}");
@@ -1730,7 +1720,7 @@ fn class_parser_right_left_namespace_to_root_relation_preserves_semantics() {
 
 #[test]
 fn class_parser_cross_namespace_collision_keeps_lossless_summary() {
-    let rendered = render_class(
+    let routed = render_class(
         concat!(
             "classDiagram\n",
             "namespace Left {\n  class A\n  class B\n}\n",
@@ -1742,14 +1732,52 @@ fn class_parser_cross_namespace_collision_keeps_lossless_summary() {
         ),
         &AsciiRenderOptions::ascii(),
     )
-    .expect("cross-namespace collision should retain a lossless fallback");
+    .expect("2x2 cross-namespace relations should route cleanly");
 
-    assert!(rendered.contains("relations:"), "{rendered}");
-    for expected in ["A", "B", "C", "D", "ac", "ad", "bc", "bd"] {
-        assert!(
-            rendered.contains(expected),
-            "missing {expected:?}:\n{rendered}"
-        );
+    assert!(!routed.contains("relations:"), "{routed}");
+    for expected in [
+        "Left",
+        "Right",
+        "A",
+        "B",
+        "C",
+        "D",
+        "ac",
+        "ad",
+        "bc",
+        "bd",
+        r#"member(bytes=1)="A""#,
+        r#"member(bytes=1)="B""#,
+        r#"member(bytes=1)="C""#,
+        r#"member(bytes=1)="D""#,
+    ] {
+        assert!(routed.contains(expected), "missing {expected:?}:\n{routed}");
+    }
+
+    let mut dense_input = String::from("classDiagram\nnamespace Left {\n");
+    for i in 0..4 {
+        dense_input.push_str(&format!("  class L{i}\n"));
+    }
+    dense_input.push_str("}\nnamespace Right {\n");
+    for j in 0..4 {
+        dense_input.push_str(&format!("  class R{j}\n"));
+    }
+    dense_input.push_str("}\n");
+    for i in 0..4 {
+        for j in 0..4 {
+            dense_input.push_str(&format!("L{i} --> R{j} : e{i}_{j}\n"));
+        }
+    }
+    let dense = render_class(&dense_input, &AsciiRenderOptions::ascii())
+        .expect("dense cross-namespace collision should retain a lossless fallback");
+
+    assert!(dense.contains("relations:"), "{dense}");
+    for i in 0..4 {
+        assert!(dense.contains(&format!("L{i}")), "{dense}");
+        assert!(dense.contains(&format!("R{i}")), "{dense}");
+        for j in 0..4 {
+            assert!(dense.contains(&format!("e{i}_{j}")), "{dense}");
+        }
     }
 }
 
@@ -2889,6 +2917,79 @@ fn class_typed_endpoint_label_cannot_render_as_endpoint_ref_provenance() {
         rendered.contains(r#"endpointLabel=[bytes=31 "endpointRef"#),
         "{rendered}"
     );
+}
+
+#[test]
+fn class_routed_relation_label_cannot_spoof_provenance_markers() {
+    let authored_empty = render_class(
+        "classDiagram\nclass A\nclass B\nA \"\" --> B",
+        &AsciiRenderOptions::ascii(),
+    )
+    .expect("authored empty endpoint label should render");
+    let spoofed_empty = render_class(
+        "classDiagram\nclass A\nclass B\nA --> B : endpoint1: authored(bytes=0)=\"\"",
+        &AsciiRenderOptions::ascii(),
+    )
+    .expect("spoofed relation title should render");
+    assert_ne!(authored_empty, spoofed_empty);
+    assert!(
+        spoofed_empty.contains(r#"relationLabel=[bytes=31 "endpoint1: authored(bytes=0)=\"\""]"#),
+        "{spoofed_empty}"
+    );
+
+    let spoofed_ref = render_class(
+        "classDiagram\nclass A\nclass B\nA --> B : endpointRef(bytes=8)=\"Domain.T\"",
+        &AsciiRenderOptions::ascii(),
+    )
+    .expect("spoofed endpointRef relation title should render");
+    assert!(
+        spoofed_ref.contains(r#"relationLabel=[bytes=31 "endpointRef(bytes=8)=\"Domain.T\""]"#),
+        "{spoofed_ref}"
+    );
+
+    let spoofed_nested = render_class(
+        "classDiagram\nclass A\nclass B\nA --> B : relationLabel=[bytes=1 \"x\"]",
+        &AsciiRenderOptions::ascii(),
+    )
+    .expect("nested relationLabel title should render injectively");
+    assert!(
+        spoofed_nested.contains(r#"relationLabel=[bytes=27 "relationLabel=[bytes=1 \"x\"]"]"#),
+        "{spoofed_nested}"
+    );
+
+    let spoofed_member = render_class(
+        "classDiagram\nclass A\nclass B\nA --> B : member(bytes=1)=\"A\"",
+        &AsciiRenderOptions::ascii(),
+    )
+    .expect("spoofed member provenance title should render");
+    assert!(
+        spoofed_member.contains(r#"relationLabel=[bytes=19 "member(bytes=1)=\"A\""]"#),
+        "{spoofed_member}"
+    );
+}
+
+#[test]
+fn class_mixed_plain_and_multiplicity_self_loops_preserve_all_labels() {
+    let rendered = render_class(
+        concat!(
+            "classDiagram\n",
+            "class Node\n",
+            "Node --> Node : plain\n",
+            "Node \"1\" --> \"*\" Node : weighted\n",
+        ),
+        &AsciiRenderOptions::ascii(),
+    )
+    .expect("mixed plain and endpoint-labeled self-loops should route cleanly");
+
+    assert!(!rendered.contains("relations:"), "{rendered}");
+    assert_eq!(rendered.matches('^').count(), 2, "{rendered}");
+    for expected in ["Node", "plain", "weighted", "1", "*"] {
+        assert_eq!(
+            rendered.matches(expected).count(),
+            1,
+            "mixed self-loops must preserve {expected:?} once:\n{rendered}"
+        );
+    }
 }
 
 #[test]

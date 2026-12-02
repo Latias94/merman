@@ -245,6 +245,47 @@ pub(super) fn relation_label(
     .unwrap_or_default())
 }
 
+pub(super) fn routed_relation_label(
+    raw: &str,
+    profile: TerminalWidthProfile,
+    resources: &ResourceContext,
+) -> Result<Vec<SafeTextLine>> {
+    let lines = relation_label(raw, profile, resources)?;
+    if lines.is_empty() {
+        return Ok(lines);
+    }
+    const RESERVED: [&str; 5] = [
+        "endpoint1:",
+        "endpoint2:",
+        "endpointRef(bytes=",
+        "member(bytes=",
+        "relationLabel=[bytes=",
+    ];
+    let mut needs_framing = false;
+    for line in &lines {
+        resources.checkpoint()?;
+        resources.charge_layout_work(line.plain_bytes().max(1))?;
+        if RESERVED
+            .iter()
+            .any(|reserved| line.as_str().contains(reserved))
+        {
+            needs_framing = true;
+        }
+    }
+    if !needs_framing {
+        return Ok(lines);
+    }
+    let mut framed = reserved(lines.len())?;
+    for line in lines {
+        framed.push(SafeTextLine::try_build(profile, resources, |builder| {
+            builder.push_static("relationLabel=[")?;
+            push_quoted_line(builder, &line)?;
+            builder.push_static("]")
+        })?);
+    }
+    Ok(framed)
+}
+
 pub(super) fn multiplicity_lines(
     end: ClassEdgeEnd<'_>,
     profile: TerminalWidthProfile,
@@ -259,15 +300,23 @@ pub(super) fn multiplicity_lines(
         profile,
         resources,
     )?;
-    resources.charge_layout_work(raw.len())?;
-    if ![
+    const RESERVED: [&str; 3] = [
         "endpointRef(bytes=",
         "member(bytes=",
         "endpointLabel=[bytes=",
-    ]
-    .into_iter()
-    .any(|reserved| raw.contains(reserved))
-    {
+    ];
+    let mut needs_framing = false;
+    for line in &lines {
+        resources.checkpoint()?;
+        resources.charge_layout_work(line.plain_bytes().max(1))?;
+        if RESERVED
+            .iter()
+            .any(|reserved| line.as_str().contains(reserved))
+        {
+            needs_framing = true;
+        }
+    }
+    if !needs_framing {
         return Ok(lines);
     }
     let mut framed = reserved(lines.len())?;

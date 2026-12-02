@@ -53,21 +53,23 @@ pub(in crate::graph::routing) fn plan_self_loop_candidates(
         request.charset,
         request.graph.direction,
     );
-    let private_source = request.edge.start_marker != GraphEdgeMarker::Open;
-    let mut mixed_loop_strokes = false;
+    let private_source =
+        request.edge.start_marker != GraphEdgeMarker::Open || request.edge.start_label.is_some();
+    let mut separate_loops = private_source || request.edge.end_label.is_some();
     for edge in request.edges {
         execution.checkpoint(OperationPhase::Layout)?;
         resources.charge_layout_work(1)?;
         if edge.from == request.from.id
             && edge.to == request.from.id
             && edge.stroke.is_visible()
-            && edge.stroke != request.edge.stroke
+            && (edge.stroke != request.edge.stroke
+                || edge.start_label.is_some()
+                || edge.end_label.is_some())
         {
-            mixed_loop_strokes = true;
+            separate_loops = true;
             break;
         }
     }
-    let separate_loops = private_source || mixed_loop_strokes;
     let start_y = if !separate_loops {
         request.from.center_y()
     } else {

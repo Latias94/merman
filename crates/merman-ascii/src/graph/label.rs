@@ -50,6 +50,7 @@ pub(super) struct GraphLabelMetrics {
 pub(super) struct GraphNodeLabelPlan {
     kind: GraphNodeLabelPlanKind,
     tabular: bool,
+    left_align_header: bool,
     primary: GraphLabelSectionPlan,
     sections: Vec<GraphLabelSectionPlan>,
     metrics: GraphLabelMetrics,
@@ -98,6 +99,7 @@ struct GraphLabelPartPlan {
 pub(crate) struct DeferredGraphNodeLabelPlan<'a> {
     kind: GraphNodeLabelPlanKind,
     tabular: bool,
+    left_align_header: bool,
     primary: DeferredGraphLabelSectionPlan<'a>,
     sections: Vec<DeferredGraphLabelSectionPlan<'a>>,
     metrics: GraphLabelMetrics,
@@ -156,6 +158,7 @@ pub(super) struct GraphLabel {
     width_profile: TerminalWidthProfile,
     compartment_breaks: Vec<usize>,
     tabular: bool,
+    left_align_header: bool,
 }
 
 impl GraphLabel {
@@ -186,6 +189,7 @@ impl GraphLabel {
             width_profile,
             compartment_breaks: Vec::new(),
             tabular: false,
+            left_align_header: false,
         }
     }
 
@@ -268,6 +272,15 @@ impl GraphLabel {
         self.tabular
     }
 
+    pub(super) fn uses_tabular_block_width(&self, line_index: usize) -> bool {
+        self.tabular
+            && (self.left_align_header
+                || self
+                    .compartment_breaks
+                    .first()
+                    .is_some_and(|&start| line_index >= start))
+    }
+
     pub(super) fn compartment_breaks(&self) -> &[usize] {
         &self.compartment_breaks
     }
@@ -321,6 +334,7 @@ impl GraphLabel {
             width_profile,
             compartment_breaks: compartment_break_after.into_iter().collect(),
             tabular: false,
+            left_align_header: false,
         }
     }
 
@@ -383,6 +397,7 @@ impl GraphLabel {
             width_profile,
             compartment_breaks: Vec::new(),
             tabular: false,
+            left_align_header: false,
         })
     }
 
@@ -737,6 +752,7 @@ impl<'a> DeferredGraphNodeLabelPlan<'a> {
         Ok(Self {
             kind: GraphNodeLabelPlanKind::Single,
             tabular: false,
+            left_align_header: false,
             sections: Vec::new(),
             metrics: graph_label_metrics(metrics.max_width, metrics.line_count, resources)?,
             document_cells: metrics.document_cells,
@@ -820,7 +836,7 @@ impl<'a> DeferredGraphNodeLabelPlan<'a> {
         self.document_cells
     }
 
-    /// Dense body rows share one text-block origin; the title retains its own divider.
+    /// Dense body rows share one text-block origin; the title remains centered above its divider.
     #[cfg(feature = "diagram-usecase")]
     pub(crate) fn table(
         primary: DeferredGraphLabelSectionPlan<'a>,
@@ -834,7 +850,10 @@ impl<'a> DeferredGraphNodeLabelPlan<'a> {
             .try_reserve_exact(1)
             .map_err(|_| label_allocation_failed())?;
         sections.push(secondary);
-        Self::table_sections(primary, sections, diagram_type, width_profile, resources)
+        let mut plan =
+            Self::table_sections(primary, sections, diagram_type, width_profile, resources)?;
+        plan.left_align_header = false;
+        Ok(plan)
     }
 
     pub(crate) fn table_sections(
@@ -846,6 +865,7 @@ impl<'a> DeferredGraphNodeLabelPlan<'a> {
     ) -> crate::Result<Self> {
         let mut plan = Self::single(title, None, diagram_type, width_profile, resources)?;
         plan.tabular = true;
+        plan.left_align_header = true;
         plan.add_sections(sections, resources)?;
         Ok(plan)
     }
@@ -892,6 +912,7 @@ impl<'a> DeferredGraphNodeLabelPlan<'a> {
         plans.push(GraphNodeLabelPlan {
             kind: self.kind,
             tabular: self.tabular,
+            left_align_header: self.left_align_header,
             primary,
             sections,
             metrics: self.metrics,
@@ -1024,6 +1045,7 @@ impl GraphNodeLabelPlan {
         Ok(GraphNodeLabelPlanHandle::Owned(Self {
             kind,
             tabular: false,
+            left_align_header: false,
             primary,
             sections,
             metrics: graph_label_metrics(metrics.max_width, metrics.line_count, resources)?,
@@ -1096,6 +1118,7 @@ impl GraphNodeLabelPlan {
                     width_profile: self.width_profile,
                     compartment_breaks: breaks,
                     tabular: self.tabular,
+                    left_align_header: self.left_align_header,
                 })
             }
             _ => Err(invalid_graph_label_plan(self.diagram_type)),
@@ -1136,6 +1159,7 @@ impl GraphNodeLabelPlan {
             width_profile: self.width_profile,
             compartment_breaks: Vec::new(),
             tabular: self.tabular,
+            left_align_header: self.left_align_header,
         })
     }
 

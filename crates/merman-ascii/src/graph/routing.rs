@@ -875,7 +875,9 @@ fn route_scene_kernel<'a>(
                     && selected.as_ref().is_some_and(|(score, _, plan)| {
                         route_needs_search(forward, *score, plan, defer_loop_labels)
                     });
-            if needs_terminal_search && let Some(start) = pending_self_loop_start.take() {
+            if (needs_terminal_search || !defer_loop_labels)
+                && let Some(start) = pending_self_loop_start.take()
+            {
                 flush_deferred_loop_labels(
                     &mut routes,
                     start,
@@ -895,6 +897,9 @@ fn route_scene_kernel<'a>(
                         resources,
                     )?
                     .map(|(score, plan)| (score, index, plan));
+                    if selected.is_none() {
+                        needs_terminal_search = true;
+                    }
                 }
             }
             if needs_terminal_search && !quality && selected.is_none() {
@@ -956,7 +961,22 @@ fn route_scene_kernel<'a>(
                     occupancy.begin_blocker_collection(resources)?;
                 }
             }
-            if needs_terminal_search
+            let mut optional_resources = if selected.is_some() {
+                resources.remaining_planning_work().map(|remaining| {
+                    // Keep half the remaining private planning slice so optional improvement
+                    // search cannot starve route commit, marker berths, or label allocation.
+                    resources
+                        .clone()
+                        .with_planning_work_allowance(remaining / 2)
+                })
+            } else {
+                None
+            };
+            let run_terminal_search = needs_terminal_search
+                && optional_resources
+                    .as_ref()
+                    .is_none_or(|capped| capped.remaining_planning_work() != Some(0));
+            if run_terminal_search
                 && let Some((score, plan)) = match terminal::plan_terminal_route_with_budget(
                     request,
                     path::RouteObstacles {
@@ -989,7 +1009,7 @@ fn route_scene_kernel<'a>(
                             .expect("scene search budget")
                             .feasibility
                     }),
-                    resources,
+                    optional_resources.as_mut().unwrap_or(resources),
                     execution,
                 ) {
                     Ok(candidate) => candidate,
@@ -1064,6 +1084,7 @@ fn route_scene_kernel<'a>(
             if defer_loop_labels {
                 pending_self_loop_start.get_or_insert(route_index);
             } else {
+                debug_assert!(pending_self_loop_start.is_none());
                 allocate_committed_route_labels(
                     &mut routes,
                     route_index,
@@ -1642,7 +1663,34 @@ fn canonicalize_edges(
     }
 
     let sort_levels = sort_levels(order.len());
-    resources.charge_layout_work(resources.checked_work_mul(order.len(), sort_levels)?)?;
+    if sort_levels > 0 {
+        let mut sort_key_bytes = 0usize;
+        for edge in edges {
+            resources.checkpoint()?;
+            let mut key_bytes = 1usize;
+            for field in [
+                Some(edge.from.as_str()),
+                Some(edge.to.as_str()),
+                explicit_edge_id(edge),
+                edge.label.as_deref(),
+                edge.start_label.as_deref(),
+                edge.end_label.as_deref(),
+                edge.source_port
+                    .as_ref()
+                    .and_then(|port| port.anchor.as_deref()),
+                edge.target_port
+                    .as_ref()
+                    .and_then(|port| port.anchor.as_deref()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                key_bytes = resources.checked_work_add(key_bytes, field.len())?;
+            }
+            sort_key_bytes = resources.checked_work_add(sort_key_bytes, key_bytes)?;
+        }
+        resources.charge_layout_work(resources.checked_work_mul(sort_key_bytes, sort_levels)?)?;
+    }
     order.sort_by(|left, right| {
         compare_edges(&edges[*left], &edges[*right]).then_with(|| left.cmp(right))
     });
@@ -1652,6 +1700,7 @@ fn canonicalize_edges(
         .try_reserve(edges.len())
         .map_err(|_| layout_allocation_failed())?;
     for index in &order {
+        resources.checkpoint()?;
         resources.charge_layout_work(1)?;
         for label in [&edges[*index].start_label, &edges[*index].end_label]
             .into_iter()

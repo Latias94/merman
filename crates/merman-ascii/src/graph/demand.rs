@@ -262,32 +262,34 @@ impl<'a> SceneDemand<'a> {
         id: &str,
         measure_labels: bool,
         resources: &ResourceContext,
-    ) -> Result<isize> {
+    ) -> Result<(isize, isize)> {
         let Some(&index) = self.indices.get(id) else {
-            return Ok(1);
+            return Ok((1, 1));
         };
         let demand = self.endpoints[index];
-        let clearance = if demand.loops > 0 {
-            // Parallel exterior returns need distinct turns, their complete label block,
-            // and reading clearance before the next physical envelope.
-            resources.checked_grid_add(
-                resources.checked_grid_mul(demand.loops, 2)?,
-                resources.checked_grid_add(demand.label_height, 2)?,
-            )?
-        } else if measure_labels && (demand.label_height > 0 || demand.label_width > 0) {
-            // A route between facades needs a reading strip outside both frames.
-            let rows_or_columns = if self.horizontal {
-                demand.label_width
+        let axis_clearance = |label_extent: usize| -> Result<isize> {
+            let clearance = if demand.loops > 0 {
+                // Parallel exterior returns need distinct turns, their complete label block,
+                // and reading clearance before the next physical envelope.
+                resources.checked_grid_add(
+                    resources.checked_grid_mul(demand.loops, 2)?,
+                    resources.checked_grid_add(demand.label_height, 2)?,
+                )?
+            } else if measure_labels && (demand.label_height > 0 || demand.label_width > 0) {
+                // A route between facades needs a reading strip outside both frames along the
+                // axis separating those frames.
+                resources.checked_grid_add(label_extent, 3)?
+            } else if demand.incoming.count > 0 || demand.outgoing.count > 0 {
+                3
             } else {
-                demand.label_height
+                1
             };
-            resources.checked_grid_add(rows_or_columns, 3)?
-        } else if demand.incoming.count > 0 || demand.outgoing.count > 0 {
-            3
-        } else {
-            1
+            isize::try_from(clearance).map_err(|_| resources.grid_overflow())
         };
-        isize::try_from(clearance).map_err(|_| resources.grid_overflow())
+        Ok((
+            axis_clearance(demand.label_width)?,
+            axis_clearance(demand.label_height)?,
+        ))
     }
 }
 

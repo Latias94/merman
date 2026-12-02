@@ -1703,19 +1703,34 @@ fn er_parser_relationship_layouts_render_unrelated_entities_as_components() {
 
 #[test]
 fn er_parser_parallel_relationship_layout_uses_lossless_summary_when_ports_do_not_fit() {
-    let rendered = render_er(
-        "erDiagram\nA ||--|| B : owns\nA ||..o{ B : contains",
-        &AsciiRenderOptions::ascii(),
-    )
-    .expect("parallel ER relationships should preserve every relationship");
+    let input = "erDiagram\nA ||--|| B : owns\nA ||..o{ B : contains";
+    let options = AsciiRenderOptions::ascii();
+    let rendered = render_er(input, &options)
+        .expect("parallel ER relationships should preserve every relationship");
 
     assert!(!rendered.contains("relations:"), "{rendered}");
-    for expected in ["| A |", "| B |", "owns", "contains", "||", "o{"] {
-        assert!(
-            rendered.contains(expected),
-            "parallel ER relationships must preserve {expected:?}:\n{rendered}"
+    assert!(
+        rendered.contains(':'),
+        "non-identifying parallel ER relationship must retain its dotted stroke:\n{rendered}"
+    );
+    for text in ["| A |", "| B |", "owns", "contains"] {
+        assert_eq!(
+            rendered.matches(text).count(),
+            1,
+            "parallel ER relationships must preserve {text:?} once:\n{rendered}"
         );
     }
+    let markers = er_arrow_markers(input, &options, &rendered);
+    assert_eq!(
+        markers.matches("||").count(),
+        3,
+        "parallel ER relationships must retain three exactly-one markers:\n{rendered}"
+    );
+    assert_eq!(
+        markers.matches("o{").count(),
+        1,
+        "parallel ER relationships must retain one zero-or-more marker:\n{rendered}"
+    );
 }
 
 #[test]

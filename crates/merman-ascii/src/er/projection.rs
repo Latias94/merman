@@ -91,6 +91,7 @@ impl<'a> ErProjection<'a> {
                 return Err(unsupported("duplicate ER group ids"));
             }
             route_ids.insert(group.id.as_str(), index);
+            resources.charge_layout_work(group.nodes.len())?;
             endpoints.push(ErEndpoint::Group {
                 group,
                 direction: parse_direction(

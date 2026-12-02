@@ -932,7 +932,7 @@ fn redraw_transformed_node_label(
         } else {
             content_y + layout.label.line_y_offset(line_index)
         };
-        let block_width = if layout.label.is_tabular() {
+        let block_width = if layout.label.uses_tabular_block_width(line_index) {
             layout.label.width()
         } else {
             text_width
@@ -950,7 +950,7 @@ fn redraw_transformed_node_label(
         let text_width = layout.label.line_width(line);
         let transformed_y = transformed_content_y + layout.label.line_y_offset(line_index);
         let contour_y = transform.text_y(transformed_y, height);
-        let block_width = if layout.label.is_tabular() {
+        let block_width = if layout.label.uses_tabular_block_width(line_index) {
             layout.label.width()
         } else {
             text_width

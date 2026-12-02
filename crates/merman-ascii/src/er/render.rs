@@ -5,7 +5,7 @@ use crate::graph::relation::{allocation_failed, join_text_rows, reserved};
 use crate::graph::{
     AsciiGraph, DeferredGraphLabelSectionPlan, DeferredGraphNodeLabelPlan, GraphEdgeAttrs,
     GraphEdgeMarker, GraphEdgeStroke, GraphNodeSemantics, GraphNodeShape, GraphNodeStyle,
-    render_graph_canvas,
+    prepare_graph_canvas,
 };
 use crate::operation::AsciiExecution;
 use crate::options::{
@@ -72,12 +72,12 @@ fn render_er_diagram(
         structural_charset: options.structural_charset(),
         terminal_width_profile: options.terminal_width_profile,
     };
-    let mut regions = reserved(projection.components.len())?;
+    let mut planned = reserved(projection.components.len())?;
     let mut extent = resources.grid_extent(0, 0)?;
     for component in &projection.components {
         resources.checkpoint()?;
         let mut graph = project_component(&projection, component, &resources, options)?;
-        let gap = usize::from(!regions.is_empty());
+        let gap = usize::from(!planned.is_empty());
         let mut append_extent = |width, height| {
             extent = extend_document(
                 extent,
@@ -87,7 +87,7 @@ fn render_er_diagram(
             )?;
             Ok(())
         };
-        let (canvas, summarize_all) = match render_graph_canvas(
+        let (prepared, summarize_all) = match prepare_graph_canvas(
             &graph,
             &policy,
             &resources,
@@ -95,7 +95,7 @@ fn render_er_diagram(
             Some(COMPONENT_ROUTING_WORK),
             &mut append_extent,
         ) {
-            Ok(canvas) => (canvas, false),
+            Ok(prepared) => (prepared, false),
             Err(
                 AsciiError::PortCapacityExceeded { .. }
                 | AsciiError::RoutingSearchExhausted { .. }
@@ -114,7 +114,7 @@ fn render_er_diagram(
                     summary_policy.rank_gap_x = 4;
                     summary_policy.rank_gap_y = 1;
                 }
-                let canvas = render_graph_canvas(
+                let prepared = prepare_graph_canvas(
                     &graph,
                     &summary_policy,
                     &resources,
@@ -122,7 +122,7 @@ fn render_er_diagram(
                     None,
                     &mut append_extent,
                 )?;
-                (canvas, true)
+                (prepared, true)
             }
             Err(error) => return Err(error),
         };
@@ -136,13 +136,18 @@ fn render_er_diagram(
                 &resources,
             )?;
         }
-        regions.push((canvas, summary));
+        planned.push((prepared, summary));
     }
     execution.admit_primary_extent(
         extent.width(),
         extent.height(),
         policy.terminal_width_profile,
     )?;
+    let mut regions = reserved(planned.len())?;
+    for (prepared, summary) in planned {
+        let canvas = prepared.paint(&resources, execution)?;
+        regions.push((canvas, summary));
+    }
     let blank = StyledLine::with_resources(policy.terminal_width_profile, &resources);
     let rows = regions
         .iter()

@@ -253,16 +253,33 @@ fn render_graph_with_resolved_policy_and_execution_inner(
         .finish_with_options_with_execution(options, execution)
 }
 
-/// Paints one component for a caller that admits and encodes the combined document.
+/// A planned graph component whose geometry has been admitted before canvas painting.
 #[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
-pub(crate) fn render_graph_canvas(
+pub(crate) struct PreparedGraphCanvas(PreparedGraphRender);
+
+#[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
+impl PreparedGraphCanvas {
+    pub(crate) fn paint(
+        self,
+        resources: &ResourceContext,
+        execution: AsciiExecution<'_>,
+    ) -> Result<RawCanvas> {
+        let execution = execution.with_viewport(crate::AsciiViewportPolicy::unrestricted());
+        let mut emit = execution.resource_context(resources, merman_model::OperationPhase::Emit);
+        paint_graph_render_controlled(self.0, &mut emit, execution)
+    }
+}
+
+/// Plans one component for a caller that admits the combined document before painting.
+#[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
+pub(crate) fn prepare_graph_canvas(
     graph: &AsciiGraph,
     layout_policy: &GraphLayoutPolicy,
     resources: &ResourceContext,
     execution: AsciiExecution<'_>,
     planning_allowance: Option<usize>,
     admit_extent: impl FnOnce(usize, usize) -> Result<()>,
-) -> Result<RawCanvas> {
+) -> Result<PreparedGraphCanvas> {
     let budget = crate::operation::GraphPlanningBudget::for_presentation_and_policy(
         crate::AsciiGraphPresentation::Strict,
         resources.policy(),
@@ -290,8 +307,7 @@ pub(crate) fn render_graph_canvas(
         execution,
     )?;
     admit_extent(prepared.width, prepared.height)?;
-    let mut emit = execution.resource_context(&layout, merman_model::OperationPhase::Emit);
-    paint_graph_render_controlled(prepared, &mut emit, execution)
+    Ok(PreparedGraphCanvas(prepared))
 }
 
 #[cfg(any(
