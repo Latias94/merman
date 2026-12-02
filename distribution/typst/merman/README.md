@@ -348,7 +348,7 @@ Without raw options, precedence is field-specific:
 
 | Parameter | Meaning |
 | --- | --- |
-| `pipeline` | `"resvg-safe"` defaults to compact static SVG. Use `"resvg-safe-full"` to retain full generated CSS, `"parity"` for Mermaid-like SVG DOM, or `"readable"` for inspection. The latter two can emit HTML labels that Typst cannot render. |
+| `pipeline` | `"resvg-safe"` defaults to compact static SVG without HTML `foreignObject` labels. Use `"parity"` for Mermaid-like SVG DOM or `"readable"` for inspection; the latter two can emit HTML labels that Typst cannot render. |
 | `site-config` | Bounded Mermaid site configuration, including algorithm selection. |
 | `layout` | Binding layout fields for container geometry and supported layout adaptation. |
 | `container-width`, `container-height` | `layout.container_width` / `layout.container_height` shorthands, as absolute Typst lengths or CSS pixel numbers. |

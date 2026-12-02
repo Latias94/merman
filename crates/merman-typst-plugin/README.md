@@ -41,7 +41,7 @@ compiler's default linker exports. No other function, memory, table, or global e
 
 `theme_catalog_json` returns shared catalog schema 2 and appears as `theme-catalog` in `metadata_ids`. `theme_operation_json` accepts `export-theme-preset` with raw UTF-8 preset ID bytes and `resolve-theme` with a JSON object containing `document` and optional `appearance`, `auto_fix_contrast`, and `expand`. Pass empty `options_json` bytes for both operations.
 
-SVG rendering defaults to static `resvg-safe` when `svg.pipeline` is omitted or null. Explicit pipeline choices are preserved, including `resvg-safe-full` to retain full generated CSS.
+SVG rendering defaults to static `resvg-safe` when `svg.pipeline` is omitted or null. Explicit pipeline choices such as `"parity"` and `"readable"` are preserved.
 
 For SVG rendering, Typst's effective default combines the `constrained` base profile with the
 shared `interactive` layout-work allowance, currently 14,100,000 units. An omitted or null

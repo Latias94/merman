@@ -936,7 +936,7 @@ fn render_svg_json_defaults_raw_options_to_resvg_safe() {
 
 #[cfg(all(feature = "layout-dagre", feature = "diagram-flowchart"))]
 #[test]
-fn resvg_safe_static_keeps_classic_flowchart_body_and_elides_unused_rules() {
+fn resvg_safe_static_keeps_classic_flowchart_labels_and_elides_unused_rules() {
     let source = b"flowchart TD\nA[Start] --> B{Ready?}\nB -->|Yes| C[Done]";
     let render = |pipeline| {
         let options = json!({
@@ -949,20 +949,19 @@ fn resvg_safe_static_keeps_classic_flowchart_body_and_elides_unused_rules() {
         assert_success_envelope(&payload, RENDER_OPERATION);
         payload["data"]["svg"].as_str().unwrap().to_owned()
     };
-    let full = render("resvg-safe-full");
+    let parity = render("parity");
     let compact = render("resvg-safe");
-    let (full_style, full_body) = full.split_once("</style>").unwrap();
+    let (parity_style, _) = parity.split_once("</style>").unwrap();
     let (compact_style, compact_body) = compact.split_once("</style>").unwrap();
-    assert_eq!(compact_body, full_body);
     assert!(compact_body.contains(">Ready?</text>"));
     assert!(!compact.contains("<foreignObject"));
-    assert!(full_style.contains("data-color-id=\"color-0\""));
+    assert!(parity_style.contains("data-color-id=\"color-0\""));
     assert!(!compact_style.contains("data-color-id=\"color-0\""));
     assert!(
-        compact.len() * 5 < full.len() * 3,
+        compact.len() * 5 < parity.len() * 3,
         "{} bytes vs {} bytes",
         compact.len(),
-        full.len()
+        parity.len()
     );
 }
 
