@@ -17,6 +17,8 @@ pub(crate) use execute::execute_render;
 pub(crate) use execute::execute_rustdoc_svg_raw;
 #[cfg(feature = "icons")]
 pub(crate) use icons::{resolve_local_icon_paths, validate_icon_source_count};
+#[cfg(all(feature = "parallel-markdown", feature = "rustdoc"))]
+pub(crate) use markdown_export::try_map_render_jobs;
 #[cfg(feature = "markdown")]
 pub(crate) use markdown_export::{MarkdownRenderContext, render_charts as render_markdown_charts};
 #[cfg(feature = "svg")]
