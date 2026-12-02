@@ -1,0 +1,64 @@
+name: Update Rust Caches
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/update-caches.yml"
+  schedule:
+    - cron: "17 1 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-caches-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  warm-build-test-cache:
+    name: warm build-test cache (${{ matrix.os }})
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-26.04
+          - macos-26
+          - windows-2025
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Install Linux font build dependencies
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update --error-on=any
+          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev pkg-config
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: ci-build-test
+          cache-targets: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
+
+      - name: Warm workspace dependency artifacts
+        run: cargo check --locked --workspace --all-targets --all-features

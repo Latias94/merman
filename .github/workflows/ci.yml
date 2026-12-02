@@ -23,7 +23,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
   ci-plan:
@@ -91,7 +91,7 @@ jobs:
               base="$PUSH_BASE_SHA"
               head="$PUSH_HEAD_SHA"
               extra=(--push-event "${GITHUB_EVENT_PATH:-}")
-              extra+=(--push-full --reason "main push full lifecycle")
+              extra+=(--push-diff --reason "main push diff-scoped lifecycle")
               ;;
             schedule|workflow_dispatch)
               base="$PUSH_HEAD_SHA"
@@ -99,7 +99,7 @@ jobs:
               if [[ "$EVENT_NAME" == workflow_dispatch && "$ALL_OWNERS" == true ]]; then
                 extra=(--select-all --reason "manual full owner verification")
               elif [[ "$EVENT_NAME" == schedule ]]; then
-                extra=(--select-owner core --select-owner arch --select-svg-parity --reason "scheduled full host and package safety net")
+                extra=(--select-all --reason "scheduled full owner safety net")
               else
                 extra=(--select-owner core --select-svg-parity --reason "manual full host safety net")
               fi
@@ -257,8 +257,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -277,12 +275,10 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          cache-targets: false
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.20.1"
+          shared-key: ci-cli-contracts
+          cache-targets: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
 
       - name: Install CLI build dependencies and asset validators
         timeout-minutes: 10
@@ -364,8 +360,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.ci-plan.outputs.host_matrix == 'true' && '{"include":[{"os":"ubuntu-26.04","parity":true},{"os":"macos-26","parity":false},{"os":"windows-2025","parity":false}]}' || '{"include":[{"os":"ubuntu-26.04","parity":true}]}') }}
@@ -439,12 +433,10 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          cache-targets: false
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.20.1"
+          shared-key: ci-build-test
+          cache-targets: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
 
       - name: Validate PowerShell CLI completion (Windows)
         if: runner.os == 'Windows'
@@ -606,8 +598,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -624,12 +614,10 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          cache-targets: false
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.20.1"
+          shared-key: ci-shoal-stress
+          cache-targets: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
 
       - name: Install Linux font dependencies and test fonts
         timeout-minutes: 10
@@ -694,8 +682,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
       STRICT_FEATURE_MATRIX: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.all_owners || false)) }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -731,12 +717,10 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          cache-targets: false
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.20.1"
+          shared-key: ci-feature-contracts
+          cache-targets: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
 
       - name: Install Linux font dependencies and test fonts
         timeout-minutes: 10
@@ -883,8 +867,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -901,12 +883,10 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          cache-targets: false
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.20.1"
+          shared-key: ci-theme-contracts
+          cache-targets: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
 
       - name: Install Linux font dependencies and test fonts
         timeout-minutes: 10
@@ -935,8 +915,6 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_RELEASE_DEBUG: "0"
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -944,12 +922,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: svg-parity
-          cache-targets: false
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.20.1"
+          shared-key: ci-svg-parity
+          cache-targets: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
       - name: Install Linux font build dependencies
         run: |
           sudo apt-get update --error-on=any
@@ -1092,13 +1068,10 @@ jobs:
         if: matrix.candidate == 'node-wasm'
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          cache-targets: false
-
-      - name: Setup sccache for Node-WASM
-        if: matrix.candidate == 'node-wasm'
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.20.1"
+          shared-key: ci-node-wasm
+          cache-targets: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
 
       - name: Install pinned wasm-pack for real Node candidates
         if: matrix.candidate == 'node-wasm'
@@ -1130,8 +1103,6 @@ jobs:
         if: matrix.candidate == 'node-wasm'
         env:
           CARGO_INCREMENTAL: "0"
-          SCCACHE_GHA_ENABLED: "true"
-          RUSTC_WRAPPER: sccache
         run: node platforms/node/scripts/build-candidate.mjs --candidate node-wasm
 
       - name: Assemble and install-smoke the Node-WASM npm package
@@ -1202,8 +1173,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
       TYPST_CLI_VERSION: "0.15.1"
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1218,12 +1187,10 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          cache-targets: false
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.20.1"
+          shared-key: ci-typst-package
+          cache-targets: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
 
       - name: Install wasm-tools
         uses: taiki-e/install-action@v2.90.6
@@ -1315,7 +1282,10 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          shared-key: ci-typst-package-compat
           cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
 
       - name: Install wasm-tools
         uses: taiki-e/install-action@v2.90.6
@@ -1415,8 +1385,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1432,12 +1400,10 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          cache-targets: false
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.20.1"
+          shared-key: ci-platform-bindings
+          cache-targets: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2.23.0
@@ -1462,8 +1428,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1483,12 +1447,10 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          shared-key: ci-android-instrumentation
           cache-targets: false
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.20.1"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
 
       - name: Setup JDK
         uses: actions/setup-java@v6.3.0
@@ -1551,8 +1513,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1572,12 +1532,10 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          shared-key: ci-python-uniffi-wheel
           cache-targets: false
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.20.1"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
 
       - name: Build and smoke Python UniFFI wheel
         run: python scripts/build-python-uniffi-wheel.py --run-smoke
@@ -1591,8 +1549,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1604,12 +1560,10 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          shared-key: ci-c-ffi-example
           cache-targets: false
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.20.1"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
 
       - name: Build merman C ABI library
         run: python3 scripts/artifact_profile_recipe.py c-abi-native --build --locked
@@ -1668,8 +1622,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1684,12 +1636,10 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          shared-key: ci-apple-uniffi-smoke
           cache-targets: false
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.20.1"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
 
       - name: Build Apple XCFramework
         env:
