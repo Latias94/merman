@@ -12,6 +12,7 @@ use super::BlockNode;
 #[derive(Debug)]
 pub struct BlockNodeSource<'a> {
     pub(crate) color_index: Option<usize>,
+    pub(crate) ordinal: Option<usize>,
     pub label: &'a str,
     pub block_type: &'a str,
     pub(crate) classes: &'a [String],
@@ -21,9 +22,10 @@ pub struct BlockNodeSource<'a> {
 }
 
 impl<'a> BlockNodeSource<'a> {
-    fn new(node: &'a BlockNode, color_index: Option<usize>) -> Self {
+    fn new(node: &'a BlockNode, color_index: Option<usize>, ordinal: Option<usize>) -> Self {
         Self {
             color_index,
+            ordinal,
             label: &node.label,
             block_type: &node.block_type,
             classes: &node.classes,
@@ -79,6 +81,7 @@ pub fn resolve_block_node_sources(
         pending.extend(node.children.iter().copied());
     }
     let mut sources = HashMap::new();
+    let mut next_ordinal = 0;
     for (index, node) in model.blocks_flat.iter().enumerate() {
         if !visible[index] {
             continue;
@@ -87,7 +90,16 @@ pub fn resolve_block_node_sources(
         sources
             .entry(node.id.as_str())
             .and_modify(|source: &mut BlockNodeSource<'_>| source.merge(node, color_index))
-            .or_insert_with(|| BlockNodeSource::new(node, color_index));
+            .or_insert_with(|| {
+                let ordinal = (Some(index) != root
+                    && !matches!(node.block_type.as_str(), "composite" | "space"))
+                .then(|| {
+                    let ordinal = next_ordinal;
+                    next_ordinal += 1;
+                    ordinal
+                });
+                BlockNodeSource::new(node, color_index, ordinal)
+            });
     }
     sources
 }

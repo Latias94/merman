@@ -1,0 +1,118 @@
+{
+  "$schema": "https://merman.dev/schemas/theme-v2.schema.json",
+  "schema_version": 2,
+  "id": "bauhaus",
+  "name": "Bauhaus",
+  "description": "Dessau modernist poster and neo-brutalist theme with warm newsprint stock, crisp black block shadows, and primary vermilion, cobalt, and ochre accents.",
+  "category": "art",
+  "typography": {
+    "sans": [
+      "Space Grotesk",
+      "Inter",
+      "Segoe UI",
+      "Arial",
+      "Noto Sans SC",
+      "sans-serif"
+    ],
+    "mono": [
+      "JetBrains Mono",
+      "Cascadia Mono",
+      "Consolas",
+      "Noto Sans Mono CJK SC",
+      "monospace"
+    ],
+    "serif": [
+      "Newsreader",
+      "Georgia",
+      "Noto Serif SC",
+      "serif"
+    ],
+    "body_family": "sans",
+    "title_family": "sans",
+    "code_family": "mono",
+    "base_size_px": 14,
+    "title_weight": 800,
+    "label_weight": 600
+  },
+  "form": {
+    "density": "balanced",
+    "radius": 0,
+    "container_radius": 0,
+    "stroke_width": 1.8,
+    "connector_width": 1.8,
+    "edge_style": "orthogonal",
+    "marker_style": "filled",
+    "edge_label_bg": "canvas",
+    "chart": {
+      "gridlines": true,
+      "bar_radius": 0,
+      "line_markers": true,
+      "pie_gap_px": 2,
+      "pie_opacity": 1.0
+    }
+  },
+  "appearances": {
+    "light": {
+      "seed": {
+        "canvas": "#F5EFE1",
+        "surface": "#FFFDF7",
+        "ink": "#121212",
+        "accent": "#C92A1D",
+        "callout": "#F6D55C"
+      },
+      "roles": {
+        "surface.container": "#EAE2CE",
+        "surface.emphasis": "#F6D55C",
+        "stroke.border": "#121212",
+        "stroke.connector": "#121212",
+        "stroke.guide": "#B8AE98",
+        "text.muted": "#403C34",
+        "text.title": "#A82015",
+        "text.callout": "#121212",
+        "text.on_emphasis": "#121212"
+      },
+      "canvas": {
+        "textures": [
+          {
+            "kind": "fibers",
+            "color": "#8C7F65",
+            "opacity": 0.05,
+            "angle_deg": 18,
+            "cross": false
+          }
+        ]
+      },
+      "elevation": {
+        "kind": "layered_stack",
+        "layers": [
+          {
+            "dx": 4.5,
+            "dy": 4.5,
+            "blur": 0,
+            "color": "#121212",
+            "opacity": 1.0
+          }
+        ]
+      },
+      "data": {
+        "ink": [
+          "#A82015",
+          "#134299",
+          "#825800",
+          "#0C6454",
+          "#121212",
+          "#781E63"
+        ],
+        "fill": [
+          "#F3A49B",
+          "#A7C7F8",
+          "#F6D55C",
+          "#9CE0D0",
+          "#D6CFC0",
+          "#E4B5DF"
+        ],
+        "fill_ink": "#121212"
+      }
+    }
+  }
+}

@@ -153,7 +153,7 @@ val factsJson = Merman.analyzeDocumentFactsJson(
 
 ## Diagram Themes
 
-Read the schema-2 catalog to populate a theme picker. Each of the 13 preset entries has an `id`,
+Read the schema-2 catalog to populate a theme picker. Each preset entry has an `id`,
 `category`, `appearances`, `default_appearance`, and six `swatches` from the default appearance.
 
 ```kotlin

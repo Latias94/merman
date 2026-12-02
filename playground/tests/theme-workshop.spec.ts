@@ -42,7 +42,7 @@ test("the runtime gallery applies native presets and offers Mermaid Classic", as
   const panel = await openWorkshop(page);
   await panel.getByRole("tab", { name: "Themes", exact: true }).click();
   const gallery = panel.getByTestId("theme-gallery");
-  await expect(gallery.locator("[data-theme-preset]")).toHaveCount(13);
+  await expect(gallery.locator("[data-theme-preset]")).toHaveCount(21);
   for (const group of ["Reading", "Editor", "Art"]) await expect(gallery.getByRole("region", { name: group, exact: true })).toBeVisible();
   const studio = gallery.locator('[data-theme-preset="studio"]');
   await expect(studio.locator("[data-preset-swatch]")).toHaveCount(6);
@@ -172,7 +172,7 @@ test("the theme library previews a shared workspace without applying changes unt
   };
 
   await expectThemeDetail(library, "Tokyo");
-  await expect(library.locator("[data-browser-preset]")).toHaveCount(13);
+  await expect(library.locator("[data-browser-preset]")).toHaveCount(21);
   await expectWorkspace("Theme: Forest");
 
   await library.locator('[data-browser-preset="studio"]').click();

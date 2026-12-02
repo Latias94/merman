@@ -1043,7 +1043,7 @@ pub fn measure_c4_relation(
 /// Lays out a typed C4 render model without a compatibility-JSON round trip.
 pub(super) fn layout_c4_diagram_typed(
     model: &C4DiagramModel,
-    effective_config: &Value,
+    effective_config: &merman_model::presentation::PresentationConfig,
     typography: &super::C4TypographyThemePlan,
     measurer: &dyn TextMeasurer,
     container: Size2D<f64>,
@@ -1051,8 +1051,11 @@ pub(super) fn layout_c4_diagram_typed(
     work: &OperationWorkMeter,
 ) -> Result<C4DiagramLayout> {
     work.charge(1)?;
-    let c4_cfg = C4ConfigView::new(effective_config);
-    let conf = c4_cfg.layout_settings();
+    let c4_cfg = C4ConfigView::new(effective_config.as_value());
+    let mut conf = c4_cfg.layout_settings();
+    if let Some(native) = typography.native_style() {
+        conf.apply_density(native.density, Some(effective_config));
+    }
 
     let c4_shape_in_row = model.layout.c4_shape_in_row.max(1.0);
     let c4_boundary_in_row = model.layout.c4_boundary_in_row.max(1.0);

@@ -1,5 +1,7 @@
-use merman_model::families::xy_chart::{XyChartDiagramRenderModel, XyChartPlotType};
-use merman_render_core::config::ConfigLookup;
+use merman_model::{
+    families::xy_chart::{XyChartDiagramRenderModel, XyChartPlotType},
+    presentation::PresentationConfig,
+};
 use merman_theme_contract::v2::FamilyTheme;
 
 use super::css_binding::XyChartCssBinding;
@@ -35,7 +37,7 @@ impl XyChartSeriesPaintPlan {
 
     /// `mermaid_plot_color` selects the host's classic palette color for a series index.
     pub fn new(
-        config: &impl ConfigLookup,
+        config: &PresentationConfig,
         model: &XyChartDiagramRenderModel,
         native: Option<&FamilyTheme>,
         mermaid_plot_color: impl Fn(usize) -> String,
@@ -44,6 +46,10 @@ impl XyChartSeriesPaintPlan {
             Some(theme) => XyChartCssBinding::native(&theme.roles),
             None => XyChartCssBinding::resolve(config),
         };
+        let mut chart_config = parse_chart_config(config, model);
+        if let Some(theme) = native {
+            chart_config.apply_density(theme.form.density, config);
+        }
         Self {
             paints: model
                 .plots
@@ -89,7 +95,7 @@ impl XyChartSeriesPaintPlan {
                     }
                 })
                 .collect(),
-            chart_config: parse_chart_config(config, model),
+            chart_config,
             css,
         }
     }

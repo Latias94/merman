@@ -12,6 +12,7 @@ pub struct ErNativeStyle {
     pub title_family: Option<String>,
     pub(super) font_size: Option<f64>,
     min_entity_height: Option<f64>,
+    layout_scales: [f64; 4],
     pub title_weight: String,
     pub(super) heading_ink: String,
     pub guide: String,
@@ -54,12 +55,27 @@ impl ErNativeStyle {
             }
         }
         .to_string();
+        let (padding, spacing) = theme.form.density.scales();
+        let layout_scales = [
+            ("er.diagramPadding", padding),
+            ("er.entityPadding", padding),
+            ("er.nodeSpacing", spacing),
+            ("er.rankSpacing", spacing),
+        ]
+        .map(|(path, scale)| {
+            if config.explicit_config_owns_path(path) {
+                1.0
+            } else {
+                scale
+            }
+        });
         Self {
             body_family: theme_family_active.then(|| family(typography.body_family)),
             code_family: family(typography.code_family),
             title_family: theme_family_active.then(|| family(typography.title_family)),
             font_size: (!owns(&["fontSize", "er.fontSize"])).then_some(typography.base_size_px),
             min_entity_height,
+            layout_scales,
             title_weight: typography.title_weight.to_string(),
             heading_ink: roles.text_on_emphasis.to_string(),
             guide: roles.stroke_guide.to_string(),
@@ -76,6 +92,19 @@ impl ErNativeStyle {
     pub(super) fn apply_layout(&self, settings: &mut super::ErLayoutSettings) {
         settings.code_family = Some(self.code_family.clone());
         settings.calculation_style = settings.label_style.clone();
-        settings.entity_measurement.min_entity_height = self.min_entity_height;
+        self.apply_entity_measurement(&mut settings.entity_measurement);
+        let [_, _, node_spacing, rank_spacing] = self.layout_scales;
+        settings.node_spacing *= node_spacing;
+        settings.rank_spacing *= rank_spacing;
+    }
+
+    pub(super) fn apply_entity_measurement(
+        &self,
+        settings: &mut super::ErEntityMeasurementSettings,
+    ) {
+        let [diagram_padding, entity_padding, _, _] = self.layout_scales;
+        settings.min_entity_height = self.min_entity_height;
+        settings.diagram_padding *= diagram_padding;
+        settings.entity_padding *= entity_padding;
     }
 }

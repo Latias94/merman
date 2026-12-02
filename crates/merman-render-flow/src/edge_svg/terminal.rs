@@ -131,7 +131,13 @@ impl FlowchartEdgeTerminal<'_> {
             #[cfg(feature = "layout-layered")]
             axes,
         );
+        let rough_d = if after_paint_d.is_none() {
+            geometry.emitted_d_for_label
+        } else {
+            None
+        };
         let neo_edge_mask = if data_look.is_neo()
+            && rough_d.is_none()
             && !self.animation.is_active()
             && let Some(path_length) = geometry.neo_edge_path_length(edge)
         {
@@ -145,13 +151,9 @@ impl FlowchartEdgeTerminal<'_> {
         } else {
             None
         };
-        let d = after_paint_d
-            .or(geometry.emitted_d_for_label)
-            .unwrap_or(geometry.d);
-        let centerline = (ctx.canonical && !geometry.line_hop_applied && after_paint_d.is_none())
-            .then_some(geometry.emitted_d_for_label)
-            .flatten()
-            .map(|_| geometry.d);
+        let d = after_paint_d.or(rough_d).unwrap_or(geometry.d);
+        let centerline = (ctx.canonical && !geometry.line_hop_applied && rough_d.is_some())
+            .then_some(geometry.d);
 
         scratch.class_attr.clear();
         write_flowchart_edge_class_attr(

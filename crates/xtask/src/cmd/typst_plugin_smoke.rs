@@ -976,7 +976,7 @@ fn validate_theme_operations(instance: &mut PluginInstance) -> Result<(), XtaskE
     if catalog["schema_version"] != 2
         || catalog["presets"]
             .as_array()
-            .is_none_or(|presets| presets.len() != 13)
+            .is_none_or(|presets| presets.len() != 21)
         || !catalog["mermaid_themes"].is_array()
         || !catalog["families"].is_array()
     {

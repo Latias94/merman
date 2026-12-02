@@ -39,7 +39,7 @@ impl ArchitecturePreparedArtifact {
             measurer,
             operation_seed,
             work_meter,
-            group_theme.native_style().map(|native| &native.layout_text),
+            group_theme.native_style(),
         )?;
         Ok(Self {
             layout,

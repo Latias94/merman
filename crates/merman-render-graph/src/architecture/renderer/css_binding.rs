@@ -81,7 +81,9 @@ impl ArchitectureCssBinding {
         self.common = self.common.clone().with_text_color(&native.text_ink);
         self.arch_font_size_px = native.layout_text.font_size;
         if !config.explicit_config_owns_path("architecture.padding") {
-            self.native_shoal_viewport_padding_px = 12.0;
+            let padding = theme.form.density.scales().0;
+            self.padding_px *= padding;
+            self.native_shoal_viewport_padding_px = 12.0 * padding;
         }
         self.edge_color = authored(
             config,

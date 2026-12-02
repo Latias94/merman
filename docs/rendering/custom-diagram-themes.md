@@ -14,6 +14,14 @@ merman-cli render diagram.mmd --theme studio.theme.json -o diagram.svg
 
 `--theme` accepts an existing regular file with any extension. A bare preset or Mermaid theme ID takes precedence over a file with the same name. Pass `-` to read a theme document from standard input.
 
+Theme v2 ships with 21 built-in presets. `theme list` shows their available appearances and defaults.
+
+| Collection | Preset IDs |
+| --- | --- |
+| Reading | `studio`, `prism`, `paper`, `monograph`, `swiss`, `high-contrast` |
+| Editor | `gruvbox`, `tokyo` |
+| Art | `paper-cut`, `riso`, `carbon-copy`, `blueprint`, `lacquer`, `cyberpunk`, `pop-art`, `aurora`, `sketch`, `bauhaus`, `phosphor`, `ukiyo`, `botanical` |
+
 A document can extend a preset and override only the values it needs. This example changes the accent and shape radius for both appearances.
 
 ```json
@@ -26,6 +34,23 @@ A document can extend a preset and override only the values it needs. This examp
 ```
 
 Themes may declare `light`, `dark`, or both. Within a document, the selected appearance's `seed` and `roles` take precedence over that document's shared values. Both layers of an extending document take precedence over its preset. Set `default_appearance` to choose the default of a full document. `theme check` reports syntax, schema, and contrast issues. Add `--strict-contrast` to fail on a contrast warning.
+
+Use `overrides` to specialize roles, form, typography, or categorical `data` by family. A data patch replaces only the specified fields. For example, this keeps Studio's colors and enables a second visual cue for Pie and XY Chart. Omit `appearance` to apply the override in both modes, or set it to `light` or `dark` to target one.
+
+```json
+{
+  "schema_version": 2,
+  "extends": "studio",
+  "overrides": [
+    {
+      "families": ["pie", "xychart"],
+      "data": { "pattern_encoding": true }
+    }
+  ]
+}
+```
+
+You can also override `data.ink`, `data.fill`, and `data.fill_ink`. Contrast checks use the selected family's effective paint. Applying a family contrast repair writes back to that family's override without changing the shared palette.
 
 Only the `canvas` paint role supports a linear gradient. Use a literal color for `surface.*` and `stroke.*` roles, including `transparent` where you want no paint. Replace any gradient previously assigned to these roles with the solid color you intend to render.
 

@@ -68,6 +68,28 @@ pub(super) struct ChartConfig {
     y_axis: AxisConfig,
 }
 
+impl ChartConfig {
+    pub(super) fn apply_density(
+        &mut self,
+        density: merman_theme_contract::v2::Density,
+        config: &merman_model::presentation::PresentationConfig,
+    ) {
+        let padding = density.scales().0;
+        for (path, value) in [
+            ("xyChart.titlePadding", &mut self.title_padding),
+            ("xyChart.legendPadding", &mut self.legend_padding),
+            ("xyChart.xAxis.labelPadding", &mut self.x_axis.label_padding),
+            ("xyChart.xAxis.titlePadding", &mut self.x_axis.title_padding),
+            ("xyChart.yAxis.labelPadding", &mut self.y_axis.label_padding),
+            ("xyChart.yAxis.titlePadding", &mut self.y_axis.title_padding),
+        ] {
+            if !config.explicit_config_owns_path(path) {
+                *value *= padding;
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AxisPosition {
     Left,

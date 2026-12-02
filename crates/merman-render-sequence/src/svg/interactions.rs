@@ -49,6 +49,9 @@ pub(super) fn render_sequence_interaction_overlays(
         measurer: ctx.measurer,
         loop_text_style: &ctx.settings.loop_text_style,
         loop_typography: ctx.typography.loop_label(),
+        keyword_typography: ctx
+            .typography
+            .surface(crate::preparation::SequenceTextSurface::ControlKeyword),
         frame_paint: ctx.frame_paint,
         keyword_paint: ctx.keyword_paint,
         sanitize_config: ctx.sanitize_config,

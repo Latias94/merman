@@ -287,6 +287,7 @@ impl ThemeCompiler {
         };
         let mut family_overrides = BTreeMap::<String, FamilyTheme>::new();
         let mut family_explicit_roles = BTreeMap::new();
+        let mut family_data = BTreeMap::new();
         for (source, authored) in inherited
             .map(|base| (base, false))
             .into_iter()
@@ -306,7 +307,12 @@ impl ThemeCompiler {
                     let family = family_overrides
                         .entry(id.clone())
                         .or_insert_with(|| base.clone());
-                    apply_family_override(family, patch, appearance);
+                    let data = patch.data.as_ref().map(|_| {
+                        family_data
+                            .entry(id.as_str())
+                            .or_insert_with(|| data.clone())
+                    });
+                    apply_family_override(family, data, patch, appearance);
                     if authored {
                         family.authored_features = family
                             .authored_features
@@ -315,6 +321,14 @@ impl ThemeCompiler {
                             family.authored_features =
                                 family.authored_features.union(Cap::ELEVATION);
                         }
+                        if patch
+                            .data
+                            .as_ref()
+                            .is_some_and(|data| data.pattern_encoding.is_some())
+                        {
+                            family.authored_features =
+                                family.authored_features.union(Cap::PATTERN_ENCODING);
+                        }
                     }
                 }
             }
@@ -322,26 +336,23 @@ impl ThemeCompiler {
 
         let mut notices = Vec::new();
         let mut shared_inputs = Vec::new();
-        let base_fill_ink = Arc::clone(&base.data.fill_ink);
+        let shared_data = base.data.clone();
         ContrastChecks {
             appearance,
             auto_fix,
+            prefer_automatic_fill_fix: false,
             notices: &mut notices,
             scope: NoticeScope::Shared(&mut shared_inputs),
         }
         .check_family(&mut base, 1.0, "data.fill", accent, explicit_roles);
         for (id, family) in &mut family_overrides {
-            let mut contrast = ContrastChecks {
-                appearance,
-                auto_fix,
-                notices: &mut notices,
-                scope: NoticeScope::Family(id, &shared_inputs),
-            };
             let explicit_roles = family_explicit_roles
                 .get(id.as_str())
                 .copied()
                 .unwrap_or(explicit_roles);
-            if family.roles.canvas != base.roles.canvas {
+            if let Some(data) = family_data.get(id.as_str()) {
+                family.data = derive_palette(data, accent, &family.roles.canvas, appearance);
+            } else if family.roles.canvas != base.roles.canvas {
                 family.data = derive_palette(&data, accent, &family.roles.canvas, appearance);
             }
             let (fill_opacity, fill_bg) =
@@ -354,7 +365,17 @@ impl ThemeCompiler {
                     appearance,
                 );
             }
-            contrast.check_family(family, fill_opacity, fill_bg, accent, explicit_roles);
+            ContrastChecks {
+                appearance,
+                auto_fix,
+                prefer_automatic_fill_fix: fill_opacity != 1.0
+                    || family.roles.canvas != base.roles.canvas
+                    || family.data.fill != shared_data.fill
+                    || family.data.fill_ink != shared_data.fill_ink,
+                notices: &mut notices,
+                scope: NoticeScope::Family(id, &shared_inputs),
+            }
+            .check_family(family, fill_opacity, fill_bg, accent, explicit_roles);
         }
         if base.form.chart.pie_opacity != 1.0
             && !family_overrides.contains_key(super::PIE_FAMILY_ID)
@@ -362,16 +383,19 @@ impl ThemeCompiler {
             let mut pie = base.clone();
             let (opacity, fill_bg) =
                 super::family_fill_contrast_context(Some(super::PIE_FAMILY_ID), &pie.form);
-            pie.data.fill_ink = base_fill_ink;
+            pie.data.fill_ink = shared_data.fill_ink;
             set_automatic_fill_ink(&mut pie.data, &pie.roles.canvas, opacity, appearance);
             ContrastChecks {
                 appearance,
                 auto_fix,
+                prefer_automatic_fill_fix: true,
                 notices: &mut notices,
                 scope: NoticeScope::Family(super::PIE_FAMILY_ID, &shared_inputs),
             }
             .check_fill_ink(&mut pie, opacity, fill_bg);
-            if pie.data.fill_ink != base.data.fill_ink {
+            if pie.data.fill_ink != base.data.fill_ink
+                || pie.data.automatic_fill_ink != base.data.automatic_fill_ink
+            {
                 family_overrides.insert(super::PIE_FAMILY_ID.to_owned(), pie);
             }
         }
@@ -717,12 +741,19 @@ fn derive_palette(
 
 fn set_automatic_fill_ink(data: &mut DataPalette, canvas: &Paint, opacity: f64, mode: Appearance) {
     if data.automatic_fill_ink {
-        data.fill_ink = data
-            .fill
-            .iter()
-            .map(|&color| automatic_fill_ink_over(color, canvas, opacity, backdrop(mode)))
-            .collect();
+        data.fill_ink = automatic_fill_inks(data, canvas, opacity, mode).collect();
     }
+}
+
+fn automatic_fill_inks<'a>(
+    data: &'a DataPalette,
+    canvas: &'a Paint,
+    opacity: f64,
+    mode: Appearance,
+) -> impl Iterator<Item = Color> + 'a {
+    data.fill
+        .iter()
+        .map(move |&color| automatic_fill_ink_over(color, canvas, opacity, backdrop(mode)))
 }
 
 fn fit_contrast(color: Color, passes: impl Fn(Color) -> bool) -> Option<Color> {
@@ -774,6 +805,7 @@ fn fit_contrast(color: Color, passes: impl Fn(Color) -> bool) -> Option<Color> {
 struct ContrastChecks<'a> {
     appearance: Appearance,
     auto_fix: bool,
+    prefer_automatic_fill_fix: bool,
     notices: &'a mut Vec<ThemeNotice>,
     scope: NoticeScope<'a>,
 }
@@ -978,16 +1010,76 @@ impl ContrastChecks<'_> {
     }
 
     fn check_fill_ink(&mut self, family: &mut FamilyTheme, opacity: f64, background: &'static str) {
-        let mut fill_ink = family.data.fill_ink.to_vec();
-        for (index, (fill, ink)) in family.data.fill.iter().zip(&mut fill_ink).enumerate() {
-            self.check(
-                &format!("data.fill_ink[{index}]"),
+        let canvas = &family.roles.canvas;
+        let appearance = self.appearance;
+        let ratio = |ink, fill| {
+            contrast_ratio(
                 ink,
-                [(background, &Paint::Solid(*fill), Some(&family.roles.canvas))].into_iter(),
+                (background, &Paint::Solid(fill), Some(canvas)),
                 opacity,
-                TEXT_CONTRAST,
-                false,
-            );
+                appearance,
+            )
+        };
+        let mut fill_ink = family.data.fill_ink.to_vec();
+        if self.auto_fix {
+            for (&fill, ink) in family.data.fill.iter().zip(&mut fill_ink) {
+                if let Some(adjusted) =
+                    fit_contrast(*ink, |color| ratio(color, fill) >= TEXT_CONTRAST)
+                {
+                    *ink = adjusted;
+                }
+            }
+            if self.prefer_automatic_fill_fix
+                && fill_ink.as_slice() != family.data.fill_ink.as_ref()
+                && fill_ink.windows(2).any(|pair| pair[0] != pair[1])
+            {
+                let automatic: Vec<_> =
+                    automatic_fill_inks(&family.data, canvas, opacity, appearance).collect();
+                if automatic
+                    .iter()
+                    .zip(family.data.fill.iter())
+                    .all(|(&ink, &fill)| ratio(ink, fill) >= TEXT_CONTRAST)
+                {
+                    fill_ink = automatic;
+                    family.data.automatic_fill_ink = true;
+                }
+            }
+        }
+        for (index, ((&fill, &ink), &original)) in family
+            .data
+            .fill
+            .iter()
+            .zip(&fill_ink)
+            .zip(family.data.fill_ink.iter())
+            .enumerate()
+        {
+            let foreground = format!("data.fill_ink[{index}]");
+            let surface = (background, &Paint::Solid(fill), Some(canvas));
+            if ink != original {
+                self.push_notice(
+                    ThemeNotice::ContrastAdjusted {
+                        foreground: foreground.clone(),
+                        color: ink,
+                    },
+                    original,
+                    std::iter::once(surface),
+                    opacity,
+                );
+            }
+            let ratio = ratio(ink, fill);
+            if ratio < TEXT_CONTRAST {
+                self.push_notice(
+                    ThemeNotice::LowContrast {
+                        foreground,
+                        background,
+                        ratio,
+                        minimum: TEXT_CONTRAST,
+                    },
+                    ink,
+                    std::iter::once(surface),
+                    opacity,
+                );
+            }
         }
         if self.auto_fix {
             family.data.fill_ink = fill_ink.into();
@@ -995,9 +1087,17 @@ impl ContrastChecks<'_> {
     }
 }
 
-fn apply_family_override(family: &mut FamilyTheme, patch: &FamilyOverride, appearance: Appearance) {
+fn apply_family_override(
+    family: &mut FamilyTheme,
+    data: Option<&mut DataPatch>,
+    patch: &FamilyOverride,
+    appearance: Appearance,
+) {
     if let Some(roles) = &patch.roles {
         family.roles.apply(roles);
+    }
+    if let Some((data, patch)) = data.zip(patch.data.as_ref()) {
+        data.merge(patch);
     }
     if let Some(form) = &patch.form {
         family.form.apply(form);

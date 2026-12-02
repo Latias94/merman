@@ -5,7 +5,8 @@
 //! 1. Strict schema + WCAG 2.1 contrast gates (`ThemeCompiler::with_strict_contrast(true)`).
 //! 2. Cross-platform font stack portability (no leading `system-ui` or macOS-only faces;
 //!    trailing generic CSS family).
-//! 3. Perceptual uniqueness across same-mode appearances via OKLab Delta-E (`>= 0.035`).
+//! 3. Perceptual uniqueness across same-mode appearances via OKLab Delta-E (`>= 0.035`),
+//!    comparing semantic colors and the first six categorical slots.
 //! 4. Optional `--check-colors PATH` / `--write-colors PATH` against the golden color table.
 
 use std::collections::BTreeMap;
@@ -16,6 +17,10 @@ use std::process::ExitCode;
 
 use merman_theme_contract::v2::{Appearance, Color, PIE_FAMILY_ID, ThemeCompiler};
 use serde_json::{Value, json};
+
+#[path = "../tests/support/preset_signature.rs"]
+mod preset_signature;
+use preset_signature::{MIN_PERCEPTUAL_OKLAB_DELTA, PaletteSignature};
 
 const GENERIC_FAMILIES: &[&str] = &["sans-serif", "serif", "monospace"];
 const MACOS_ONLY_FIRST: &[&str] = &[
@@ -35,15 +40,10 @@ const REQUIRED_TOP_KEYS: &[&str] = &[
     "category",
     "appearances",
 ];
-const MIN_PERCEPTUAL_OKLAB_DELTA: f64 = 0.035;
-
 struct Signature {
     tag: String,
     mode: Appearance,
-    canvas: Color,
-    node: Color,
-    ink: Color,
-    accent: Color,
+    palette: PaletteSignature,
     min_text_cr: f64,
     min_series_cr: f64,
     min_fill_text_cr: f64,
@@ -143,11 +143,7 @@ fn main() -> ExitCode {
             if a.mode != b.mode {
                 continue;
             }
-            let delta = (a.canvas.oklab_distance(b.canvas)
-                + a.node.oklab_distance(b.node)
-                + a.accent.oklab_distance(b.accent)
-                + a.ink.oklab_distance(b.ink))
-                / 4.0;
+            let delta = a.palette.distance(&b.palette);
             if delta < min_pair.0 {
                 min_pair = (delta, a.tag.clone(), b.tag.clone());
             }
@@ -401,10 +397,7 @@ fn verify_preset(
         signatures.push(Signature {
             tag,
             mode,
-            canvas: resolved.roles().canvas.first_color(),
-            node: resolved.roles().surface_node,
-            ink: resolved.roles().text_primary,
-            accent,
+            palette: PaletteSignature::new(&resolved, accent),
             min_text_cr,
             min_series_cr,
             min_fill_text_cr,

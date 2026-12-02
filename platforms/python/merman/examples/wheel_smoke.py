@@ -148,7 +148,7 @@ def assert_theme_v2(api) -> None:
         require(catalog == json.loads(engine.theme_catalog_json()), "theme catalogs differ")
         require(
             catalog["schema_version"] == 2
-            and len(catalog["presets"]) == 13
+            and len(catalog["presets"]) == 21
             and len(catalog["mermaid_themes"]) == 11
             and any(row["id"] == "flowchart" and row["capabilities"] > 0 for row in catalog["families"]),
             "unexpected theme v2 catalog",

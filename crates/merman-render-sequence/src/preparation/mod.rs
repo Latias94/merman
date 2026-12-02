@@ -46,6 +46,8 @@ pub use crate::actor::SequenceActorLabelFootprint;
 pub use actors::SequenceActorPopupLayout;
 pub use block_steps::SequenceBlockLabelBoxMetrics;
 pub use config::SequenceConfigView;
+#[cfg(feature = "svg")]
+pub(crate) use config::density_default;
 use constants::SEQUENCE_FRAME_SIDE_PAD_PX;
 pub use constants::SEQUENCE_MESSAGE_WRAP_PADDING_SIDES;
 pub(crate) use constants::{SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX, self_message_return_y};
@@ -453,8 +455,11 @@ pub fn sequence_block_widths_for_render(
 ) -> Result<FxHashMap<String, f64>> {
     let checkpoints = SequenceOperationCheckpoints::for_emit(work_meter);
     checkpoints.checkpoint()?;
-    let settings =
+    let mut settings =
         SequenceLayoutSettings::from_effective_config(effective_config, prepared.typography());
+    if let Some(native) = prepared.native() {
+        settings.apply_density(native.form.density, effective_config);
+    }
     // SVG frame emission reconstructs Mermaid's `calculateLoopBounds` after Rust layout has
     // already completed. Only the built-in operation route may carry its earlier message bounds
     // across this private split; host and custom routes deliberately replay every callback.
@@ -571,8 +576,11 @@ pub fn prepare_sequence_diagram_typed_with_title_and_work_meter(
     });
     let effective_title = sequence_render_title(model.title.as_deref(), diagram_title);
     let base_text_style = typography.base_measurement_style();
-    let settings =
+    let mut settings =
         SequenceLayoutSettings::from_effective_config(effective_config, typography.as_ref());
+    if let Some((theme, _)) = native {
+        settings.apply_density(theme.form.density, effective_config);
+    }
     let math_sidecar_builder = SequenceMathSidecarBuilder::new(
         math_backend,
         effective_config,
@@ -586,7 +594,7 @@ pub fn prepare_sequence_diagram_typed_with_title_and_work_meter(
         settings.label_box_height,
         settings.box_text_margin,
         measurer,
-        typography.loop_label(),
+        typography.surface(SequenceTextSurface::ControlKeyword),
         checkpoints,
     )?;
     checkpoints.checkpoint()?;

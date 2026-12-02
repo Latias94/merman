@@ -7,7 +7,7 @@ func verifyThemeV2(client: Merman, engine: MermanEngine) throws {
     let catalog = try themeObject(Data(catalogJson.utf8))
     guard catalogJson == engineCatalogJson,
           catalog["schema_version"] as? Int == 2,
-          let presets = catalog["presets"] as? [[String: Any]], presets.count == 13,
+          let presets = catalog["presets"] as? [[String: Any]], presets.count == 21,
           (catalog["mermaid_themes"] as? [String])?.count == 11,
           let families = catalog["families"] as? [[String: Any]],
           families.contains(where: { $0["id"] as? String == "flowchart" && ($0["capabilities"] as? Int ?? 0) > 0 }),

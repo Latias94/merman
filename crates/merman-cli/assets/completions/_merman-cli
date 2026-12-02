@@ -133,7 +133,7 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 '-V[Print version]' \
 '--version[Print version]' \
-':preset -- Built-in Merman preset to export:(studio prism paper monograph gruvbox tokyo paper-cut riso carbon-copy blueprint lacquer cyberpunk pop-art)' \
+':preset -- Built-in Merman preset to export:(studio prism paper monograph swiss high-contrast gruvbox tokyo paper-cut riso carbon-copy blueprint lacquer cyberpunk pop-art aurora sketch bauhaus phosphor ukiyo botanical)' \
 && ret=0
 ;;
 (check)

@@ -1,0 +1,124 @@
+{
+  "$schema": "https://merman.dev/schemas/theme-v2.schema.json",
+  "schema_version": 2,
+  "id": "ukiyo",
+  "name": "Ukiyo",
+  "description": "Edo woodblock print palette on mulberry washi paper with Prussian indigo ink, vermilion seal accents, serif titles, and subtle block registration depth.",
+  "category": "art",
+  "typography": {
+    "sans": [
+      "Inter",
+      "Segoe UI",
+      "Arial",
+      "Noto Sans SC",
+      "sans-serif"
+    ],
+    "mono": [
+      "JetBrains Mono",
+      "Cascadia Mono",
+      "Consolas",
+      "Noto Sans Mono CJK SC",
+      "monospace"
+    ],
+    "serif": [
+      "Newsreader",
+      "Georgia",
+      "Noto Serif SC",
+      "serif"
+    ],
+    "body_family": "sans",
+    "title_family": "serif",
+    "code_family": "mono",
+    "base_size_px": 14.5,
+    "title_weight": 700,
+    "label_weight": 500
+  },
+  "form": {
+    "density": "airy",
+    "radius": 4,
+    "container_radius": 6,
+    "stroke_width": 1.4,
+    "connector_width": 1.55,
+    "edge_style": "curved",
+    "marker_style": "filled",
+    "edge_label_bg": "pill",
+    "chart": {
+      "gridlines": false,
+      "bar_radius": 2,
+      "line_markers": true,
+      "pie_gap_px": 2,
+      "pie_opacity": 0.94
+    }
+  },
+  "appearances": {
+    "light": {
+      "seed": {
+        "canvas": "#F4ECDC",
+        "surface": "#FBF7EE",
+        "ink": "#142D4C",
+        "accent": "#BE3A26",
+        "callout": "#F3DFB4"
+      },
+      "roles": {
+        "surface.container": "#EAE0CC",
+        "surface.emphasis": "#DCE7F2",
+        "stroke.border": "#1B4268",
+        "stroke.connector": "#1B4268",
+        "stroke.guide": "#BFB39B",
+        "text.muted": "#3F5366",
+        "text.title": "#A32D1B",
+        "text.callout": "#4A320C",
+        "text.on_emphasis": "#102845"
+      },
+      "canvas": {
+        "textures": [
+          {
+            "kind": "fibers",
+            "color": "#A39377",
+            "opacity": 0.065,
+            "angle_deg": 140,
+            "cross": true
+          }
+        ]
+      },
+      "elevation": {
+        "kind": "layered_stack",
+        "layers": [
+          {
+            "dx": 4,
+            "dy": 4,
+            "blur": 0,
+            "color": "#7BA3C4",
+            "opacity": 0.55
+          },
+          {
+            "dx": 2,
+            "dy": 2,
+            "blur": 0,
+            "color": "#D97B66",
+            "opacity": 0.45
+          }
+        ]
+      },
+      "data": {
+        "ink": [
+          "#1B4268",
+          "#A32D1B",
+          "#22634F",
+          "#875D0B",
+          "#633A73",
+          "#3D4E5E"
+        ],
+        "fill": [
+          "#9CC0DC",
+          "#EBA898",
+          "#A5D4C2",
+          "#EDD38E",
+          "#D2B8DC",
+          "#C8C2B4"
+        ],
+        "fill_ink": "#142D4C"
+      }
+    }
+  }
+}

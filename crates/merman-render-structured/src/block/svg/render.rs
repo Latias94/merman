@@ -424,6 +424,12 @@ pub fn render_block_diagram_svg_model_with_route_paint(
             let _ = write!(out, ",#{diagram_id} p");
         }
         let _ = write!(out, "{{fill:{node_text_color};color:{node_text_color};}}");
+        if !options.shoal && native.is_some_and(|style| style.node_palette.is_some()) {
+            let _ = write!(
+                out,
+                "#{diagram_id} .nodeLabel.merman-block-ordinal-ink p{{color:inherit;}}"
+            );
+        }
         out.checkpoint()?;
         let _ = write!(
             out,
@@ -699,9 +705,41 @@ pub fn render_block_diagram_svg_model_with_route_paint(
         } else {
             format!("{} flowchart-label", node.classes.join(" "))
         };
-        let node_box_style = &binding.box_style;
-        let node_text_style = &binding.text_style;
-        let node_svg_text_style = &binding.svg_text_style;
+        let palette = native
+            .and_then(|style| style.node_palette.as_ref())
+            .zip(node.ordinal);
+        let ordinal_shell = palette.map(|(palette, slot)| {
+            [
+                palette.fill(slot).to_string(),
+                palette.ink(slot).to_string(),
+            ]
+        });
+        let node_box_style = ordinal_shell
+            .as_ref()
+            .map(|[fill, stroke]| format!("fill:{fill};stroke:{stroke};{}", binding.box_style));
+        let node_box_style = node_box_style.as_deref().unwrap_or(&binding.box_style);
+        let (node_fill_color, node_stroke_color) = ordinal_shell
+            .as_ref()
+            .map_or((node_fill_color, node_stroke_color), |[fill, stroke]| {
+                (fill.as_str(), stroke.as_str())
+            });
+        let ordinal_ink = if let Some((palette, slot)) = palette
+            && binding
+                .surface_styles(node.classes, &model.class_defs, options.work_meter, true)?
+                .is_some_and(|[fill, ..]| fill.is_none())
+        {
+            Some(palette.fill_ink(slot))
+        } else {
+            None
+        };
+        let ordinal_html = ordinal_ink
+            .filter(|_| html_labels)
+            .map(|ink| format!("color:{ink};{}", binding.text_style));
+        let ordinal_svg = ordinal_ink
+            .filter(|_| !html_labels)
+            .map(|ink| format!("fill:{ink};{}", binding.svg_text_style));
+        let node_text_style = ordinal_html.as_deref().unwrap_or(&binding.text_style);
+        let node_svg_text_style = ordinal_svg.as_deref().unwrap_or(&binding.svg_text_style);
         let node_div_style_prefix = &binding.div_style_prefix;
         #[cfg(feature = "layout-shoal")]
         let (adaptive_html, adaptive_svg);
@@ -711,13 +749,13 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                 binding.adaptive_ink(ink, node.classes, &model.class_defs, options.work_meter)?;
             if html_labels {
                 adaptive_html = text_ink_style(node_text_style, ink, true);
-                (adaptive_html.as_ref(), node_svg_text_style.as_str())
+                (adaptive_html.as_ref(), node_svg_text_style)
             } else {
                 adaptive_svg = text_ink_style(node_svg_text_style, ink, false);
-                (node_text_style.as_str(), adaptive_svg.as_ref())
+                (node_text_style, adaptive_svg.as_ref())
             }
         } else {
-            (node_text_style.as_str(), node_svg_text_style.as_str())
+            (node_text_style, node_svg_text_style)
         };
 
         let geometry =
@@ -930,7 +968,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                     );
                     Cow::Owned(style)
                 } else {
-                    Cow::Borrowed(node_box_style.as_str())
+                    Cow::Borrowed(node_box_style)
                 };
                 let circle_style = escape_attr(&circle_style);
                 let _ = write!(
@@ -967,7 +1005,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                         &mut out,
                         &path_data,
                         RoughPathRenderOptions {
-                            style: node_box_style,
+                            style: &binding.box_style,
                             fill: node_fill_color,
                             stroke: node_stroke_color,
                             stroke_width: node_stroke_width,
@@ -1029,7 +1067,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                         &mut out,
                         &path_data,
                         RoughPathRenderOptions {
-                            style: node_box_style,
+                            style: &binding.box_style,
                             fill: node_fill_color,
                             stroke: node_stroke_color,
                             stroke_width: node_stroke_width,
@@ -1097,6 +1135,11 @@ pub fn render_block_diagram_svg_model_with_route_paint(
             )?;
         }
         if html_labels {
+            let ink_class = if ordinal_html.is_some() && !options.shoal {
+                " merman-block-ordinal-ink"
+            } else {
+                ""
+            };
             let span_style_attr = if node_text_style.is_empty() {
                 String::new()
             } else {
@@ -1107,7 +1150,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
             })?;
             let _ = write!(
                 &mut out,
-                r#"<g class="label" style="{}" transform="translate({}, {})"><rect/><foreignObject width="{}" height="{}"><div xmlns="http://www.w3.org/1999/xhtml" style="{}display: table-cell; white-space: nowrap; line-height: 1.5;"><span class="nodeLabel"{}>{}</span></div></foreignObject></g>"#,
+                r#"<g class="label" style="{}" transform="translate({}, {})"><rect/><foreignObject width="{}" height="{}"><div xmlns="http://www.w3.org/1999/xhtml" style="{}display: table-cell; white-space: nowrap; line-height: 1.5;"><span class="nodeLabel{ink_class}"{}>{}</span></div></foreignObject></g>"#,
                 escape_attr(node_text_style),
                 fmt(label_tx),
                 fmt(label_ty),

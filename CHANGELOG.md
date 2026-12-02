@@ -8,7 +8,7 @@ The format is based on *Keep a Changelog*, and this project adheres to *Semantic
 
 This release cycle brings Merman to **Mermaid 12.4.0**, replaces Theme v1 with a simpler, contrast-checked **Theme v2**, completes **on-demand system font loading** across macOS and Linux CLI archives alongside Windows, introduces the **experimental Shoal layout engine**, and restructures the Rust library for leaner builds and compact native SVGs.
 
-- **Theme v2 across all 34 diagram families and terminal output:** 13 built-in presets (19 Light/Dark appearances), minimal `extends` JSON customization, and automatic contrast checks before rendering.
+- **Theme v2 across all 34 diagram families and terminal output:** 21 built-in presets (31 Light/Dark appearances), minimal `extends` JSON customization, and automatic contrast checks before rendering.
 - **On-demand CLI fonts on all three desktop platforms:** macOS (Core Text) and Linux (Fontconfig) join Windows DirectWrite from `0.11.0`, opening only the fonts a diagram requests instead of scanning every installed font directory and fixing CJK/large-font-library budget failures. `merman-cli` now enables `platform-system-font-default` in Cargo `default` features, unifies native font error classification and hints, and `ExportError::{SvgParse, PngEncode, JpegEncode, PdfConvert}` now carry a sanitized `String` backend cause (breaking change for Rust pattern matches: migrate `ExportError::SvgParse` to `ExportError::SvgParse(_)`, etc.).
 - **Experimental Shoal layout & Mermaid 12.4.0 layouts:** Adds opt-in **Shoal** (built for clean cycles, nested groups, and responsive `--fit-width` layouts) alongside Mermaid 12.4's opt-in **Grid** and **Layered** backends.
 - **Leaner Rust embedding & portable compact SVGs:** Splits diagram families into independent vertical crates, makes Dagre opt-in when Cargo defaults are disabled, and adds an opt-in `NativeCompact` SVG profile without `<foreignObject>` wrappers.
@@ -17,7 +17,7 @@ This release cycle brings Merman to **Mermaid 12.4.0**, replaces Theme v1 with a
 
 **Why we replaced Theme v1.** Theme v1 required verbose, low-level recipes to customize colors across diagram families, could not verify text legibility against actual painted surfaces (nested containers, Gantt bars, translucent charts, or canvas gradients), and kept SVG and color terminal palettes separate.
 
-**What changed.** Theme v2 replaces schema-1 recipes with a compact schema-2 JSON document shared by all 34 SVG diagram families and color ASCII/Unicode output. Built-in presets (13 native presets, 19 paired Light/Dark appearances) are editable documents from the same registry: override a handful of semantic colors or shape settings with `extends`, let the compiler derive matching roles in OKLCH, and verify readability before rendering with `merman-cli theme check --strict-contrast`. [#358](https://github.com/Latias94/merman/pull/358), [#365](https://github.com/Latias94/merman/pull/365), [#369](https://github.com/Latias94/merman/pull/369), [#410](https://github.com/Latias94/merman/pull/410)
+**What changed.** Theme v2 replaces schema-1 recipes with a compact schema-2 JSON document shared by all 34 SVG diagram families and color ASCII/Unicode output. Built-in presets (21 native presets, 31 Light/Dark appearances) are editable documents from the same registry: override a handful of semantic colors or shape settings with `extends`, let the compiler derive matching roles in OKLCH, and verify readability before rendering with `merman-cli theme check --strict-contrast`. [#358](https://github.com/Latias94/merman/pull/358), [#365](https://github.com/Latias94/merman/pull/365), [#369](https://github.com/Latias94/merman/pull/369), [#410](https://github.com/Latias94/merman/pull/410)
 
 ```json
 {
@@ -39,7 +39,7 @@ The same [order-service Flowchart](docs/rendering/theme-v2-showcase/order-flow.m
 | --- | --- |
 | <img width="420" alt="Order Service Flowchart rendered with Theme v2 studio dark preset" src="docs/rendering/theme-v2-showcase/studio-dark.png"> | <img width="420" alt="Order Service Flowchart rendered with 7-line Theme v2 extends override" src="docs/rendering/theme-v2-showcase/custom-brand.png"> |
 
-Use `merman-cli theme list`, `theme export`, and `theme check` (extensionless theme files are now accepted directly), or browse all 13 presets and live contrast diagnostics in the Playground's **Theme library**. [Theme v2 guide](docs/rendering/custom-diagram-themes.md)
+Use `merman-cli theme list`, `theme export`, and `theme check` (extensionless theme files are now accepted directly), or browse all 21 presets and live contrast diagnostics in the Playground's **Theme library**. [Theme v2 guide](docs/rendering/custom-diagram-themes.md)
 
 ### On-demand native CLI fonts on macOS and Linux
 

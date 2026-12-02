@@ -13,7 +13,8 @@ pub fn constrained_rough_edge_path(
     meter: &OperationWorkMeter,
     randomness: &RoughRandomness,
 ) -> crate::Result<String> {
-    let stroke = constrained_rough_edge_stroke(path, markers, meter, randomness, false, None)?;
+    let stroke =
+        constrained_rough_edge_stroke(path, markers, meter, randomness, false, None, false)?;
     Ok(ops_to_svg_path_d(&stroke))
 }
 
@@ -25,8 +26,15 @@ pub fn constrained_rough_edge_path_in_corridor(
     randomness: &RoughRandomness,
     clearance: f64,
 ) -> crate::Result<String> {
-    let stroke =
-        constrained_rough_edge_stroke(path, markers, meter, randomness, false, Some(clearance))?;
+    let stroke = constrained_rough_edge_stroke(
+        path,
+        markers,
+        meter,
+        randomness,
+        false,
+        Some(clearance),
+        false,
+    )?;
     Ok(ops_to_svg_path_d(&stroke))
 }
 
@@ -37,7 +45,17 @@ pub fn constrained_rough_edge_with_geometry(
     meter: &OperationWorkMeter,
     randomness: &RoughRandomness,
 ) -> crate::Result<(String, kurbo::BezPath)> {
-    rough_edge_geometry(path, markers, meter, randomness, None)
+    rough_edge_geometry(path, markers, meter, randomness, None, false)
+}
+
+/// Leave a sketchable interior on legacy routes while keeping marker tangents pinned.
+pub fn constrained_rough_edge_with_short_shaft_split(
+    path: &str,
+    markers: (Marker, Marker),
+    meter: &OperationWorkMeter,
+    randomness: &RoughRandomness,
+) -> crate::Result<(String, kurbo::BezPath)> {
+    rough_edge_geometry(path, markers, meter, randomness, None, true)
 }
 
 /// Paint a sketch within the one-sided centerline clearance reserved by layout.
@@ -48,7 +66,7 @@ pub fn constrained_rough_edge_in_corridor(
     randomness: &RoughRandomness,
     clearance: f64,
 ) -> crate::Result<(String, kurbo::BezPath)> {
-    rough_edge_geometry(path, markers, meter, randomness, Some(clearance))
+    rough_edge_geometry(path, markers, meter, randomness, Some(clearance), false)
 }
 
 fn rough_edge_geometry(
@@ -57,12 +75,20 @@ fn rough_edge_geometry(
     meter: &OperationWorkMeter,
     randomness: &RoughRandomness,
     clearance: Option<f64>,
+    split_short_shafts: bool,
 ) -> crate::Result<(String, kurbo::BezPath)> {
     use crate::number_format::canonicalize_number;
     use kurbo::PathEl;
 
-    let mut stroke =
-        constrained_rough_edge_stroke(path, markers, meter, randomness, true, clearance)?;
+    let mut stroke = constrained_rough_edge_stroke(
+        path,
+        markers,
+        meter,
+        randomness,
+        true,
+        clearance,
+        split_short_shafts,
+    )?;
     meter.charge_emit_work(stroke.ops.len())?;
     let invalid = || crate::Error::InvalidModel {
         message: "invalid rough edge geometry".into(),
@@ -162,6 +188,60 @@ fn sketched_long_run_stays_within_the_reserved_corridor() {
     assert!(extent(BezPath::from_svg(&svg).unwrap()) <= 1.0);
 }
 
+#[cfg(test)]
+#[test]
+fn legacy_sketch_pins_only_the_marker_leads_on_a_rounded_elbow_route() {
+    use crate::resources::RenderResourcePolicy;
+    use kurbo::{BezPath, Line, PathSeg};
+    use roughr::core::{RoughJsSeed, RoughMathRandom};
+
+    let meter = OperationWorkMeter::new(RenderResourcePolicy::constrained());
+    let randomness = RoughRandomness::new(RoughJsSeed::new(7.0), RoughMathRandom::new(3));
+    let route = "M0 0L26.5 0C32 0 36 4 36 10C36 16 46 20 53 20C59 20 64 20 70 20L200 20";
+    let markers = (
+        Marker {
+            depth: 10.0,
+            ..Default::default()
+        },
+        Marker {
+            depth: 12.0,
+            ..Default::default()
+        },
+    );
+    let (svg, geometry) =
+        constrained_rough_edge_with_short_shaft_split(route, markers, &meter, &randomness).unwrap();
+    assert_eq!(BezPath::from_svg(&svg).unwrap(), geometry);
+    let passes = geometry.segments().collect::<Vec<_>>();
+    assert_eq!(passes.len(), 14);
+    for (leads, start, end) in [
+        (&passes[..2], Point::ORIGIN, Point::new(10.0, 0.0)),
+        (
+            &passes[12..],
+            Point::new(188.0, 20.0),
+            Point::new(200.0, 20.0),
+        ),
+    ] {
+        assert_eq!(leads, [PathSeg::Line(Line::new(start, end)); 2]);
+    }
+    for (shafts, start, end) in [
+        (&passes[2..4], Point::new(10.0, 0.0), Point::new(26.5, 0.0)),
+        (
+            &passes[10..12],
+            Point::new(70.0, 20.0),
+            Point::new(188.0, 20.0),
+        ),
+    ] {
+        assert_ne!(shafts[0], shafts[1]);
+        for shaft in shafts {
+            let PathSeg::Cubic(curve) = shaft else {
+                panic!("expected a sketched shaft, got {shaft:?}");
+            };
+            assert_eq!((curve.p0, curve.p3), (start, end));
+            assert!(curve.p1.y != start.y || curve.p2.y != start.y);
+        }
+    }
+}
+
 fn constrained_rough_edge_stroke(
     path: &str,
     markers: (Marker, Marker),
@@ -169,10 +249,14 @@ fn constrained_rough_edge_stroke(
     randomness: &RoughRandomness,
     compact: bool,
     clearance: Option<f64>,
+    split_short_shafts: bool,
 ) -> crate::Result<OpSet<f64>> {
     controlled::generate(meter, merman_model::OperationPhase::Emit, |control| {
         let mut segments = roughr::points_on_path::normalized_path_with_control(path, control)?;
-        split_direct_shaft(&mut segments, markers);
+        if split_short_shafts {
+            split_terminal_shafts(&mut segments, markers);
+        }
+        split_direct_shaft(&mut segments, markers, split_short_shafts);
         let mut options = OptionsBuilder::default()
             .randomness(randomness.clone())
             .roughness(0.3)
@@ -296,7 +380,19 @@ fn constrain_wobble(
     Ok(())
 }
 
-fn split_direct_shaft(segments: &mut Vec<PathSegment>, markers: (Marker, Marker)) {
+fn shaft_line(point: Point) -> PathSegment {
+    PathSegment::LineTo {
+        abs: true,
+        x: point.x,
+        y: point.y,
+    }
+}
+
+fn split_direct_shaft(
+    segments: &mut Vec<PathSegment>,
+    markers: (Marker, Marker),
+    split_short_shafts: bool,
+) {
     let [
         PathSegment::MoveTo {
             x: from_x,
@@ -316,18 +412,93 @@ fn split_direct_shaft(segments: &mut Vec<PathSegment>, markers: (Marker, Marker)
     let length = delta.hypot();
     let start_lead = MIN_MARKER_LEAD.max(markers.0.depth);
     let end_lead = MIN_MARKER_LEAD.max(markers.1.depth);
-    if length <= start_lead + end_lead {
+    if length == 0.0 || (!split_short_shafts && length <= start_lead + end_lead) {
         return;
     }
     let unit = delta / length;
-    let line = |point: Point| PathSegment::LineTo {
-        abs: true,
-        x: point.x,
-        y: point.y,
+    let scale = if split_short_shafts {
+        (length / (start_lead + end_lead) * (2.0 / 3.0)).min(1.0)
+    } else {
+        1.0
     };
-    segments[1] = line(start + unit * start_lead);
-    segments.push(line(end - unit * end_lead));
-    segments.push(line(end));
+    segments[1] = shaft_line(start + unit * (start_lead * scale));
+    segments.push(shaft_line(end - unit * (end_lead * scale)));
+    segments.push(shaft_line(end));
+}
+
+fn split_terminal_shafts(segments: &mut Vec<PathSegment>, markers: (Marker, Marker)) {
+    if segments.len() < 3 {
+        return;
+    }
+    let split = |terminal: Point, interior: Point, marker: Marker| {
+        let delta = interior - terminal;
+        let length = delta.hypot();
+        let lead = MIN_MARKER_LEAD.max(marker.depth);
+        (length > lead * 1.5).then(|| shaft_line(terminal + delta / length * lead))
+    };
+    let start_lead = match segments.as_slice() {
+        [
+            PathSegment::MoveTo { x, y, .. },
+            PathSegment::LineTo {
+                x: end_x, y: end_y, ..
+            },
+            ..,
+        ] => split(Point::new(*x, *y), Point::new(*end_x, *end_y), markers.0),
+        _ => None,
+    };
+    let end_lead = match segments.as_slice() {
+        [
+            ..,
+            PathSegment::MoveTo { x, y, .. }
+            | PathSegment::LineTo { x, y, .. }
+            | PathSegment::CurveTo { x, y, .. },
+            PathSegment::LineTo {
+                x: end_x, y: end_y, ..
+            },
+        ] => split(Point::new(*end_x, *end_y), Point::new(*x, *y), markers.1),
+        _ => None,
+    };
+    if start_lead.is_none() && end_lead.is_none() {
+        split_two_segment_shaft(segments, markers);
+        return;
+    }
+    if let Some(lead) = end_lead {
+        segments.insert(segments.len() - 1, lead);
+    }
+    if let Some(lead) = start_lead {
+        segments.insert(1, lead);
+    }
+}
+
+fn split_two_segment_shaft(segments: &mut Vec<PathSegment>, markers: (Marker, Marker)) {
+    let [
+        PathSegment::MoveTo {
+            x: from_x,
+            y: from_y,
+            ..
+        },
+        PathSegment::LineTo {
+            x: via_x, y: via_y, ..
+        },
+        PathSegment::LineTo {
+            x: to_x, y: to_y, ..
+        },
+    ] = segments.as_slice()
+    else {
+        return;
+    };
+    let start = Point::new(*from_x, *from_y);
+    let via = Point::new(*via_x, *via_y);
+    let end = Point::new(*to_x, *to_y);
+    let first = (via - start).hypot();
+    let last = (via - end).hypot();
+    if first >= last && first > 0.0 {
+        let fraction = (MIN_MARKER_LEAD.max(markers.0.depth) / first).min(0.5);
+        segments.insert(1, shaft_line(start.lerp(via, fraction)));
+    } else if last > 0.0 {
+        let fraction = (MIN_MARKER_LEAD.max(markers.1.depth) / last).min(0.5);
+        segments.insert(2, shaft_line(end.lerp(via, fraction)));
+    }
 }
 
 fn straighten_shaft(pass: &mut [Op<f64>], compact: bool) -> Result<(), WorkError> {

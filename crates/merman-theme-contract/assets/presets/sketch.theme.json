@@ -1,0 +1,184 @@
+{
+  "$schema": "https://merman.dev/schemas/theme-v2.schema.json",
+  "schema_version": 2,
+  "id": "sketch",
+  "name": "Sketch",
+  "description": "Warm whiteboard and architectural chalkboard theme with hand-drawn connectors, dot grids, and marker-pill labels.",
+  "category": "art",
+  "default_appearance": "light",
+  "typography": {
+    "sans": [
+      "Plus Jakarta Sans",
+      "Segoe UI",
+      "Arial",
+      "Noto Sans SC",
+      "sans-serif"
+    ],
+    "mono": [
+      "JetBrains Mono",
+      "Cascadia Mono",
+      "Consolas",
+      "Noto Sans Mono CJK SC",
+      "monospace"
+    ],
+    "serif": [
+      "Newsreader",
+      "Georgia",
+      "Noto Serif SC",
+      "serif"
+    ],
+    "body_family": "sans",
+    "title_family": "sans",
+    "code_family": "mono",
+    "base_size_px": 14.5,
+    "title_weight": 700,
+    "label_weight": 500
+  },
+  "form": {
+    "density": "airy",
+    "radius": 10,
+    "container_radius": 14,
+    "stroke_width": 1.5,
+    "connector_width": 1.65,
+    "edge_style": "sketch",
+    "marker_style": "open",
+    "edge_label_bg": "pill",
+    "chart": {
+      "gridlines": true,
+      "bar_radius": 6,
+      "line_markers": true,
+      "pie_gap_px": 2,
+      "pie_opacity": 0.94
+    }
+  },
+  "appearances": {
+    "light": {
+      "seed": {
+        "canvas": "#FCFBF7",
+        "surface": "#FFFFFF",
+        "ink": "#1E242B",
+        "accent": "#2563EB",
+        "callout": "#FEF3C7"
+      },
+      "roles": {
+        "surface.container": "#F4F1E8",
+        "surface.emphasis": "#EBF3FF",
+        "stroke.border": "#4B5563",
+        "stroke.connector": "#334155",
+        "stroke.guide": "#D8D2C5",
+        "text.muted": "#4B5563",
+        "text.callout": "#6B440B"
+      },
+      "canvas": {
+        "textures": [
+          {
+            "kind": "dots",
+            "step_px": 20,
+            "radius_px": 0.9,
+            "color": "#ADA696",
+            "opacity": 0.3
+          }
+        ]
+      },
+      "elevation": {
+        "kind": "layered_stack",
+        "layers": [
+          {
+            "dx": 2.5,
+            "dy": 2.5,
+            "blur": 0,
+            "color": "#D6CFC0",
+            "opacity": 0.85
+          }
+        ]
+      },
+      "data": {
+        "ink": [
+          "#1A4BD6",
+          "#A64B06",
+          "#0C6E66",
+          "#9A1237",
+          "#6724C9",
+          "#374151",
+          "#036599",
+          "#7A5200"
+        ],
+        "fill": [
+          "#B8D8FE",
+          "#FCE079",
+          "#94EFE0",
+          "#FEC4CE",
+          "#D7C9FE",
+          "#DFE5EC",
+          "#B0E2FC",
+          "#FED09C"
+        ],
+        "fill_ink": "#1E242B"
+      }
+    },
+    "dark": {
+      "seed": {
+        "canvas": "#161B1F",
+        "surface": "#20272D",
+        "ink": "#EEF3F0",
+        "accent": "#7CC4FA",
+        "callout": "#352C18"
+      },
+      "roles": {
+        "surface.container": "#1B2227",
+        "surface.emphasis": "#233646",
+        "stroke.border": "#8899A6",
+        "stroke.connector": "#B4C2CC",
+        "stroke.guide": "#2E3840",
+        "text.muted": "#A4B3BE",
+        "text.callout": "#FDE68A"
+      },
+      "canvas": {
+        "textures": [
+          {
+            "kind": "dots",
+            "step_px": 20,
+            "radius_px": 0.85,
+            "color": "#586A75",
+            "opacity": 0.28
+          }
+        ]
+      },
+      "elevation": {
+        "kind": "layered_stack",
+        "layers": [
+          {
+            "dx": 2.5,
+            "dy": 2.5,
+            "blur": 0,
+            "color": "#0A0D0F",
+            "opacity": 0.78
+          }
+        ]
+      },
+      "data": {
+        "ink": [
+          "#7CC4FA",
+          "#FBBF24",
+          "#5EEAD4",
+          "#FDA4AF",
+          "#C4B5FD",
+          "#CBD5E1",
+          "#38BDF8",
+          "#FDBA74"
+        ],
+        "fill": [
+          "#164375",
+          "#6B4E09",
+          "#0D5C54",
+          "#781B39",
+          "#462A7D",
+          "#394654",
+          "#104E75",
+          "#70360E"
+        ],
+        "fill_ink": "#F1F5F9"
+      }
+    }
+  }
+}

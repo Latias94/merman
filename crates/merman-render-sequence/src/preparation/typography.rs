@@ -160,6 +160,7 @@ pub struct SequenceTypographyPlan {
     message: SequenceResolvedTypography,
     note: SequenceResolvedTypography,
     loop_label: SequenceResolvedTypography,
+    native_keyword: Option<SequenceResolvedTypography>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -195,7 +196,11 @@ impl SequenceTypographyPlan {
             actor: SequenceResolvedTypography::native(body.clone()),
             message: SequenceResolvedTypography::native(body.clone()),
             note: SequenceResolvedTypography::native(body.clone()),
-            loop_label: SequenceResolvedTypography::native(body),
+            loop_label: SequenceResolvedTypography::native(body.clone()),
+            native_keyword: Some(SequenceResolvedTypography::native(TextStyle {
+                font_family: Some(font_family_css(typography.stack(typography.code_family))),
+                ..body
+            })),
         }
     }
 
@@ -214,6 +219,7 @@ impl SequenceTypographyPlan {
             message: role(SequenceTypographyRole::Message),
             note: role(SequenceTypographyRole::Note),
             loop_label: role(SequenceTypographyRole::Loop),
+            native_keyword: None,
             compat,
         }
     }
@@ -268,11 +274,18 @@ impl SequenceTypographyPlan {
         &self.loop_label
     }
 
+    pub(crate) fn surface(&self, surface: SequenceTextSurface) -> &SequenceResolvedTypography {
+        if surface == SequenceTextSurface::ControlKeyword {
+            return self.native_keyword.as_ref().unwrap_or(&self.loop_label);
+        }
+        self.role(surface.role())
+    }
+
     pub fn terminal_text_style(
         &self,
         surface: SequenceTextSurface,
     ) -> SequenceTerminalTextStyle<'_> {
-        let role = self.role(surface.role());
+        let role = self.surface(surface);
         SequenceTerminalTextStyle {
             text_style: role.terminal_text_style(),
             foreground: self.compat.text_surface_fill(surface),

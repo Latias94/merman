@@ -176,6 +176,7 @@ const FLOWCHART_BASE_CAPABILITIES: Cap = caps!(
         | CALLOUT
         | EMPHASIS
         | CONNECTOR
+        | DATA_INK
         | DATA_FILL
         | ELEVATION
         | RADIUS
@@ -264,6 +265,7 @@ pub fn family_capabilities(family: crate::DiagramFamilyId) -> ThemeCapabilityFla
                 | NODE_SURFACE
                 | CONTAINER
                 | DATA_INK
+                | DATA_FILL
                 | STATUS_COLORS
                 | ELEVATION
                 | RADIUS
@@ -336,6 +338,8 @@ pub fn family_capabilities(family: crate::DiagramFamilyId) -> ThemeCapabilityFla
                 | CALLOUT
                 | EMPHASIS
                 | CONNECTOR
+                | DATA_INK
+                | DATA_FILL
                 | ELEVATION
                 | RADIUS
                 | EDGE_STYLE
@@ -351,6 +355,8 @@ pub fn family_capabilities(family: crate::DiagramFamilyId) -> ThemeCapabilityFla
                 | NODE_SURFACE
                 | CONTAINER
                 | CONNECTOR
+                | DATA_INK
+                | DATA_FILL
                 | ELEVATION
                 | RADIUS
                 | EDGE_STYLE
@@ -362,6 +368,7 @@ pub fn family_capabilities(family: crate::DiagramFamilyId) -> ThemeCapabilityFla
             CANVAS
                 | NODE_SURFACE
                 | CONTAINER
+                | DATA_INK
                 | DATA_FILL
                 | CONNECTOR
                 | RADIUS
@@ -375,6 +382,8 @@ pub fn family_capabilities(family: crate::DiagramFamilyId) -> ThemeCapabilityFla
                 | NODE_SURFACE
                 | CONTAINER
                 | CONNECTOR
+                | DATA_INK
+                | DATA_FILL
                 | ELEVATION
                 | RADIUS
                 | EDGE_STYLE

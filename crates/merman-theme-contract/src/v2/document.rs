@@ -1016,6 +1016,17 @@ pub enum Density {
     Airy,
 }
 
+impl Density {
+    /// Returns the multipliers for default padding and between-element spacing.
+    pub const fn scales(self) -> (f64, f64) {
+        match self {
+            Self::Compact => (0.85, 0.85),
+            Self::Balanced => (1.0, 1.0),
+            Self::Airy => (1.25, 1.2),
+        }
+    }
+}
+
 deserialize_string_enum!(Density { Compact => "compact", Balanced => "balanced", Airy => "airy" });
 
 /// The preferred connector geometry.
@@ -1215,6 +1226,12 @@ pub(super) struct FamilyOverride {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) roles: Option<RoleOverrides>,
+    #[serde(
+        default,
+        deserialize_with = "present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) data: Option<DataPatch>,
     #[serde(
         default,
         deserialize_with = "present_object",

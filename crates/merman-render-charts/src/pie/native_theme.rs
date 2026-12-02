@@ -21,6 +21,7 @@ pub struct PieNativeStyle {
     pub label: TextStyle,
     pub content_width: f64,
     pub slice_ordinals: Vec<usize>,
+    pub(super) legend_spacing: f64,
 }
 
 impl PieNativeStyle {
@@ -52,6 +53,7 @@ impl PieNativeStyle {
             effective_config,
             PieLayoutPaint::Native {
                 data: &theme.data,
+                density: theme.form.density,
                 title: &title,
                 label: &label,
                 vertical_extents,
@@ -71,6 +73,7 @@ impl PieNativeStyle {
                 label,
                 content_width: geometry.content_width,
                 slice_ordinals: geometry.slice_ordinals,
+                legend_spacing: super::PIE_LEGEND_SPACING_PX * theme.form.density.scales().1,
             },
         ))
     }
