@@ -42,12 +42,12 @@ jobs:
           cache-on-failure: false
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: cargo-deny@0.20.2
 
       - name: Install cargo-about
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: cargo-about@0.9.3
 
@@ -77,7 +77,7 @@ jobs:
       - name: Install cargo-audit
         id: install-cargo-audit
         if: ${{ !cancelled() && steps.rust-toolchain.outcome == 'success' }}
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: cargo-audit@0.22.2
 

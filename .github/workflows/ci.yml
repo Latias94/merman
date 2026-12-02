@@ -268,7 +268,7 @@ jobs:
           components: clippy
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: nextest@0.9.151
 
@@ -415,7 +415,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: nextest@0.9.151
 
@@ -607,7 +607,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: nextest@0.9.151
 
@@ -700,7 +700,7 @@ jobs:
           fi
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: nextest@0.9.151
 
@@ -876,7 +876,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: nextest@0.9.151
 
@@ -1075,7 +1075,7 @@ jobs:
 
       - name: Install pinned wasm-pack for real Node candidates
         if: matrix.candidate == 'node-wasm'
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: wasm-pack@0.15.1
 
@@ -1193,7 +1193,7 @@ jobs:
           cache-on-failure: false
 
       - name: Install wasm-tools
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: wasm-tools@1.263.0
 
@@ -1220,7 +1220,7 @@ jobs:
           "${typst_root}/typst" --version
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: nextest@0.9.151
 
@@ -1288,7 +1288,7 @@ jobs:
           cache-on-failure: false
 
       - name: Install wasm-tools
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: wasm-tools@1.263.0
 
