@@ -60,5 +60,14 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
 
-      - name: Warm workspace dependency artifacts
-        run: cargo check --locked --workspace --all-targets --all-features
+      - name: Warm Linux workspace test dependency artifacts
+        if: runner.os == 'Linux'
+        run: >-
+          cargo test --no-run --locked
+          --features dugong-graphlib/json,merman/compat-json,merman/editor-facts,xtask/render-parity,merman-cli/network-icons
+
+      - name: Warm host workspace check dependency artifacts
+        if: runner.os != 'Linux'
+        run: >-
+          cargo check --workspace --all-targets --locked
+          --features dugong-graphlib/json,xtask/render-parity,merman-cli/network-icons
