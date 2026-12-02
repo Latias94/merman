@@ -2696,10 +2696,9 @@ int operationControlTimeoutMilliseconds(Duration? timeout) {
 
 /// A reusable native engine with immutable constructor-owned services.
 ///
-/// Always call [close] or [dispose] explicitly (for example in a `finally`
-/// block). A Dart [Finalizer] can close abandoned engines in a live isolate,
-/// but short-lived worker isolates (such as `Isolate.run`) skip Dart finalizers
-/// on exit.
+/// Always call [close] explicitly (for example in a `finally` block). A Dart
+/// [Finalizer] can close abandoned engines in a live isolate, but short-lived
+/// worker isolates (such as `Isolate.run`) skip Dart finalizers on exit.
 class MermanEngine implements ffi.Finalizable {
   MermanEngine._(
     this._native,
