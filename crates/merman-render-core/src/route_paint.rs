@@ -176,12 +176,22 @@ impl PaintCharge<'_> {
         self.0.map_or(Ok(()), |charge| charge(units))
     }
 
-    fn reserve<T>(self, buffer: &mut Vec<T>, additional: usize) -> Result<(), RoutePaintError> {
+    pub(super) fn try_reserve<T>(
+        buffer: &mut Vec<T>,
+        additional: usize,
+    ) -> Result<(), RoutePaintError> {
         if buffer.capacity() - buffer.len() < additional {
-            self.charge(additional)?;
             buffer
                 .try_reserve(additional)
                 .map_err(|_| RoutePaintError::ShaftAllocationFailed)?;
+        }
+        Ok(())
+    }
+
+    fn reserve<T>(self, buffer: &mut Vec<T>, additional: usize) -> Result<(), RoutePaintError> {
+        if buffer.capacity() - buffer.len() < additional {
+            self.charge(additional)?;
+            Self::try_reserve(buffer, additional)?;
         }
         Ok(())
     }
@@ -401,7 +411,7 @@ fn steps(
 ) -> Result<(), RoutePaintError> {
     out.clear();
     work.charge(route.len())?;
-    work.reserve(out, route.len())?;
+    PaintCharge::try_reserve(out, route.len())?;
     out.push(route[0]);
     for (i, pair) in route.windows(2).enumerate() {
         let [a, b] = [pair[0], pair[1]];
@@ -624,7 +634,7 @@ fn may_use_rounded_crossbar(
     let route = &mut scratch.knots;
     route.clear();
     work.charge(points.len())?;
-    work.reserve(route, points.len())?;
+    PaintCharge::try_reserve(route, points.len())?;
     for &point in points {
         push_knot(route, point);
     }
@@ -642,6 +652,7 @@ fn steep_crossbar(
     from: Point,
     end: RoutePoint,
     guard: EdgeClearance<'_>,
+    candidates: &mut Vec<kurbo::Rect>,
 ) -> Result<Option<[CubicBez; 2]>, RoutePaintError> {
     let to = position(end);
     let Some((run, span)) = steep_offset(from, end) else {
@@ -677,12 +688,29 @@ fn steep_crossbar(
                 corner_curve(last, v, u, arm, arm, QUARTER_CIRCLE_HANDLE),
             ]
         };
-        let Some(scale) = smoothing_scale(|scale| {
-            let [a, b] = turns(scale);
-            Ok(guard.blocks_cubic(a)? || guard.blocks_cubic(b)?)
-        })?
-        else {
-            continue;
+        let [full_a, full_b] = turns(1.0);
+        guard.collect_candidates_multi(
+            &[
+                clearance::control_bounds(full_a),
+                clearance::control_bounds(full_b),
+            ],
+            candidates,
+        )?;
+        let scale = if candidates.is_empty()
+            || (!guard.candidates_block_cubic(candidates, full_a, false)?
+                && !guard.candidates_block_cubic(candidates, full_b, true)?)
+        {
+            1.0
+        } else {
+            let Some(scale) = shrink_smoothing_scale(|scale| {
+                let [a, b] = turns(scale);
+                Ok(guard.candidates_block_cubic(candidates, a, true)?
+                    || guard.candidates_block_cubic(candidates, b, true)?)
+            })?
+            else {
+                continue;
+            };
+            scale
         };
         if arm * scale < MIN_CROSSBAR_ARM {
             continue;
@@ -804,6 +832,7 @@ struct Pen<'a, 'b, 'work, E> {
     line_start: Option<Point>,
     length: Option<f64>,
     segments: Option<&'a mut Vec<PathSeg>>,
+    candidates: &'a mut Vec<kurbo::Rect>,
     detour_budget: &'b mut clearance::DetourBudget<'work>,
 }
 
@@ -818,6 +847,7 @@ impl<'a, 'b, 'work, E> Pen<'a, 'b, 'work, E> {
         measure_length: bool,
         output: RouteOutput<'a, E>,
         segments: Option<&'a mut Vec<PathSeg>>,
+        candidates: &'a mut Vec<kurbo::Rect>,
         detour_budget: &'b mut clearance::DetourBudget<'work>,
     ) -> Self {
         let bounds_start = if matches!(&output, RouteOutput::Commands(_)) {
@@ -840,6 +870,7 @@ impl<'a, 'b, 'work, E> Pen<'a, 'b, 'work, E> {
             line_start: None,
             length: measure_length.then_some(0.0),
             segments,
+            candidates,
             detour_budget,
         }
     }
@@ -950,7 +981,7 @@ impl<'a, 'b, 'work, E> Pen<'a, 'b, 'work, E> {
         // A layout-certified cubic corridor alone cannot prove an alternative crossbar clear.
         if !contour_departure
             && let Some(guard) = clearance
-            && let Some(turns) = steep_crossbar(self.at, end, guard)?
+            && let Some(turns) = steep_crossbar(self.at, end, guard, self.candidates)?
         {
             for turn in turns {
                 self.line(turn.p0)?;
@@ -964,11 +995,12 @@ impl<'a, 'b, 'work, E> Pen<'a, 'b, 'work, E> {
         let sweep = if let Some(guard) = clearance
             && guard.blocks_cubic(full)?
         {
+            guard.collect_candidates(clearance::control_bounds(full), self.candidates)?;
             let Some(scale) = shrink_smoothing_scale(|scale| {
                 if scale == 0. {
-                    guard.blocks_line(self.at, target)
+                    guard.candidates_block_line(self.candidates, self.at, target)
                 } else {
-                    guard.blocks_cubic(curve(scale))
+                    guard.candidates_block_cubic(self.candidates, curve(scale), true)
                 }
             })?
             else {
@@ -1221,15 +1253,6 @@ fn sweep_shortcut(
     }
 }
 
-fn smoothing_scale(
-    blocked: impl Fn(f64) -> Result<bool, RoutePaintError>,
-) -> Result<Option<f64>, RoutePaintError> {
-    if !blocked(1.0)? {
-        return Ok(Some(1.0));
-    }
-    shrink_smoothing_scale(blocked)
-}
-
 fn shrink_smoothing_scale(
     blocked: impl Fn(f64) -> Result<bool, RoutePaintError>,
 ) -> Result<Option<f64>, RoutePaintError> {
@@ -1291,6 +1314,7 @@ fn draw_body<E>(
     }
     let shortcut_clearance = clearance.filter(|guard| guard.can_shortcut_sweep());
     let mut merged_through = 0;
+    let mut turn_candidates_until = 0;
     for i in 1..body.len() {
         if i <= merged_through {
             continue;
@@ -1299,14 +1323,69 @@ fn draw_body<E>(
         if matches!(style, RouteStyle::Curved | RouteStyle::Rounded(_))
             && let Some(turn) = RightAngle::at(body, i)
         {
+            let mut charge_full = true;
+            if let Some(guard) = clearance
+                && i >= turn_candidates_until
+            {
+                const TURN_BATCH: usize = 8;
+                let mut turn_boxes = [kurbo::Rect::ZERO; TURN_BATCH];
+                let mut count = 0;
+                let mut scan = i;
+                while scan < body.len() && count < TURN_BATCH {
+                    if scan > i && !aligned(position(body[scan - 1]), position(body[scan])) {
+                        break;
+                    }
+                    if let Some(next_turn) = RightAngle::at(body, scan) {
+                        turn_boxes[count] = match style {
+                            RouteStyle::Rounded(radius) => {
+                                let r = radius.min(next_turn.before).min(next_turn.after);
+                                let q = position(body[scan]);
+                                kurbo::Rect::from_points(
+                                    q - next_turn.incoming * r,
+                                    q + next_turn.outgoing * r,
+                                )
+                            }
+                            _ => clearance::control_bounds(next_turn.cubic(body, scan, terminals)(
+                                1.0,
+                            )),
+                        };
+                        count += 1;
+                    }
+                    scan += 1;
+                }
+                turn_candidates_until = scan;
+                guard.collect_candidates_multi(&turn_boxes[..count], pen.candidates)?;
+                charge_full = false;
+            }
             if let RouteStyle::Rounded(radius) = style {
                 let r = radius.min(turn.before).min(turn.after);
                 let (u, v) = (turn.incoming, turn.outgoing);
                 let safe = match clearance {
-                    Some(guard) => smoothing_scale(|scale| {
-                        guard.blocks_quarter(p - u * (r * scale), p, p + v * (r * scale))
-                    })?
-                    .unwrap_or(0.),
+                    Some(guard) => {
+                        let (full_start, full_end) = (p - u * r, p + v * r);
+                        if pen.candidates.is_empty()
+                            || !guard.candidates_block_quarter(
+                                pen.candidates,
+                                full_start,
+                                p,
+                                full_end,
+                                charge_full,
+                            )?
+                        {
+                            1.0
+                        } else {
+                            shrink_smoothing_scale(|scale| {
+                                guard.candidates_block_quarter(
+                                    pen.candidates,
+                                    p - u * (r * scale),
+                                    p,
+                                    p + v * (r * scale),
+                                    true,
+                                )
+                            })?
+                            .unwrap_or(0.)
+                        }
+                    }
                     None => 1.,
                 };
                 let r = r * safe;
@@ -1320,7 +1399,17 @@ fn draw_body<E>(
                 let curve = turn.cubic(body, i, terminals);
                 let scale = match clearance {
                     Some(guard) => {
-                        smoothing_scale(|scale| guard.blocks_cubic(curve(scale)))?.unwrap_or(0.)
+                        let full = curve(1.0);
+                        if pen.candidates.is_empty()
+                            || !guard.candidates_block_cubic(pen.candidates, full, charge_full)?
+                        {
+                            1.0
+                        } else {
+                            shrink_smoothing_scale(|scale| {
+                                guard.candidates_block_cubic(pen.candidates, curve(scale), true)
+                            })?
+                            .unwrap_or(0.)
+                        }
                     }
                     None => 1.,
                 };
@@ -1467,6 +1556,7 @@ pub struct RoutePaintScratch {
     measured_length: Option<f64>,
     record_segments: bool,
     segments: Vec<PathSeg>,
+    candidates: Vec<kurbo::Rect>,
     rough_centerline: Option<String>,
 }
 
@@ -1831,6 +1921,7 @@ impl<'a> RoutePaintRequest<'a> {
             measure_length && !matches!(style, RouteStyle::Rounded(_)),
             output,
             record_segments.then_some(&mut scratch.segments),
+            &mut scratch.candidates,
             budget,
         );
         let (knots, body) = (&mut scratch.knots, &mut scratch.body);
@@ -1879,7 +1970,7 @@ fn draw_section<E>(
     let work = pen.detour_budget.work;
     route.clear();
     work.charge(points.len())?;
-    work.reserve(route, points.len())?;
+    PaintCharge::try_reserve(route, points.len())?;
     for &point in points {
         if !point.x.is_finite() || !point.y.is_finite() {
             return Err(RoutePaintError::InvalidGeometry.into());
@@ -1985,7 +2076,7 @@ fn prepare_body(
     let last = route.len() - 1;
     body.clear();
     work.charge(route.len())?;
-    work.reserve(body, route.len())?;
+    PaintCharge::try_reserve(body, route.len())?;
     push_knot(
         body,
         terminals.0.map_or(route[0], |start| RoutePoint {
@@ -2131,6 +2222,7 @@ mod tests {
     fn serialized_lines_skip_knots_that_round_to_the_same_point() {
         let mut svg = String::new();
         let mut segments = Vec::new();
+        let mut candidates = Vec::new();
         let mut budget = clearance::DetourBudget::default();
         let mut pen = Pen::new(
             Point::ORIGIN,
@@ -2138,6 +2230,7 @@ mod tests {
             true,
             RouteOutput::<Infallible>::Svg(&mut svg),
             Some(&mut segments),
+            &mut candidates,
             &mut budget,
         );
         pen.start_path(4, RouteStyle::Step).unwrap();
@@ -3121,10 +3214,15 @@ mod tests {
         let sweep = sweep_curve(Point::ORIGIN, end, false, 1.0);
         assert!(clearance::cubic_enters(sweep, label));
         assert!(!guard.blocks_cubic(sweep).unwrap());
-        assert!(steep_crossbar(Point::ORIGIN, end, guard).unwrap().is_some());
+        let mut candidates = Vec::new();
+        assert!(
+            steep_crossbar(Point::ORIGIN, end, guard, &mut candidates)
+                .unwrap()
+                .is_some()
+        );
         let captioned = guard.with_label_bounds(Some(label));
         assert!(
-            steep_crossbar(Point::ORIGIN, end, captioned)
+            steep_crossbar(Point::ORIGIN, end, captioned, &mut candidates)
                 .unwrap()
                 .is_none()
         );
@@ -3249,6 +3347,7 @@ mod tests {
                 .with_label_bounds(Some(Rect::new(-12., 28., 48., 36.)))
         }
         let mut svg = String::new();
+        let mut candidates = Vec::new();
         let mut budget = clearance::DetourBudget::default();
         let mut pen = Pen::new(
             position(points[0]),
@@ -3256,6 +3355,7 @@ mod tests {
             false,
             RouteOutput::<Infallible>::Svg(&mut svg),
             None,
+            &mut candidates,
             &mut budget,
         );
         draw_section(
@@ -3926,6 +4026,7 @@ mod tests {
     #[test]
     fn tight_bounds_use_bezier_extrema_not_control_points() {
         let mut write = |_| Ok::<_, Infallible>(());
+        let mut candidates = Vec::new();
         let mut budget = clearance::DetourBudget::default();
         let mut p = Pen::new(
             Point::new(-1.0, 0.0),
@@ -3933,6 +4034,7 @@ mod tests {
             false,
             RouteOutput::Commands(&mut write),
             None,
+            &mut candidates,
             &mut budget,
         );
         p.start_path(2, RouteStyle::Curved).unwrap();

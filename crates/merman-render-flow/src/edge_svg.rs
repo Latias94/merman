@@ -135,7 +135,6 @@ impl FlowchartEdgeDataPoints {
         let base64_bytes =
             base64::encoded_len(json_bytes, true).ok_or_else(|| work.arithmetic_overflow())?;
         work.check_svg_append(document_bytes, base64_bytes)?;
-        work.charge_emit_work(json_bytes.div_ceil(16) + base64_bytes.div_ceil(16))?;
         self.json.clear();
         self.base64.clear();
         let allocation_error = |_| Error::LayoutAllocationFailed {

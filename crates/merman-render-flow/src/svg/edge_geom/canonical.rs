@@ -28,7 +28,7 @@ fn obstacles(
         .ok_or_else(|| ctx.work_meter.arithmetic_overflow())?;
     let mut boxes = Vec::new();
     work.charge(capacity)?;
-    work.reserve(&mut boxes, capacity)?;
+    work.try_reserve(&mut boxes, capacity)?;
     let label_box = |label: &merman_render_core::LayoutLabel| {
         kurbo::Rect::from_center_size((label.x, label.y), (label.width, label.height))
     };
@@ -162,7 +162,7 @@ fn prepare<'a>(
     }
     points.clear();
     work.charge(solved_points.len())?;
-    work.reserve(points, solved_points.len())?;
+    work.try_reserve(points, solved_points.len())?;
     points.extend(
         solved_points
             .iter()
@@ -336,7 +336,7 @@ pub(super) fn paint(
         .map_err(|error| paint.map_error(error, Some(&edge.id)))?;
     let mut data_points = Vec::new();
     paint.charge(points.len())?;
-    paint.reserve(&mut data_points, points.len())?;
+    paint.try_reserve(&mut data_points, points.len())?;
     data_points.extend(
         points
             .iter()
@@ -345,7 +345,7 @@ pub(super) fn paint(
     if trace_enabled {
         let mut base_points = Vec::new();
         paint.charge(solved.points().len())?;
-        paint.reserve(&mut base_points, solved.points().len())?;
+        paint.try_reserve(&mut base_points, solved.points().len())?;
         base_points.extend(
             solved
                 .points()

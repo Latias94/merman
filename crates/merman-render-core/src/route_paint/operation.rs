@@ -29,6 +29,10 @@ impl<'a> RoutePaintWork<'a> {
             .map_err(|error| self.map_error(error, None))
     }
 
+    pub fn try_reserve<T>(self, values: &mut Vec<T>, additional: usize) -> Result<()> {
+        PaintCharge::try_reserve(values, additional).map_err(|error| self.map_error(error, None))
+    }
+
     pub(super) fn with_charge<T>(self, use_charge: impl FnOnce(PaintCharge<'_>) -> T) -> T {
         let charge = |units| {
             #[cfg(feature = "layout-shoal")]

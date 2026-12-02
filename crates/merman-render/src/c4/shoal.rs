@@ -582,10 +582,11 @@ fn layout_c4_shoal_with_work(
         options.spacing.edge = track_spacing;
         options.spacing.min_port_pitch = track_spacing;
     }
-    let paint_clearance = if native.is_some() {
-        stroke_outset.max(profile.node_clearance(options.spacing.edge))
+    let title_clearance = stroke_outset + sketch_clearance;
+    let node_clearance = if native.is_some() {
+        title_clearance.max(profile.node_clearance(options.spacing.edge))
     } else {
-        stroke_outset + sketch_clearance
+        title_clearance
     };
     let mut measured = project_input(&graph, &input, work)?;
     let row_limit = |value: f64| (value.is_finite() && value >= 1.0).then_some(value as usize);
@@ -799,11 +800,11 @@ fn layout_c4_shoal_with_work(
             paint_scratch.route.record_segments();
         }
         let (painted, rough_centerline, rough) = work.with_direct_meter(|meter| {
-            let mut painted = routes.paint_points_with_scratch(
+            let mut painted = routes.paint_points_with_clearance(
                 id,
                 edge.points.iter().map(|p| (p.x, p.y)),
                 Vec2::ZERO,
-                paint_clearance,
+                (title_clearance, node_clearance),
                 paint_style,
                 meter,
                 &mut paint_scratch,
@@ -1771,6 +1772,90 @@ C4Context
                             foreign.sqrt(),
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_c4_boundary_title_uses_stroke_clearance_rather_than_node_clearance() {
+        let source = r#"C4Container
+title Payment Platform
+Person(user, "Customer", "Uses mobile app")
+System_Boundary(api_b, "API Tier") {
+    Container(web, "Web App", "React", "UI")
+    Container(gw, "Gateway", "Go", "Edge")
+}
+System_Boundary(data_b, "Data Tier") {
+    ContainerDb(pg, "Primary DB", "Postgres", "Ledger")
+    ContainerDb(cache, "Cache", "Redis", "Hot reads")
+    ContainerQueue(bus, "Event Bus", "Kafka", "Async events")
+}
+Rel(user, web, "Visits", "HTTPS")
+Rel(user, gw, "Calls", "HTTPS")
+Rel(web, gw, "Proxies", "JSON")
+Rel(gw, pg, "Writes", "SQL")
+Rel(gw, cache, "Reads", "RESP")
+Rel(gw, bus, "Publishes", "Protobuf")
+Rel(bus, pg, "Materializes", "SQL")
+"#;
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let RenderSemanticModel::C4(model) = parsed.model() else {
+            panic!("expected C4 presentation");
+        };
+        let config = &parsed.metadata().effective_config;
+        let theme = crate::theme::ThemeCompiler::new()
+            .compile_preset(
+                crate::theme::BuiltinPreset::Studio,
+                Some(crate::theme::Appearance::Light),
+            )
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .with_resource_policy(crate::resources::RenderResourcePolicy::constrained())
+            .begin_session_with_native_theme(crate::theme::NativeTheme::new(theme))
+            .unwrap();
+        let options = crate::LayoutOptions::headless_svg_defaults();
+        let family =
+            FamilyExecutionView::for_test(&session, DiagramFamilyId::C4, GraphLayoutBackend::Shoal);
+        let execution = LayoutExecution::new(&options, family, Some(config));
+        let typography = C4TypographyThemePlan::resolve(family.native_theme(), config, model);
+        let cluster_theme = C4ClusterThemePlan::resolve(
+            family.native_theme(),
+            model,
+            config,
+            true,
+            execution.work_meter_ref(),
+        )
+        .unwrap();
+        let (_layout, geometry) = layout_c4_shoal(
+            model,
+            parsed.render_context().c4_row_preferences(),
+            config.as_value(),
+            &typography,
+            &cluster_theme,
+            &execution,
+        )
+        .unwrap();
+        let routes = &geometry.routed.relations;
+        assert_eq!(routes.len(), 7);
+        for route in routes {
+            let path = BezPath::from_svg(&route.path).unwrap();
+            let segments: Vec<_> = path.segments().collect();
+            for pair in segments.windows(2) {
+                if let [kurbo::PathSeg::Line(a), kurbo::PathSeg::Line(b)] = pair {
+                    let da = a.p1 - a.p0;
+                    let db = b.p1 - b.p0;
+                    let cross = da.cross(db).abs();
+                    assert!(
+                        cross <= 1e-3 * da.hypot() * db.hypot(),
+                        "unexpected sharp bend in C4 native relation `{}`: {}",
+                        route.id,
+                        route.path
+                    );
                 }
             }
         }

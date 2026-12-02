@@ -331,7 +331,7 @@ impl CanonicalRoutes {
             &edge.id,
             edge.points.iter().map(|p| (p.x, p.y)),
             translation,
-            stroke_outset,
+            (stroke_outset, stroke_outset),
             style,
             (work, OperationPhase::Emit),
             scratch,
@@ -343,12 +343,12 @@ impl CanonicalRoutes {
         clippy::too_many_arguments,
         reason = "Route identity and coordinates can come from different layout representations."
     )]
-    pub(crate) fn paint_points_with_scratch(
+    pub(crate) fn paint_points_with_clearance(
         &self,
         edge_id: &str,
         coordinates: impl ExactSizeIterator<Item = (f64, f64)>,
         translation: Vec2,
-        stroke_outset: f64,
+        outsets: (f64, f64),
         style: RouteStyle,
         work: &OperationWorkMeter,
         scratch: &mut CanonicalPaintScratch,
@@ -357,7 +357,7 @@ impl CanonicalRoutes {
             edge_id,
             coordinates,
             translation,
-            stroke_outset,
+            outsets,
             style,
             (work, OperationPhase::Layout),
             scratch,
@@ -379,7 +379,7 @@ impl CanonicalRoutes {
         edge_id: &str,
         coordinates: impl ExactSizeIterator<Item = (f64, f64)>,
         translation: Vec2,
-        stroke_outset: f64,
+        outsets: (f64, f64),
         style: RouteStyle,
         (work, phase): (&OperationWorkMeter, OperationPhase),
         scratch: &mut CanonicalPaintScratch,
@@ -396,7 +396,7 @@ impl CanonicalRoutes {
             edge_id,
             route,
             translation,
-            stroke_outset,
+            outsets,
             style,
             (work, phase),
             scratch,
@@ -454,7 +454,7 @@ impl CanonicalRoutes {
             &edge.id,
             route,
             translation,
-            stroke_outset,
+            (stroke_outset, stroke_outset),
             style,
             (work, phase),
             scratch,
@@ -508,7 +508,7 @@ impl CanonicalRoutes {
         edge_id: &str,
         route: &AxisPath,
         translation: Vec2,
-        stroke_outset: f64,
+        (stroke_outset, node_outset): (f64, f64),
         style: RouteStyle,
         (work, phase): (&OperationWorkMeter, OperationPhase),
         scratch: &mut CanonicalPaintScratch,
@@ -538,7 +538,7 @@ impl CanonicalRoutes {
         let (end_ref, end_lead) =
             route_paint::marker_lead(contacts.1, route.sides.1, route.markers.1);
         let clearance = if style == RouteStyle::Curved
-            && route.corridor_clearance > stroke_outset
+            && route.corridor_clearance > stroke_outset.max(node_outset)
             && stitches.is_empty()
             && !paint.may_use_rounded_crossbar(
                 points,
@@ -557,6 +557,7 @@ impl CanonicalRoutes {
                         -translation,
                         stroke_outset,
                     )
+                    .with_node_outset(node_outset)
                     .with_terminal_contacts(route.contacts)
                     .with_label_bounds(route.label_bounds.map(|label| label + translation))
                     .with_terminal_labels(route.has_terminal_labels),
@@ -792,7 +793,7 @@ mod tests {
                     "edge",
                     route,
                     Vec2::ZERO,
-                    0.5,
+                    (0.5, 0.5),
                     RouteStyle::Curved,
                     (&meter, OperationPhase::Emit),
                     &mut scratch,
