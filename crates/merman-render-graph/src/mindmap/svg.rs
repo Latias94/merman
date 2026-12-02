@@ -560,6 +560,14 @@ fn write_mindmap_native_css(
             r#"#{id} [data-merman-mindmap-branch="{slot}"]>.node-bkg,#{id} [data-merman-mindmap-branch="{slot}"]>.label-container{{fill:{fill}}}"#,
         );
     }
+    if theme.node_ordinal_palette {
+        for (slot, ink) in theme.data.ink.iter().enumerate() {
+            let _ = write!(
+                out,
+                r#"#{id} [data-merman-mindmap-ink="{slot}"]>.node-bkg,#{id} [data-merman-mindmap-ink="{slot}"]>.label-container,#{id} [data-merman-mindmap-ink="{slot}"]>.node-line-{{stroke:{ink}}}"#,
+            );
+        }
+    }
 }
 
 fn clip_circle_endpoints(
@@ -1231,7 +1239,7 @@ pub fn render_mindmap_diagram_svg_for_target(
             context.work_meter,
         )?)
     };
-    for n in &model.nodes {
+    for (ordinal, n) in model.nodes.iter().enumerate() {
         let max_node_width_px = super::mindmap_label_wrapping_width_px(n, config.as_value());
         let (x, y, w, h, label_w, label_h) = node_by_id
             .get(&n.id)
@@ -1263,11 +1271,16 @@ pub fn render_mindmap_diagram_svg_for_target(
             dom_id = escape_attr(&node_dom_id),
         );
         let native_ink = if let Some(theme) = native {
-            let ink = theme.node_ink(is_root, n.section);
+            let ink = theme.node_ink(is_root, n.section, ordinal);
             if is_root {
                 out.push_str(r#" data-merman-mindmap-root="true""#);
-            } else if let Some(slot) = theme.branch_slot(n.section) {
-                let _ = write!(&mut out, r#" data-merman-mindmap-branch="{slot}""#);
+            } else if let Some(slot) = theme.node_slot(n.section, ordinal) {
+                let fill_slot = slot % theme.data.fill.len();
+                let _ = write!(&mut out, r#" data-merman-mindmap-branch="{fill_slot}""#);
+                if theme.node_ordinal_palette {
+                    let ink_slot = slot % theme.data.ink.len();
+                    let _ = write!(&mut out, r#" data-merman-mindmap-ink="{ink_slot}""#);
+                }
             }
             let _ = write!(&mut out, r#" fill="{ink}" color="{ink}""#);
             Some(ink)

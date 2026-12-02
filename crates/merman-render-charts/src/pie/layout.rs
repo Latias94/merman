@@ -77,6 +77,7 @@ pub(super) enum PieLayoutPaint<'a> {
     },
     Native {
         data: &'a DataPalette,
+        density: merman_theme_contract::v2::Density,
         title: &'a TextStyle,
         label: &'a TextStyle,
         vertical_extents: fn(&TextStyle) -> (f64, f64),
@@ -113,10 +114,14 @@ pub(super) fn layout_pie(
     measure_width: &dyn Fn(&str, &TextStyle) -> f64,
 ) -> Result<PieLayoutGeometry> {
     // Mermaid@11.16 `packages/mermaid/src/diagrams/pie/pieRenderer.ts` constants.
+    let (padding, spacing) = match paint {
+        PieLayoutPaint::Native { density, .. } => density.scales(),
+        PieLayoutPaint::Mermaid { .. } => (1.0, 1.0),
+    };
     let legend_rect_size = PIE_LEGEND_RECT_SIZE_PX;
-    let legend_spacing = PIE_LEGEND_SPACING_PX;
-    let center: f64 = 225.0;
+    let legend_spacing = PIE_LEGEND_SPACING_PX * spacing;
     let radius: f64 = 185.0;
+    let center = radius + 40.0 * padding;
 
     let (mermaid_legend_style, mermaid_title_style);
     let (outer_radius, legend_style, title_style, vertical_extents) = match paint {
@@ -237,7 +242,7 @@ pub(super) fn layout_pie(
     let legend_extra_width = legend_rect_size + legend_spacing + max_legend_width;
     let centered_legend_x = -max_legend_width / 2.0 - (legend_rect_size + legend_spacing);
 
-    let padded_chart_width = base_w + PIE_MARGIN_PX;
+    let padded_chart_width = base_w + PIE_MARGIN_PX * padding;
     let chart_and_legend_width = match legend_position {
         PieLegendPosition::Top | PieLegendPosition::Bottom | PieLegendPosition::Center => {
             padded_chart_width

@@ -388,8 +388,8 @@ assert.equal(themeCatalog.schema_version, 2);
 assert.deepEqual(themeCatalog.mermaid_themes, api.supportedThemes());
 assert.deepEqual(themeCatalog, exportedWasmModule.themeCatalog());
 if (hasCapability("svg") || hasCapability("ascii")) {
-  assert.equal(themeCatalog.presets.length, 13);
-  assert.equal(new Set(themeCatalog.presets.map(({ id }) => id)).size, 13);
+  assert.equal(themeCatalog.presets.length, 21);
+  assert.equal(new Set(themeCatalog.presets.map(({ id }) => id)).size, themeCatalog.presets.length);
   for (const preset of themeCatalog.presets) {
     assert.ok(preset.name && preset.description);
     assert.ok(["reading", "editor", "art"].includes(preset.category));

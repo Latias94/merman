@@ -44,7 +44,7 @@ fn theme_catalog_exposes_schema_two() {
     );
     assert_eq!(
         catalog["presets"].as_array().unwrap().len(),
-        if cfg!(feature = "svg") { 13 } else { 0 }
+        if cfg!(feature = "svg") { 21 } else { 0 }
     );
     assert!(catalog["families"].is_array());
     let runtime: Value = serde_json::from_slice(&capabilities_json()).unwrap();

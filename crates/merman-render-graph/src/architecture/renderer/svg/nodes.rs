@@ -123,11 +123,12 @@ pub(super) fn push_architecture_services_and_junctions<O: SvgOutput>(
         out.push_str(r#"<g class="architecture-services"/>"#);
     } else {
         out.push_str(r#"<g class="architecture-services">"#);
-        for (_node_index, svc) in model
+        for (ordinal, (_node_index, svc)) in model
             .nodes
             .iter()
             .enumerate()
             .filter(|(_, node)| node.node_type == ArchitectureNodeKind::Service)
+            .enumerate()
         {
             checkpoints.checkpoint()?;
             let (x, y) = node_xy.get(svc.id.as_str()).copied().unwrap_or((0.0, 0.0));
@@ -149,12 +150,17 @@ pub(super) fn push_architecture_services_and_junctions<O: SvgOutput>(
 
             let service_rect =
                 || bounds_from_rect(x, y, settings.icon_size_px, settings.icon_size_px);
+            let palette = native.and_then(|native| native.node_palette.as_ref());
+            let ordinal_ink = palette.map(|palette| palette.fill_ink(ordinal).to_string());
+            let icon_ink = ordinal_ink.as_deref().or(ctx.icon_ink);
             if let Some(native) = native {
+                let fill = palette.map(|palette| palette.fill(ordinal).to_string());
+                let stroke = palette.map(|palette| palette.ink(ordinal).to_string());
                 let _ = write!(
                     out,
                     r#"<rect class="architecture-native-service-card" width="{size}" height="{size}" rx="{radius}" ry="{radius}" fill="{}" stroke="{}" stroke-width="{}"/>"#,
-                    escape_attr_display(&native.node_fill),
-                    escape_attr_display(&native.node_stroke),
+                    escape_attr_display(fill.as_deref().unwrap_or(&native.node_fill)),
+                    escape_attr_display(stroke.as_deref().unwrap_or(&native.node_stroke)),
                     fmt(native.stroke_width),
                     size = fmt(settings.icon_size_px),
                     radius = fmt(native.radius),
@@ -242,16 +248,16 @@ pub(super) fn push_architecture_services_and_junctions<O: SvgOutput>(
                             settings.icon_size_px,
                             id_scope,
                             resources,
-                            ctx.icon_ink,
+                            icon_ink,
                         )?;
                     } else {
-                        write_arch_icon_svg(out, icon, settings.icon_size_px, None, ctx.icon_ink)?;
+                        write_arch_icon_svg(out, icon, settings.icon_size_px, None, icon_ink)?;
                     }
                     out.push_str("</g>");
                 }
                 (None, Some(icon_text)) if has_icon_text => {
                     out.push_str("<g>");
-                    write_arch_icon_svg(out, "blank", settings.icon_size_px, None, ctx.icon_ink)?;
+                    write_arch_icon_svg(out, "blank", settings.icon_size_px, None, icon_ink)?;
                     out.push_str("</g>");
 
                     // Mermaid computes `iconText` clamp from the DOM `font-size` applied to the
@@ -302,10 +308,11 @@ pub(super) fn push_architecture_services_and_junctions<O: SvgOutput>(
                         h = fmt(settings.icon_size_px),
                         clamp = line_clamp,
                     );
-                    if ctx.neo_node_fill.is_some()
-                        && let Some(ink) = ctx
-                            .icon_ink
-                            .and_then(|ink| merman_model::css_color::parse(ink.trim()))
+                    if let Some(ink) = ordinal_ink.as_deref() {
+                        let _ = write!(out, "color:{ink};");
+                    } else if ctx.neo_node_fill.is_some()
+                        && let Some(ink) =
+                            icon_ink.and_then(|ink| merman_model::css_color::parse(ink.trim()))
                     {
                         let [r, g, b, a] = ink.rgba.to_rgba8();
                         let ink = merman_theme_contract::v2::Color::rgba(r, g, b, a);

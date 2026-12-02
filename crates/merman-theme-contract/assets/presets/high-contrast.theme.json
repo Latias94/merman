@@ -1,0 +1,145 @@
+{
+  "$schema": "https://merman.dev/schemas/theme-v2.schema.json",
+  "schema_version": 2,
+  "id": "high-contrast",
+  "name": "High Contrast",
+  "description": "WCAG AAA accessibility-first theme combining >=7:1 text contrast, Okabe-Ito colorblind-safe series, and hatch pattern encoding.",
+  "category": "reading",
+  "default_appearance": "light",
+  "typography": {
+    "sans": [
+      "Inter",
+      "Segoe UI",
+      "Arial",
+      "Noto Sans SC",
+      "sans-serif"
+    ],
+    "mono": [
+      "JetBrains Mono",
+      "Cascadia Mono",
+      "Consolas",
+      "Noto Sans Mono CJK SC",
+      "monospace"
+    ],
+    "serif": [
+      "Newsreader",
+      "Georgia",
+      "Noto Serif SC",
+      "serif"
+    ],
+    "body_family": "sans",
+    "title_family": "sans",
+    "code_family": "mono",
+    "base_size_px": 14.5,
+    "title_weight": 700,
+    "label_weight": 600
+  },
+  "form": {
+    "density": "balanced",
+    "radius": 4,
+    "container_radius": 6,
+    "stroke_width": 1.75,
+    "connector_width": 1.85,
+    "edge_style": "orthogonal",
+    "marker_style": "filled",
+    "edge_label_bg": "canvas",
+    "elevation": "flat",
+    "chart": {
+      "gridlines": true,
+      "bar_radius": 2,
+      "line_markers": true,
+      "pie_gap_px": 2,
+      "pie_opacity": 1.0
+    }
+  },
+  "appearances": {
+    "light": {
+      "seed": {
+        "canvas": "#FFFFFF",
+        "surface": "#FFFFFF",
+        "ink": "#000000",
+        "accent": "#004C97",
+        "callout": "#FFF4B8"
+      },
+      "roles": {
+        "surface.container": "#F1F4F8",
+        "surface.emphasis": "#DCEBFF",
+        "stroke.border": "#111827",
+        "stroke.connector": "#000000",
+        "stroke.guide": "#59636E",
+        "text.muted": "#262D34",
+        "text.title": "#000000",
+        "text.callout": "#000000",
+        "text.on_emphasis": "#002B5C"
+      },
+      "data": {
+        "ink": [
+          "#004799",
+          "#9E3B00",
+          "#006346",
+          "#8A1759",
+          "#4B2E94",
+          "#000000",
+          "#005E7D",
+          "#6E5200"
+        ],
+        "fill": [
+          "#B5DCFF",
+          "#FFC994",
+          "#A8EDD8",
+          "#F7C2DE",
+          "#D9C9FF",
+          "#E0E4EB",
+          "#B8E8F5",
+          "#FFEC85"
+        ],
+        "fill_ink": "#000000",
+        "pattern_encoding": true
+      }
+    },
+    "dark": {
+      "seed": {
+        "canvas": "#07090D",
+        "surface": "#11161F",
+        "ink": "#FFFFFF",
+        "accent": "#6CC5FF",
+        "callout": "#3D2F00"
+      },
+      "roles": {
+        "surface.container": "#0D1118",
+        "surface.emphasis": "#132D47",
+        "stroke.border": "#D0DCEB",
+        "stroke.connector": "#F1F6FC",
+        "stroke.guide": "#6B7B8F",
+        "text.muted": "#D6E0EC",
+        "text.title": "#FFFFFF",
+        "text.callout": "#FFF4B8",
+        "text.on_emphasis": "#E0F2FF"
+      },
+      "data": {
+        "ink": [
+          "#6CC5FF",
+          "#FFB347",
+          "#4EE6B8",
+          "#FF94CC",
+          "#FCE85C",
+          "#FFFFFF",
+          "#C7A6FF",
+          "#FF8F70"
+        ],
+        "fill": [
+          "#0D447D",
+          "#783B00",
+          "#075943",
+          "#7A164C",
+          "#665A00",
+          "#333F52",
+          "#432682",
+          "#75250F"
+        ],
+        "fill_ink": "#FFFFFF",
+        "pattern_encoding": true
+      }
+    }
+  }
+}

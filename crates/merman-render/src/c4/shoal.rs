@@ -213,8 +213,10 @@ fn layout_c4_shoal_with_work(
     )?)?;
 
     let native = typography.native_style();
-    let conf = C4ConfigView::new(effective_config)
-        .routed_layout_settings(native.is_some(), execution.presentation_config);
+    let conf = C4ConfigView::new(effective_config).routed_layout_settings(
+        native.map(|style| style.density),
+        execution.presentation_config,
+    );
     let measurer = execution.text_measurer();
     let mut node_indices: FxHashMap<_, _> = work.try_hash_map(shape_count)?;
     for (ordinal, shape) in model.shapes.iter().enumerate() {

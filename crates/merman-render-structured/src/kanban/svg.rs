@@ -179,10 +179,11 @@ fn write_kanban_task_rect(
     item: &KanbanItemLayout,
     rect_x: f64,
     rect_y: f64,
+    style: &str,
 ) {
     let _ = write!(
         out,
-        r##"<rect class="basic label-container __APA__" style="" rx="{rx}" ry="{ry}" x="{x}" y="{y}" width="{w}" height="{h}"/>"##,
+        r##"<rect class="basic label-container __APA__" style="{style}" rx="{rx}" ry="{ry}" x="{x}" y="{y}" width="{w}" height="{h}"/>"##,
         rx = fmt(item.rx),
         ry = fmt(item.ry),
         x = fmt(rect_x),
@@ -196,6 +197,7 @@ fn write_kanban_label_group(
     out: &mut impl SvgOutput,
     context: &KanbanLabelRenderContext,
     native: Option<&KanbanNativeStyle>,
+    ink: Option<merman_theme_contract::v2::Color>,
     group: KanbanLabelGroup<'_>,
 ) -> Result<()> {
     let KanbanLabelGroup {
@@ -211,9 +213,10 @@ fn write_kanban_label_group(
         let class_attr = div_class
             .map(|class| format!(" nodeLabel {class}"))
             .unwrap_or_else(|| " nodeLabel".to_owned());
+        let paint = ink.map_or_else(String::new, |ink| format!(r#" fill="{ink}" color="{ink}""#));
         let _ = write!(
             out,
-            r#"<g class="label" style="text-align:left !important" transform="translate({x}, {y})"><rect/><text class="{class_attr}" x="0" text-anchor="start">"#,
+            r#"<g class="label" style="text-align:left !important" transform="translate({x}, {y})"><rect/><text class="{class_attr}" x="0" text-anchor="start"{paint}>"#,
             x = fmt(x),
             y = fmt(y),
             class_attr = escape_attr(&class_attr[1..]),
@@ -474,7 +477,7 @@ pub fn render_kanban_diagram_svg(
         }
     }
 
-    for (n, prepared_item) in layout.items.iter().zip(prepared_items) {
+    for (ordinal, (n, prepared_item)) in layout.items.iter().zip(prepared_items).enumerate() {
         let item_dom_id = kanban_dom_id(diagram_id, &n.id);
         context.work_meter.checkpoint(OperationPhase::Emit)?;
         let max_w = (n.width - item_label_inset_x).max(0.0);
@@ -497,7 +500,24 @@ pub fn render_kanban_diagram_svg(
             x = fmt(n.center_x),
             y = fmt(n.center_y),
         );
-        write_kanban_task_rect(&mut out, n, rect_x, rect_y);
+        let palette = native
+            .filter(|theme| theme.node_ordinal_palette)
+            .map(|theme| &theme.data);
+        let style = palette.map(|palette| {
+            format!(
+                "fill:{};stroke:{};",
+                palette.fill(ordinal),
+                palette.ink(ordinal)
+            )
+        });
+        let ink = palette.map(|palette| palette.fill_ink(ordinal));
+        write_kanban_task_rect(
+            &mut out,
+            n,
+            rect_x,
+            rect_y,
+            style.as_deref().unwrap_or_default(),
+        );
 
         let label_context = KanbanLabelRenderContext {
             max_width: max_w,
@@ -508,6 +528,7 @@ pub fn render_kanban_diagram_svg(
             &mut out,
             &label_context,
             native,
+            ink,
             KanbanLabelGroup {
                 position: (left_x, title_y),
                 text: Some(n.label.as_str()),
@@ -536,6 +557,7 @@ pub fn render_kanban_diagram_svg(
             &mut out,
             &label_context,
             native,
+            ink,
             KanbanLabelGroup {
                 position: (left_x, details_y),
                 text: ticket_text,
@@ -555,6 +577,7 @@ pub fn render_kanban_diagram_svg(
             &mut out,
             &label_context,
             native,
+            ink,
             KanbanLabelGroup {
                 position: (right_x, details_y),
                 text: n.assigned.as_deref(),

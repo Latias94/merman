@@ -3,7 +3,7 @@
   "schema_version": 2,
   "id": "prism",
   "name": "Prism",
-  "description": "High-discrimination 10-hue data visualization and architecture theme engineered for color-blind accessibility.",
+  "description": "Eight Okabe–Ito-inspired series hues, separated by lightness as well as hue, with categorical patterns in charts.",
   "category": "reading",
   "default_appearance": "light",
   "typography": {
@@ -52,9 +52,9 @@
         "text.callout": "#6B4200"
       },
       "data": {
-        "ink":  ["#0072B2", "#D55E00", "#008A64", "#CC3377", "#6A4C93", "#9C6B14", "#0284C7", "#5E7300", "#B91C1C", "#374151"],
-        "fill": ["#99CEEE", "#F7B588", "#8ADBC2", "#F1A6C7", "#C6B6E0", "#E8CC88", "#9DD9F3", "#CBD97F", "#F2A5A5", "#CBD5E1"],
-        "fill_ink": "#111827"
+        "ink":  ["#00518F", "#862C18", "#1E6E53", "#9F457D", "#7B6C00", "#1F7293", "#864C00", "#30313A"],
+        "fill": ["#69A9D5", "#D08953", "#91CAAC", "#D88FB9", "#ECE083", "#A2D9F2", "#D3B475", "#333A46"],
+        "fill_ink": "auto"
       }
     },
     "dark": {
@@ -73,10 +73,13 @@
         "text.callout": "#FCD34D"
       },
       "data": {
-        "ink":  ["#56B4E9", "#FF8A3D", "#2DD4A8", "#F472B6", "#B794F4", "#F2C94C", "#38BDF8", "#B5D955", "#F87171", "#CBD5E1"],
-        "fill": ["#0F3E5C", "#5E2A0B", "#0C4A3B", "#5E183D", "#39255E", "#523F0D", "#0C4261", "#33450D", "#5C1B1B", "#334155"],
-        "fill_ink": "#F8FAFC"
+        "ink":  ["#68AFF1", "#FB8E68", "#63CCA7", "#DF89BC", "#F0E442", "#84D5F7", "#F4AF2B", "#D0D4D8"],
+        "fill": ["#184576", "#5B3420", "#2C6859", "#702756", "#E8CF45", "#78BEDF", "#B47A1F", "#2E2D35"],
+        "fill_ink": "auto"
       }
     }
-  }
+  },
+  "overrides": [
+    { "families": ["pie", "xychart"], "data": { "pattern_encoding": true } }
+  ]
 }

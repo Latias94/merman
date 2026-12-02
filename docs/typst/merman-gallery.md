@@ -31,7 +31,7 @@ The command prints the unique directory under `target/typst-package-smoke/`. PDF
 
 - `tests/api/test.pdf`: canonical API surface, profiles, options escape hatch, capabilities, figures, and raw block show rules.
 - `tests/context/test.pdf` and `tests/context-auto/test.pdf`: inferred dimensions and typography, direct overrides, and auto- or zero-width containers.
-- `tests/themes/test.pdf`: all 13 Theme v2 presets, selectors, dark pages, CJK fallbacks, and monospace preservation.
+- `tests/themes/test.pdf`: all built-in Theme v2 presets, selectors, dark pages, CJK fallbacks, and monospace preservation.
 - `tests/errors/test.pdf`: structured parse errors with UTF-8 source locations and text and placeholder modes.
 - `tests/figure/test.pdf`: caption, placement/scope defaults, profile figure defaults, direct overrides, and document context.
 - `tests/raw-blocks/test.pdf`: natural-width raw blocks and document-context handlers.

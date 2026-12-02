@@ -32,7 +32,7 @@ try {
 ## Diagram themes
 
 The current source tree's native and Node-WASM builds share the theme v2 API. Call
-`engine.themeCatalog()` for the 13 editable presets, their appearances and swatches, Mermaid
+`engine.themeCatalog()` for the editable presets, their appearances and swatches, Mermaid
 classic theme IDs, and native capabilities by diagram family.
 
 ```js

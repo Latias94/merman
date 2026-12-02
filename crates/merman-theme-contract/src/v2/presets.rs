@@ -70,6 +70,10 @@ builtin_presets! {
     Paper => ("paper", PAIRED, Light),
     /// Monochrome for reading and print.
     Monograph => ("monograph", PAIRED, Light),
+    /// Swiss modernist typography and editorial grid.
+    Swiss => ("swiss", PAIRED, Light),
+    /// High-legibility surfaces and strong strokes.
+    HighContrast => ("high-contrast", PAIRED, Light),
     /// Warm editor palette.
     Gruvbox => ("gruvbox", PAIRED, Dark),
     /// Indigo and daylight editor palette.
@@ -88,6 +92,18 @@ builtin_presets! {
     Cyberpunk => ("cyberpunk", DARK, Dark),
     /// Printed comic colors and dots.
     PopArt => ("pop-art", LIGHT, Light),
+    /// Atmospheric washes and luminous colors.
+    Aurora => ("aurora", PAIRED, Dark),
+    /// Pencil lines and paper grain.
+    Sketch => ("sketch", PAIRED, Light),
+    /// Geometric primary colors.
+    Bauhaus => ("bauhaus", LIGHT, Light),
+    /// Monochrome phosphor terminal glow.
+    Phosphor => ("phosphor", DARK, Dark),
+    /// Japanese woodblock print.
+    Ukiyo => ("ukiyo", LIGHT, Light),
+    /// Botanical field-guide illustration.
+    Botanical => ("botanical", LIGHT, Light),
 }
 
 impl BuiltinPreset {

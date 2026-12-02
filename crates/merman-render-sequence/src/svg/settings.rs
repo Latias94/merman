@@ -74,6 +74,23 @@ impl SequenceRenderSettings {
         }
     }
 
+    pub(super) fn apply_density(
+        &mut self,
+        native: Option<&crate::preparation::SequenceNativeStyle>,
+        config: &PresentationConfig,
+    ) {
+        let Some(native) = native else { return };
+        let (padding, spacing) = native.form.density.scales();
+        for (path, value, scale) in [
+            ("sequence.boxMargin", &mut self.box_margin, spacing),
+            ("sequence.height", &mut self.actor_height, padding),
+            ("sequence.noteMargin", &mut self.note_margin, padding),
+            ("sequence.boxTextMargin", &mut self.box_text_margin, padding),
+        ] {
+            *value = crate::preparation::density_default(config, path, *value, scale);
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn from_effective_config(effective_config: &serde_json::Value) -> Self {
         let config = super::presentation_config(effective_config.clone());

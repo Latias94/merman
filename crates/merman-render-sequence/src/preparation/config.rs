@@ -337,7 +337,47 @@ pub(super) struct SequenceLayoutSettings {
     pub(super) loop_text_style: TextStyle,
 }
 
+pub(crate) fn density_default(
+    config: &PresentationConfig,
+    path: &str,
+    value: f64,
+    scale: f64,
+) -> f64 {
+    if config.explicit_config_owns_path(path) {
+        value
+    } else {
+        value * scale
+    }
+}
+
 impl SequenceLayoutSettings {
+    pub(super) fn apply_density(
+        &mut self,
+        density: merman_theme_contract::v2::Density,
+        config: &PresentationConfig,
+    ) {
+        let (padding, spacing) = density.scales();
+        for (path, value, scale) in [
+            (
+                "sequence.diagramMarginX",
+                &mut self.diagram_margin_x,
+                padding,
+            ),
+            (
+                "sequence.diagramMarginY",
+                &mut self.diagram_margin_y,
+                padding,
+            ),
+            ("sequence.boxMargin", &mut self.box_margin, spacing),
+            ("sequence.actorMargin", &mut self.actor_margin, spacing),
+            ("sequence.height", &mut self.actor_height, padding),
+            ("sequence.noteMargin", &mut self.note_margin, padding),
+            ("sequence.boxTextMargin", &mut self.box_text_margin, padding),
+        ] {
+            *value = density_default(config, path, *value, scale);
+        }
+    }
+
     pub(super) fn from_effective_config(
         effective_config: &PresentationConfig,
         typography: &super::typography::SequenceTypographyPlan,

@@ -32,7 +32,8 @@ export function assertMathSvg(svg) {
 export async function runThemeAuthoringSmoke(module, engine) {
   const catalog = engine.themeCatalog();
   assert.equal(catalog.schema_version, 2);
-  assert.equal(catalog.presets.length, 13);
+  assert.equal(catalog.presets.length, 21);
+  assert.equal(new Set(catalog.presets.map(({ id }) => id)).size, catalog.presets.length);
   assert.ok(catalog.mermaid_themes.includes("dark"));
   assert.ok(catalog.families.some(({ id, capabilities }) => id === "flowchart" && capabilities > 0));
   const studio = catalog.presets.find(({ id }) => id === "studio");

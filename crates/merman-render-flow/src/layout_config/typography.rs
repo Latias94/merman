@@ -12,6 +12,7 @@ pub struct FlowchartBaseTypographyPlan {
     font_size_px: f64,
     html_font_size_px: f64,
     native_weight: Option<u16>,
+    code_font_family: Option<String>,
 }
 
 #[derive(Debug)]
@@ -45,6 +46,7 @@ impl FlowchartBaseTypographyPlan {
                 .html_label_measurement_base_style(&text_style)
                 .font_size,
             native_weight: None,
+            code_font_family: None,
         }
     }
 
@@ -54,7 +56,12 @@ impl FlowchartBaseTypographyPlan {
             font_size_px: typography.base_size_px,
             html_font_size_px: typography.base_size_px,
             native_weight: Some(typography.label_weight),
+            code_font_family: Some(font_family_css(typography.stack(typography.code_family))),
         }
+    }
+
+    pub(crate) fn code_font_family(&self) -> Option<&str> {
+        self.code_font_family.as_deref()
     }
 
     pub(super) fn layout_settings(

@@ -273,7 +273,7 @@ remain open strings.
 
 ## Diagram Themes
 
-Decode `client.themeCatalogJson()` to discover the schema-2 catalog with 13 built-in presets, classic Mermaid IDs, and native theme capability flags by family. Each preset lists its supported appearances, default appearance, and six swatches for the default.
+Decode `client.themeCatalogJson()` to discover the schema-2 catalog with built-in presets, classic Mermaid IDs, and native theme capability flags by family. Each preset lists its supported appearances, default appearance, and six swatches for the default.
 
 ```swift
 let document = try client.exportThemePreset("studio")

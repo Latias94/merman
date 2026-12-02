@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { resolveThemeSelection } from "./theme-appearance.ts";
@@ -6,6 +7,17 @@ import { DEFAULT_WORKSPACE_SNAPSHOT } from "./workspace-snapshot.ts";
 import { themeCatalogFixture, themeDocumentFixture } from "./theme-appearance.test-fixture.ts";
 
 const catalog = themeCatalogFixture();
+
+test("English and Chinese localize every built-in preset", () => {
+  const schema = JSON.parse(readFileSync(new URL("../../../schemas/theme-v2.schema.json", import.meta.url), "utf8"));
+  const presetIds = [...schema.$defs.builtin_preset_id.enum].sort();
+  for (const locale of ["en", "zh"]) {
+    const labels = JSON.parse(readFileSync(new URL(`../i18n/locales/${locale}.json`, import.meta.url), "utf8"));
+    const descriptions = labels.themeWorkshop.presetDescriptions;
+    assert.deepEqual(Object.keys(descriptions).sort(), presetIds, locale);
+    assert.ok(Object.values(descriptions).every((description) => typeof description === "string" && description.trim()));
+  }
+});
 
 test("native preset appearance uses its declared default or follows the host when available", () => {
   const studio = { ...DEFAULT_WORKSPACE_SNAPSHOT, themePresetId: "studio" };

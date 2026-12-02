@@ -49,7 +49,7 @@ impl SequencePreparedCss {
             let mut groups: Vec<SequencePreparedTextCssGroup> = Vec::new();
             for &surface in surfaces {
                 let declarations = typography
-                    .role(surface.role())
+                    .surface(surface)
                     .css_declarations()
                     .unwrap_or_default();
                 if declarations.is_empty() {

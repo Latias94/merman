@@ -45,7 +45,10 @@ fn list_uses_the_shared_catalog_and_keeps_piped_output_plain() {
         serde_json::to_value(merman::theme::catalog().unwrap()).unwrap()
     );
     assert_eq!(catalog["schema_version"], 2);
-    assert_eq!(catalog["presets"].as_array().unwrap().len(), 13);
+    assert_eq!(
+        catalog["presets"].as_array().unwrap().len(),
+        BuiltinPreset::ALL.len()
+    );
     assert_eq!(
         catalog["presets"][0]["swatches"].as_array().unwrap().len(),
         6
@@ -143,6 +146,50 @@ fn full_and_minimal_exports_check_to_the_same_palette() {
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(text.contains("WCAG ratio") && text.contains("text.primary"));
     assert!(text.contains("Theme appearance: light") && text.contains("Theme appearance: dark"));
+}
+
+#[test]
+fn all_builtin_presets_pass_strict_contrast_without_notices() {
+    let mut appearance_count = 0;
+    for &preset in BuiltinPreset::ALL {
+        let check = run_with_stdin(
+            &["theme", "check", "-", "--strict-contrast", "--json"],
+            preset.json(),
+        );
+        assert!(
+            check.status.success(),
+            "{preset}: {}\n{}",
+            String::from_utf8_lossy(&check.stderr),
+            String::from_utf8_lossy(&check.stdout)
+        );
+        assert!(check.stderr.is_empty(), "{preset}");
+        let result = json(&check);
+        let reports = result["appearances"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| std::slice::from_ref(&result));
+        assert_eq!(
+            reports.len(),
+            preset.supported_appearances().len(),
+            "{preset}"
+        );
+        for (report, appearance) in reports.iter().zip(preset.supported_appearances()) {
+            assert_eq!(
+                report["resolved"]["appearance"],
+                appearance.to_string(),
+                "{preset}"
+            );
+            assert_eq!(report["ok"], true, "{preset}:{appearance}");
+            assert_eq!(
+                report["notices"],
+                serde_json::json!([]),
+                "{preset}:{appearance}"
+            );
+            appearance_count += 1;
+        }
+    }
+    assert_eq!(BuiltinPreset::ALL.len(), 21);
+    assert_eq!(appearance_count, 31);
 }
 
 #[test]

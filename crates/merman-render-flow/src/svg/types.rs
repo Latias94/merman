@@ -298,7 +298,6 @@ impl<'a> FlowchartRenderCtx<'a> {
             })
     }
 
-    #[cfg(feature = "canonical-edge-paint")]
     pub(super) fn marker_metrics(
         &self,
         key: crate::projection::FlowchartEdgeKey,
@@ -307,17 +306,22 @@ impl<'a> FlowchartRenderCtx<'a> {
         merman_render_core::route_types::Marker,
         merman_render_core::route_types::Marker,
     )> {
-        let style = if self.layout.route_contract.is_canonical_axis() {
-            self.marker_style()
-        } else {
-            merman_theme_contract::v2::MarkerStyle::Classic
-        };
-        self.edge_style_plan.themed_marker_metrics_for(
-            key,
+        let neo = self.compatibility.look.is_neo();
+        #[cfg(feature = "canonical-edge-paint")]
+        if self.layout.route_contract.is_canonical_axis() {
+            return self.edge_style_plan.themed_marker_metrics_for(
+                key,
+                edge,
+                neo,
+                self.marker_style(),
+            );
+        }
+        Ok(super::flowchart_marker_variant_metrics(
             edge,
-            self.compatibility.look.is_neo(),
-            style,
-        )
+            self.edge_style_plan.marker_uses_margin_for(key, neo)?,
+            Default::default(),
+            merman_theme_contract::v2::MarkerStyle::Classic,
+        ))
     }
 
     pub(in crate::svg) fn rough_shape_randomness(

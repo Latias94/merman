@@ -1,7 +1,7 @@
 use merman_model::presentation::PresentationConfig;
 #[cfg(feature = "layout-shoal")]
 use merman_theme_contract::v2::{Color, EdgeLabelBackground};
-use merman_theme_contract::v2::{EdgeStyle, Elevation, MarkerStyle};
+use merman_theme_contract::v2::{DataPalette, EdgeStyle, Elevation, MarkerStyle};
 
 use merman_render_core::mermaid_style::font_family_css;
 use merman_render_core::text::TextStyle;
@@ -10,9 +10,13 @@ use merman_theme_contract::v2::FamilyTheme;
 #[derive(Debug)]
 pub struct ArchitectureNativeStyle {
     pub layout_text: TextStyle,
+    pub density: merman_theme_contract::v2::Density,
+    #[cfg(feature = "layout-cytoscape")]
+    pub(super) layout_scales: [f64; 3],
     pub(crate) node_fill: String,
     pub(crate) group_fill: String,
     pub(crate) node_stroke: String,
+    pub(crate) node_palette: Option<DataPalette>,
     pub(crate) text_ink: String,
     pub(crate) icon_ink: String,
     pub(crate) title_family: String,
@@ -60,15 +64,35 @@ impl ArchitectureNativeStyle {
             .flatten()
             .filter(|size| size.is_finite())
             .map_or(typography.base_size_px, |size| size.max(1.0));
+        #[cfg(feature = "layout-cytoscape")]
+        let layout_scales = {
+            let (padding, spacing) = theme.form.density.scales();
+            [
+                ("architecture.padding", padding),
+                ("architecture.nodeSeparation", spacing),
+                ("architecture.idealEdgeLengthMultiplier", spacing),
+            ]
+            .map(|(path, scale)| {
+                if config.explicit_config_owns_path(path) {
+                    1.0
+                } else {
+                    scale
+                }
+            })
+        };
         Self {
             layout_text: TextStyle {
                 font_family: Some(body_family),
                 font_size: size,
                 ..TextStyle::default()
             },
+            density: theme.form.density,
+            #[cfg(feature = "layout-cytoscape")]
+            layout_scales,
             node_fill: roles.surface_node.to_string(),
             group_fill: roles.surface_container.to_string(),
             node_stroke: roles.stroke_border.to_string(),
+            node_palette: theme.node_ordinal_palette.then(|| theme.data.clone()),
             text_ink: roles.text_primary.to_string(),
             icon_ink: roles.text_title.to_string(),
             title_family,

@@ -1158,7 +1158,7 @@ linkStyle 0 font-family:LinkFont,font-size:37px
 }
 
 #[test]
-fn agentflow_xhtml_code_keeps_monospace_and_native_size() {
+fn agentflow_xhtml_code_uses_the_native_code_stack_and_size() {
     let theme = agentflow_native_theme();
     for backend in ["dagre", "elk"] {
         let host = std::sync::Arc::new(AgentflowFontHost::default());
@@ -1172,15 +1172,19 @@ fn agentflow_xhtml_code_keeps_monospace_and_native_size() {
         let requests = host.requests.lock().unwrap();
         for text in ["Alpha", "result"] {
             assert!(
-                document
-                    .descendants()
-                    .any(|node| node.has_tag_name("code") && node.text() == Some(text)),
+                document.descendants().any(|node| {
+                    node.has_tag_name("code")
+                        && node.text() == Some(text)
+                        && node.attribute("style").is_some_and(|style| {
+                            style.contains(r#"font-family:"Consolas", monospace"#)
+                        })
+                }),
                 "{backend}: {svg}"
             );
             assert!(
                 requests.iter().any(|(measured, style)| {
                     measured.contains(text)
-                        && style.font_family.as_deref() == Some("monospace")
+                        && style.font_family.as_deref() == Some(r#""Consolas", monospace"#)
                         && style.font_size == 21.0
                 }),
                 "{backend}: {requests:?}"

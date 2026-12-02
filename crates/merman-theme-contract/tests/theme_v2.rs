@@ -4,6 +4,10 @@ use merman_theme_contract::v2::{
 };
 use serde_json::{Value, json};
 
+#[path = "support/preset_signature.rs"]
+mod preset_signature;
+use preset_signature::{MIN_PERCEPTUAL_OKLAB_DELTA, PaletteSignature};
+
 #[test]
 fn graphics_contrast_checks_and_fixes_roles_in_the_selected_appearance() {
     let input = br##"{
@@ -166,7 +170,7 @@ fn apply_contrast_fix_preserves_passing_family_ink_when_shared_ink_changes() {
 }
 
 #[test]
-fn apply_contrast_fix_omits_document_when_family_data_ink_cannot_be_represented() {
+fn apply_contrast_fix_preserves_passing_family_data_ink_when_shared_ink_changes() {
     let compiler = ThemeCompiler::new();
     let document = compiler
         .parse_json(
@@ -201,12 +205,144 @@ fn apply_contrast_fix_omits_document_when_family_data_ink_cannot_be_represented(
     let authored_ink = Color::parse("#ddd").unwrap();
     assert_ne!(after.data().ink[0], authored_ink);
     assert_eq!(after.family("xychart").data.ink[0], authored_ink);
-    assert!(
-        document
-            .apply_contrast_fix(&before, &after)
-            .unwrap()
-            .is_none(),
-        "must omit fixed_document rather than regressing xychart data.ink on reopen"
+    let fixed = document
+        .apply_contrast_fix(&before, &after)
+        .unwrap()
+        .unwrap();
+    let fixed_json = serde_json::to_value(&fixed).unwrap();
+    assert_eq!(fixed_json["overrides"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        fixed_json["overrides"][0]["data"]["ink"],
+        json!(vec!["#DDDDDD"; 4])
+    );
+    let reopened = compiler.compile(&fixed, Some(Appearance::Light)).unwrap();
+    assert_eq!(reopened.data().ink, after.data().ink);
+    assert_eq!(
+        reopened.family("xychart").data.ink,
+        after.family("xychart").data.ink
+    );
+}
+
+#[test]
+fn family_data_merges_in_order_and_only_in_the_selected_appearance() {
+    let compiler = ThemeCompiler::new();
+    let document = compiler.parse_json(br##"{
+        "schema_version": 2,
+        "extends": "studio",
+        "overrides": [
+            {"families":["block","mindmap"],"data":{"fill":["#111","#222","#333","#444"],"fill_ink":"auto","pattern_encoding":true}},
+            {"families":["block"],"appearance":"light","roles":{"canvas":"#eee"},"data":{"ink":["#111","#222","#333","#444"],"fill_ink":"#fdfdfd"}},
+            {"families":["block"],"appearance":"light","data":{"fill_ink":"auto","pattern_encoding":false}}
+        ]
+    }"##).unwrap();
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let theme = compiler.compile(&document, Some(appearance)).unwrap();
+        let expanded = compiler
+            .compile(&document.clone().expand().unwrap(), Some(appearance))
+            .unwrap();
+        assert_eq!(json!(theme), json!(expanded));
+        assert_eq!(theme.notices(), expanded.notices());
+        let block = &theme.family("block").data;
+        let mindmap = &theme.family("mindmap").data;
+        assert_eq!(block.fill.len(), 4);
+        assert_eq!(block.fill, mindmap.fill);
+        assert_eq!(block.fill(0), Color::rgb(17, 17, 17));
+        assert_eq!(block.fill_ink, mindmap.fill_ink);
+        assert!(mindmap.pattern_encoding);
+        assert_eq!(mindmap.ink, theme.data().ink);
+        assert_ne!(block.fill, theme.data().fill);
+        assert_eq!(&theme.family("state").data, theme.data());
+        if appearance == Appearance::Light {
+            assert!(!block.pattern_encoding);
+            assert_eq!(block.ink, block.fill);
+        } else {
+            assert_eq!(block, mindmap);
+        }
+    }
+}
+
+#[test]
+fn family_data_rejects_invalid_palettes_at_the_override_path() {
+    let compiler = ThemeCompiler::new();
+    for (data, path) in [
+        (json!({"ink":vec!["#111"; 3]}), "overrides[0].data.ink"),
+        (json!({"fill":vec!["#111"; 17]}), "overrides[0].data.fill"),
+        (
+            json!({"fill_ink":"#11223344"}),
+            "overrides[0].data.fill_ink",
+        ),
+        (Value::Null, "overrides[0].data"),
+        (json!({"extra":true}), "overrides[0].data.extra"),
+    ] {
+        let raw = json!({
+            "schema_version":2,"extends":"studio",
+            "overrides":[{"families":["block"],"data":data}]
+        });
+        let error = compiler
+            .compile_json(raw.to_string().as_bytes(), None)
+            .unwrap_err();
+        assert_eq!(error.path(), Some(path), "{error}");
+    }
+}
+
+#[test]
+fn apply_contrast_fix_round_trips_family_ink_and_automatic_fill_ink() {
+    let compiler = ThemeCompiler::new();
+    let document = compiler
+        .parse_json(
+            br##"{
+        "schema_version":2,
+        "extends":"studio",
+        "overrides":[
+            {"families":["block","mindmap"],"data":{
+                "ink":["#eee","#eee","#eee","#eee"],
+                "fill":["#223344","#eeeeff","#334455","#eeffee"],"fill_ink":"#fff",
+                "pattern_encoding":true
+            }},
+            {"families":["block"],"appearance":"light","form":{"radius":8}}
+        ]
+    }"##,
+        )
+        .unwrap();
+    let light = Some(Appearance::Light);
+    let dark = Some(Appearance::Dark);
+    let before = compiler.compile(&document, light).unwrap();
+    let after = compiler
+        .clone()
+        .with_auto_fix_contrast(true)
+        .with_strict_contrast(true)
+        .compile(&document, light)
+        .unwrap();
+    assert_eq!(before.data(), after.data());
+    assert_ne!(
+        before.family("block").data.ink,
+        after.family("block").data.ink
+    );
+    assert_ne!(
+        before.family("block").data.fill_ink,
+        after.family("block").data.fill_ink
+    );
+    let repaired = document
+        .apply_contrast_fix(&before, &after)
+        .unwrap()
+        .unwrap();
+    let encoded = serde_json::to_vec(&repaired).unwrap();
+    let json: Value = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(json["overrides"][1]["data"]["fill_ink"], "auto");
+    assert_eq!(json["overrides"][2]["families"], json!(["mindmap"]));
+    assert_eq!(json["overrides"][2]["appearance"], "light");
+    let reparsed = compiler.parse_json(&encoded).unwrap();
+    let reopened = compiler
+        .clone()
+        .with_strict_contrast(true)
+        .compile(&reparsed, light)
+        .unwrap();
+    for id in ["block", "mindmap"] {
+        assert_eq!(reopened.family(id).data, after.family(id).data);
+    }
+    assert_eq!(
+        compiler.compile(&reparsed, dark).unwrap(),
+        compiler.compile(&document, dark).unwrap()
     );
 }
 
@@ -270,6 +406,72 @@ fn apply_contrast_fix_writes_explicit_fill_ink_when_uniform_preview_differs_from
 }
 
 #[test]
+fn apply_contrast_fix_keeps_fixed_fill_ink_even_when_it_matches_auto_on_the_default_canvas() {
+    let compiler = ThemeCompiler::new().with_strict_contrast(true);
+    let fixed_ink = Color::parse("#0F172A").unwrap();
+    let host = Color::parse("#000000").unwrap();
+    for family in ["flowchart", "block"] {
+        let make_document = |fill_ink| {
+            let data = json!({"fill": vec!["#54584AC0"; 4], "fill_ink": fill_ink});
+            let mut document = json!({
+                "schema_version": 2,
+                "extends": "studio",
+                "form": {"chart": {"pie_opacity": 1}},
+                "appearances": {"light": {"seed": {"canvas": "#00000000"}}}
+            });
+            if family == "flowchart" {
+                document["appearances"]["light"]["data"] = data;
+            } else {
+                document["overrides"] = json!([{"families": [family], "data": data}]);
+            }
+            compiler
+                .parse_json(document.to_string().as_bytes())
+                .unwrap()
+        };
+        let document = make_document("#10182B");
+        let before = ThemeCompiler::new().compile(&document, None).unwrap();
+        let preview = compiler
+            .clone()
+            .with_auto_fix_contrast(true)
+            .compile(&document, None)
+            .unwrap();
+        let automatic = compiler.compile(&make_document("auto"), None).unwrap();
+        let preview_family = preview.family(family);
+        let automatic_family = automatic.family(family);
+        assert_ne!(before.family(family).data.fill_ink(0), fixed_ink);
+        assert_eq!(preview_family.data.fill_ink(0), fixed_ink);
+        assert_eq!(automatic_family.data.fill_ink, preview_family.data.fill_ink);
+        assert_ne!(
+            automatic_family
+                .data
+                .fill_inks_for_export(&automatic_family.roles.canvas, 1.0, host)
+                .unwrap()[0],
+            fixed_ink
+        );
+        assert!(
+            preview_family
+                .data
+                .fill_inks_for_export(&preview_family.roles.canvas, 1.0, host)
+                .is_none()
+        );
+
+        let fixed = document
+            .apply_contrast_fix(&before, &preview)
+            .unwrap()
+            .expect("fixed fill ink must round-trip as an explicit color");
+        let reopened = compiler.compile(&fixed, None).unwrap();
+        assert_eq!(reopened.family(family).data, preview_family.data);
+        assert_eq!(
+            reopened
+                .family(family)
+                .data
+                .fill_ink_for_canvas(0, host, 1.0, Appearance::Light),
+            fixed_ink
+        );
+    }
+}
+
+#[test]
 fn canvas_polarity_notices_use_the_resolved_canvas_and_appearance() {
     let compiler = ThemeCompiler::new();
     let document = compiler
@@ -319,7 +521,7 @@ fn builtin_presets_match_reference_colors_in_every_appearance() {
     let compiler = ThemeCompiler::new().with_strict_contrast(true);
     let mut appearances = 0;
 
-    assert_eq!(BuiltinPreset::ALL.len(), 13);
+    assert_eq!(BuiltinPreset::ALL.len(), 21);
     for preset in BuiltinPreset::ALL {
         let document = preset.document().unwrap();
         assert_eq!(
@@ -338,6 +540,7 @@ fn builtin_presets_match_reference_colors_in_every_appearance() {
             appearances += 1;
             let key = format!("{preset}:{appearance}");
             let actual = compiler.compile_preset(*preset, Some(appearance)).unwrap();
+            assert!(actual.notices().is_empty(), "{key}: {:?}", actual.notices());
             let expected = &reference[&key];
             assert_eq!(json!(actual.roles()), expected["roles"], "{key} roles");
             assert_eq!(json!(actual.data().ink), expected["ink"], "{key} ink");
@@ -354,7 +557,7 @@ fn builtin_presets_match_reference_colors_in_every_appearance() {
             );
         }
     }
-    assert_eq!(appearances, 19);
+    assert_eq!(appearances, 31);
     assert_eq!(appearances, reference.len());
 }
 
@@ -1138,29 +1341,134 @@ fn builtin_presets_are_perceptually_distinct_in_oklab() {
             signatures.push((
                 format!("{preset}:{mode}"),
                 mode,
-                resolved.roles().canvas.first_color(),
-                resolved.roles().surface_node,
-                accent,
-                resolved.roles().text_primary,
+                PaletteSignature::new(&resolved, accent),
             ));
         }
     }
     for i in 0..signatures.len() {
         for j in (i + 1)..signatures.len() {
-            let (tag_a, mode_a, c_a, n_a, a_a, i_a) = &signatures[i];
-            let (tag_b, mode_b, c_b, n_b, a_b, i_b) = &signatures[j];
+            let (tag_a, mode_a, palette_a) = &signatures[i];
+            let (tag_b, mode_b, palette_b) = &signatures[j];
             if mode_a != mode_b {
                 continue;
             }
-            let avg_delta = (c_a.oklab_distance(*c_b)
-                + n_a.oklab_distance(*n_b)
-                + a_a.oklab_distance(*a_b)
-                + i_a.oklab_distance(*i_b))
-                / 4.0;
+            let avg_delta = palette_a.distance(palette_b);
             assert!(
-                avg_delta >= 0.035,
-                "{tag_a} vs {tag_b} avg OKLab delta = {avg_delta:.4} < 0.035"
+                avg_delta >= MIN_PERCEPTUAL_OKLAB_DELTA,
+                "{tag_a} vs {tag_b} avg OKLab delta = {avg_delta:.4} < {MIN_PERCEPTUAL_OKLAB_DELTA}"
             );
+        }
+    }
+}
+
+const MACHADO_PROTANOPIA: [[f64; 3]; 3] = [
+    [0.152286, 1.052583, -0.204868],
+    [0.114503, 0.786281, 0.099216],
+    [-0.003882, -0.048116, 1.051998],
+];
+const MACHADO_DEUTERANOPIA: [[f64; 3]; 3] = [
+    [0.367322, 0.860646, -0.227968],
+    [0.280085, 0.672501, 0.047413],
+    [-0.011820, 0.042940, 0.968881],
+];
+const MACHADO_TRITANOPIA: [[f64; 3]; 3] = [
+    [1.255528, -0.076749, -0.178779],
+    [-0.078411, 0.930809, 0.147602],
+    [0.004733, 0.691367, 0.303900],
+];
+
+fn simulate_cvd(color: Color, matrix: [[f64; 3]; 3]) -> Color {
+    let [red, green, blue, _] = color.channels();
+    let rgb = [red, green, blue].map(|byte| {
+        let channel = f64::from(byte) / 255.0;
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    let [red, green, blue] = matrix.map(|row| {
+        let linear = row
+            .into_iter()
+            .zip(rgb)
+            .map(|(weight, channel)| weight * channel)
+            .sum::<f64>()
+            .clamp(0.0, 1.0);
+        let srgb = if linear <= 0.0031308 {
+            12.92 * linear
+        } else {
+            1.055 * linear.powf(1.0 / 2.4) - 0.055
+        };
+        (255.0 * srgb).round() as u8
+    });
+    Color::rgb(red, green, blue)
+}
+
+fn assert_categorical_separation(colors: &[Color], minimum: f64, context: &str) {
+    for (index, &left) in colors.iter().enumerate() {
+        for (offset, &right) in colors[index + 1..].iter().enumerate() {
+            let distance = left.oklab_distance(right);
+            assert!(
+                distance >= minimum,
+                "{context}: slots {index} and {} are only {distance:.4} apart",
+                index + offset + 1
+            );
+        }
+    }
+}
+
+#[test]
+fn refined_dark_preset_fills_stay_separated_under_deuteranopia() {
+    let compiler = ThemeCompiler::new();
+    for preset in [
+        BuiltinPreset::Gruvbox,
+        BuiltinPreset::Lacquer,
+        BuiltinPreset::Monograph,
+        BuiltinPreset::Paper,
+        BuiltinPreset::Prism,
+        BuiltinPreset::Studio,
+        BuiltinPreset::Tokyo,
+    ] {
+        let resolved = compiler
+            .compile_preset(preset, Some(Appearance::Dark))
+            .unwrap();
+        let fills = &resolved.data().fill[..6];
+        assert_categorical_separation(fills, 0.050, preset.as_str());
+        let deuteranopia = fills
+            .iter()
+            .map(|&color| simulate_cvd(color, MACHADO_DEUTERANOPIA))
+            .collect::<Vec<_>>();
+        assert_categorical_separation(&deuteranopia, 0.048, preset.as_str());
+    }
+}
+
+#[test]
+fn prism_keeps_all_eight_fills_and_inks_separated_under_cvd() {
+    let compiler = ThemeCompiler::new();
+    for &appearance in BuiltinPreset::Prism.supported_appearances() {
+        let resolved = compiler
+            .compile_preset(BuiltinPreset::Prism, Some(appearance))
+            .unwrap();
+        for (track, colors) in [
+            ("fill", &resolved.data().fill),
+            ("ink", &resolved.data().ink),
+        ] {
+            assert_eq!(colors.len(), 8);
+            for (name, matrix) in [
+                ("protanopia", MACHADO_PROTANOPIA),
+                ("deuteranopia", MACHADO_DEUTERANOPIA),
+                ("tritanopia", MACHADO_TRITANOPIA),
+            ] {
+                let simulated = colors
+                    .iter()
+                    .map(|&color| simulate_cvd(color, matrix))
+                    .collect::<Vec<_>>();
+                assert_categorical_separation(
+                    &simulated,
+                    0.040,
+                    &format!("prism:{appearance} {track} in {name}"),
+                );
+            }
         }
     }
 }

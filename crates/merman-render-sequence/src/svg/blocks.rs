@@ -22,6 +22,7 @@ pub(super) struct SequenceBlockRenderContext<'a> {
     pub(super) measurer: &'a dyn TextMeasurer,
     pub(super) loop_text_style: &'a TextStyle,
     pub(super) loop_typography: &'a crate::preparation::SequenceResolvedTypography,
+    pub(super) keyword_typography: &'a crate::preparation::SequenceResolvedTypography,
     pub(super) frame_paint: &'a super::control_paint::SequenceControlPaint,
     pub(super) keyword_paint: &'a super::control_paint::SequenceControlPaint,
     pub(super) math_sidecar: &'a crate::preparation::SequenceMathSidecar,
@@ -151,7 +152,7 @@ pub(super) fn write_block_label_box(
         ctx.label_box_height + neo_height,
         ctx.box_text_margin,
     );
-    let typography = ctx.loop_typography;
+    let typography = ctx.keyword_typography;
     let [[x1, y1], [x2, _], [_, y2], [x3, y3], _] = label_box.points;
     ctx.keyword_paint.include_bounds(out, label_box.bounds())?;
     let _ = write!(
@@ -170,7 +171,7 @@ pub(super) fn write_block_label_box(
     let [label_cx, label_cy] = label_box.text_position;
     let style = typography.terminal_style(
         "",
-        super::settings::sequence_text_style_attribute(ctx.loop_text_style),
+        super::settings::sequence_text_style_attribute(typography.measurement_style()),
     );
     let _ = write!(
         out,

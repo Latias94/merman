@@ -49,10 +49,13 @@ impl C4TextPaintPlan {
         let source_shapes: BTreeMap<_, _> = model
             .shapes
             .iter()
-            .map(|shape| (shape.alias.as_str(), shape))
+            .enumerate()
+            .map(|(ordinal, shape)| (shape.alias.as_str(), (ordinal, shape)))
             .collect();
         let view = super::C4ConfigView::new(config.as_value());
-        let native = typography.native_style().is_some();
+        let native_style = typography.native_style();
+        let native = native_style.is_some();
+        let node_palette = native_style.and_then(|style| style.node_palette.clone());
         let config_color = |path: &str| {
             config.get_str(path).filter(|value| {
                 (!native || config.explicit_config_owns_path(path))
@@ -88,7 +91,7 @@ impl C4TextPaintPlan {
             .to_owned();
         let mut elements = Vec::with_capacity(layout.shapes.len());
         for shape in &layout.shapes {
-            let source = source_shapes.get(shape.alias.as_str()).ok_or_else(|| {
+            let &(ordinal, source) = source_shapes.get(shape.alias.as_str()).ok_or_else(|| {
                 merman_render_core::Error::InvalidModel {
                     message: format!("c4: missing model shape {}", shape.alias),
                 }
@@ -99,10 +102,26 @@ impl C4TextPaintPlan {
                     message: format!("c4: missing prepared element style {}", shape.type_c4_shape),
                 })?;
             let text_path = format!("c4.{}_font_color", shape.type_c4_shape);
-            let background = source
+            let ordinal_colors = node_palette.as_ref().map(|palette| {
+                [
+                    palette.fill(ordinal).to_string(),
+                    palette.ink(ordinal).to_string(),
+                    palette.fill_ink(ordinal).to_string(),
+                ]
+            });
+            let authored_background = source
                 .bg_color
                 .as_deref()
                 .filter(|value| is_safe_css_interpolation_value(value))
+                .or_else(|| {
+                    ordinal_colors.as_ref()?;
+                    config_color(&format!("c4.{}_bg_color", shape.type_c4_shape))
+                });
+            let ordinal_fill = ordinal_colors
+                .as_ref()
+                .filter(|_| authored_background.is_none());
+            let background = authored_background
+                .or_else(|| ordinal_fill.map(|colors| colors[0].as_str()))
                 .unwrap_or(&defaults.background);
             let source_text = source
                 .font_color
@@ -112,10 +131,13 @@ impl C4TextPaintPlan {
             #[cfg(feature = "layout-shoal")]
             let authored_text = source_text.is_some()
                 || text.is_some() && config.explicit_config_owns_path(&text_path);
-            let text = text.unwrap_or(&defaults.text);
+            let text = text
+                .or_else(|| ordinal_fill.map(|colors| colors[2].as_str()))
+                .unwrap_or(&defaults.text);
             #[cfg(feature = "layout-shoal")]
             let text = if uses_shoal
                 && !authored_text
+                && ordinal_fill.is_none()
                 && let (Some(backdrop), Some(ink)) = (literal_fill(background), literal_fill(text))
             {
                 adaptive_text_ink(backdrop, ink).unwrap_or(text)
@@ -128,6 +150,11 @@ impl C4TextPaintPlan {
                     .border_color
                     .as_deref()
                     .filter(|value| is_safe_css_interpolation_value(value))
+                    .or_else(|| {
+                        let colors = ordinal_colors.as_ref()?;
+                        config_color(&format!("c4.{}_border_color", shape.type_c4_shape))
+                            .or(Some(colors[1].as_str()))
+                    })
                     .unwrap_or(&defaults.border)
                     .to_owned(),
                 text: text.to_owned(),

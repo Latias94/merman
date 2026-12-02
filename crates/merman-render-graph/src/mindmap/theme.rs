@@ -20,11 +20,11 @@ impl MindmapAppearance {
         }
     }
 
-    pub(crate) fn html_label_ink(&self, node: &MindmapNodeModel) -> Cow<'_, str> {
+    pub(crate) fn html_label_ink(&self, node: &MindmapNodeModel, ordinal: usize) -> Cow<'_, str> {
         let is_root = mindmap_node_is_root(node);
         let ink = match self {
             Self::Native(style) => {
-                return Cow::Owned(style.node_ink(is_root, node.section).to_string());
+                return Cow::Owned(style.node_ink(is_root, node.section, ordinal).to_string());
             }
             Self::Mermaid(binding) => {
                 let neo = binding.model_look(&node.look) == "neo";

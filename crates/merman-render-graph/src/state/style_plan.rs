@@ -444,8 +444,10 @@ impl StateStylePlan {
         let nodes = model
             .nodes
             .iter()
-            .map(|node| {
-                let plan = prepare_node(node, model, &base, &compatibility, native, backend);
+            .enumerate()
+            .map(|(ordinal, node)| {
+                let plan =
+                    prepare_node(node, model, &base, &compatibility, native, backend, ordinal);
                 (node.id.clone(), plan)
             })
             .collect();
@@ -523,6 +525,7 @@ fn prepare_node(
     compatibility: &StateCompatibilityPlan,
     native: Option<&FamilyTheme>,
     backend: GraphLayoutBackend,
+    ordinal: usize,
 ) -> StateNodeStylePlan {
     let kind = StateNodeKind::from_node(node);
     let surface = compatibility.node_shape_surface(node, kind);
@@ -538,6 +541,8 @@ fn prepare_node(
     let mut typography = ResolvedLabelTypography::new(base.clone());
     let mut group_typography = (super::config::state_node_is_effective_group(node) && !composite)
         .then(|| typography.clone());
+    let mut source_fill = false;
+    let mut source_stroke = false;
     let mut fill_override = None;
     let mut stroke_override = None;
     let mut stroke_width_override = None;
@@ -603,7 +608,10 @@ fn prepare_node(
                     || native_composite_fill
                         && matches!(property, "fill" | "opacity" | "fill-opacity")
             })
-            && ((classic_body && source_compositing_property(property) == "filter")
+        {
+            source_fill |= property == "fill";
+            source_stroke |= property == "stroke";
+            if (classic_body && source_compositing_property(property) == "filter")
                 || apply_source_shape_property(
                     &declaration,
                     &mut fill_override,
@@ -611,12 +619,13 @@ fn prepare_node(
                     &mut stroke_width_override,
                     &mut radius_override,
                     &mut padding_override,
-                ))
-        {
-            shape.insert(
-                source_compositing_property(property).to_owned(),
-                EmittedDeclaration::from_source(&declaration),
-            );
+                )
+            {
+                shape.insert(
+                    source_compositing_property(property).to_owned(),
+                    EmittedDeclaration::from_source(&declaration),
+                );
+            }
         }
     };
     for (_, structural, class) in classes {
@@ -658,6 +667,26 @@ fn prepare_node(
         visit_parsed_style_declarations(style, |declaration| {
             apply(declaration, SourceStyle::Inline);
         });
+    }
+    if kind == StateNodeKind::Ordinary
+        && let Some(palette) = native
+            .filter(|theme| theme.node_ordinal_palette)
+            .map(|theme| &theme.data)
+    {
+        if !source_fill {
+            let fill = palette.fill(ordinal).to_string();
+            insert_emitted(&mut shape, "fill", &fill);
+            fill_override = Some(fill);
+            if !label.contains_key("color") && !label.contains_key("fill") {
+                let ink = palette.fill_ink(ordinal).to_string();
+                insert_emitted(&mut label, "color", ink);
+            }
+        }
+        if !source_stroke {
+            let stroke = palette.ink(ordinal).to_string();
+            insert_emitted(&mut shape, "stroke", &stroke);
+            stroke_override = Some(stroke);
+        }
     }
     typography.canonicalize_emission(&mut label);
     let composite_outer_radius_override =

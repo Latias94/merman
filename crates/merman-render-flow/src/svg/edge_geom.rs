@@ -57,7 +57,7 @@ pub(super) use compute::dagre_linear_painted_route;
     feature = "native-compact"
 ))]
 pub(super) use compute::elk_straight_painted_route;
-pub(super) use compute::{finish_edge_route, prepare_edge_route};
+pub(super) use compute::{elk_edge_curve, finish_edge_route, prepare_edge_route};
 #[cfg(feature = "layout-grid")]
 pub(super) use grid::apply_grid_line_hops;
 #[cfg(feature = "layout-layered")]

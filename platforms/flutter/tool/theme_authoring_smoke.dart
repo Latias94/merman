@@ -19,7 +19,7 @@ void main(List<String> args) {
   final catalog = oneShot.themeCatalog();
   _require(
     catalog.schemaVersion == 2 &&
-        catalog.presets.length == 13 &&
+        catalog.presets.length == 21 &&
         catalog.mermaidThemes.length == 11 &&
         catalog.families.any((family) => family.id == 'gitGraph') &&
         catalog.families.any(

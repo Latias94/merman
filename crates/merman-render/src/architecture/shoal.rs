@@ -315,10 +315,11 @@ pub(crate) fn layout_architecture_shoal(
     OperationLayoutWorkControl::scope(execution.work_meter(), |work| {
         let binding = group_theme.typography_theme().css_binding();
         let native = group_theme.native_style();
+        let (padding, separation) = native.map_or((1.0, 1.0), |style| style.density.scales());
         let sizing = |icon: f64, tight| {
             let group_padding =
                 if native.is_some() && !config.explicit_config_owns_path("architecture.padding") {
-                    if tight { 12.0 } else { 20.0 }
+                    (if tight { 12.0 } else { 20.0 }) * padding
                 } else {
                     binding.padding_px
                 };
@@ -332,7 +333,7 @@ pub(crate) fn layout_architecture_shoal(
                 config,
                 "architecture.idealEdgeLengthMultiplier",
                 "idealEdgeLengthMultiplier",
-                rank_default,
+                rank_default * separation,
             ) * icon;
             GridSizing {
                 icon,
@@ -346,7 +347,7 @@ pub(crate) fn layout_architecture_shoal(
                     config,
                     "architecture.nodeSeparation",
                     "nodeSeparation",
-                    node_default,
+                    node_default * separation,
                 ),
             }
         };

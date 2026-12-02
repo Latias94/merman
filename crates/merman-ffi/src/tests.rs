@@ -2280,7 +2280,13 @@ fn metadata_collect_returns_owned_catalogs_and_typed_failures() {
                 if metadata_id == "theme-catalog" && cfg!(feature = "svg") {
                     let catalog: serde_json::Value = serde_json::from_slice(actual).unwrap();
                     assert_eq!(catalog["schema_version"], 2);
-                    assert_eq!(catalog["presets"].as_array().unwrap().len(), 13);
+                    let presets = catalog["presets"].as_array().unwrap();
+                    let ids = presets
+                        .iter()
+                        .map(|preset| preset["id"].as_str().unwrap())
+                        .collect::<std::collections::BTreeSet<_>>();
+                    assert_eq!(presets.len(), 21);
+                    assert_eq!(ids.len(), presets.len());
                 }
             }
             Err(expected) => {

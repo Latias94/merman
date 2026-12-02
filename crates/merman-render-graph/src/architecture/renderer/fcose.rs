@@ -1750,7 +1750,7 @@ pub(super) fn layout_architecture_diagram_typed(
     text_measurer: &dyn TextMeasurer,
     operation_seed: u64,
     work_meter: &OperationWorkMeter,
-    native_text: Option<&TextStyle>,
+    native: Option<&super::ArchitectureNativeStyle>,
 ) -> Result<ArchitectureDiagramLayout> {
     let adapter_work_plan = checked_typed_architecture_adapter_work_plan(model)
         .ok_or_else(|| work_meter.arithmetic_overflow())?;
@@ -1770,7 +1770,7 @@ pub(super) fn layout_architecture_diagram_typed(
         operation_seed,
         work_meter,
         admission,
-        native_text,
+        native,
     )
 }
 
@@ -1810,16 +1810,18 @@ fn layout_architecture_diagram_model_admitted(
     operation_seed: u64,
     work_meter: &OperationWorkMeter,
     admission: ArchitectureLayoutAdmission,
-    native_text: Option<&TextStyle>,
+    native: Option<&super::ArchitectureNativeStyle>,
 ) -> Result<ArchitectureDiagramLayout> {
     let icon_size = config_f64(effective_config, &["architecture", "iconSize"]).unwrap_or(80.0);
     let icon_size = icon_size.max(1.0);
     let half_icon = icon_size / 2.0;
     let padding_px = config_f64(effective_config, &["architecture", "padding"]).unwrap_or(40.0);
-    let padding_px = padding_px.max(0.0);
+    let [padding_scale, separation_scale, length_scale] =
+        native.map_or([1.0; 3], |style| style.layout_scales);
+    let padding_px = padding_px.max(0.0) * padding_scale;
     let fallback_text;
-    let text_style = if let Some(native) = native_text {
-        native
+    let text_style = if let Some(style) = native {
+        &style.layout_text
     } else {
         let size = config_f64(effective_config, &["architecture", "fontSize"]).unwrap_or(16.0);
         fallback_text = architecture_cytoscape_text_style(size.max(1.0));
@@ -1829,13 +1831,15 @@ fn layout_architecture_diagram_model_admitted(
         config_bool(effective_config, &["architecture", "randomize"]).unwrap_or(false);
     let fcose_node_separation = config_f64(effective_config, &["architecture", "nodeSeparation"])
         .filter(|v| v.is_finite() && *v > 0.0)
-        .unwrap_or(75.0);
+        .unwrap_or(75.0)
+        * separation_scale;
     let ideal_edge_length_multiplier = config_f64(
         effective_config,
         &["architecture", "idealEdgeLengthMultiplier"],
     )
     .filter(|v| v.is_finite() && *v > 0.0)
-    .unwrap_or(1.5);
+    .unwrap_or(1.5)
+        * length_scale;
     let same_group_edge_elasticity =
         config_f64(effective_config, &["architecture", "edgeElasticity"])
             .filter(|v| v.is_finite() && *v >= 0.0)

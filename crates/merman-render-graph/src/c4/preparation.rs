@@ -37,10 +37,10 @@ pub struct C4Preparation<'a> {
 
 impl C4Preparation<'_> {
     pub fn prepare_grid(self) -> Result<C4PreparedArtifact> {
-        let (artifact, ()) = self.prepare(false, |config, typography_theme, _| {
+        let (artifact, ()) = self.prepare(false, |_, typography_theme, _| {
             let layout = layout_c4_diagram_typed(
                 self.model,
-                config,
+                self.config,
                 typography_theme,
                 self.measurer,
                 self.container,
