@@ -234,9 +234,6 @@ jobs:
     name: Complete locked fuzz coverage
     runs-on: ubuntu-26.04
     timeout-minutes: 30
-    env:
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -247,13 +244,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2.9.3
         with:
+          shared-key: fuzz-coverage
           cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
           workspaces: fuzz -> fuzz/target
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.20.1"
 
       - name: Check all fuzz targets and shared test helpers
         run: >-
@@ -265,9 +260,6 @@ jobs:
     name: libFuzzer (${{ matrix.label }})
     runs-on: ubuntu-26.04
     timeout-minutes: 45
-    env:
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.resolve-fuzz-plan.outputs.matrix) }}
@@ -283,14 +275,12 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          shared-key: fuzz-libfuzzer
           cache-bin: false
           cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
           workspaces: fuzz -> fuzz/target
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.20.1"
 
       - name: Install cargo-fuzz
         shell: bash
@@ -495,8 +485,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: parser-differential
+          shared-key: parser-differential
           cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update --error-on=any

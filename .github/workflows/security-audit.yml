@@ -36,7 +36,10 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          shared-key: security-audit
           cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
 
       - name: Install cargo-deny
         uses: taiki-e/install-action@v2.90.6

@@ -1365,6 +1365,55 @@ class PushPlannerTests(unittest.TestCase):
             change = parse_name_status_z(f"M\0.github/workflows/{file}\0".encode())
             self.assertFalse(ci_plan_module._pages_deploy_matches(match + change))
 
+    def test_push_diff_scopes_docs_and_upgrades_core_while_deduplicating_pages(self) -> None:
+        self.write("docs/push-note.md")
+        docs_head = self.commit("docs only push")
+        self.write_event(self.base, docs_head)
+        docs_plan = _validate_plan(ci_plan_module.plan_push_diff(
+            self.repository, base=self.base, head=docs_head,
+            reason="main push diff-scoped lifecycle", event_path=self.event_path,
+        ))
+        self.assertEqual(
+            {name for name, active in docs_plan["owners"].items() if active},
+            {"hygiene"},
+        )
+
+        self.write("playground/old.html")
+        web_head = self.commit("playground push")
+        self.write_event(docs_head, web_head)
+        stdout = StringIO()
+        with redirect_stdout(stdout):
+            result = main([
+                "plan", "--base", docs_head, "--head", web_head,
+                "--repository", str(self.repository),
+                "--push-diff", "--reason", "main push diff-scoped lifecycle",
+                "--push-event", str(self.event_path),
+            ])
+        self.assertEqual(result, 0)
+        web_plan = json.loads(stdout.getvalue())
+        self.assertFalse(web_plan["owners"]["web"])
+        self.assertTrue(web_plan["owners"]["hygiene"])
+
+        # Zero base OID fails closed to full push coverage.
+        fallback_plan = _validate_plan(ci_plan_module.plan_push_diff(
+            self.repository, base="0" * 40, head=web_head,
+            reason="main push diff-scoped lifecycle", event_path=self.event_path,
+        ))
+        self.assertTrue(fallback_plan["owners"]["core"])
+        self.assertTrue(fallback_plan["lanes"]["host_matrix"])
+
+    def test_update_caches_workflow_routes_to_workflow_and_hygiene_only(self) -> None:
+        plan = _validate_plan(plan_changes(
+            parse_name_status_z(b"M\0.github/workflows/update-caches.yml\0"),
+            base="a" * 40,
+            head="b" * 40,
+        ))
+        self.assertFalse(plan["fallback"])
+        self.assertEqual(
+            {name for name, active in plan["owners"].items() if active},
+            {"hygiene", "workflow"},
+        )
+
 
 class GateTests(unittest.TestCase):
     def setUp(self) -> None:

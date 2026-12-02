@@ -15,8 +15,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -43,12 +41,10 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          cache-targets: false
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: "v0.20.1"
+          shared-key: tree-sitter-linux
+          cache-targets: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
 
       - name: Install grammar toolchain
         run: |
@@ -142,7 +138,7 @@ jobs:
           $maxAttempts = 3
           for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
             Write-Host "Preparing Node.js development files (attempt $attempt/$maxAttempts)"
-            node node_modules/node-gyp/bin/node-gyp.js install --ensure
+            npm run prepare:node-gyp
             $exitCode = $LASTEXITCODE
             if ($exitCode -eq 0) { exit 0 }
             if ($attempt -eq $maxAttempts) { exit $exitCode }

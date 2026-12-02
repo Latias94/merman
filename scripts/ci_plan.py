@@ -425,6 +425,11 @@ _WORKFLOW_OWNER_RULES: dict[str, tuple[frozenset[str], frozenset[str], frozenset
         frozenset(),
         frozenset(),
     ),
+    ".github/workflows/update-caches.yml": (
+        frozenset({"hygiene", "workflow"}),
+        frozenset(),
+        frozenset(),
+    ),
     ".github/workflows/vscode-extension.yml": (
         frozenset({"cli", "hygiene", "vscode", "workflow"}),
         frozenset(),
@@ -827,6 +832,45 @@ def plan_repository_diff(
     if error is not None or changes is None:
         return _fallback_plan(base, head, error or "git diff failed", merge_group=merge_group)
     return plan_changes(changes, base=base, head=head, merge_group=merge_group)
+
+
+def plan_push_diff(
+    repository: Path,
+    *,
+    base: str,
+    head: str,
+    reason: str,
+    event_path: Path | None = None,
+) -> dict[str, Any]:
+    """Select diff-scoped post-merge owners with full core host/feature/theme lanes.
+
+    Falls back to `plan_push_full` when the push diff is unavailable (for example, an initial
+    push with an all-zero base OID or a failed git diff). Drops `web` only when `pages-deploy.yml`
+    independently covers the exact push.
+    """
+
+    if not reason.strip():
+        raise ValueError("push diff-plan reason must not be empty")
+
+    if not _GIT_OBJECT_ID.fullmatch(base) or base == _ZERO_OID or not _GIT_OBJECT_ID.fullmatch(head):
+        return plan_push_full(repository, base=base, head=head, reason=reason, event_path=event_path)
+
+    changes, error = _git_diff_changes(repository, base, head)
+    if error is not None or changes is None:
+        return plan_push_full(repository, base=base, head=head, reason=reason, event_path=event_path)
+
+    plan = plan_changes(changes, base=base, head=head, merge_group=True)
+    if (
+        plan["owners"]["web"]
+        and event_path is not None
+        and _pages_deploy_covers_push(repository, base, head, event_path)
+    ):
+        plan["owners"]["web"] = False
+        plan["reasons"]["web"] = []
+        plan["changes"] = []
+        if not any(plan["owners"].values()):
+            plan["empty"] = True
+    return plan
 
 
 def plan_push_full(
@@ -1702,7 +1746,14 @@ def _build_parser() -> argparse.ArgumentParser:
     plan_parser.add_argument("--head", required=True)
     plan_parser.add_argument("--repository", type=Path, default=Path.cwd())
     plan_parser.add_argument("--select-all", action="store_true")
-    plan_parser.add_argument("--push-event", type=Path, help="GitHub push event payload for --push-full")
+    plan_parser.add_argument(
+        "--push-event", type=Path, help="GitHub push event payload for --push-diff or --push-full"
+    )
+    plan_parser.add_argument(
+        "--push-diff",
+        action="store_true",
+        help="select diff-scoped owners for main push with full core lanes and pages deduplication",
+    )
     plan_parser.add_argument(
         "--push-full",
         action="store_true",
@@ -1738,18 +1789,25 @@ def main(argv: Iterable[str] | None = None) -> int:
     args = _build_parser().parse_args(list(argv) if argv is not None else None)
     if args.command == "plan":
         explicit_modes = sum(
-            [bool(args.select_all), bool(args.push_full), bool(args.select_owner)]
+            [bool(args.select_all), bool(args.push_diff), bool(args.push_full), bool(args.select_owner)]
         )
         if explicit_modes > 1:
-            raise SystemExit("--select-all, --push-full, and --select-owner are mutually exclusive")
+            raise SystemExit(
+                "--select-all, --push-diff, --push-full, and --select-owner are mutually exclusive"
+            )
         if args.select_svg_parity and not (args.select_all or args.select_owner):
             raise SystemExit("--select-svg-parity requires --select-all or --select-owner")
         if args.merge_group and explicit_modes > 0:
             raise SystemExit("--merge-group applies only to diff-based planning")
-        if args.push_event is not None and not args.push_full:
-            raise SystemExit("--push-event requires --push-full")
+        if args.push_event is not None and not (args.push_diff or args.push_full):
+            raise SystemExit("--push-event requires --push-diff or --push-full")
         if args.select_all:
             plan = plan_all(base=args.base, head=args.head, reason=args.reason)
+        elif args.push_diff:
+            plan = plan_push_diff(
+                args.repository, base=args.base, head=args.head, reason=args.reason,
+                event_path=args.push_event,
+            )
         elif args.push_full:
             plan = plan_push_full(
                 args.repository, base=args.base, head=args.head, reason=args.reason,

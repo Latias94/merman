@@ -4,6 +4,7 @@ pub(crate) mod audit;
 #[cfg(feature = "render-parity")]
 pub(crate) mod binding_contract;
 pub(crate) mod capability_surface;
+pub(crate) mod ci;
 pub(crate) mod compare;
 pub(crate) mod cypress_collector;
 pub(crate) mod cypress_corpus;

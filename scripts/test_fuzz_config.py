@@ -301,7 +301,9 @@ class FuzzConfigTests(unittest.TestCase):
         self.assertNotIn("dtolnay/rust-toolchain", libfuzzer)
         self.assertIn("Swatinem/rust-cache@", libfuzzer)
         self.assertIn("cache-targets: false", libfuzzer)
-        self.assertIn("mozilla-actions/sccache-action@", libfuzzer)
+        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", libfuzzer)
+        self.assertIn("cache-on-failure: false", libfuzzer)
+        self.assertNotIn("mozilla-actions/sccache-action@", libfuzzer)
         for name in (
             "Build libFuzzer harness",
             "Run committed regression inputs",
@@ -321,7 +323,7 @@ class FuzzConfigTests(unittest.TestCase):
         coverage = workflow_job(workflow, "fuzz-coverage")
         self.assertNotIn("needs:", coverage)
         self.assertNotIn("matrix:", coverage)
-        self.assertNotIn("if:", coverage)
+        self.assertNotIn("\n    if:", coverage)
         self.assertIn("--manifest-path fuzz/Cargo.toml", coverage)
         self.assertIn("--locked --no-default-features --all-features --all-targets", coverage)
         self.assertEqual(workflow.count("--all-features --all-targets"), 1)
