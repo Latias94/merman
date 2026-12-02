@@ -500,48 +500,25 @@ fn background_path(background_color: svgtypes::Color, area: Rect) -> Option<Path
 }
 
 fn resolve_svg_size(svg: &SvgNode, opt: &Options) -> (Result<Size, Error>, bool) {
-    let mut state = State {
+    let view_box = svg.parse_viewbox();
+    let state = State {
         parent_clip_path: None,
         context_element: None,
         context_path: None,
         inside_marker: false,
         fe_image_link: false,
-        view_box: NonZeroRect::from_xywh(0.0, 0.0, 100.0, 100.0).unwrap(),
+        view_box: view_box.unwrap_or_else(|| opt.default_size.to_non_zero_rect(0.0, 0.0)),
         use_size: (None, None),
         opt,
     };
 
     let def = Length::new(100.0, Unit::Percent);
-    let mut width: Length = svg.attribute(AId::Width).unwrap_or(def);
-    let mut height: Length = svg.attribute(AId::Height).unwrap_or(def);
-
-    let view_box = svg.parse_viewbox();
-
+    let width: Length = svg.attribute(AId::Width).unwrap_or(def);
+    let height: Length = svg.attribute(AId::Height).unwrap_or(def);
     let restore_viewbox =
-        if (width.unit == Unit::Percent || height.unit == Unit::Percent) && view_box.is_none() {
-            // Apply the percentages to the fallback size.
-            if width.unit == Unit::Percent {
-                width = Length::new(
-                    (width.number / 100.0) * state.opt.default_size.width() as f64,
-                    Unit::None,
-                );
-            }
-
-            if height.unit == Unit::Percent {
-                height = Length::new(
-                    (height.number / 100.0) * state.opt.default_size.height() as f64,
-                    Unit::None,
-                );
-            }
-
-            true
-        } else {
-            false
-        };
+        view_box.is_none() && (width.unit == Unit::Percent || height.unit == Unit::Percent);
 
     let size = if let Some(vbox) = view_box {
-        state.view_box = vbox;
-
         let w = if width.unit == Unit::Percent {
             vbox.width() * (width.number as f32 / 100.0)
         } else {
@@ -918,7 +895,7 @@ pub(crate) fn convert_group(
 
     if !required {
         parent.children.append(&mut g.children);
-        parent.text_font_omissions.merge(g.text_font_omissions);
+        parent.text_font_omissions.merge(&g.text_font_omissions);
         return None;
     }
 
@@ -935,8 +912,8 @@ fn preserve_pruned_attachment(parent: &mut Group, consumer: &Group, omissions: T
     if omissions.any() && group_may_paint(consumer) {
         parent
             .text_font_omissions
-            .merge(consumer.text_font_omissions);
-        parent.text_font_omissions.merge(omissions);
+            .merge(&consumer.text_font_omissions);
+        parent.text_font_omissions.merge(&omissions);
     }
 }
 
@@ -944,10 +921,10 @@ fn visible_group_omissions(group: &Group) -> TextFontOmissions {
     if group.opacity.get() == 0.0 {
         return TextFontOmissions::default();
     }
-    let mut omissions = group.text_font_omissions;
+    let mut omissions = group.text_font_omissions.clone();
     for node in &group.children {
         if let Node::Group(child) = node {
-            omissions.merge(visible_group_omissions(child));
+            omissions.merge(&visible_group_omissions(child));
         }
     }
     omissions
@@ -1063,8 +1040,8 @@ fn convert_path(
         marker_state.context_element = Some(ContextPaint {
             fill,
             stroke,
-            fill_omissions,
-            stroke_omissions,
+            fill_omissions: fill_omissions.clone(),
+            stroke_omissions: stroke_omissions.clone(),
         });
         marker_state.context_path = Some((path_transform, bbox));
 
@@ -1097,8 +1074,8 @@ fn convert_path(
     );
 
     if visibility == Visibility::Visible {
-        parent.text_font_omissions.merge(fill_omissions);
-        parent.text_font_omissions.merge(stroke_omissions);
+        parent.text_font_omissions.merge(&fill_omissions);
+        parent.text_font_omissions.merge(&stroke_omissions);
     }
 
     match (raw_paint_order.order, marker) {

@@ -9,17 +9,15 @@
 //!
 //! # Install
 //!
-//! The dependency examples use `0.8.0-alpha.7` for the basic workflow. The offline resource defaults
-//! and `resource_profile` / `max_layout_work_units` options require this checkout or a later release.
-//! Published alpha.7 uses an interactive 800,000-unit budget and does not expose these options.
-//! This source checkout also supports `background`, `id_prefix`, `inherit`, and `crate_path` for
-//! facade re-exports. Math is opt-in; add the `math` feature when diagrams use TeX expressions.
+//! The dependency examples use `0.11.0`, which supports offline resource profiles, scoped layout
+//! budgets, and facade re-exports via `crate_path`. Math is opt-in. Add the `math` feature when
+//! diagrams use TeX expressions.
 //!
 //! Keep the renderer out of ordinary builds with an optional documentation dependency:
 //!
 //! ```toml
 //! [dependencies]
-//! merman-rustdoc = { version = "=0.8.0-alpha.7", optional = true }
+//! merman-rustdoc = { version = "0.11.0", optional = true }
 //!
 //! [features]
 //! doc-diagrams = ["dep:merman-rustdoc"]
@@ -44,7 +42,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! merman-rustdoc = { version = "=0.8.0-alpha.7", default-features = false, features = ["svg", "diagram-flowchart"], optional = true }
+//! merman-rustdoc = { version = "0.11.0", default-features = false, features = ["svg", "diagram-flowchart", "layout-dagre"], optional = true }
 //! ```
 //!
 //! Keep the documentation feature and docs.rs metadata above. Add `layout-cytoscape`, `layout-elk`,

@@ -104,7 +104,7 @@ pub(crate) fn convert(
             }
 
             if g.children.is_empty() {
-                parent.text_font_omissions.merge(g.text_font_omissions);
+                parent.text_font_omissions.merge(&g.text_font_omissions);
                 return;
             }
 

@@ -240,8 +240,8 @@ and Fontconfig on Linux and FreeBSD.
 `--font-system bounded` explicitly selects bounded
 discovery in builds with platform query support. `--font-system on` selects the
 build's default system provider. Automatic Mermaid encoded output uses the same
-provider when no explicit fonts or font policy are supplied. The official release
-recipe selects `platform-system-font-default`, which enables both policy options
+provider when no explicit fonts or font policy are supplied. The default Cargo and official
+release recipes select `platform-system-font-default`, which enables both policy options
 and chooses the platform provider.
 
 On Linux/FreeBSD, platform discovery distinguishes an unavailable Fontconfig runtime
@@ -335,17 +335,18 @@ line-height rules are not replaced with glyph bounds. Missing-glyph requests
 explicitly fall back to deterministic measurement. This is not browser pixel
 parity, and arbitrary HTML/CSS typography remains outside the native contract.
 Explicit sources with `--font-measurement deterministic` are
-rejected for Mermaid input. Custom `--css-file` and `themeCSS` are also rejected
-with native Mermaid measurement because they can change typography after layout.
+rejected for Mermaid input. Explicit native measurement rejects `--css-file` and `themeCSS`
+because they can change typography after layout.
 Parser-owned declarations such as letter spacing, CSS font shorthand and custom
 line height are rejected when the measurement protocol cannot represent them.
 Flowchart native mode requires an effective `px` theme font size (the equivalent
 default numeric `16` is accepted); ambiguous numeric/unit spellings and a root
 bold `fontWeight` are rejected where existing layout and CSS disagree. Set bold
 or italic on supported node/class declarations instead.
-For encoded output that needs this CSS or unsupported typography, use
-`--font-measurement deterministic` without font sources to retain the previous
-layout and CSS behavior; existing CSS security admission still applies. ASCII,
+Automatic native measurement for encoded output falls back to deterministic geometry when
+it encounters these styles, keeping native font painting and reporting the reason unless
+`--quiet` is set. To select compatibility layout explicitly, use `--font-measurement deterministic`
+without font sources. Existing CSS security admission still applies. ASCII,
 parser/analysis, library defaults and host-owned FFI measurement policies are
 unchanged.
 

@@ -177,17 +177,31 @@ class CliInstallationContractTests(unittest.TestCase):
             ):
                 contract.validate_repository_contract(root)
 
-    def test_source_defaults_include_local_icons_and_exclude_archive_only_features(self) -> None:
+    def test_source_defaults_include_local_icons_and_platform_fonts(self) -> None:
         manifest = contract._read_toml(ROOT, contract.CLI_MANIFEST)
         defaults = set(manifest["features"]["default"])
         release = set(contract._cli_release_profile(ROOT)["cargo"]["features"])
         dist = set(manifest["package"]["metadata"]["dist"]["features"])
 
         self.assertIn("icons", defaults)
-        archive_only = {"math", "network-icons", "platform-system-font-default"}
+        self.assertIn("platform-system-font-default", defaults)
+        archive_only = {"math", "network-icons"}
         self.assertLessEqual(archive_only, release)
         self.assertEqual(release, dist)
         self.assertEqual(defaults, release - archive_only)
+
+    def test_source_defaults_cannot_drop_platform_fonts(self) -> None:
+        manifest = (ROOT / contract.CLI_MANIFEST).read_text(encoding="utf-8")
+        start = manifest.index("default = [", manifest.index("[features]"))
+        defaults = manifest[start:manifest.index("]", start) + 1]
+        with self.mutated_repository(
+            contract.CLI_MANIFEST.as_posix(),
+            defaults,
+            defaults.replace('    "platform-system-font-default",\n', ""),
+        ) as root, self.assertRaisesRegex(
+            contract.InstallationContractError, "CLI defaults must equal cli-release features"
+        ):
+            contract.validate_repository_contract(root)
 
     def test_source_defaults_cannot_drop_other_release_features(self) -> None:
         with self.mutated_repository(

@@ -32,7 +32,8 @@ use font_selection::{query_font_family, query_named_font_family_case_insensitive
 pub mod fonts;
 #[cfg(feature = "native-fonts")]
 pub use fonts::{
-    FontSource, NativeFontContext, NativeFontError, NativeFontLimits, NativeFontOptions,
+    FontSource, NativeFontContext, NativeFontError, NativeFontErrorKind, NativeFontLimits,
+    NativeFontOptions,
 };
 
 #[cfg(feature = "native-fonts")]
@@ -556,12 +557,12 @@ fn parse_svg_tree(
     export_checkpoint(control)?;
     let configured = configured.transpose()?;
     let tree = tree
-        .map_err(|_| ExportError::SvgParse)?
-        .ok_or(ExportError::SvgParse)?;
+        .map_err(ExportError::svg_parse)?
+        .ok_or_else(|| ExportError::svg_parse("font setup did not complete"))?;
     let configured = match configured {
         Some(configured) => configured,
         None => fonts
-            .ok_or(ExportError::SvgParse)?
+            .ok_or_else(|| ExportError::svg_parse("font setup did not complete"))?
             .configure(false, &mut options, control)?,
     };
     let font_plan = configured.plan.finish_with_tree(&tree, control)?;

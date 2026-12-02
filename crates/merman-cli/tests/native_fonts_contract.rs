@@ -311,6 +311,36 @@ fn measurement_budget_requires_native_mermaid_measurement() {
     }
 }
 
+#[test]
+fn font_byte_budget_requires_a_native_context() {
+    for (command, extra) in [
+        ("render", vec![]),
+        ("render", vec!["--font-measurement=deterministic"]),
+        ("mmdc", vec!["--font-measurement=deterministic"]),
+    ] {
+        let mut args = if command == "render" {
+            vec![command, "-", "--output=-"]
+        } else {
+            vec![command, "-i", "-", "-o", "-"]
+        };
+        args.push("--font-max-bytes=256MiB");
+        args.extend(extra);
+        let output = run_with_stdin(&args, "flowchart LR\nA --> B\n");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(output.stdout.is_empty());
+        assert!(
+            stderr.contains("--font-max-bytes requires a native font context"),
+            "{stderr}"
+        );
+    }
+    let compatibility = run_with_stdin(
+        &["mmdc", "-i", "-", "-o", "-", "--font-max-bytes=256MiB"],
+        "flowchart LR\nA --> B\n",
+    );
+    assert!(compatibility.status.success(), "{compatibility:?}");
+}
+
 #[cfg(feature = "png")]
 #[test]
 fn raw_svg_rejects_native_measurement_budget() {
@@ -1260,11 +1290,25 @@ mod platform_fonts {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(3), "{mode}: {stderr}");
         assert!(output.stdout.is_empty(), "{mode} wrote to stdout");
-        let error = stderr.lines().next_back().unwrap_or_default();
+        let error = primary_error_line(&stderr).unwrap_or_default();
         assert!(
             error.contains(expected),
             "{mode}: expected {expected:?}, got {stderr}"
         );
+    }
+    fn primary_error_line(stderr: &str) -> Option<&str> {
+        stderr
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty() && !line.starts_with("help: "))
+    }
+
+    #[test]
+    fn platform_error_line_skips_catalog_warnings_and_trailing_help() {
+        let stderr = format!(
+            "Fontconfig warning: catalog fallback\n{FONTCONFIG_UNAVAILABLE}\nhelp: retry with a bounded scan\nhelp: or provide explicit fonts\n\n"
+        );
+        assert_eq!(primary_error_line(&stderr), Some(FONTCONFIG_UNAVAILABLE));
     }
 }
 
@@ -2114,30 +2158,162 @@ fn default_encoded_native_measurement_enforces_its_budget_and_font_policy() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("leaves no fonts"));
 }
 
-#[cfg(feature = "png")]
+#[cfg(all(feature = "png", feature = "system-fonts"))]
 #[test]
-fn default_encoded_native_measurement_requires_explicit_compatibility_for_css() {
-    let css = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(css.path(), ".nodeLabel { letter-spacing: 2px; }").unwrap();
-    let path = css.path().to_str().unwrap();
-    let mut args = vec!["render", "-", "-f", "png", "-o", "-", "--css-file", path];
-    let source = "flowchart LR\nA[Styled label]\n";
-    let rejected = run_with_stdin(&args, source);
-    let stderr = String::from_utf8_lossy(&rejected.stderr);
-    assert_eq!(rejected.status.code(), Some(2), "{stderr}");
-    assert!(rejected.stdout.is_empty());
+fn automatic_encoded_measurement_falls_back_for_post_layout_css() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("custom.css"),
+        ".nodeLabel { letter-spacing: 2px; }",
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("input.mmd"),
+        "flowchart LR\nA[Styled label]\n",
+    )
+    .unwrap();
+
+    for args in [
+        vec![
+            "render",
+            "input.mmd",
+            "-o",
+            "output.png",
+            "--css-file",
+            "custom.css",
+        ],
+        vec![
+            "mmdc",
+            "-i",
+            "input.mmd",
+            "-o",
+            "output.png",
+            "-C",
+            "custom.css",
+        ],
+    ] {
+        let run = |args: &[&str]| support::run_with_stdin_in_dir(args, "", Some(temp.path()));
+        let image = temp.path().join("output.png");
+        let output = run(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("deterministic text measurement with native font painting"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("CSS file applies styles after layout"),
+            "{stderr}"
+        );
+        assert!(measurement_notices(&stderr).is_empty(), "{stderr}");
+        let expected = std::fs::read(&image).unwrap();
+        assert!(expected.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let mut quiet = args.clone();
+        quiet.push("--quiet");
+        let output = run(&quiet);
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("deterministic text measurement")
+        );
+        assert_eq!(std::fs::read(&image).unwrap(), expected);
+
+        let mut explicit = args;
+        explicit.push("--font-measurement=native");
+        let output = run(&explicit);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(
+            stderr.contains("--font-measurement deterministic"),
+            "{stderr}"
+        );
+        assert_eq!(std::fs::read(&image).unwrap(), expected);
+    }
+}
+
+#[cfg(all(feature = "png", feature = "system-fonts"))]
+#[test]
+fn automatic_encoded_measurement_falls_back_for_unsupported_typography() {
+    for (config, diagram, reason) in [
+        (
+            "  themeVariables:\n    fontSize: 1.5rem\n",
+            "A[Styled label]",
+            "fontSize",
+        ),
+        (
+            "  htmlLabels: false\n",
+            "A[Styled label]\nstyle A letter-spacing:4px",
+            "letter-spacing",
+        ),
+        (
+            "  htmlLabels: false\n",
+            "A[Styled label]\nstyle A line-height:2",
+            "line-height",
+        ),
+        (
+            "  htmlLabels: false\n",
+            "A[Styled label]\nstyle A text-transform:uppercase",
+            "text-transform",
+        ),
+        (
+            "  themeVariables:\n    fontSize: 1.5em\n",
+            "A[Styled label]",
+            "fontSize",
+        ),
+        (
+            "  htmlLabels: false\n",
+            "A[Styled label]\nstyle A font-size:1.5rem",
+            "font-size",
+        ),
+    ] {
+        let source = format!("---\nconfig:\n{config}---\nflowchart LR\n{diagram}\n");
+        let args = ["render", "-", "-f", "png", "-o", "-"];
+        let output = run_with_stdin(&args, &source);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{reason}: {stderr}");
+        assert!(output.stdout.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(
+            stderr.contains("deterministic text measurement with native font painting"),
+            "{reason}: {stderr}"
+        );
+        assert!(stderr.contains(reason), "{stderr}");
+
+        let mut explicit = args.to_vec();
+        explicit.push("--font-measurement=native");
+        let rejected = run_with_stdin(&explicit, &source);
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert!(!rejected.status.success(), "{reason}: {stderr}");
+        assert!(rejected.stdout.is_empty());
+        assert!(stderr.contains(reason), "{stderr}");
+        assert!(
+            stderr.contains("--font-measurement deterministic"),
+            "{stderr}"
+        );
+    }
+}
+
+#[cfg(all(feature = "png", feature = "system-fonts"))]
+#[test]
+fn automatic_encoded_measurement_falls_back_for_trusted_theme_css() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("config.json"),
+        r#"{"themeCSS":".nodeLabel { letter-spacing: 2px; }"}"#,
+    )
+    .unwrap();
+    let output = support::run_with_stdin_in_dir(
+        &["render", "-", "-f", "png", "-c", "config.json"],
+        "flowchart LR\nA[Styled label]\n",
+        Some(temp.path()),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(output.stdout.starts_with(b"\x89PNG\r\n\x1a\n"));
     assert!(
-        stderr.contains("--font-measurement deterministic"),
+        stderr.contains("deterministic text measurement with native font painting"),
         "{stderr}"
     );
-    args.extend(["--font-measurement", "deterministic"]);
-    let compatible = run_with_stdin(&args, source);
-    assert!(
-        compatible.status.success(),
-        "{}",
-        String::from_utf8_lossy(&compatible.stderr)
-    );
-    assert!(compatible.stdout.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(stderr.contains("does not support themeCSS"), "{stderr}");
 }
 
 #[cfg(all(feature = "png", feature = "markdown"))]
@@ -2970,11 +3146,44 @@ fn missing_glyph_exports_warn_with_real_font_resolution_details() {
             notdef > 0,
             "the closed Cousine set lacks the Han and emoji glyphs: {notice}"
         );
-        assert!(
-            !notice.contains("U+"),
-            "the export report does not provide character codepoints"
-        );
+        assert!(notice.contains("missing characters:"), "{notice}");
+        assert!(notice.contains("U+6C49"), "{notice}");
+        assert!(notice.contains("U+1F642"), "{notice}");
     }
+}
+
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[test]
+fn font_resolution_warning_names_missing_families() {
+    let format = if cfg!(feature = "png") {
+        "png"
+    } else if cfg!(feature = "jpeg") {
+        "jpg"
+    } else {
+        "pdf"
+    };
+    let symbolic = repo_root().join("crates/merman-export/tests/fonts/MermanSymbolicTest.ttf");
+    let output = raw_conversion(
+        format,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="20"><text y="16" font-family="Absent family">ABCDEF</text></svg>"#,
+        &[
+            "--font-file",
+            symbolic.to_str().unwrap(),
+            "--font-system",
+            "off",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("missing font families: \"Absent family\""),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("missing characters: U+0041, U+0042, U+0043, U+0044"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("U+0045"), "{stderr}");
 }
 
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]

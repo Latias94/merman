@@ -2,7 +2,7 @@ use super::admission::BackendAdmission;
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 use super::fonts::PreparedRawSvgFonts;
 #[cfg(feature = "native-fonts")]
-use super::fonts::{load_cli_font_context, native_font_error, native_font_options};
+use super::fonts::{load_cli_font_context, native_font_options};
 #[cfg(feature = "icons")]
 use super::icons::load_icon_registry;
 #[cfg(feature = "svg")]
@@ -86,6 +86,8 @@ pub(crate) struct PreparedGraphicalRender {
     pub(super) font_context: Option<merman::svg::export::NativeFontContext>,
     #[cfg(feature = "native-fonts")]
     pub(super) font_diagnostics: bool,
+    #[cfg(feature = "native-fonts")]
+    pub(super) warn_on_font_fallback: bool,
 }
 
 #[cfg(feature = "rustdoc")]
@@ -578,7 +580,7 @@ pub(crate) fn prepare_graphical_output(
     };
     #[cfg(feature = "native-fonts")]
     let font_context =
-        if let ResolvedFontContext::Mermaid { use_system } = common.render.font_context {
+        if let ResolvedFontContext::Mermaid { use_system, .. } = common.render.font_context {
             let fonts = &common.render.fonts;
             let options =
                 native_font_options(fonts, &common.cwd, common.resources.profile(), use_system);
@@ -670,7 +672,18 @@ pub(crate) fn prepare_graphical_output(
                 .environment
                 .clone()
                 .with_native_font_context(context.clone())
-                .map_err(|error| native_font_error(error, &[], false))?;
+                .map_err(|error| CliError::from(merman::RenderError::from(error)))?;
+            let environment = if matches!(
+                common.render.font_context,
+                ResolvedFontContext::Mermaid {
+                    automatic: true,
+                    ..
+                }
+            ) {
+                environment.with_automatic_native_font_measurement(common.css_file.is_some())
+            } else {
+                environment
+            };
             renderer.with_svg_environment(environment)
         } else {
             renderer
@@ -678,6 +691,7 @@ pub(crate) fn prepare_graphical_output(
         #[cfg(feature = "icons")]
         let renderer = if let Some(icon_registry) = load_icon_registry(
             &common.icons,
+            common.icons.flags,
             &common.resources,
             &common.cwd,
             control,
@@ -711,6 +725,8 @@ pub(crate) fn prepare_graphical_output(
             font_diagnostics: !common.render.fonts.sources.is_empty()
                 || common.render.fonts.measurement.is_some()
                 || common.render.fonts.system.is_some(),
+            #[cfg(feature = "native-fonts")]
+            warn_on_font_fallback: common.warn_on_font_fallback,
         },
     ))
 }
@@ -755,6 +771,7 @@ fn prepare_rustdoc_renderer(
         },
         #[cfg(feature = "native-fonts")]
         font_context: ResolvedFontContext::None,
+        font_family: None,
         #[cfg(feature = "math")]
         math_renderer: Some(crate::cli::MathRendererKind::Ratex),
         #[cfg(not(feature = "math"))]
@@ -781,6 +798,8 @@ fn prepare_rustdoc_renderer(
         font_context: None,
         #[cfg(feature = "native-fonts")]
         font_diagnostics: false,
+        #[cfg(feature = "native-fonts")]
+        warn_on_font_fallback: false,
     })
 }
 
@@ -896,6 +915,10 @@ fn raster_options(
         matte,
         ..Default::default()
     };
+    #[cfg(feature = "jpeg")]
+    if let Some(quality) = raster.jpeg_quality {
+        options.jpeg_quality = quality;
+    }
     if raster.fit_width.is_some() || raster.fit_height.is_some() {
         options.fit_to = Some(merman::svg::export::RasterFitBox::new(
             raster.fit_width,

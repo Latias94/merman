@@ -304,12 +304,12 @@ fn native_format_requires_explicit_selection_for_an_unknown_suffix() {
     let path = Some(Path::new("diagram.svg.tmp"));
     let format = RenderFormat::default();
     assert_eq!(infer_native_format(path, Some(format)).unwrap(), format);
-    let error = infer_native_format(path, None).unwrap_err();
+    let error = infer_native_format(path, None).unwrap_err().to_string();
     assert!(
-        error
-            .to_string()
-            .contains("cannot infer a compiled output format")
+        error.contains("cannot infer a compiled output format"),
+        "{error}"
     );
+    assert!(error.contains("--format <FORMAT>"), "{error}");
 }
 
 #[cfg(any(feature = "svg", feature = "ascii"))]
@@ -343,6 +343,7 @@ fn native_format_recognizes_known_suffixes_even_when_unavailable() {
                 error.contains(&format!("without the `{feature}` feature")),
                 "{error}"
             );
+            assert!(error.contains("--format <FORMAT>"), "{error}");
         }
         let explicit = infer_native_format(Some(&path), Some(requested));
         if requested_name.get_name() == format {

@@ -240,7 +240,43 @@ pub enum NativeFontError {
     MissingGlyphCoverage,
 }
 
+/// The action a caller can take for a native font failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NativeFontErrorKind {
+    ByteBudget,
+    DiscoveryLimit,
+    EmptyFontSet,
+    PlatformUnavailable,
+    SourceIo,
+    Measurement,
+    Operation,
+}
+
 impl NativeFontError {
+    /// Classifies a failure independently of a backend's resource and service names.
+    pub fn kind(&self) -> NativeFontErrorKind {
+        match self {
+            Self::Limit {
+                resource: "font-bytes" | "system-font-bytes",
+                ..
+            } => NativeFontErrorKind::ByteBudget,
+            Self::Limit {
+                resource: "measurements" | "label-bytes",
+                ..
+            }
+            | Self::Measurement(_)
+            | Self::MissingGlyphCoverage => NativeFontErrorKind::Measurement,
+            Self::Limit { .. } => NativeFontErrorKind::DiscoveryLimit,
+            Self::EmptyFontSet => NativeFontErrorKind::EmptyFontSet,
+            Self::SystemDiscoveryUnavailable | Self::PlatformDiscoveryUnavailable { .. } => {
+                NativeFontErrorKind::PlatformUnavailable
+            }
+            Self::Source { .. } => NativeFontErrorKind::SourceIo,
+            Self::Operation(_) => NativeFontErrorKind::Operation,
+        }
+    }
+
     /// Stable resource ID, first rejected total, and configured ceiling for a quota failure.
     pub fn resource_limit(&self) -> Option<(&'static str, u64, u64)> {
         let Self::Limit {

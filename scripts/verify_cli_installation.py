@@ -147,8 +147,9 @@ def release_capabilities_subcontract(
 ) -> dict[str, object]:
     """Project the release metadata shared by archive and installation checks.
 
-    Mermaid SVG defaults stay deterministic. The platform-default release
-    profile uses its native provider for raw SVG painting as well.
+    Mermaid SVG defaults stay deterministic. Both standard source builds and
+    the release profile use the platform provider for native measurement and
+    export painting, including raw SVG conversion.
     """
     platform_default = bool(cargo_features & {
         "experimental-system-font-query",

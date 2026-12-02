@@ -27,8 +27,8 @@ pub enum ExportError {
     NativeFont(#[from] NativeFontError),
     #[error(transparent)]
     Cancelled(#[from] OperationCancelled),
-    #[error("failed to parse SVG")]
-    SvgParse,
+    #[error("failed to parse SVG: {0}")]
+    SvgParse(String),
     #[error("failed to set SVG Document size from tree")]
     SvgDocSize,
     #[error("failed to allocate pixmap for raster rendering")]
@@ -37,18 +37,18 @@ pub enum ExportError {
     InvalidScale,
     #[error("invalid SVG export sizing option: {0}")]
     InvalidSizing(&'static str),
-    #[error("failed to encode PNG")]
-    PngEncode,
+    #[error("failed to encode PNG: {0}")]
+    PngEncode(String),
     #[error("invalid raster matte color")]
     InvalidRasterMatte,
     #[error("JPG rendering requires an opaque matte color (e.g. white)")]
     JpegOpaqueMatteRequired,
-    #[error("failed to encode JPG")]
-    JpegEncode,
+    #[error("failed to encode JPG: {0}")]
+    JpegEncode(String),
     #[error("JPG dimensions exceed the 65535-pixel encoder limit")]
     JpegDimensionLimit,
-    #[error("failed to convert SVG to PDF")]
-    PdfConvert,
+    #[error("failed to convert SVG to PDF: {0}")]
+    PdfConvert(String),
     #[error("invalid PDF page paint color")]
     InvalidPdfPagePaint,
     #[error("retained font catalog and host font-source policy have no usable source")]
@@ -116,7 +116,16 @@ pub enum ExportResourceLimitCause {
     ArithmeticOverflow,
 }
 
+pub(crate) fn sanitized_backend_cause(error: impl std::fmt::Display) -> String {
+    merman_model::text::terminal::normalize_terminal_diagnostic(&error.to_string())
+        .replace('\n', "\\n")
+}
+
 impl ExportError {
+    pub(crate) fn svg_parse(error: impl std::fmt::Display) -> Self {
+        Self::SvgParse(sanitized_backend_cause(error))
+    }
+
     /// Returns transport-neutral resource metadata without exposing exporter-internal field names.
     #[must_use]
     pub fn resource_limit_details(&self) -> Option<ExportResourceLimitDetails> {

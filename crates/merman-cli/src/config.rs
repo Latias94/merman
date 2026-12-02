@@ -336,6 +336,9 @@ fn renderer_from_config(
         ..SvgRenderOptions::default()
     };
 
+    if let Some(family) = &render.font_family {
+        site_config.set_value("fontFamily", serde_json::json!(family));
+    }
     if let Some(seed) = render.hand_drawn_seed {
         site_config.set_value("handDrawnSeed", serde_json::json!(seed));
     }

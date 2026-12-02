@@ -128,8 +128,8 @@ Users extracting an archive directly should verify its adjacent `.sha256` file f
 archives use a `merman-cli-<target>/` wrapper; the Windows ZIP is flat. In both cases, the logical
 payload contains the executable, package README, repository changelog and licenses,
 `THIRD_PARTY_NOTICES.md`, and `THIRD_PARTY_LICENSES/`. CLI archives additionally contain
-`completions/` and `man/`. The `0.9.0` standard profile ships 15 manual pages, including
-Rustdoc build/check; its checked completions and manual pages match the compiled command tree.
+`completions/` and `man/`. The current standard profile ships 19 manual pages, including
+Rustdoc build/check. The checked completions and manual pages match the compiled command tree.
 
 The script installers start from the pinned cargo-dist `0.34.0` output, then pass through one
 repository-owned deterministic hardening step. PowerShell binds the downloaded Windows ZIP with
@@ -209,7 +209,8 @@ The metadata disables cargo-binstall's third-party QuickInstall strategy. If an 
 is absent, cargo-binstall falls back to `cargo install` instead of silently substituting an
 uncontrolled binary. Do not disable the `compile` strategy.
 
-For current source, that fallback selects the Cargo defaults, including local icons. Source
+For current source, that fallback selects the Cargo defaults, including local icons and platform
+font discovery. Source
 installations can opt into formula rendering with `--features math` and remote icon packs with
 `--features network-icons`. Nix and the documented Homebrew source recipe select the release
 features explicitly. The container copies the verified archive and keeps its capabilities. The
@@ -371,14 +372,14 @@ own tag-owned verifier. `SUPPORT_ASSETS_SINCE` in
 `homebrew.yml` is the single operational threshold. Invalid or prerelease formula versions fail
 rather than falling back to the weaker check.
 
-Use this shape when preparing the upstream Formula change for `0.9.0`:
+Use this shape when preparing the upstream Formula for the current `cli-release` profile:
 
 ```ruby
 def install
   features = %w[
-    all-diagrams analysis ascii icons jpeg layout-cytoscape layout-elk markdown math
-    native-fonts network-icons parallel-markdown pdf png rustdoc shell-completions svg
-    system-clock system-fonts system-random system-timezone system-timing
+    all-diagrams analysis ascii fixes icons jpeg layout-cytoscape layout-dagre layout-elk markdown math
+    native-fonts network-icons parallel-markdown pdf platform-system-font-default png
+    rustdoc shell-completions svg system-clock system-fonts system-random system-timezone system-timing
   ]
 
   args = std_cargo_args(path: "crates/merman-cli", features:)

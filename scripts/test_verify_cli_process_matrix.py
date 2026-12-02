@@ -124,7 +124,6 @@ class CliProcessMatrixTests(unittest.TestCase):
             "layout-grid",
             "layout-layered",
             "layout-shoal",
-            "platform-system-font-default",
             "platform-system-font-query",
             "math",
             "network-icons",
@@ -139,6 +138,7 @@ class CliProcessMatrixTests(unittest.TestCase):
         self.assertIn("layout-elk", features["default"])
         self.assertIn("native-fonts", features["default"])
         self.assertIn("system-fonts", features["default"])
+        self.assertIn("platform-system-font-default", features["default"])
         self.assertNotIn("experimental-system-font-query", features["default"])
         self.assertIn("rustdoc", public_features)
         self.assertIn("rustdoc", features["default"])

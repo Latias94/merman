@@ -419,6 +419,12 @@ impl From<ExportError> for RenderError {
                 crate::operation_runner::operation_terminal_error(error)
             }
             ExportError::Cancelled(cancelled) => Self::Cancelled(cancelled),
+            #[cfg(feature = "native-fonts")]
+            ExportError::NativeFont(ref font)
+                if font.kind() == merman_export::NativeFontErrorKind::DiscoveryLimit =>
+            {
+                Self::Export(error)
+            }
             other => match other.resource_limit_details() {
                 Some(details) => match other.resource_limit_provenance() {
                     Some(provenance) => {
@@ -604,7 +610,11 @@ impl RenderTarget {
             _ => return None,
         };
         request.environment.native_fonts.as_ref()?;
-        Some(request)
+        request
+            .environment
+            .native_font_fallback_reason
+            .is_none()
+            .then_some(request)
     }
 
     #[cfg(feature = "presentation")]
@@ -1298,14 +1308,14 @@ impl Renderer {
 }
 
 #[cfg(feature = "native-fonts")]
-fn ensure_native_font_theme_typography(
+fn unsupported_native_font_theme_typography(
     diagram_type: &str,
     config: &merman_model::presentation::PresentationConfig,
-) -> Result<(), RenderError> {
+) -> Option<String> {
     let family = match diagram_type {
         "flowchart" | "flowchart-v2" | "flowchart-elk" | "agentflow" => "Flowchart",
         "classDiagram" | "class" => "Class",
-        _ => return Ok(()),
+        _ => return None,
     };
     // These families measure explicit px sizes but preserve the theme value in root CSS.
     // Other families resolve or override their sizes independently before SVG emission.
@@ -1325,9 +1335,9 @@ fn ensure_native_font_theme_typography(
                 .is_some_and(|number| number.is_finite() && number >= 1.0)
         }) || size.as_f64() == Some(16.0);
         if !supported {
-            return Err(merman_export::NativeFontError::Measurement(format!(
-                "native {family} measurement requires themeVariables.fontSize as a positive px string; other spellings have different compatibility layout and CSS sizes; use deterministic text measurement to preserve compatibility"
-            )).into());
+            return Some(format!(
+                "native {family} measurement requires themeVariables.fontSize as a positive px string"
+            ));
         }
     }
     if family == "Flowchart"
@@ -1335,11 +1345,9 @@ fn ensure_native_font_theme_typography(
             .get_str("fontWeight")
             .is_some_and(|weight| !matches!(weight.trim(), "" | "normal" | "400"))
     {
-        return Err(merman_export::NativeFontError::Measurement(
-            "native Flowchart measurement does not support root fontWeight; use node or class font-weight styles".to_owned(),
-        ).into());
+        return Some("native Flowchart measurement does not support root fontWeight".to_owned());
     }
-    Ok(())
+    None
 }
 
 impl SemanticArtifact {
@@ -1467,45 +1475,74 @@ impl PresentationArtifact {
                 .native_render_config
                 .as_ref()
                 .map_or(&metadata.effective_config, |projected| projected.config());
-            ensure_native_font_theme_typography(&metadata.diagram_type, config)?;
-            if config
-                .get_str("themeCSS")
-                .is_some_and(|css| !css.trim().is_empty())
-                || request
-                    .pipeline
-                    .as_ref()
-                    .is_some_and(SvgPipeline::has_scoped_css)
-            {
-                return Err(merman_export::NativeFontError::Measurement(
-                    "native font measurement does not support themeCSS or scoped CSS applied after layout; configure fontFamily through Mermaid configuration".to_owned(),
-                ).into());
-            }
-            if let Some(property) =
-                merman_render::__private::unsupported_native_html_style_with_config(
-                    self.parsed(),
-                    config,
-                    request.environment.capability_policy(),
-                    self.control(),
-                )?
-            {
-                return Err(merman_export::NativeFontError::Measurement(format!(
-                    "native font measurement does not support the inline HTML text geometry style `{property}`; use deterministic text measurement to preserve compatibility"
-                )).into());
-            }
-            if let Some(property) =
-                merman_render::__private::unsupported_native_text_style_with_config(
-                    self.parsed(),
-                    config,
-                    self.control(),
-                )?
-            {
-                return Err(merman_export::NativeFontError::Measurement(format!(
-                    "native font measurement does not support the text geometry style `{property}`"
-                ))
-                .into());
+            if let Some(reason) = self.native_font_measurement_incompatibility(request, config)? {
+                if request.environment.allow_native_font_fallback {
+                    request
+                        .environment
+                        .fall_back_to_deterministic_measurement(reason);
+                } else {
+                    return Err(merman_export::NativeFontError::Measurement(format!(
+                        "{reason}. Use --font-measurement deterministic for compatibility"
+                    ))
+                    .into());
+                }
             }
         }
         Ok(target)
+    }
+
+    #[cfg(feature = "native-fonts")]
+    fn native_font_measurement_incompatibility(
+        &self,
+        request: &SvgRequest,
+        config: &merman_model::presentation::PresentationConfig,
+    ) -> Result<Option<String>, RenderError> {
+        let parsed = self.parsed();
+        if let Some(reason) =
+            unsupported_native_font_theme_typography(&parsed.metadata().diagram_type, config)
+        {
+            return Ok(Some(reason));
+        }
+        if config
+            .get_str("themeCSS")
+            .is_some_and(|css| !css.trim().is_empty())
+        {
+            return Ok(Some(
+                "native font measurement does not support themeCSS".to_owned(),
+            ));
+        }
+        if request
+            .pipeline
+            .as_ref()
+            .is_some_and(SvgPipeline::has_scoped_css)
+        {
+            return Ok(Some(
+                "native font measurement does not support scoped CSS applied after layout"
+                    .to_owned(),
+            ));
+        }
+        if let Some(property) = merman_render::__private::unsupported_native_html_style_with_config(
+            parsed,
+            config,
+            request.environment.capability_policy(),
+            self.control(),
+        )? {
+            return Ok(Some(format!(
+                "native font measurement does not support the inline HTML text geometry style `{property}`"
+            )));
+        }
+        Ok(
+            merman_render::__private::unsupported_native_text_style_with_config(
+                parsed,
+                config,
+                self.control(),
+            )?
+            .map(|property| {
+                format!(
+                    "native font measurement does not support the text geometry style `{property}`"
+                )
+            }),
+        )
     }
 
     #[cfg(feature = "svg")]
@@ -1672,7 +1709,10 @@ fn render_svg_target(
     request.environment.check_native_fonts()?;
     let output = output?;
     #[cfg(feature = "native-fonts")]
-    let output = output.with_native_font_diagnostics(request.environment.native_fonts.as_ref());
+    let output = output.with_native_font_diagnostics(
+        request.environment.native_fonts.as_ref(),
+        request.environment.native_font_fallback_reason,
+    );
     Ok(Some(output))
 }
 
@@ -1851,6 +1891,8 @@ fn prepare_document_target(
         theme_matte,
         #[cfg(feature = "native-fonts")]
         request.environment.native_fonts,
+        #[cfg(feature = "native-fonts")]
+        request.environment.native_font_fallback_reason,
         #[cfg(all(
             feature = "native-fonts",
             any(feature = "png", feature = "jpeg", feature = "pdf")
@@ -1928,8 +1970,10 @@ fn prepare_rendered_family_svg(
         _ => ThemeOutcome::default(),
     };
     let artifact = merman_render::family::prepare(parsed.parsed(), &request.layout, session)
-        .map_err(RenderError::from)?;
-    let rendered = artifact
+        .map_err(RenderError::from);
+    #[cfg(feature = "native-fonts")]
+    request.environment.check_native_font_discovery()?;
+    let rendered = artifact?
         .render_svg_for_target(
             &request.options,
             &request.debug,
@@ -1937,8 +1981,10 @@ fn prepare_rendered_family_svg(
             default_generation,
             request.output_profile,
         )
-        .map_err(RenderError::from)?;
-    Ok((rendered, operation, theme_outcome))
+        .map_err(RenderError::from);
+    #[cfg(feature = "native-fonts")]
+    request.environment.check_native_font_discovery()?;
+    Ok((rendered?, operation, theme_outcome))
 }
 
 #[cfg(feature = "svg")]

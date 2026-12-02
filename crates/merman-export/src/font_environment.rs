@@ -41,6 +41,7 @@ pub struct ExportFontPlan {
     unresolved_glyph_fallback: bool,
     unclassified_face_count: usize,
     notdef_glyph_count: usize,
+    omission_samples: usvg::FontOmissionSamples,
 }
 
 impl ExportFontPlan {
@@ -82,6 +83,16 @@ impl ExportFontPlan {
     /// Returns the number of final positioned glyphs that resolved to `.notdef`.
     pub const fn notdef_glyph_count(self) -> usize {
         self.notdef_glyph_count
+    }
+
+    /// Sample font-family names from visible spans that lacked a primary face.
+    pub fn missing_font_families(&self) -> impl Iterator<Item = &str> {
+        self.omission_samples.families()
+    }
+
+    /// Sample codepoints from visible text with incomplete coverage.
+    pub fn missing_characters(&self) -> impl Iterator<Item = char> + '_ {
+        self.omission_samples.characters()
     }
 
     /// Returns whether the concrete parsed output depends on caller-owned or system fonts.
@@ -157,6 +168,7 @@ impl ExportFontPlanSeed {
             unresolved_glyph_fallback: evidence.dropped_notdef || evidence.notdef_glyph_count != 0,
             unclassified_face_count: evidence.unclassified_face_count,
             notdef_glyph_count: evidence.notdef_glyph_count,
+            omission_samples: evidence.omission_samples,
         })
     }
 }
@@ -168,6 +180,7 @@ struct FinalTreeFontEvidence {
     notdef_glyph_count: usize,
     no_primary_face: bool,
     dropped_notdef: bool,
+    omission_samples: usvg::FontOmissionSamples,
 }
 
 impl FinalTreeFontEvidence {
@@ -276,6 +289,9 @@ impl FinalTreeFontWalk<'_> {
         let (no_primary_face, dropped_notdef) = group.text_font_omissions();
         self.evidence.no_primary_face |= no_primary_face;
         self.evidence.dropped_notdef |= dropped_notdef;
+        if let Some(samples) = group.text_font_omission_samples() {
+            self.evidence.omission_samples.merge(samples);
+        }
         let mut may_paint = no_primary_face || dropped_notdef || !group.filters().is_empty();
         for node in group.children() {
             export_checkpoint(self.control)?;
@@ -422,6 +438,9 @@ impl FinalTreeFontWalk<'_> {
                 if glyph.id.0 == 0 && span.glyph_has_visible_paint(glyph) {
                     self.evidence.notdef_glyph_count =
                         self.evidence.notdef_glyph_count.saturating_add(1);
+                    self.evidence
+                        .omission_samples
+                        .record_characters(&glyph.text);
                 }
                 if self.system_faces.contains(glyph.font) {
                     self.evidence.used_system_fonts = true;

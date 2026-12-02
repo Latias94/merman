@@ -1,6 +1,5 @@
 //! Root SVG metadata and raster sizing under the export limits.
 
-#[cfg(any(feature = "png", feature = "jpeg"))]
 use cssparser::{Delimiter, Parser, Token};
 
 #[cfg(any(feature = "png", feature = "jpeg"))]
@@ -106,7 +105,6 @@ impl Default for RasterSizeLimit {
 pub(super) struct RootSvgMetadata {
     pub(super) has_view_box: bool,
     pub(super) has_explicit_size: bool,
-    #[cfg(any(feature = "png", feature = "jpeg"))]
     max_width_px: Option<f32>,
 }
 
@@ -120,10 +118,10 @@ pub(super) fn parse_root_svg_metadata(
     reader.config_mut().enable_all_checks(true);
     loop {
         export_checkpoint(control)?;
-        let event = reader.read_event().map_err(|_| ExportError::SvgParse)?;
+        let event = reader.read_event().map_err(ExportError::svg_parse)?;
         let element = match event {
             Event::Start(element) | Event::Empty(element) => element,
-            Event::Eof => return Err(ExportError::SvgParse),
+            Event::Eof => return Err(ExportError::svg_parse("missing root element")),
             _ => continue,
         };
 
@@ -135,26 +133,26 @@ pub(super) fn parse_root_svg_metadata(
                     if namespace.as_ref() == "http://www.w3.org/2000/svg"
             );
         if !is_svg_namespace || local_name.as_ref() != "svg" {
-            return Err(ExportError::SvgParse);
+            return Err(ExportError::svg_parse("expected an SVG root element"));
         }
 
         let mut metadata = RootSvgMetadata::default();
         let mut view_box_seen = false;
         let mut width = None;
         let mut height = None;
-        #[cfg(any(feature = "png", feature = "jpeg"))]
         let mut style_seen = false;
         for attribute in element.attributes() {
             export_checkpoint(control)?;
-            let attribute = attribute.map_err(|_| ExportError::SvgParse)?;
+            let attribute = attribute.map_err(ExportError::svg_parse)?;
             if attribute.key.as_namespace_binding().is_some() {
                 continue;
             }
             let (namespace, local_name) = reader.resolver().resolve_attribute(attribute.key);
-            #[cfg(any(feature = "png", feature = "jpeg"))]
             let is_unbound_attribute = matches!(&namespace, ResolveResult::Unbound);
             let consumed_by_usvg = match namespace {
-                ResolveResult::Unknown(_) => return Err(ExportError::SvgParse),
+                ResolveResult::Unknown(_) => {
+                    return Err(ExportError::svg_parse("unknown attribute namespace"));
+                }
                 ResolveResult::Unbound => true,
                 ResolveResult::Bound(namespace) => matches!(
                     namespace.as_ref(),
@@ -169,7 +167,7 @@ pub(super) fn parse_root_svg_metadata(
 
             let value = attribute
                 .normalized_value(XmlVersion::Implicit1_0)
-                .map_err(|_| ExportError::SvgParse)?;
+                .map_err(ExportError::svg_parse)?;
             match local_name.as_ref() {
                 "viewBox" if !view_box_seen => {
                     view_box_seen = true;
@@ -183,7 +181,6 @@ pub(super) fn parse_root_svg_metadata(
                 }
                 // usvg projects namespaced presentation attributes by local name, but parses the
                 // `style` declaration list only from the unbound XML attribute.
-                #[cfg(any(feature = "png", feature = "jpeg"))]
                 "style" if is_unbound_attribute && !style_seen => {
                     style_seen = true;
                     metadata.max_width_px = parse_inline_max_width_px(value.as_ref(), control)?;
@@ -217,7 +214,6 @@ fn has_valid_svg_view_box(value: &str) -> bool {
     .is_some()
 }
 
-#[cfg(any(feature = "png", feature = "jpeg"))]
 fn parse_inline_max_width_px(style: &str, control: &OperationControl) -> Result<Option<f32>> {
     let mut parser = Parser::new(style);
     let mut max_width = None;
@@ -503,8 +499,7 @@ fn requested_raster_dim_px(value: f64) -> Result<f64> {
     Ok(value.ceil().max(1.0))
 }
 
-#[cfg(any(feature = "png", feature = "jpeg"))]
-pub(super) fn raster_usvg_options(metadata: RootSvgMetadata) -> usvg::Options<'static> {
+pub(super) fn svg_usvg_options(metadata: RootSvgMetadata) -> usvg::Options<'static> {
     let mut opt = usvg::Options::default();
     if !metadata.has_view_box
         && let Some(max_width) = metadata.max_width_px
@@ -518,6 +513,6 @@ pub(super) fn raster_usvg_options(metadata: RootSvgMetadata) -> usvg::Options<'s
     opt
 }
 
-#[cfg(all(test, any(feature = "png", feature = "jpeg")))]
+#[cfg(test)]
 #[path = "tests/root_svg_metadata.rs"]
 mod tests;

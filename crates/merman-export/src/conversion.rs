@@ -489,7 +489,7 @@ pub(super) fn plan_embedded_data_resource_bytes<'a>(
     let mut plan = EmbeddedDataPlan::default();
     for (href, occurrences) in sources {
         export_checkpoint(control)?;
-        let data_url = data_url::DataUrl::process(href).map_err(|_| ExportError::SvgParse)?;
+        let data_url = data_url::DataUrl::process(href).map_err(ExportError::svg_parse)?;
         let mut resource_bytes = 0_u64;
         let mut limit_error = None;
         let _ = data_url.decode(|chunk| {
@@ -646,16 +646,18 @@ fn intrinsic_image_pixels(size: usvg::Size) -> Result<u64> {
 fn gif_first_frame_pixels(data: &[u8], control: &OperationControl) -> Result<u64> {
     let (header, mut rest) = data
         .split_first_chunk::<13>()
-        .ok_or(ExportError::SvgParse)?;
+        .ok_or_else(|| ExportError::svg_parse("truncated GIF header"))?;
     if !matches!(&header[..6], b"GIF87a" | b"GIF89a") {
-        return Err(ExportError::SvgParse);
+        return Err(ExportError::svg_parse("invalid GIF signature"));
     }
     let canvas_width = u32::from(u16::from_le_bytes([header[6], header[7]]));
     let canvas_height = u32::from(u16::from_le_bytes([header[8], header[9]]));
     let packed = header[10];
     if packed & 0x80 != 0 {
         let palette_bytes = 3_usize << ((packed & 0x07) + 1);
-        rest = rest.get(palette_bytes..).ok_or(ExportError::SvgParse)?;
+        rest = rest
+            .get(palette_bytes..)
+            .ok_or_else(|| ExportError::svg_parse("truncated GIF palette"))?;
     }
 
     // Only the first image descriptor is needed to bound the still image decoded by the codecs.
@@ -663,20 +665,26 @@ fn gif_first_frame_pixels(data: &[u8], control: &OperationControl) -> Result<u64
         export_checkpoint(control)?;
         match rest {
             [0x2c, descriptor @ ..] => {
-                break descriptor.first_chunk::<9>().ok_or(ExportError::SvgParse)?;
+                break descriptor
+                    .first_chunk::<9>()
+                    .ok_or_else(|| ExportError::svg_parse("truncated GIF frame descriptor"))?;
             }
             [0x21, _, sub_blocks @ ..] => {
                 rest = sub_blocks;
                 loop {
                     export_checkpoint(control)?;
-                    let (&len, tail) = rest.split_first().ok_or(ExportError::SvgParse)?;
-                    rest = tail.get(usize::from(len)..).ok_or(ExportError::SvgParse)?;
+                    let (&len, tail) = rest
+                        .split_first()
+                        .ok_or_else(|| ExportError::svg_parse("truncated GIF extension"))?;
+                    rest = tail
+                        .get(usize::from(len)..)
+                        .ok_or_else(|| ExportError::svg_parse("truncated GIF extension"))?;
                     if len == 0 {
                         break;
                     }
                 }
             }
-            _ => return Err(ExportError::SvgParse),
+            _ => return Err(ExportError::svg_parse("missing GIF image frame")),
         }
     };
 
@@ -685,7 +693,7 @@ fn gif_first_frame_pixels(data: &[u8], control: &OperationControl) -> Result<u64
     let width = u32::from(u16::from_le_bytes([frame[4], frame[5]]));
     let height = u32::from(u16::from_le_bytes([frame[6], frame[7]]));
     if width == 0 || height == 0 || left + width > canvas_width || top + height > canvas_height {
-        return Err(ExportError::SvgParse);
+        return Err(ExportError::svg_parse("GIF frame is outside the canvas"));
     }
     Ok(u64::from(width) * u64::from(height))
 }

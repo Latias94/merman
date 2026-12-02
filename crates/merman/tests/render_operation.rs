@@ -1982,10 +1982,12 @@ fn export_backend_errors_use_canonical_render_error_classification() {
                 })
     ));
 
-    let error = RenderError::from(merman::svg::export::ExportError::SvgParse);
+    let error = RenderError::from(merman::svg::export::ExportError::SvgParse(
+        "test backend error".to_owned(),
+    ));
     assert!(matches!(
         error,
-        RenderError::Export(merman::svg::export::ExportError::SvgParse)
+        RenderError::Export(merman::svg::export::ExportError::SvgParse(_))
     ));
 
     let error = RenderError::from(merman::svg::export::ExportError::SvgConversionLimit {

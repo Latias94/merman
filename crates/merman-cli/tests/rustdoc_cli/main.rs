@@ -187,7 +187,7 @@ fn assert_stale_check_is_read_only(root: &Path, scenario: &str) {
 }
 
 #[test]
-fn rustdoc_help_exposes_only_the_frozen_command_options() {
+fn rustdoc_help_exposes_resource_controls_without_render_options() {
     let root = tempfile::tempdir().expect("tempdir");
     let root_help = run(root.path(), &["--help"]);
     assert!(root_help.status.success(), "stderr: {:?}", root_help.stderr);
@@ -219,6 +219,8 @@ fn rustdoc_help_exposes_only_the_frozen_command_options() {
             "--config",
             "--quiet",
             "--operation-timeout-ms",
+            "--resource-profile",
+            "--resource-limit",
             "merman-rustdoc.toml",
         ] {
             assert!(
@@ -226,19 +228,83 @@ fn rustdoc_help_exposes_only_the_frozen_command_options() {
                 "{command} help should contain {expected}:\n{help}"
             );
         }
-        for forbidden in [
-            "--output",
-            "--resource-profile",
-            "--theme",
-            "--svg-pipeline",
-            "--jobs",
-        ] {
+        assert_eq!(
+            help.contains("--jobs"),
+            cfg!(feature = "parallel-markdown"),
+            "{help}"
+        );
+        for forbidden in ["--output", "--theme", "--svg-pipeline"] {
             assert!(
                 !help.contains(forbidden),
                 "{command} must not expose native render option {forbidden}:\n{help}"
             );
         }
     }
+}
+
+#[test]
+fn rustdoc_reports_all_failed_charts_and_leaves_the_tree_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("source.md"),
+        "```mermaid\nnot a diagram\n```\n\n```mermaid\nflowchart LR\nA --> B\n```\n\n```mermaid\nnot a diagram\n```\n",
+    )
+    .unwrap();
+    write_config(root.path(), &valid_config("source.md"));
+    let before = snapshot_tree(root.path());
+    for command in ["build", "check"] {
+        let mut args = vec!["rustdoc", command, "--resource-profile", "trusted-native"];
+        if cfg!(feature = "parallel-markdown") {
+            args.extend(["--jobs", "2"]);
+        }
+        let output = run(root.path(), &args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(exit_code(&output), 1, "{stderr}");
+        for (index, line) in [(1, 1), (3, 10)] {
+            let diagnostic = stderr.lines().find(|message| {
+                message.contains(&format!("Rustdoc chart {index}"))
+                    && message.contains(&format!("line {line}, column 1"))
+            });
+            assert!(
+                diagnostic.is_some_and(|message| message.contains("source.md")),
+                "{stderr}"
+            );
+        }
+        assert_eq!(stderr.matches("Rustdoc chart ").count(), 2, "{stderr}");
+        assert_eq!(snapshot_tree(root.path()), before);
+    }
+}
+
+#[test]
+fn rustdoc_check_lists_changed_and_missing_fragments_in_one_read_only_check() {
+    let root = tempfile::tempdir().unwrap();
+    write_source(root.path(), "first.mmd");
+    write_source(root.path(), "second.mmd");
+    let config = format!(
+        "{}\n[[fragments]]\nid = \"second\"\nsource = \"second.mmd\"\n",
+        valid_config("first.mmd")
+    );
+    write_config(root.path(), &config);
+    let generated = root.path().join("docs/generated/merman-rustdoc");
+    let built = run(root.path(), &["rustdoc", "build"]);
+    assert!(built.status.success(), "{built:?}");
+    fs::write(generated.join("architecture.md"), "stale").unwrap();
+    fs::remove_file(generated.join("second.md")).unwrap();
+    fs::remove_file(generated.join("receipt.json")).unwrap();
+
+    let before = snapshot_tree(root.path());
+    let checked = run(root.path(), &["rustdoc", "check"]);
+    let stderr = String::from_utf8_lossy(&checked.stderr);
+    assert_eq!(exit_code(&checked), 1, "{stderr}");
+    for diagnostic in [
+        "architecture.md",
+        "second.md",
+        "receipt is missing",
+        "run 'merman-cli rustdoc build'",
+    ] {
+        assert!(stderr.contains(diagnostic), "{stderr}");
+    }
+    assert_eq!(snapshot_tree(root.path()), before);
 }
 
 #[test]
@@ -999,7 +1065,7 @@ fn invalid_utf8_is_rejected_for_config_and_fragment_sources() {
 }
 
 #[test]
-fn oversized_fragment_omits_the_unavailable_resource_limit_flag() {
+fn oversized_fragment_includes_the_resource_limit_override() {
     use merman::model::resources::{
         CLI_DEFAULT_RESOURCE_PROFILE, InputResourceLimitId, InputResourcePolicy,
     };
@@ -1018,5 +1084,30 @@ fn oversized_fragment_omits_the_unavailable_resource_limit_flag() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(exit_code(&output), 2, "{stderr}");
     assert!(stderr.contains("max_source_bytes"), "{stderr}");
-    assert!(!stderr.contains("--resource-limit"), "{stderr}");
+    assert!(
+        stderr.contains("--resource-limit max_source_bytes="),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn rustdoc_build_and_check_apply_resource_limit_overrides() {
+    let root = tempfile::tempdir().unwrap();
+    write_source(root.path(), "diagram.mmd");
+    write_config(root.path(), &valid_config("diagram.mmd"));
+    for command in ["build", "check"] {
+        let output = run(
+            root.path(),
+            &["rustdoc", command, "--resource-limit", "max_source_bytes=4"],
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(exit_code(&output), 2, "{stderr}");
+        assert!(stderr.contains("max_source_bytes"), "{stderr}");
+        let retry = format!("max_source_bytes={}", VALID_SOURCE.len());
+        let output = run(
+            root.path(),
+            &["rustdoc", command, "--resource-limit", &retry],
+        );
+        assert!(output.status.success(), "{output:?}");
+    }
 }

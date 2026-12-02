@@ -210,9 +210,9 @@ fn complete_profile_assets_expose_native_encoded_defaults_and_font_controls() {
                 .collect()
         );
         let man = read_asset(&format!("man/merman-cli-{command}.1"));
-        assert!(man.contains("Text measurement: SVG defaults to deterministic"));
-        assert!(man.contains("PNG/JPEG/PDF use native fonts for shared layout and painting"));
-        assert!(man.contains("Explicit deterministic keeps approximate layout"));
+        assert!(man.contains("SVG defaults to deterministic measurement"));
+        assert!(man.contains("PNG/JPEG/PDF default to native measurement"));
+        assert!(man.contains("fall back to deterministic measurement for unsupported CSS"));
         assert!(man.contains("Control system font discovery"));
         assert!(man.contains("Native encoded output enables it by default"));
         assert!(man.contains("enable system fallback for explicit fonts"));
@@ -238,7 +238,7 @@ fn complete_profile_assets_expose_native_encoded_defaults_and_font_controls() {
             "{asset} omits the default SVG measurement policy"
         );
         assert!(
-            completion.contains("PNG/JPEG/PDF use native fonts for shared layout and painting"),
+            completion.contains("PNG/JPEG/PDF default to native measurement"),
             "{asset} omits the native encoded-output default"
         );
         assert!(
@@ -333,6 +333,36 @@ fn complete_profile_assets_expose_the_full_rustdoc_command_hierarchy() {
             read_asset(asset).contains(required),
             "{asset} omits {required:?}"
         );
+    }
+}
+
+#[test]
+fn complete_profile_assets_include_export_and_rustdoc_controls() {
+    let script = read_asset("completions/merman-cli.bash");
+    for command in ["render", "batch"] {
+        let options = bash_options(&script, command);
+        let man = read_asset(&format!("man/merman-cli-{command}.1"));
+        for (option, escaped) in [
+            ("--font-family", r"\-\-font\-family"),
+            ("--jpeg-quality", r"\-\-jpeg\-quality"),
+        ] {
+            assert!(options.contains(option), "{command} omits {option}");
+            assert!(man.contains(escaped), "{command} man page omits {option}");
+        }
+        assert!(man.contains("Downscale to at most"), "{command} man page");
+    }
+    for command in ["build", "check"] {
+        let man = read_asset(&format!("man/merman-cli-rustdoc-{command}.1"));
+        for option in [
+            r"\-\-resource\-profile",
+            r"\-\-resource\-limit",
+            r"\-\-jobs",
+        ] {
+            assert!(
+                man.contains(option),
+                "rustdoc {command} man page omits {option}"
+            );
+        }
     }
 }
 

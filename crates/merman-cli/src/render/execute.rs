@@ -154,7 +154,8 @@ pub(crate) fn execute_rustdoc_svg_raw(
     stderr: &SharedWriter,
 ) -> Result<String, CliError> {
     let artifact =
-        execute_graphical_with_pipeline(prepared, pipeline, source, control, stderr, None, false)?;
+        execute_graphical_with_pipeline(prepared, pipeline, source, control, stderr, None, false)
+            .map_err(CliError::with_graphical_limit_help)?;
     match artifact.payload {
         ArtifactPayload::Svg(svg) => Ok(svg),
         #[cfg(any(feature = "ascii", feature = "png", feature = "jpeg", feature = "pdf"))]
@@ -174,15 +175,6 @@ fn execute_graphical_with_pipeline(
     chart: Option<u64>,
     #[cfg(feature = "markdown")] writes_document: bool,
 ) -> Result<ExecutedArtifact, CliError> {
-    #[cfg(feature = "native-fonts")]
-    if prepared.font_context.is_some() {
-        crate::operation::checkpoint(control, merman::OperationPhase::Admission)?;
-        crate::diagnostics::DiagnosticSink::new(
-            prepared.quiet || !prepared.font_diagnostics,
-            stderr,
-        )
-        .info("native fonts: shared layout, wrapping, bounds and computed lengths use the selected font context; missing glyphs fall back to deterministic measurement; SVG fonts are not embedded");
-    }
     let mut permit = prepared
         .admission
         .acquire_initial_controlled(source.len(), control)?;
@@ -214,17 +206,29 @@ fn execute_graphical_with_pipeline(
                 }
                 _ => None,
             } {
-                let faces = diagnostics.selected_faces();
-                if !faces.is_empty() {
+                if let Some(reason) = diagnostics.measurement_fallback_reason() {
                     crate::diagnostics::DiagnosticSink::new(
-                        prepared.quiet || !prepared.font_diagnostics,
+                        !prepared.warn_on_font_fallback,
                         stderr,
                     )
                     .info(format!(
-                        "native measurement faces: {}; context {}",
-                        merman::normalize_terminal_diagnostic(&faces.join(", ")),
-                        diagnostics.identity()
+                        "warning: using deterministic text measurement with native font painting ({}).",
+                        merman::normalize_terminal_diagnostic(reason)
                     ));
+                } else {
+                    let sink = crate::diagnostics::DiagnosticSink::new(
+                        prepared.quiet || !prepared.font_diagnostics,
+                        stderr,
+                    );
+                    sink.info("native fonts: shared layout, wrapping, bounds and computed lengths use the selected font context; missing glyphs fall back to deterministic measurement; SVG fonts are not embedded");
+                    let faces = diagnostics.selected_faces();
+                    if !faces.is_empty() {
+                        sink.info(format!(
+                            "native measurement faces: {}; context {}",
+                            merman::normalize_terminal_diagnostic(&faces.join(", ")),
+                            diagnostics.identity()
+                        ));
+                    }
                 }
             }
             match (&prepared.output, output) {
@@ -674,13 +678,27 @@ fn report_export_font_resolution(
     fonts: merman::svg::export::ExportFontPlan,
     stderr: &SharedWriter,
 ) {
-    if fonts.unresolved_font_request()
-        || fonts.unresolved_glyph_fallback()
-        || fonts.notdef_glyph_count() != 0
-    {
+    if !quiet && (fonts.unresolved_font_request() || fonts.unresolved_glyph_fallback()) {
+        let families = fonts
+            .missing_font_families()
+            .map(|family| format!("{:?}", merman::normalize_terminal_diagnostic(family)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let characters = fonts
+            .missing_characters()
+            .map(|character| format!("U+{:04X}", u32::from(character)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut details = String::new();
+        if !families.is_empty() {
+            details.push_str(&format!("; missing font families: {families}"));
+        }
+        if !characters.is_empty() {
+            details.push_str(&format!("; missing characters: {characters}"));
+        }
         crate::diagnostics::DiagnosticSink::new(quiet, stderr).info(format!(
             "warning: native export font resolution is incomplete: unresolved font request={}; \
-             unresolved glyph fallback={}; .notdef glyphs={}\n\
+             unresolved glyph fallback={}; .notdef glyphs={}{details}\n\
              help: some text may be missing from the output. Choose a font family that covers \
              the text or pass --font-file PATH for each required font.",
             fonts.unresolved_font_request(),
@@ -694,7 +712,8 @@ fn report_export_font_resolution(
 fn report_raster_plan(quiet: bool, plan: merman::svg::export::RasterPlan, stderr: &SharedWriter) {
     if plan.limited {
         crate::diagnostics::DiagnosticSink::new(quiet, stderr).info(format!(
-            "Raster output was constrained from {:.0}x{:.0} to {}x{} pixels.",
+            "Raster output was constrained from {:.0}x{:.0} to {}x{} pixels.\n\
+             help: raise --raster-max-width, --raster-max-height, or --raster-max-pixels, or use --raster-unbounded for trusted input.",
             plan.requested_width_px, plan.requested_height_px, plan.width_px, plan.height_px
         ));
     }
@@ -708,7 +727,8 @@ fn report_pdf_filter_plan(
 ) {
     if plan.limited {
         crate::diagnostics::DiagnosticSink::new(quiet, stderr).info(format!(
-            "PDF filter sampling was constrained from {} to {} retained image pixels (scale {:.3} -> {:.3}).",
+            "PDF filter sampling was constrained from {} to {} retained image pixels (scale {:.3} -> {:.3}).\n\
+             help: raise --pdf-max-filter-image-pixels or use --pdf-filter-images-unbounded for trusted input.",
             plan.requested_image_pixels,
             plan.effective_image_pixels,
             plan.requested_scale,

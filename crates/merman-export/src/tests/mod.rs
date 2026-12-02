@@ -72,7 +72,7 @@ fn backend_failure_observes_cancellation_before_returning_the_backend_error() {
     let job_control = control.clone();
     let error = run_recursive_svg_backend(&control, move |_| -> Result<()> {
         job_control.cancel();
-        Err(ExportError::SvgParse)
+        Err(ExportError::svg_parse("test backend error"))
     })
     .expect_err("the post-backend checkpoint must observe cancellation");
 
@@ -590,7 +590,7 @@ fn empty_svg_keeps_raster_and_pdf_canvas_sizes() {
             r#" width="100%" style="max-width:400px""#,
             r#"<g transform="translate(50 80)" opacity=".5"><g/></g>"#,
             (1, 1),
-            (100.0, 100.0),
+            (400.0, 100.0),
         ),
         (r#" width="20" height="12""#, "<g/>", (20, 12), (20.0, 12.0)),
         (r#" viewBox="-2 -2 20 12""#, "<g/>", (20, 12), (20.0, 12.0)),
@@ -1277,6 +1277,45 @@ fn svg_to_pdf_produces_pdf_signature() {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="black"/></svg>"#;
     let bytes = svg_to_pdf(svg).unwrap();
     assert!(bytes.starts_with(b"%PDF-"));
+}
+
+#[test]
+fn pdf_and_raster_share_the_inline_max_width_for_an_implicit_viewport() {
+    for (style, expected_width) in [("", 100), (r#" style="max-width:240px""#, 240)] {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="50"{style}><rect width="100%" height="100%"/></svg>"#
+        );
+        let pdf = prepare_pdf(&svg, &fixture_pdf_options()).unwrap().report();
+        let raster = prepare_raster(&svg, &fixture_raster_options())
+            .unwrap()
+            .plan();
+        assert_eq!(pdf.page().page_width_pt(), expected_width as f32);
+        assert_eq!(pdf.page().page_height_pt(), 50.0);
+        assert_eq!((raster.width_px, raster.height_px), (expected_width, 50));
+    }
+}
+
+#[test]
+fn pdf_metadata_uses_the_root_svg_title_and_merman_creator() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 30"><g><title>Nested title</title></g><title>Export &amp; layout</title><rect width="60" height="30"/></svg>"#;
+    let bytes = svg_to_pdf(svg).unwrap();
+    let pdf = String::from_utf8_lossy(&bytes);
+    assert!(pdf.contains("/Creator(merman)"));
+    assert!(pdf.contains("/Title(Export & layout)"));
+    assert!(!pdf.contains("Nested title"));
+    assert!(pdf.contains("/MediaBox[0 0 60 30]"));
+}
+
+#[test]
+fn svg_parse_error_preserves_a_single_line_sanitized_cause() {
+    let error = ExportError::svg_parse("unexpected <g>\n\u{1b}[31m\u{202e}tag");
+    let message = error.to_string();
+    assert!(message.starts_with("failed to parse SVG: unexpected <g>"));
+    assert!(
+        !message.contains(['\n', '\u{1b}', '\u{202e}']),
+        "{message:?}"
+    );
+    assert!(message.contains("tag"), "{message}");
 }
 
 #[test]

@@ -124,6 +124,7 @@ pub(crate) enum RustdocAction {
 #[derive(Debug)]
 pub(crate) struct ResolvedRustdoc {
     pub(crate) action: RustdocAction,
+    pub(crate) jobs: usize,
     pub(crate) quiet: bool,
     pub(crate) operation_timeout: Option<Duration>,
     pub(crate) resources: ResolvedResourcePolicy,
@@ -377,6 +378,8 @@ impl ResolvedOutput {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ResolvedRasterOptions {
     pub(crate) scale: f32,
+    #[cfg(feature = "jpeg")]
+    pub(crate) jpeg_quality: Option<u8>,
     pub(crate) fit_width: Option<u32>,
     pub(crate) fit_height: Option<u32>,
     pub(crate) max_width: Option<u32>,
@@ -390,6 +393,8 @@ impl Default for ResolvedRasterOptions {
     fn default() -> Self {
         Self {
             scale: 1.0,
+            #[cfg(feature = "jpeg")]
+            jpeg_quality: None,
             fit_width: None,
             fit_height: None,
             max_width: None,
@@ -434,6 +439,8 @@ pub(crate) struct ResolvedRenderCommon {
     pub(crate) css_file: Option<PathBuf>,
     #[cfg(feature = "svg")]
     pub(crate) quiet: bool,
+    #[cfg(feature = "native-fonts")]
+    pub(crate) warn_on_font_fallback: bool,
     #[cfg(feature = "icons")]
     pub(crate) icons: ResolvedIconSources,
 }
@@ -465,6 +472,7 @@ pub(crate) struct ResolvedRenderOptions {
     pub(crate) fonts: crate::cli::FontCliArgs,
     #[cfg(feature = "native-fonts")]
     pub(crate) font_context: ResolvedFontContext,
+    pub(crate) font_family: Option<String>,
     pub(crate) math_renderer: Option<crate::cli::MathRendererKind>,
     pub(crate) adaptation: merman::svg::LayoutAdaptation,
     pub(crate) container_width: Option<f64>,
@@ -480,6 +488,7 @@ pub(crate) enum ResolvedFontContext {
     None,
     Mermaid {
         use_system: bool,
+        automatic: bool,
     },
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
     RawSvg {
@@ -490,12 +499,38 @@ pub(crate) enum ResolvedFontContext {
 #[cfg(feature = "icons")]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ResolvedIconSources {
+    pub(crate) flags: IconFlagNames,
     pub(crate) packages: Vec<String>,
     pub(crate) named_sources: Vec<String>,
     #[cfg(feature = "network-icons")]
     pub(crate) allow_network: bool,
     #[cfg(feature = "network-icons")]
     pub(crate) allow_private_network: bool,
+}
+
+#[cfg(feature = "icons")]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct IconFlagNames {
+    pub(crate) package: &'static str,
+    pub(crate) source: &'static str,
+}
+
+#[cfg(feature = "icons")]
+impl IconFlagNames {
+    pub(crate) const MMDC: Self = Self {
+        package: "--iconPacks",
+        source: "--iconPacksNamesAndUrls",
+    };
+}
+
+#[cfg(feature = "icons")]
+impl Default for IconFlagNames {
+    fn default() -> Self {
+        Self {
+            package: "--icon-pack",
+            source: "--icon-pack-source",
+        }
+    }
 }
 
 #[cfg(any(feature = "svg", feature = "ascii"))]
